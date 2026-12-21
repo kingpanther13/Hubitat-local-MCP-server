@@ -24,7 +24,8 @@ import support.ToolSpecBase
  *
  * Mocking strategy (see docs/testing.md):
  *   - hubInternalGet       -- routed by HarnessSpec via hubGet.register(path) closures.
- *   - hubInternalPostJson  -- create/update/restore POST helper (POST /app|driver/saveOrUpdateJson),
+ *   - hubInternalPostJson  -- create/update/restore POST helper (POST /app|driver|library/saveOrUpdateJson;
+ *                            a library restore reads /library/list/single/data/<id> first),
  *                            stubbed per-test on script.metaClass; takes (String path,
  *                            String body) and returns the PARSED response Map ({success, id, ...}),
  *                            null for an EMPTY body, or the [_unparseable: true, message: ...]
@@ -3837,7 +3838,9 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
                           version: 2, timestamp: 1_234_000_000_000L, sourceLength: 10]
         ]
         stubSourceFiles([(backupIndex.values().first().fileName.toString()): 'backup bytes'.getBytes('UTF-8')])
+        def lockHeldAtRead = []
         hubGet.register('/driver/ajax/code') { params ->
+            lockHeldAtRead << script.ITEM_BACKUP_LOCK_STATE.holder
             '{"status": "ok", "version": 3, "source": "current"}'
         }
         def captured = [:]
@@ -3851,6 +3854,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
 
         then: 'a driver restore rides the DRIVER save endpoint (a cross-write to /app/ would corrupt an app)'
         captured.path == '/driver/saveOrUpdateJson'
+        lockHeldAtRead == [null] // the live read happens before the backup lock
 
         and: 'failure is reported, original manifest entry preserved for retry'
         result.success == false
@@ -3946,6 +3950,25 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         'an HTML page'  | { [_unparseable: true, message: 'hub returned a non-JSON body'] }                    | 'unknown' | 'non-JSON'
         'an HTTP 403'   | { throw new support.HubHttpException(403, 'Forbidden', [message: 'not allowed']) }   | null      | 'not allowed'
         'a compile error' | { [success: false, message: 'boom on line 1'] }                                    | null      | 'boom on line 1'
+    }
+
+    def "a source restore over matching live source with no undo copy that times out is unknown, with no undo key"() {
+        given: 'the live source already matches the backup and no pre-restore undo is recorded'
+        enableWrite()
+        backupIndex = ['app_99': [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]]
+        stubSourceFiles(['mcp-backup-app-99.groovy': 'old source v4'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "old source v4"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new SocketTimeoutException('Read timed out') }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then:
+        result.success == false
+        result.outcome == 'unknown'
+        !result.containsKey('preRestoreBackup')
+        !result.note.contains('To put the previous source back')
+        !backupIndex.containsKey('prerestore_app_99')
     }
 
     def "hub_restore_backup self-restore treats an empty response as assumed success and stashes lastSelfDeploy"() {
@@ -4063,16 +4086,49 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         when:
         def result = script.toolRestoreItemBackup([backupKey: 'app_1', confirm: true])
 
-        then:
+        then: 'no HTTP status, so the save may have landed: unknown, with the undo copy'
         result.success == false
         result.error.contains('Restore failed:')
         result.error.contains('connection reset mid-restore')
+        result.outcome == 'unknown'
+        result.preRestoreBackup == 'prerestore_app_1'
+        backupIndex.containsKey('prerestore_app_1')
 
-        and: 'the failure is stashed for a follow-up read, marked as a restore'
+        and: 'the failure is stashed for a follow-up read, marked as a restore of unknown outcome'
         atomicStateMap.lastSelfDeploy?.success == false
+        atomicStateMap.lastSelfDeploy.outcome == 'unknown'
         atomicStateMap.lastSelfDeploy.sourceMode == 'restore'
         atomicStateMap.lastSelfDeploy.error.contains('connection reset mid-restore')
+        atomicStateMap.lastSelfDeploy.error.contains('hub_get_source')
         !atomicStateMap.lastSelfDeploy.containsKey('assumed')
+    }
+
+    @spock.lang.Unroll
+    def "a self-restore answered with #label stashes lastSelfDeploy with outcome #outcome"() {
+        given:
+        enableWrite()
+        backupIndex = ['app_1': [type: 'app', id: '1', fileName: 'mcp-backup-app-1.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]]
+        script.metaClass._resolveSelfAppClassId = { -> null }
+        stubSourceFiles(['mcp-backup-app-1.groovy': 'self backup source'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "current self source"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> reply.call() }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'app_1', confirm: true])
+
+        then:
+        result.success == false
+        result.outcome == outcome
+        atomicStateMap.lastSelfDeploy.success == false
+        atomicStateMap.lastSelfDeploy.outcome == outcome
+        atomicStateMap.lastSelfDeploy.error.contains(error)
+        atomicStateMap.lastSelfDeploy.error.contains('hub_get_source') == (outcome == 'unknown')
+
+        where:
+        label          | reply                                                                              | outcome   | error
+        'an HTTP 403'  | { throw new support.HubHttpException(403, 'Forbidden', [message: 'not allowed']) } | null      | 'not allowed'
+        'an HTTP 500'  | { throw new support.HubHttpException(500, 'Server Error', [message: 'broke']) }    | 'unknown' | 'broke'
+        'an HTML page' | { [_unparseable: true, message: 'hub returned a non-JSON body'] }                  | 'unknown' | 'non-JSON'
     }
 
     def "hub_restore_backup self-restore records the hub's VERBATIM error to lastSelfDeploy on a rejected save"() {
@@ -4104,6 +4160,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         atomicStateMap.lastSelfDeploy?.success == false
         atomicStateMap.lastSelfDeploy.error == 'unable to resolve class Foo'
         atomicStateMap.lastSelfDeploy.sourceMode == 'restore'
+        !atomicStateMap.lastSelfDeploy.containsKey('outcome')
     }
 
     def "hub_restore_backup failure with neither message nor errorMessage still returns a concrete error"() {
@@ -4226,15 +4283,18 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         script.metaClass.downloadHubFile = { String fileName -> files.get(fileName) }
         script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
         def lockHeldAtRead = []
+        def hubLib = [version: 7, source: 'library source v7']
         hubGet.register('/library/list/single/data/42') { params ->
             lockHeldAtRead << script.ITEM_BACKUP_LOCK_STATE.holder
-            '[{"id":42,"name":"L","namespace":"n","version":7,"source":"library source v7"}]'
+            groovy.json.JsonOutput.toJson([[id: 42, name: 'L', namespace: 'n', version: hubLib.version, source: hubLib.source]])
         }
         def captured = [:]
         script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
             captured.path = path
             captured.body = new groovy.json.JsonSlurper().parseText(body)
-            [success: true, id: 42, version: 8]
+            hubLib.version = hubLib.version + 1
+            hubLib.source = captured.body.source
+            [success: true, id: 42, version: hubLib.version]
         }
 
         when:
@@ -4251,6 +4311,16 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         hubGet.calls.count { it.path == '/library/list/single/data/42' } == 1
         new String(files['mcp-prerestore-library-42.groovy'] as byte[], 'UTF-8') == 'library source v7'
         backupIndex.prerestore_library_42.version == 7
+
+        when: 'the undo key is restored'
+        def undo = script.toolRestoreItemBackup([backupKey: result.preRestoreBackup, confirm: true])
+
+        then: 'the previous source is saved back over the version the hub now has'
+        undo.success == true
+        captured.path == '/library/saveOrUpdateJson'
+        captured.body == [id: 42, source: 'library source v7', version: 8]
+        hubLib == [version: 9, source: 'library source v7']
+        lockHeldAtRead == [null, null]
     }
 
     @spock.lang.Unroll
@@ -4298,7 +4368,8 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true]).error == 'Restore failed: boom on line 1'
     }
 
-    def "hub_restore_backup refuses a library restore before saving when the library cannot be read"() {
+    @spock.lang.Unroll
+    def "hub_restore_backup refuses a library restore before saving when the library read gives #label"() {
         given:
         enableWrite()
         backupIndex = [
@@ -4306,7 +4377,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
                            version: 3, timestamp: 1L, sourceLength: 200]
         ]
         script.metaClass.downloadHubFile = { String fileName -> 'library source v3'.getBytes('UTF-8') }
-        hubGet.register('/library/list/single/data/42') { params -> '[]' }
+        hubGet.register('/library/list/single/data/42') { params -> reply.call() }
         def posts = []
         script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> posts << path; [success: true] }
 
@@ -4316,8 +4387,14 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.undoAvailable == false
+        result.error.contains('Could not create pre-restore backup')
         result.error.contains('Nothing was restored')
         posts.isEmpty()
+
+        where:
+        label         | reply
+        'no library'  | { '[]' }
+        'an error'    | { throw new support.HubHttpException(500, 'Server Error', [message: 'library read broke']) }
     }
 
     // -------- hub_update_app / hub_update_driver: expectedVersion, checked by the hub on save --------

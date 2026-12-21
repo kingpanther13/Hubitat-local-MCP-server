@@ -3,7 +3,7 @@ library(name: "McpItemBackupsLib", namespace: "mcp", author: "kingpanther13", de
 def toolListItemBackups(args = null) {
     args = args ?: [:]
     // `scope` folds the WHOLE-HUB database backups (issue #259 item #1) into this source-backup list
-    // tool, so callers don't juggle two "list backups" tools. Default "source" keeps prior behavior.
+    // tool, so callers don't juggle two "list backups" tools.
     def scope = (args.scope ?: "source").toString()
     if (!(scope in ["source", "hub_local", "hub_cloud", "hub", "all"])) {
         throw new IllegalArgumentException("scope must be one of: source, hub_local, hub_cloud, hub, all")
@@ -177,7 +177,6 @@ def toolGetItemBackup(args) {
         ]
     }
 
-    // Read source code from hub's local File Manager
     def source
     try {
         def bytes = downloadHubFile(entry.fileName)
@@ -247,6 +246,7 @@ def toolRestoreItemBackup(args) {
         throw new IllegalArgumentException("scope must be 'source' (default), 'hub_local', 'hub_cloud', or 'hub_uploaded'.")
     }
     requireDestructiveConfirm(args.confirm)
+    // read shallow: see _liveCodeForRestore
     try { return args.containsKey('sourceFile') ? _restoreRuleSnapshotFile(args) : _toolRestoreSourceBackup(args, _liveCodeForRestore(args.backupKey)) }
     catch (Exception e) {
         Map unavailable = _itemBackupIndexUnavailableResult(e)
@@ -266,8 +266,9 @@ private Map _toolRestoreSourceBackup(args, Map live) {
     boolean undoAvailable = false
     String undoWarning = null
     def currentVersion = null
-    // Resolve the manifest entry, recover pending metadata, read its file, and
-    // capture undo as one transaction. Release before source saves or rule replay:
+    // Resolve the manifest entry, recover pending metadata, read its file, and write
+    // the undo copy under the lock. The live source was read before the lock (see
+    // _liveCodeForRestore); keep it there. Release before source saves or rule replay:
     // self-restore can recompile this app, and rule wizards can take minutes.
     Map earlyResult = _withBackupLock("restore ${args.backupKey}") {
         def manifest = _itemBackupManifest()
@@ -419,7 +420,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
     // Save straight to the hub, not through the update tools: their automatic pre-save backup takes
     // this item's key and would replace the backup being restored.
     try {
-        // The version read with the undo capture locks the save; id present => in-place update.
+        // The version from the pre-lock live read is the optimistic lock for the save; id present => in-place update.
         def saveVersion = currentVersion ?: entry.version
         def savePath = "/${entry.type}/saveOrUpdateJson"
         def parsed = hubInternalPostJson(savePath, groovy.json.JsonOutput.toJson([id: entry.id as Integer, source: source, version: saveVersion]))
@@ -446,22 +447,8 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             errorMsg = "Unexpected response shape from ${savePath}: ${parsed.toString().take(200)}"
         }
 
-        if (isSelfRestore) {
-            try {
-                def stash = [
-                    success: success,
-                    error: success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"),
-                    sourceMode: "restore",
-                    importUrl: null,
-                    sourceLength: source.length(),
-                    at: now()
-                ]
-                if (success && parsed == null) stash.assumed = true
-                atomicState.lastSelfDeploy = stash
-            } catch (Exception stashErr) {
-                mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
-            }
-        }
+        boolean unconfirmed = !success && (parsed == null || (parsed instanceof Map && parsed._unparseable))
+        if (isSelfRestore) _stashSelfRestore(success, success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"), unconfirmed, source, success && parsed == null)
 
         if (success) {
             mcpLog("info", "hub-admin", "Restore succeeded: ${entry.type} ID ${entry.id} restored to version ${entry.version}")
@@ -489,30 +476,32 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             return restoreResult
         } else {
             mcpLog("error", "hub-admin", "Restore failed for ${entry.type} ID ${entry.id}: ${errorMsg ?: 'unknown error'}")
-            return _restoreSaveFailed(entry, args.backupKey, errorMsg ?: 'unknown error', parsed == null || (parsed instanceof Map && parsed._unparseable), undoAvailable ? preRestoreBackupKey : null)
+            return _restoreSaveFailed(entry, args.backupKey, errorMsg ?: 'unknown error', unconfirmed, undoAvailable ? preRestoreBackupKey : null)
         }
     } catch (Exception e) {
         mcpLogError("hub-admin", "Restore failed with exception for ${entry.type} ID ${entry.id}", e)
-        if (isSelfRestore) {
-            try {
-                atomicState.lastSelfDeploy = [
-                    success: false,
-                    error: "Restore failed: ${e.message}",
-                    sourceMode: "restore",
-                    importUrl: null,
-                    sourceLength: (source != null ? source.length() : 0),
-                    at: now()
-                ]
-            } catch (Exception stashErr) {
-                mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
-            }
-        }
         Integer status = _httpStatusOf(e)
-        return _restoreSaveFailed(entry, args.backupKey, _hubErrorMessage(e), status == null || status >= 500, undoAvailable ? preRestoreBackupKey : null)
+        boolean unconfirmed = status == null || status >= 500
+        String hubError = _hubErrorMessage(e)
+        if (isSelfRestore) _stashSelfRestore(false, "Restore failed: ${hubError}", unconfirmed, source, false)
+        return _restoreSaveFailed(entry, args.backupKey, hubError, unconfirmed, undoAvailable ? preRestoreBackupKey : null)
     }
 }
 
-// unconfirmed: the hub may have saved the source, so the result carries the undo copy made before the save.
+// unconfirmed: the hub's answer was lost, so the save may have landed.
+private void _stashSelfRestore(boolean success, error, boolean unconfirmed, source, boolean assumed) {
+    try {
+        def stash = [success: success, error: unconfirmed ? "The save may have landed; read the source back with hub_get_source. ${error}" : error,
+                     sourceMode: "restore", importUrl: null, sourceLength: (source != null ? source.length() : 0), at: now()]
+        if (unconfirmed) stash.outcome = "unknown"
+        if (assumed) stash.assumed = true
+        atomicState.lastSelfDeploy = stash
+    } catch (Exception stashErr) {
+        mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
+    }
+}
+
+// unconfirmed: the hub may have saved the source, so the result carries the undo copy made before the save, when there is one.
 private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, undoKey) {
     def out = [success: false, error: "Restore failed: ${error}", backupKey: backupKey,
                note: "Check the live source and confirm this backup is still available with hub_get_backup before retrying or restoring manually.",
@@ -528,8 +517,9 @@ private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, und
 }
 
 // The live code (source, version) a restore replaces, or [error: why it could not be read]; empty for a
-// rule or an unknown key. Read before the backup lock, with few calls in between: right after a library
-// save the hub reloads this app, and a read made deeper than this overflowed its small thread stack.
+// rule or an unknown key. Called from toolRestoreItemBackup before the backup lock, so it runs with few
+// frames on the stack: right after a library save the hub reloads this app, and the same read made
+// deeper overflowed the small thread stack.
 private Map _liveCodeForRestore(backupKey) {
     def target = backupKey ? _itemBackupManifest().get(backupKey) : null
     if (!target || target.type == "rm-rule") return [:]
@@ -823,7 +813,7 @@ private Map _fullBackupUnavailable() {
 }
 
 // "Back up to the cloud now" from Settings > Backup and Restore. The hub answers once the upload ends.
-// A cloud copy is not the local recovery point the destructive gate wants, so nothing is stamped.
+// Nothing is stamped for the 24h destructive gate.
 private Map _createCloudBackup() {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
@@ -860,7 +850,7 @@ private Map _createCloudBackup() {
                 out.message = "Cloud backup completed with a warning."
                 out.warning = (r.message ?: "The hub reported the backup as degraded.").toString()
             }
-            out.note = "It is listed by hub_list_backups(scope='hub_cloud'). Destructive tools need a local backup; this one does not count for them."
+            out.note = "It is listed by hub_list_backups(scope='hub_cloud'). This call does not update this app's 24h backup record for destructive tools."
             return out
         }
         def missing = [zigbee: "Zigbee backup", database: "database backup", zwave: "Z-Wave backup", fileManager: "file manager backup", upload: "backup upload"]
@@ -877,9 +867,9 @@ private Map _createCloudBackup() {
 // the archive body is never read into this app; the new entry in the hub's backup list confirms it.
 def backupResponseSink(response, data) {
     // The async /hub/backupDB response is the one place a rejected backup request surfaces. It
-    // arrives AFTER toolCreateHubBackup returns (so it can't gate that call -- statusJson confirmation
-    // does), but a non-2xx must NOT be swallowed at debug: log it loudly so a rejected backup leaves
-    // a trace instead of silently looking fine.
+    // arrives AFTER toolCreateHubBackup returns (so it can't gate that call -- the confirmation poll,
+    // statusJson or a newer backup-list entry, does), but a non-2xx must NOT be swallowed at debug:
+    // log it loudly so a rejected backup leaves a trace instead of silently looking fine.
     try {
         def st = response?.status
         if (st != null && !(st >= 200 && st < 300)) {
@@ -1331,8 +1321,8 @@ private Map _restoreFullFromBytes(String location, byte[] bytes, String fileName
     return out
 }
 
-// A restore request that threw. An HTTP 4xx means the hub refused it; after a timeout, a dropped connection
-// or an HTTP 5xx the hub may already be rebooting into the restore.
+// A restore request that threw. An HTTP 4xx means the hub refused it; after a timeout, a dropped connection,
+// an HTTP 5xx or an unreadable answer the hub may already be rebooting into the restore.
 private Map _restoreRequestFailed(String type, String location, Exception e) {
     Integer status = _httpStatusOf(e)
     if (status != null && status < 500) {
@@ -1637,7 +1627,7 @@ def _readOnlyToolNames_partItemBackups() {
     // app's getReadOnlyToolNames() aggregator (issue #209: per-tool metadata lives with
     // the tool). A tool absent from every part list is write+destructive by default.
     return [
-        // Apps/drivers (read); hub_list_backups also folds in the hub-DB schedule read
+        // Code and rule backups (read); hub_list_backups also folds in the hub-DB schedule read
         "hub_list_backups", "hub_get_backup"
     ]
 }

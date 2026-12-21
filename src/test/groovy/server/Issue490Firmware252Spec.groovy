@@ -2188,16 +2188,25 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     }
 
     @Unroll
-    def "a whole-hub restore answered with #label has outcome #outcome"() {
+    def "a whole-hub restore of #route answered with #label has outcome #outcome"() {
         given:
         enableWrite()
         hubGet.register('/hub2/localBackups') { p -> '[{"name":"db.lzf","fullBackup":false}]' }
-        hubGet.register('/hub2/restoreLocalBackup') { p -> reply.call() }
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> route == 'a full backup URL' ? ([0x1f, 0x8b, 8, 0] as byte[]) : '-- H2 0.5/B -- \nDATA'.getBytes('UTF-8') }
+        def uploads = []
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> uploads << path; [success: true] }
+        String restorePath = [
+            'a local database backup': '/hub2/restoreLocalBackup', 'a database backup URL': '/hub2/restoreUploadedBackup', 'a full backup URL': '/hub2/restoreFullLocalBackup'
+        ][route]
+        hubGet.register(restorePath) { p -> reply.call() }
 
         when:
-        def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'db.lzf', confirm: true])
+        def r = script.toolRestoreItemBackup(route == 'a local database backup' ? [scope: 'hub_local', fileName: 'db.lzf', confirm: true] :
+                [scope: 'hub_uploaded', backupUrl: route == 'a full backup URL' ? 'https://h/x/full.tar.gz' : 'https://h/x/b.lzf', confirm: true])
 
         then:
+        hubGet.calls.count { it.path == restorePath } == 1
+        uploads.size() == (route == 'a local database backup' ? 0 : 1)
         r.success == false
         r.outcome == outcome
         r.error.contains(error)
@@ -2205,11 +2214,19 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.note.contains('Do not resend') == (outcome == 'unknown')
 
         where:
-        label         | reply                                     | outcome   | error
-        'an HTTP 403' | { throw new FakeHttpException(403) }      | null      | 'refused'
-        'an HTTP 500' | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
-        'no body'     | { '' }                                    | 'unknown' | 'not readable'
-        'an HTML page' | { '<html>login</html>' }                 | 'unknown' | 'not readable'
+        route                     | label          | reply                                     | outcome   | error
+        'a local database backup' | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a local database backup' | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'a local database backup' | 'no body'      | { '' }                                    | 'unknown' | 'not readable'
+        'a local database backup' | 'an HTML page' | { '<html>login</html>' }                  | 'unknown' | 'not readable'
+        'a database backup URL'   | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a database backup URL'   | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'a database backup URL'   | 'no body'      | { '' }                                    | 'unknown' | 'not readable'
+        'a database backup URL'   | 'an HTML page' | { '<html>login</html>' }                  | 'unknown' | 'not readable'
+        'a full backup URL'       | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a full backup URL'       | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'a full backup URL'       | 'no body'      | { '' }                                    | 'unknown' | 'not readable'
+        'a full backup URL'       | 'an HTML page' | { '<html>login</html>' }                  | 'unknown' | 'not readable'
     }
 
     @Unroll

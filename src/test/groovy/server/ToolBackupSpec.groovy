@@ -27,7 +27,7 @@ class ToolBackupSpec extends ToolSpecBase {
             hubGet.register(p) { params -> '{"success":true}' }
         }
         hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":false}' }
-        // current schedule (read-merge source); cloud DISABLED by default so schedule tests need no password
+        // current schedule (read-merge source); cloud off, no stored password
         hubGet.register('/hub2/backup/json') { params -> '{"localBackupFrequency":1,"cloudBackupFrequency":0,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"backupPassword":null}' }
         // schedule POST capture
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
@@ -382,7 +382,7 @@ class ToolBackupSpec extends ToolSpecBase {
         'a reported failure' | { [success: false, message: 'no such hour'] }                                          | null      | 'no such hour'       | 'Nothing was changed'
     }
 
-    def "a schedule typo through dispatch is named, not reported as a cloud-password refusal"() {
+    def "a schedule typo through dispatch is named before any hub call"() {
         given:
         enableWrite()
         hubGet.register('/hub2/backup/json') { params -> '{"localBackupFrequency":1,"cloudBackupFrequency":7,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0}' }
@@ -394,6 +394,7 @@ class ToolBackupSpec extends ToolSpecBase {
         resp.result.isError == true
         resp.result.content[0].text.contains('Unknown schedule field(s): hourr')
         posted.isEmpty()
+        hubGet.calls.isEmpty()
     }
 
     def "an unknown cloudDownload field is refused before any hub call"() {
@@ -1180,7 +1181,7 @@ class ToolBackupSpec extends ToolSpecBase {
         posted.body.cloudBackupFrequency == 0  // merged from current (cloud disabled)
     }
 
-    def "cloudBackupFrequency=0 turns cloud backup off without its password"() {
+    def "cloudBackupFrequency=0 with no stored password posts an empty one"() {
         given:
         hubGet.register('/hub2/backup/json') { params -> '{"localBackupFrequency":1,"cloudBackupFrequency":7,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"backupPassword":null}' }
 
@@ -1213,6 +1214,7 @@ class ToolBackupSpec extends ToolSpecBase {
         'cloud on, stored password kept'      | 7        | 's3cret'  | [hour: 4]                                              || 7         | 's3cret'
         'cloud off, stored password kept'     | 0        | 's3cret'  | [hour: 4]                                              || 0         | 's3cret'
         'a blank one does not replace it'     | 7        | 's3cret'  | [hour: 4, cloudBackupPassword: ' ']                    || 7         | 's3cret'
+        'a null one does not replace it'      | 7        | 's3cret'  | [hour: 4, cloudBackupPassword: null]                   || 7         | 's3cret'
         'turning cloud on with the stored one'| 0        | 's3cret'  | [cloudBackupFrequency: 7]                              || 7         | 's3cret'
         'turning cloud on with a new one'     | 0        | null      | [cloudBackupFrequency: 7, cloudBackupPassword: 'new']  || 7         | 'new'
         'none set, cloud stays on'            | 7        | null      | [hour: 4]                                              || 7         | ''
