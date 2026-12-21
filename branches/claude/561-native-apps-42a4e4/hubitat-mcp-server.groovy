@@ -21108,7 +21108,8 @@ private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
     if (target.disabled == true) throw new IllegalArgumentException('Enable the native rule before restoring its configuration')
     Map expectedState = data.state as Map
     if (_ndStructuralIssues(expectedState, data.appSettings.any { it.name == 'useST' && it.value?.toString() == 'true' }) ||
-        _nmValidateStructure(id, expectedState).success != true) throw new IllegalArgumentException('Recovery contains an unfinished native rule model. Pass preserveRuleId=false to bring the rule back under a new id')
+        _nmValidateStructure(id, expectedState).success != true) throw new IllegalArgumentException('Recovery contains an unfinished native rule model' +
+            (snapshot.exactCopy == false || identity.appTypeName == 'Button Rule-5.1' ? ', and this backup holds no copy to restore under a new id. Nothing was restored; rebuild the rule with hub_set_rule' : '. Pass preserveRuleId=false to bring the rule back under a new id'))
     List plan = _rmNativeSettingPlan(data.appSettings)
     List redacted = _rmRedactedSettings(snapshot)
     def deviceIds = payload.deviceReplacements.keySet().collect { it.toString() }
@@ -21238,7 +21239,7 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
         payload = [appReplacements: [(id.toString()): identity], deviceReplacements: [:],
             appData: [(id.toString()): [state: savedState, appSettings: status.appSettings, subscriptions: subscriptions]]]
     }
-    Map adapted = [:] + snapshot + [captureFormat: 'native-rule-edit-v1', nativeExport: groovy.json.JsonOutput.toJson(payload)]
+    Map adapted = [:] + snapshot + [captureFormat: 'native-rule-edit-v1', nativeExport: groovy.json.JsonOutput.toJson(payload), exactCopy: snapshot.nativeExport != null]
     _rmDecodeRuleExport(id.toString().toInteger(), adapted.nativeExport)
     adapted
 }
@@ -21246,7 +21247,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
     return { wrapped ->
         def fileName = entry.fileName
         Map snapshot = preparedSnapshot != null ? preparedSnapshot : _rmReadBackupSnapshot(entry)
-        if (!snapshot.containsKey('captureFormat') && preserveRuleId) {
+        if (!snapshot.containsKey('captureFormat') && (preserveRuleId || !snapshot.nativeExport)) {
             Map adapted = _rmLegacyNativeRecovery(snapshot)
             if (adapted != null && getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(adapted, backupKey)
         }
@@ -23391,6 +23392,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     mcpLog("info", "rm-native", "Backed up rule ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
     return (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
         (snapshot.appType == 'visual_rule' && !snapshot.vrbDefinition && !snapshot.vrbRuleJson ? [definitionMissing: true] : [:]) +
+        (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
         [backupKey: backupKey,
             baselineReused: false,
             rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
@@ -23912,7 +23914,7 @@ def toolDeleteNativeApp(args) {
     if (args?.appId == null) throw new IllegalArgumentException("appId is required")
     def appId = normalizeRuleId(args.appId)
     boolean force = _booleanArg("force", args?.force)
-    boolean stateOnly = _booleanArg("stateOnly", args?.stateOnly)
+    boolean stateOnly = _booleanArg("stateOnly", args.containsKey("stateOnly") && args.stateOnly == null ? "null" : args.stateOnly)
     if (stateOnly && force) throw new IllegalArgumentException("stateOnly keeps the app, so it cannot be combined with force")
     if (stateOnly) _requireUnprotectedAppMutation(appId, "clear the state of")
     else _requireUnprotectedAppDeletion(appId)
@@ -23931,6 +23933,13 @@ def toolDeleteNativeApp(args) {
             if (backup.definitionMissing) return [success: false, appId: appId, mode: "clearState", backup: backup,
                 error: "Visual Rule ${appId} has no readable definition, so its backup could not bring one back".toString(),
                 note: "Nothing was cleared. Read the rule with hub_get_visual_rule(appId=${appId}); to remove it, delete it.".toString()]
+            if (backup.inPlaceOnly) {
+                Map live = _nrState(appId as Long)
+                List open = _ndStructuralIssues(live, _nrHandle(appId as Long).getSetting('useST') == true) + _nmValidateStructure(appId as Long, live).structuralIssues
+                if (open) return [success: false, appId: appId, mode: "clearState", backup: backup,
+                    error: "Rule ${appId} is unfinished (${open.join('; ')}), so its backup could not bring the state back".toString(),
+                    note: "Nothing was cleared. Finish the rule in the hub UI or with hub_set_rule first, or delete it.".toString()]
+            }
             String answer = null
             Exception lost = null
             try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { lost = failed }
@@ -23942,7 +23951,7 @@ def toolDeleteNativeApp(args) {
             }
             return [success: true, appId: appId, mode: "clearState", backup: backup,
                 note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
-                    "hub_restore_backup with backup.backupKey brings the state back. If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id." :
+                    "hub_restore_backup with backup.backupKey brings the state back." + (backup.inPlaceOnly ? "" : " If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id.") :
                     _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
                     "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
         }
@@ -36438,7 +36447,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 - Native rule snapshots made before hub_set_rule edits contain the complete native state and typed settings. Restoring one to its existing rule keeps the rule ID and rebuilds deleted rows, expressions and variables, then runs the native lifecycle and verifies the recovered configuration. The restore first saves an undo snapshot; capture or validation failure stops before changing the rule.
 - To restore an edited copy, read the backup with hub_get_backup (or hub_read_file for its full JSON), save a separate unindexed File Manager JSON file with hub_write_file, then pass `sourceFile` instead of `backupKey`. This accepts complete `native-rule-edit-v1` snapshots for their existing original rule; `preserveRuleId` must be true or omitted. Already indexed files require their `backupKey`. The copy is read without changing or indexing it. No device substitution is performed: the caller edits the nativeExport payload and keeps its device references, typed settings and compiled configuration consistent. Target identity, referenced devices, structure and recovered state still undergo native verification. A missing device refuses restoration before mutation; inspect the saved configuration and fix the copy or edit the existing rule.
 - Older snapshots use their original restore path. A settings-only replay cannot reconstruct missing actions or triggers; inspect partial results and missing rows. Do not treat a successful settings write as proof of full recovery.
-- A deleted rule cannot retain its old ID. Native import creates a new rule from an available export; `preserveRuleId:false` also explicitly selects replacement. Check the returned `ruleId` and update references when it changes. Missing devices or an unusable export can prevent complete restoration.
+- A deleted rule cannot retain its old ID. Native import creates a new rule from an available export; `preserveRuleId:false` also explicitly selects replacement. A backup with no export, as for a Button Rule, restores an existing rule in place either way. Check the returned `ruleId` and update references when it changes. Missing devices or an unusable export can prevent complete restoration.
 
 - `scope=hub_local` (`fileName`) and `scope=hub_cloud` (`path` + `cloudBackupPassword`) -- restore the WHOLE hub DB and REBOOT the hub. A full local backup (`fullBackup:true`) never goes to the database restore: it runs the full-restore flow the web UI uses (the archive is read off the hub, uploaded to the full-restore endpoint, then restored).
 - `scope=hub_uploaded` -- fetch a backup from `backupUrl` and restore it (open-world). The fetched file decides the route: a `.tar.gz` full backup runs the full-restore flow, a `.lzf` database backup the database restore, and anything else is refused. `fullRestore` needs a full backup and is refused with a `.lzf` URL. The URL's size is read first with a one-byte range request (or the declared length of a host that ignores it): a backup over 16 MB (8 MB for a `.lzf` URL), or one whose size the host does not report, is refused before it is fetched. The URL may not point at this hub (loopback or its own address) except a File Manager file under `/local/<file name>` on the hub's web port (a percent-encoded name works), which is read through the File Manager with its listed size; it must use a host name or a dotted-quad IPv4 address. A size check that fails names its reason (an HTTP status, a DNS failure). A full local backup whose size the hub's list does not give is refused rather than downloaded.
@@ -36774,7 +36783,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - **force=false (default)** — soft delete via `/installedapp/delete`. The hub refuses if the app has child apps or devices; the response includes `hubMessage` explaining why.
 - **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. No child safety checks.
 
-`stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule its definition: a restore of any other app puts back settings only. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
+`stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule its definition: a restore of any other app puts back settings only. An unfinished rule (an IF or Repeat with no end) whose backup holds no App Cloner export, as for every Button Rule, is refused with nothing cleared. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
 
 ### hub_list_hpm_packages
 
