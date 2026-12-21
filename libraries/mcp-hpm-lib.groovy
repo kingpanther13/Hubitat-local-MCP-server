@@ -89,10 +89,15 @@ private Map _hpmFetchManifests(String hpmAppId) {
 }
 
 // HPM's own component records, with only the keys a caller acts on (HPM also stores the source URL
-// and alternate names of each). heID is the hub's code id HPM installed it as; HPM gives a component
-// the user never selected no heID at all, reported as null.
-private List _hpmComponents(list, List keys) {
-    return (list instanceof List) ? list.collect { it instanceof Map ? it.subMap(keys) + (keys.contains("heID") ? [heID: it.heID] : [:]) : it } : []
+// and alternate names of each; bundles keep `location`). heID is the hub's code id HPM installed it as;
+// HPM gives a component the user never selected no heID at all, reported as null.
+private List _hpmComponents(list, List keys, packageName) {
+    if (list != null && !(list instanceof List)) mcpLog("warn", "hpm", "hub_list_hpm_packages: component list in '${packageName}' is not a list -- read as empty")
+    return (list instanceof List) ? list.collect { c ->
+        if (c instanceof Map) return c.subMap(keys) + (keys.contains("heID") ? [heID: c.heID] : [:])
+        mcpLog("warn", "hpm", "hub_list_hpm_packages: non-object component in '${packageName}' (value: ${c?.toString()?.take(60) ?: 'null'}) -- returned as is")
+        return c
+    } : []
 }
 
 private String _hpmResolveAppId(args) {
@@ -105,7 +110,8 @@ private String _hpmResolveAppId(args) {
     return _hpmDiscoverAppId()
 }
 
-// HPM's id and package records, or the failure result when the hub could not be read. A bad hpmAppId, or no HPM, throws.
+// HPM's id and package records, or the failure result when the hub could not be read or HPM's record has an
+// unexpected shape. A bad hpmAppId, or no HPM, throws.
 private Map _hpmLoad(args) {
     def hpmAppId
     try { hpmAppId = _hpmResolveAppId(args) } catch (IllegalStateException e) {
@@ -126,16 +132,17 @@ def toolListHpmPackages(args, Map loaded = _hpmLoad(args)) {
 
     def packages = manifests.collect { manifestUrl, m ->
         def rec = (m instanceof Map) ? m : [:]
+        if (!(m instanceof Map)) mcpLog("warn", "hpm", "hub_list_hpm_packages: HPM record for ${manifestUrl} is not an object -- read as empty")
         [
             manifestUrl: manifestUrl?.toString(),
             packageName: rec.packageName,
             version    : rec.version,
             beta       : rec.beta,
             author     : rec.author,
-            apps       : _hpmComponents(rec.apps, ["id", "name", "required", "version", "heID"]),
-            drivers    : _hpmComponents(rec.drivers, ["id", "name", "required", "version", "heID"]),
-            bundles    : _hpmComponents(rec.bundles, ["id", "name", "location", "required", "version"]),
-            files      : _hpmComponents(rec.files, ["id", "name"])
+            apps       : _hpmComponents(rec.apps, ["id", "name", "required", "version", "heID"], rec.packageName),
+            drivers    : _hpmComponents(rec.drivers, ["id", "name", "required", "version", "heID"], rec.packageName),
+            bundles    : _hpmComponents(rec.bundles, ["id", "name", "location", "required", "version"], rec.packageName),
+            files      : _hpmComponents(rec.files, ["id", "name"], rec.packageName)
         ]
     }
 
@@ -216,9 +223,12 @@ def toolGetHpmDrift(args, Map loaded = _hpmLoad(args)) {
 
 // Attaches the drift block when includeDrift=true, from the same HPM read as the list.
 def toolListHpmPackagesWithDrift(args) {
+    if (args?.packageFilter != null && args?.includeDrift != true) {
+        throw new IllegalArgumentException("packageFilter needs includeDrift=true: it only narrows the drift check.")
+    }
     def loaded = _hpmLoad(args)
     def listResult = toolListHpmPackages(args, loaded)
-    if (args.includeDrift != true || listResult?.success != true) return listResult
+    if (args?.includeDrift != true || listResult?.success != true) return listResult
     def drift = toolGetHpmDrift(args, loaded)
     // A failed drift check is reported inside `drift`; the list was read and stays.
     if (drift.success == true) drift.remove("success")

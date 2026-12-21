@@ -361,7 +361,8 @@ def toolGetHubInfo(args = null) {
             mcpLog("warn", "hub-admin", "/hub/cloud/checkUpdateStatus read failed: ${e.message}")
         }
         info.platformUpdate.installStatus = st ?: "unavailable"
-        // The cloud check hub_update_firmware acts on. Like the Settings page, not asked while an install runs.
+        // The cloud check hub_update_firmware acts on. Like the Settings page, not asked while an install runs,
+        // nor when the status read failed.
         if (_firmwareInstallIdle(st?.status)) {
             def check = null
             try { check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 60)) } catch (Exception e) {
@@ -436,7 +437,7 @@ def toolGetHubInfo(args = null) {
 // A failed leg stops the call; `applied` lists what already took effect. timeZone, network,
 // accessLimit and uiSsl need confirm. Bad arguments throw before any leg; hub failures return success:false.
 def toolSetSystemSettings(args) {
-    args = args ?: [:]
+    args = args ? new LinkedHashMap(args) : [:]
     String mdnsNote = ""
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     def result = { wrapped ->
@@ -471,15 +472,15 @@ def toolSetSystemSettings(args) {
             if (!(da instanceof Map)) throw new IllegalArgumentException(usage)
             def unknown = da.keySet().findAll { !(it in ["key", "version"]) }
             if (unknown) throw new IllegalArgumentException("dismissAlert has unknown key(s) ${unknown.join(', ')}. ${usage}")
-            if (!da.key) throw new IllegalArgumentException(usage)
+            if (!(da.key instanceof String && da.key.trim())) throw new IllegalArgumentException(usage)
+            if (da.version != null && !(da.version instanceof String || da.version instanceof Number)) throw new IllegalArgumentException(usage)
         }
-        ["restartBonjour", "uiSsl"].each { f ->
-            if (args.containsKey(f) && !(args[f] instanceof Boolean)) throw new IllegalArgumentException("${f} must be true or false, got: ${args[f]}")
-        }
-        _requireTrueFalse(args, "", ["darkMode"])
+        _requireTrueFalse(args, "", ["darkMode", "restartBonjour", "uiSsl"])
+        // Real booleans from here on: Groovy treats the String "false" as truthy.
+        ["darkMode", "restartBonjour", "uiSsl"].each { f -> if (args.containsKey(f)) args[f] = args[f].toString().equalsIgnoreCase("true") }
         if (args.containsKey("accessLimit")) _validateAccessLimit(args.accessLimit)
 
-        // A timeZone change calls for a hub reboot; network, access-limit and HTTPS changes can cut clients off.
+        // The hub recommends a reboot after a timeZone change; network, access-limit and HTTPS changes can cut clients off.
         if (["timeZone", "network", "accessLimit", "uiSsl"].any { args.containsKey(it) }) {
             requireDestructiveConfirm(args.confirm)
         }
@@ -501,7 +502,9 @@ def toolSetSystemSettings(args) {
                         applied: [], note: "Nothing was changed."]
             }
             // The hub saves an unknown zone as GMT and ignores an unknown voice, answering success for both.
-            def unchecked = [timeZone: cur.timeZones, ttsVoice: cur.ttsVoices].findAll { k, v -> args.containsKey(k) && !v }.keySet()
+            def unchecked = [timeZone: cur.timeZones, ttsVoice: cur.ttsVoices].findAll { k, v ->
+                args.containsKey(k) && !(v instanceof List && v.any { it instanceof Map && it.id != null })
+            }.keySet()
             if (unchecked) {
                 return [success: false, error: "The hub returned no list to check ${unchecked.join(' and ')} against.",
                         applied: [], note: "Nothing was changed. Retry, or use Settings > Hub Details in the hub UI."]
@@ -554,16 +557,14 @@ def toolSetSystemSettings(args) {
             }
         }
 
-        // Compared as a string because Groovy treats the String "false" as truthy.
         if (args.containsKey("darkMode")) {
             try {
-                def dmOn = "${args.darkMode}".equalsIgnoreCase("true")
-                hubInternalGet("/hub/applyDarkMode/${dmOn ? 'true' : 'false'}")
+                hubInternalGet("/hub/applyDarkMode/${args.darkMode}")
                 applied << "darkMode"
             } catch (Exception e) {
                 mcpLogError("hub-admin", "hub_set_system_settings /hub/applyDarkMode failed", e)
-                return [success: false, error: "Failed to apply dark mode: ${e.message}", applied: applied,
-                        note: _settingsLegNote(args, applied, "darkMode") + "Dark mode has no read-back; check the hub UI."]
+                return [success: false, error: "Failed to apply dark mode: ${_hubErrorMessage(e)}", applied: applied,
+                        note: _settingsLegNote(args, applied, "darkMode") + "The change may still have landed; dark mode has no read-back, so check the hub UI."]
             }
         }
 
@@ -574,15 +575,15 @@ def toolSetSystemSettings(args) {
                 applied << "restartBonjour"
             } catch (Exception e) {
                 mcpLogError("hub-admin", "hub_set_system_settings setRestartBonjour failed", e)
-                return [success: false, error: "Failed to set restartBonjour: ${e.message}", applied: applied,
-                        note: _settingsLegNote(args, applied, "restartBonjour") + "Check hub_get_info(includeNetwork=true) network.restartBonjourOnSchedule before retrying."]
+                return [success: false, error: "Failed to set restartBonjour: ${_hubErrorMessage(e)}", applied: applied,
+                        note: _settingsLegNote(args, applied, "restartBonjour") + "The change may still have landed: check hub_get_info(includeNetwork=true) network.restartBonjourOnSchedule before retrying."]
             }
         }
 
         // GET /hub/dismissAlert?key=&version= (firmware 2.5.2.129+; replaces the per-alert dismiss endpoints).
         if (args.containsKey("dismissAlert")) {
             def q = [key: args.dismissAlert.key.toString()]
-            if (args.dismissAlert.version) q.version = args.dismissAlert.version.toString()
+            if (args.dismissAlert.version != null && args.dismissAlert.version.toString()) q.version = args.dismissAlert.version.toString()
             try {
                 hubInternalGet("/hub/dismissAlert", q)
                 applied << "dismissAlert"
@@ -1732,7 +1733,7 @@ def toolUpdateFirmware(args) {
             return [success: false, error: "The hub's update status reply had no status.", note: "${nothingSent} Retry in a minute, or update from the hub UI (Settings > Check for Updates)."]
         }
         if (!_firmwareInstallIdle(st)) {
-            return [success: false, error: "A firmware install is already running (status ${st}).", installStatus: status,
+            return [success: false, error: "The hub's install status is ${st}, not idle, so an install may already be running.", installStatus: status,
                     note: "${nothingSent} Follow it with hub_get_info(includeUpdateStatus=true); the hub restarts on its own when it finishes."]
         }
 
@@ -1751,9 +1752,13 @@ def toolUpdateFirmware(args) {
                         "The hub's update check gave no usable answer (status ${check.status ?: 'missing'}), so whether an update is pending is unknown.",
                     note: nothingSent + (none ? " The hub is on the newest firmware it is offered." : " Retry in a minute, or check from the hub UI (Settings > Check for Updates).")]
         }
-        if (!(check.upgrade == true || check.upgrade == "true")) {
+        if (check.upgrade == false || check.upgrade == "false") {
             return [success: false, error: "The version the hub is offered (${version}) is not newer than the running firmware; a downgrade is not installed by this tool.", check: check,
                     note: "${nothingSent} Install a downgrade from the hub UI (Settings > Check for Updates) if it is really wanted."]
+        }
+        if (!(check.upgrade == true || check.upgrade == "true")) {
+            return [success: false, error: "The hub's update check did not say whether ${version} is newer than the running firmware.", check: check,
+                    note: "${nothingSent} Install it from the hub UI (Settings > Check for Updates)."]
         }
         if (args.version && args.version.trim() != version) {
             return [success: false, error: "The pending update is ${version}, not the requested ${args.version.trim()}.", check: check,
@@ -1884,12 +1889,12 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_system_settings",
-            description: """Set hub-GLOBAL settings: hub name, time zone, location, zip code, temperature scale, TTS voice, time/date format, LAN name, dark mode, network config, UI access limits and HTTPS[[FLAT_TRIM]], Bonjour restart, and dismissing a hub alert[[/FLAT_TRIM]].[[FLAT_TRIM]] All optional — pass only what changes.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system')[[FLAT_TRIM]] for the per-field write model and reboot caveats[[/FLAT_TRIM]].""",
+            description: """Set hub-GLOBAL settings: hub name, time zone, location, zip code, temperature scale, TTS voice, time/date format, LAN name, dark mode, network config, UI access limits and HTTPS[[FLAT_TRIM]], Bonjour restart, and dismissing a hub alert[[/FLAT_TRIM]].[[FLAT_TRIM]] All optional — pass only what changes.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system')[[FLAT_TRIM]] for the per-field write model[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
                     hubName: [type: "string", description: "[[FLAT_TRIM]]New hub name.[[/FLAT_TRIM]]"],
-                    timeZone: [type: "string", description: "IANA time zone ID, e.g. America/New_York.[[FLAT_TRIM]] Its settings page recommends a reboot afterwards.[[/FLAT_TRIM]]"],
+                    timeZone: [type: "string", description: "IANA time zone ID, e.g. America/New_York.[[FLAT_TRIM]] The hub's settings page recommends a reboot afterwards.[[/FLAT_TRIM]]"],
                     latitude: [type: "number", description: "[[FLAT_TRIM]]Latitude in decimal degrees, e.g. 40.7128.[[/FLAT_TRIM]]"],
                     longitude: [type: "number", description: "[[FLAT_TRIM]]Longitude in decimal degrees, e.g. -74.006.[[/FLAT_TRIM]]"],
                     zipCode: [type: "string", description: "[[FLAT_TRIM]]Postal/zip code, e.g. 10001.[[/FLAT_TRIM]]"],

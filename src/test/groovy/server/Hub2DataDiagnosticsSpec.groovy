@@ -8,13 +8,16 @@ import support.ToolSpecBase
 
 /**
  * Contract spec for the /hub2/hubData surfacing (pending platform/firmware update + hub health
- * alerts + safeMode). Asserts the three tools that fold it in behave correctly against the real
+ * alerts + safeMode). Asserts the two tools that fold it in behave correctly against the real
  * endpoint shape captured from a C-8 on 2.5.0.143:
  *   - hub_get_info        -> platformUpdate + safeMode always; healthAlerts + appUpdate (the
  *                            folded-in MCP-app version check) only with their opt-in args
  *   - hub_get_metrics     -> the full healthAlerts block alongside the trend metrics
  * And the defensive path: when /hub2/hubData is unreadable, callers degrade (available=null, no
  * safeMode, healthAlerts=null) rather than throwing.
+ *
+ * It also holds the hub_get_info includeNetwork tests: the network block from
+ * /hub2/networkConfiguration (never the Wi-Fi password), plus the UI access limit and HTTPS flag.
  *
  * hubGet.register('/hub2/hubData') stubs hubInternalGet; an unregistered path makes hubInternalGet
  * THROW, which _getHub2HubData catches and degrades to null (so the "unreadable" specs exercise the

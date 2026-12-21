@@ -16699,7 +16699,8 @@ def updated() {}
         #   1 every readable non-tz location field round-trips to its CURRENT value in one POST
         #   2 date/time format and restartBonjour are changed, read back and restored; an mdnsName the hub
         #     cleans up is reported; uiSsl and an absent access limit are set to what they already are
-        #   3 bad values are refused before any hub write
+        #   3 bad values are refused: all but a malformed access-limit entry (which the hub itself refuses)
+        #     before any hub write
         #   4 the timeZone leg's confirm gate refuses without confirm and the hub's timeZone is unchanged
         # Every write goes through _set_call so an "excessive hub load" limiter trip resets the runtime
         # statistics via the watchdog and retries once -- the same contract the mode-lifecycle test uses.
@@ -16740,7 +16741,7 @@ def updated() {}
             for k in roundtrip:
                 assert k in (r1.get("applied") or []), f"applied did not include {k}: {r1}"
 
-        # A change that reads back proves the hub took the field, which writing the current value cannot.
+        # 2 -- a change that reads back proves the hub took the field, which writing the current value cannot.
         fmt = before.get("dateFormat")
         clock = before.get("timeFormat")
         assert fmt and clock, f"date and time format not readable, so they could not be restored: {fmt!r}, {clock!r}"
@@ -16789,7 +16790,7 @@ def updated() {}
         assert same.get("success") is True and same.get("alreadySet") == ["uiSsl"] and same.get("applied") == [], \
             f"uiSsl in its current state must send nothing: {same}"
 
-        # 2 -- out-of-range latitude must be rejected by validation (-32602) before any hub write.
+        # 3 -- out-of-range latitude must be rejected by validation (-32602) before any hub write.
         rejected_lat = False
         lat_detail = None
         try:
@@ -16812,7 +16813,7 @@ def updated() {}
                                   "accessLimit has unknown key(s) subnet")
         self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "unrestricted", "entries": ["10.0.0.1"]}},
                                   "must be left out when mode is 'unrestricted'")
-        self._expect_tool_refusal("hub_set_system_settings", {"uiSsl": "true"}, "uiSsl must be true or false")
+        self._expect_tool_refusal("hub_set_system_settings", {"uiSsl": "yes"}, "uiSsl must be true or false")
         self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "all"}}, "accessLimit must be {mode, entries}")
         self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "addresses", "entries": []}},
                                   "accessLimit.entries must be a non-empty list")
@@ -16820,9 +16821,10 @@ def updated() {}
         self._expect_tool_refusal("hub_set_system_settings",
                                   {"accessLimit": {"mode": "addresses", "entries": ["banana"]}, "confirm": True},
                                   "Invalid IPv4 address: banana")
-        # The values match the hub's current ones, so a broken gate would still change nothing.
+        # Each value matches the hub's current one, so a broken gate would still change nothing.
         self._expect_tool_refusal("hub_set_system_settings", {"uiSsl": ssl}, "confirm")
-        self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "unrestricted"}}, "confirm")
+        if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
+            self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "unrestricted"}}, "confirm")
         self._expect_tool_refusal("hub_set_system_settings", {"restartBonjour": "yes"}, "restartBonjour must be true or false")
         self._expect_tool_refusal("hub_set_system_settings", {"timeFormat": "13"}, "timeFormat must be '12' or '24'")
         self._expect_tool_refusal("hub_set_system_settings", {"dateFormat": "DDMM"}, "dateFormat must be 'MDY', 'DMY' or 'YMD'")
@@ -16834,14 +16836,21 @@ def updated() {}
         # No confirm, so nothing could be sent even if the field check broke.
         self._expect_tool_refusal("hub_set_system_settings", {"network": {"ipMode": "dhcp", "address": "192.0.2.1"}},
                                   "network.address cannot be used with network.ipMode='dhcp'")
-        # Values checked against the hub's own lists, before anything is applied (darkMode rides along
-        # to prove no leg runs). The bad timeZone carries confirm, so it is the list check that refuses.
-        self._expect_tool_refusal("hub_set_system_settings", {"ttsVoice": "NoSuchVoice-e2e", "darkMode": False},
+        self._expect_tool_refusal("hub_set_system_settings",
+                                  {"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0",
+                                               "gateway": "192.0.2.1", "useDNSFallover": True}},
+                                  "network.useDNSFallover cannot be used with network.ipMode='static'")
+        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": True, "address": "192.0.2.1"}},
+                                  "network.address can only be set with network.ipMode='static'")
+        # Values checked against the hub's own lists, before anything is applied (dateFormat rides along at
+        # its current value, so a broken check changes nothing). The bad timeZone carries confirm, so it is
+        # the list check that refuses.
+        self._expect_tool_refusal("hub_set_system_settings", {"ttsVoice": "NoSuchVoice-e2e", "dateFormat": fmt},
                                   "ttsVoice 'NoSuchVoice-e2e' is not one the hub offers")
         self._expect_tool_refusal("hub_set_system_settings", {"timeZone": "Mars/Olympus", "confirm": True},
                                   "timeZone 'Mars/Olympus' is not one the hub offers")
 
-        # 3 -- the timeZone confirm gate: a tz change WITHOUT confirm must be refused. The
+        # 4 -- the timeZone confirm gate: a tz change WITHOUT confirm must be refused. The
         # refusal surfaces as a raised McpError/-32602 ("confirm"/"backup"/"safety check"), OR an
         # isError result raised as McpToolError -- accept either. The tz value passed equals the CURRENT
         # tz so that even if the gate were (wrongly) bypassed, nothing would actually change.

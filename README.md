@@ -272,7 +272,7 @@ The server has 109 tools total. To keep the MCP `tools/list` manageable, **13 co
 | `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app) + update its per-mode conditions |
 | `hub_get_hsm_status` | Get Home Security Monitor status |
 | `hub_set_hsm` | Change HSM arm mode |
-| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, TTS voice, time and date format, mDNS name, admin-UI dark mode, scheduled Bonjour restart, network config (static IP / DHCP / Ethernet autoneg / WiFi), UI access limits and UI HTTPS; also dismisses a hub alert. The hub needs a reboot after a timeZone change, a network change can disconnect it, and access limits or HTTPS can cut off browsers and LAN clients; all four need `confirm` |
+| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, TTS voice, time and date format, mDNS name, admin-UI dark mode, scheduled Bonjour restart, network config (static IP / DHCP / Ethernet autoneg / WiFi), UI access limits and UI HTTPS; also dismisses a hub alert. A timeZone change needs no reboot, though the hub's settings page recommends one; a network change can disconnect the hub, and access limits or HTTPS can cut off browsers and LAN clients; all four need `confirm` |
 
 </details>
 

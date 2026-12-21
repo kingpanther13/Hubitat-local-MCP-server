@@ -329,6 +329,19 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.ttsVoice == 'Matthew'
     }
 
+    def "getHubInfo leaves out the Hub Details settings when /hub/details/json cannot be read"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/details/json') { params -> throw new IOException('timeout') }
+
+        when:
+        def result = script.toolGetHubInfo([:])
+
+        then:
+        result.containsKey('name')                // the Read master is on, so only the failed read drops mdnsName
+        ['ttsVoice', 'timeFormat', 'dateFormat', 'mdnsName'].every { !result.containsKey(it) }
+    }
+
     def "getHubInfo includeUpdateStatus adds the hub's install status, and is not read by default"() {
         given:
         sharedLocation.hub = new TestHub()

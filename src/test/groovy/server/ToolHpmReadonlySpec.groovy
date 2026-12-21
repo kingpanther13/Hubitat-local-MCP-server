@@ -387,6 +387,47 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         pkg.files == []
     }
 
+    def "hub_list_hpm_packages reads a malformed record or component as HPM stored it, with a warning"() {
+        given:
+        settingsMap.enableRead = true
+        def warns = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null ->
+            if (level == 'warn') warns << message
+        }
+        def manifests = ["https://example.com/bad.json": "not a record",
+                         "https://example.com/m.json": [packageName: "P", apps: ["junk"], drivers: [id: "d"]]]
+        hubGet.register('/hub2/appsList') { makeAppsListWithHpmOnly("37") }
+        hubGet.register('/installedapp/statusJson/37') { makeHpmStatusJson("37", manifests) }
+
+        when:
+        def result = script.toolListHpmPackages([hpmAppId: "37"])
+
+        then:
+        result.success == true
+        result.packages[0].packageName == null
+        result.packages[1].apps == ["junk"]
+        result.packages[1].drivers == []
+        warns.any { it.contains('https://example.com/bad.json') && it.contains('not an object') }
+        warns.any { it.contains("non-object component in 'P'") }
+        warns.any { it.contains("component list in 'P' is not a list") }
+    }
+
+    def "hub_list_hpm_packages refuses packageFilter without includeDrift before any hub call"() {
+        given:
+        settingsMap.enableRead = true
+
+        when:
+        script.toolListHpmPackagesWithDrift(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('packageFilter needs includeDrift=true')
+        hubGet.calls.isEmpty()
+
+        where:
+        args << [[hpmAppId: "37", packageFilter: "BOND"], [packageFilter: "BOND", includeDrift: false]]
+    }
+
     def "hub_list_hpm_packages refuses a manifests value that is not an object"() {
         given:
         settingsMap.enableRead = true

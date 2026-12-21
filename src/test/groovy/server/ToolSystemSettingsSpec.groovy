@@ -355,9 +355,9 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.toLowerCase().contains('dark mode')
+        result.error == 'Failed to apply dark mode: 404 Not Found'
         result.applied == ['hubName']          // the location change committed before the dark-mode leg
-        result.note != null
+        result.note.contains('The change may still have landed')
         posted.path == '/location/update'      // the location leg DID run and succeed
     }
 
@@ -491,6 +491,22 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         result.note.contains("The hub stored mdnsName as 'badname', not 'Bad name!'.")
     }
 
+    def "hubName and mdnsName are trimmed, and the mdnsName read-back compares the trimmed name"() {
+        given:
+        enableWrite()
+        def reads = 0
+        hubGet.register('/hub/details/json') { params -> reads++ == 0 ? DETAILS : DETAILS.replace('"mdnsName":"hubitat"', '"mdnsName":"loft-hub"') }
+
+        when:
+        def result = script.toolSetSystemSettings([hubName: '  Loft  ', mdnsName: ' loft-hub '])
+
+        then:
+        result.success == true
+        posted.body.name == 'Loft'
+        posted.body.mdnsName == 'loft-hub'
+        result.note == 'Read back the current values with hub_get_info.'
+    }
+
     @spock.lang.Unroll
     def "mdnsName is read back after the save: #why"() {
         given:
@@ -558,10 +574,11 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path.startsWith('/hub/applyDarkMode') }
     }
 
-    def "a timeZone or ttsVoice is not sent when the hub returns no list to check it against"() {
+    @spock.lang.Unroll
+    def "a timeZone or ttsVoice is not sent when the hub returns no list to check it against (#why)"() {
         given:
         enableWrite()
-        hubGet.register('/hub/details/json') { params -> '{"hubName":"x","timeZone":"UTC"}' }
+        hubGet.register('/hub/details/json') { params -> details }
 
         when:
         def result = script.toolSetSystemSettings([timeZone: 'America/Chicago', ttsVoice: 'Nicole', confirm: true])
@@ -571,6 +588,11 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         result.error.contains('no list to check timeZone and ttsVoice against')
         result.note.contains('Nothing was changed')
         posted.isEmpty()
+
+        where:
+        why                         | details
+        'no lists'                  | '{"hubName":"x","timeZone":"UTC"}'
+        'entries without an id'     | '{"hubName":"x","timeZone":"UTC","timeZones":[{"label":"UTC"}],"ttsVoices":["Nicole"]}'
     }
 
     def "a timeZone the hub does not offer is refused with examples, before the dark mode, alert and network legs"() {
@@ -621,6 +643,10 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         'with an unknown key'            | [key: 'k', versoin: '1']             | 'dismissAlert has unknown key(s) versoin'
         'with an unknown key and no key' | [kye: 'k']                           | 'dismissAlert has unknown key(s) kye'
         'that is not an object'          | 'k'                                  | 'dismissAlert must be {key'
+        'with a number key'              | [key: 7]                             | 'dismissAlert must be {key'
+        'with a blank key'               | [key: '  ']                          | 'dismissAlert must be {key'
+        'with a list version'            | [key: 'k', version: ['1']]           | 'dismissAlert must be {key'
+        'with an object version'         | [key: 'k', version: [v: 1]]          | 'dismissAlert must be {key'
     }
 
     @spock.lang.Unroll
@@ -1214,27 +1240,27 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         args                                              | label                     | shown
         [darkMode: 'on']                                  | 'darkMode'                | 'on'
         [darkMode: null]                                  | 'darkMode'                | 'null'
+        [restartBonjour: 1]                               | 'restartBonjour'          | '1'
+        [uiSsl: 'yes']                                    | 'uiSsl'                   | 'yes'
         [network: [ethernetAutoneg: 'yes']]               | 'network.ethernetAutoneg' | 'yes'
         [network: [ipMode: 'dhcp', useDNSFallover: 1]]    | 'network.useDNSFallover'  | '1'
     }
 
-    @spock.lang.Unroll
-    def "#field=#value (not a boolean) is refused before any hub call"() {
+    def "restartBonjour and uiSsl take the strings 'true' and 'false' as booleans, like darkMode"() {
         given:
         enableWrite()
+        hubGet.register('/hub/advanced/setRestartBonjour/false') { params -> '' }
+        def toggles = stubSsl(false)
 
         when:
-        script.toolSetSystemSettings([(field): value, confirm: true])
+        def result = script.toolSetSystemSettings([restartBonjour: 'false', uiSsl: 'TRUE', confirm: true])
 
         then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains("${field} must be true or false")
-        hubGet.calls.isEmpty()
-
-        where:
-        field            | value
-        'uiSsl'          | 'true'
-        'restartBonjour' | 1
+        result.success == true
+        result.applied == ['restartBonjour', 'uiSsl']
+        hubGet.calls.any { it.path == '/hub/advanced/setRestartBonjour/false' }
+        toggles*.body == [[toggleSSLEnableFlag: true]]
+        result.note.contains('must now use https')
     }
 
     @spock.lang.Unroll
@@ -1268,7 +1294,8 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
 
         then:
         [bonjour.success, ssl.success] == [false, false]
-        bonjour.error.contains('link down')
+        bonjour.error == 'Failed to set restartBonjour: link down'
+        bonjour.note.contains('The change may still have landed')
         bonjour.note.contains('network.restartBonjourOnSchedule')
         ssl.error.contains('Failed to set uiSsl: closed')
         ssl.note.contains('uiSslEnabled before retrying')

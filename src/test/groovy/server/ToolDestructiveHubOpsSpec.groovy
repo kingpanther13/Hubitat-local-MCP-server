@@ -402,12 +402,13 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
         where:
         why                              | stub                                                                   | extra                  | errorText
-        'an install is running'          | [status: '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}']             | [:]                    | 'already running (status DOWNLOAD_IN_PROGRESS)'
+        'an install is running'          | [status: '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}']             | [:]                    | "install status is DOWNLOAD_IN_PROGRESS, not idle, so an install may already be running"
         'the status reply is not JSON'   | [status: 'UPDATING']                                                   | [:]                    | 'had no status'
         'no update is pending'           | [check: '{"status":"NO_UPDATE_AVAILABLE"}']            | [:]                    | 'No firmware update is pending'
         'the hub runs the latest'        | [check: '{"status":"RUNNING_LATEST"}']                                 | [:]                    | 'no usable answer (status RUNNING_LATEST), so whether an update is pending is unknown'
         'upgrade is the string false'    | [check: '{"version":"2.4.0.1","upgrade":"false","status":"UPDATE_AVAILABLE"}'] | [:]            | 'not newer than the running firmware'
         'the offered version is older'   | [check: '{"version":"2.4.0.1","upgrade":false,"status":"UPDATE_AVAILABLE"}'] | [:]              | 'not newer than the running firmware'
+        'the check omits upgrade'        | [check: '{"version":"2.5.0.157","status":"UPDATE_AVAILABLE"}'] | [:]                            | "did not say whether 2.5.0.157 is newer than the running firmware"
         'the check is not JSON'          | [check: '<html>login</html>']                                          | [:]                    | 'could not be parsed'
         'version differs from pending'   | [:]                                                                    | [version: '2.5.0.200'] | 'The pending update is 2.5.0.157, not the requested 2.5.0.200'
     }
