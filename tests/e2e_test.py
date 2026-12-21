@@ -3476,9 +3476,11 @@ class TestRunner:
         assert isinstance(result, dict), "hub_get_radio_details did not return an object"
         # A one-step read that outlives the request budget (radio endpoints time out on a hub with no
         # radio) runs in the background and continues, instead of holding one request past the relay.
-        if self.client._last_logical_elapsed > 8:
+        # Time on the wire only: the client's pre-send gap and retry backoff are not the hub's time.
+        server_seconds = sum(duration for duration, _status, _decoded in self.client._last_http_legs)
+        if server_seconds > 8:
             assert self.client._last_continuation_rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
-                f"a {self.client._last_logical_elapsed:.0f}s read should have continued: {result.get('mrtr')}"
+                f"a read that held its requests for {server_seconds:.0f}s should have continued: {result.get('mrtr')}"
         topo = result.get("topology")
         assert topo is not None, "includeTopology=true did not return a topology object"
         assert "getChildAndRouteInfoJson" in str(topo.get("endpoint", "")), \
@@ -5700,18 +5702,20 @@ class TestRunner:
             # The window must have elapsed: elapsedMs >= stableForMs on a clean convergence.
             assert int(wf.get("elapsedMs", 0)) >= 300, f"stableForMs waitFor converged before the 300ms window: {wf}"
 
-            # Over the relay a confirmation wait ends by the request deadline (it is not dropped),
-            # and a stableForMs that cannot settle in the time left is refused before firing.
+            # Over the relay a device command runs in the background, so its 30 s confirmation wait runs
+            # to its timeout and the call continues instead of being dropped. A read's waitFor runs in its
+            # request: a stableForMs that cannot settle in the time left is refused before it polls.
             if self._client_source() == "cloud":
                 long_wait = self.client.call_tool("hub_call_device_command", {
                     "deviceId": sw_id, "command": target,
                     "waitFor": {"attribute": "switch", "expectedValue": f"{PREFIX}never", "timeoutMs": 30000},
                 })
                 lw = long_wait.get("waitFor") if isinstance(long_wait, dict) else None
-                assert isinstance(lw, dict) and lw.get("converged") is False and lw.get("budgetLimited") is True, \
-                    f"a 30 s waitFor over the relay must stop at the request deadline and say so: {long_wait}"
-                self._expect_tool_refusal("hub_call_device_command", {
-                    "deviceId": sw_id, "command": target,
+                assert isinstance(lw, dict) and lw.get("converged") is False and lw.get("timedOut") is True \
+                    and not lw.get("budgetLimited") and (long_wait.get("mrtr") or {}).get("continued") is True, \
+                    f"a 30 s waitFor over the relay should run to its timeout and continue: {long_wait}"
+                self._expect_tool_refusal("hub_get_device", {
+                    "deviceId": sw_id,
                     "waitFor": {"attribute": "switch", "expectedValue": target, "stableForMs": 20000, "timeoutMs": 30000}},
                     "cannot settle")
 

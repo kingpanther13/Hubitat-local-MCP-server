@@ -4938,6 +4938,8 @@ def _runMrtrSliceBody(Map job = [:]) {
             try {
                 Map executionArgs = _mrtrCopyMap(work.arguments as Map)
                 _keepRequestSettings(work.requestSettings as Map)
+                // Access is checked again as the worker starts: clone and import run outside executeTool's gate.
+                _mrtrValidateAccess(rec.outerTool, rec.leafTool, executionArgs, false)
                 def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
                 _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
             } catch (Exception workerErr) {
@@ -4956,6 +4958,11 @@ def _runMrtrSliceBody(Map job = [:]) {
                 _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
             }
         }.call(null)
+    } catch (Error fatal) {
+        // No request is left to settle it: close the record as unknown so it frees its slot.
+        synchronized (WRITE_RESERVATION_LOCK) { MRTR_WORK_ITEMS.remove(claimId) }
+        _mrtrSettleFatal(stateId, rec, claim, fatal)
+        throw fatal
     } finally {
         mrtrWorkerSliceStartedAt = previousWorkerStart
         _keepRequestSettings(null)
@@ -12153,7 +12160,7 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 **`parameters` arg.** Omit for no-arg commands like on/off. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{\"hue\":0,\"saturation\":100,\"level\":50}"]`) and coerced hub-side.
 
-**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. BLOCKS the request up to timeoutMs and queues concurrent MCP calls.
+**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. It queues concurrent MCP calls until it ends. A 2026-07-28 client's command runs in the background, so the wait is not cut at the request deadline and the call continues until it ends; a 2025-11-25 client's wait ends by the deadline the way hub_get_device's does.
 
 A malformed `waitFor` spec is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`.
 
