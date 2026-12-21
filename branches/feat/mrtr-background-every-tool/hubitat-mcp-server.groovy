@@ -6587,6 +6587,10 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     if (work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
     }
+    if (snapshot.state == "unscheduled") {
+        mcpLog("warn", "mrtr", "Could not schedule the background read for ${tool}; running it in its request")
+        return _executeWithDeviceReadContext(tool, args, null)
+    }
     if (snapshot.state == "pending") return [status: "in_progress", tool: tool]
     context.fetchedAt = snapshot.fetchedAt
     return _snapshotKeyOrder(new groovy.json.JsonSlurper().parseText(snapshot.text), snapshot.keys)
@@ -6635,7 +6639,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 NATIVE_LOG_SNAPSHOTS[key].work = deviceRead
                 NATIVE_LOG_SNAPSHOTS[key].scope = deviceRead.scope
             }
-            job = [key: key, owner: owner, fetchId: fetchId, query: query]
+            job = [key: key, owner: owner, fetchId: fetchId, query: query, device: deviceRead != null]
         }
         def snapshot = NATIVE_LOG_SNAPSHOTS[key]
         fetchId = snapshot.fetchId
@@ -6660,6 +6664,7 @@ private Map _observeHubReadSnapshot(String key, String fetchId, Map job, Map arg
             synchronized (NATIVE_LOG_SNAPSHOTS) {
                 if (NATIVE_LOG_SNAPSHOTS[key]?.fetchId == job.fetchId) NATIVE_LOG_SNAPSHOTS.remove(key)
             }
+            if (job.device == true) return [state: "unscheduled"]
             throw scheduleError
         }
     }
@@ -29905,8 +29910,11 @@ def handleToolsCall(msg) {
                     return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
                         "the background worker was still running when this request's wait budget ran out"))
                 }
-                return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
-                    _mrtrMarkRejoined(scheduled.failure, rejoined), true)
+                if (scheduled.inline != true) {
+                    return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
+                        _mrtrMarkRejoined(scheduled.failure, rejoined), true)
+                }
+                if (_budgetAwareTools().contains(reactiveToolName?.toString())) executionArgs.__reqT0 = reqT0
             }
             sliceResult = _mrtrExecuteSlice(stateId, rec, executionArgs)
             Map completion = _mrtrCommitSlice(stateId, rec, claim, executionArgs, sliceResult)
@@ -31287,16 +31295,29 @@ private Map _mrtrScheduleSlice(String stateId, Map rec, Map claim, Map execution
                 MRTR_WORK_ITEMS.remove(claimId)
             }
         }
+        if (rec.checkpoint == null && ((rec.rounds ?: 0) as Integer) == 0) {
+            mcpLog("warn", "mrtr", "Could not schedule the worker for ${rec.leafTool} (${scheduleErr.message}); running it in its request")
+            return [accepted: false, inline: true]
+        }
         mcpLog("error", "mrtr", "Could not schedule the write worker for ${rec.leafTool}: ${scheduleErr.message}")
-        def failure = [
-            success: false, isError: true, status: "schedule_failed",
-            tool: rec.leafTool,
-            error: "The Hubitat write worker could not be scheduled: ${scheduleErr.message}. Nothing was run.",
-            note: "This request state is terminal -- continuing it just replays this failure. Start a fresh call instead; if scheduling keeps failing the hub's job scheduler is saturated, so check hub_get_logs first."
-        ]
+        def failure = _mrtrScheduleFailure(rec, scheduleErr.message?.toString())
         _mrtrStoreTerminal(stateId, rec, claim, failure, true)
         return [accepted: false, failure: failure]
     }
+}
+private Map _mrtrScheduleFailure(Map rec, String reason) {
+    return { wrapped ->
+        Map cp = rec.checkpoint instanceof Map ? rec.checkpoint as Map : null
+        String retry = "if scheduling keeps failing the hub's job scheduler is saturated, so check hub_get_logs first."
+        Map failure = _mrtrFailureWithLedger(rec, rec.leafTool,
+            "The Hubitat worker for this call's next step could not be scheduled: ${reason}. Its earlier steps ran; the rest did not.".toString(), true)
+        failure.status = "schedule_failed"
+        if (cp?.newAppId != null) failure.newAppId = cp.newAppId
+        String made = cp?.newAppId != null ? "App ${cp.newAppId} was created and its remaining steps did not run, so it may still be active. " : ""
+        failure.note = "${made}${failure.note ? failure.note + ' ' : ''}This request state only replays this failure. Read the target before any follow-up and do not repeat the whole call; ${retry}".toString()
+        _mrtrCleanupRecord(rec)
+        return failure
+    }.call(null) as Map
 }
 def runMrtrSlice(Map job = [:]) { _loadGuardTimed { _runMrtrSliceBody(job) } }
 def _runMrtrSliceBody(Map job = [:]) {
@@ -31335,6 +31356,7 @@ def _runMrtrSliceBody(Map job = [:]) {
             try {
                 Map executionArgs = _mrtrCopyMap(work.arguments as Map)
                 _keepRequestSettings(work.requestSettings as Map)
+                _mrtrValidateAccess(rec.outerTool, rec.leafTool, executionArgs, false)
                 def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
                 _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
             } catch (Exception workerErr) {
@@ -31351,6 +31373,10 @@ def _runMrtrSliceBody(Map job = [:]) {
                 _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
             }
         }.call(null)
+    } catch (Error fatal) {
+        synchronized (WRITE_RESERVATION_LOCK) { MRTR_WORK_ITEMS.remove(claimId) }
+        _mrtrSettleFatal(stateId, rec, claim, fatal)
+        throw fatal
     } finally {
         mrtrWorkerSliceStartedAt = previousWorkerStart
         _keepRequestSettings(null)
@@ -36414,7 +36440,7 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 **`parameters` arg.** Omit for no-arg commands like on/off. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{\"hue\":0,\"saturation\":100,\"level\":50}"]`) and coerced hub-side.
 
-**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. BLOCKS the request up to timeoutMs and queues concurrent MCP calls.
+**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. It queues concurrent MCP calls until it ends. A 2026-07-28 client's command runs in the background, so the wait is not cut at the request deadline and the call continues until it ends; a 2025-11-25 client's wait ends by the deadline the way hub_get_device's does.
 
 A malformed `waitFor` spec is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`.
 
