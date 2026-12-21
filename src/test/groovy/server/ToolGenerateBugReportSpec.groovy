@@ -2393,6 +2393,14 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             // A PIN needs a digit or a marker; a URL with no password has none to hide.
             'pin: high',
             'devicePasscode: unset',
+            // The guide names each of these as kept.
+            'password=none',
+            'token: "true"',
+            'secret: abcdefghijklmno',
+            'password: abcde',
+            'key: abc123def',
+            'auth: abc123def',
+            'sig: "abc123def"',
             'spin=3',
             'hairpin: 2',
             // A code key with a head other than a lock or alarm word is no credential.
@@ -2581,6 +2589,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'userPins: 8817'                           | '8817'               | 'userPins: <redacted>'
         'userPinCode: 8818'                        | '8818'               | 'userPinCode: <redacted>'
         '{"lockUserCode":"8819"}'                  | '8819'               | '{"lockUserCode":"<redacted>"}'
+        'secret: abcdefghijklmnop'                 | 'abcdefghijklmnop'   | 'secret: <redacted>'
+        'password: abcdef'                         | 'abcdef'             | 'password: <redacted>'
+        'auth=abc123def'                           | 'abc123def'          | 'auth=<redacted>'
         'devicePasscode=8820'                      | '8820'               | 'devicePasscode=<redacted>'
         'accessPasscode: 8821'                     | '8821'               | 'accessPasscode: <redacted>'
         '{"doorPassCode":"8822"}'                  | '8822'               | '{"doorPassCode":"<redacted>"}'
