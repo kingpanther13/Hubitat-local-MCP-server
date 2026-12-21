@@ -4225,7 +4225,9 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         def files = ['mcp-backup-library-42.groovy': 'library source v3'.getBytes('UTF-8')]
         script.metaClass.downloadHubFile = { String fileName -> files.get(fileName) }
         script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        def lockHeldAtRead = []
         hubGet.register('/library/list/single/data/42') { params ->
+            lockHeldAtRead << script.ITEM_BACKUP_LOCK_STATE.holder
             '[{"id":42,"name":"L","namespace":"n","version":7,"source":"library source v7"}]'
         }
         def captured = [:]
@@ -4245,6 +4247,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.preRestoreBackup == 'prerestore_library_42'
         captured.path == '/library/saveOrUpdateJson'
         captured.body == [id: 42, source: 'library source v3', version: 7]
+        lockHeldAtRead == [null] // read inside the lock, this overflowed the hub's thread stack right after a library save
         hubGet.calls.count { it.path == '/library/list/single/data/42' } == 1
         new String(files['mcp-prerestore-library-42.groovy'] as byte[], 'UTF-8') == 'library source v7'
         backupIndex.prerestore_library_42.version == 7

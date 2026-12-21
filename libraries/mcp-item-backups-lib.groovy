@@ -267,6 +267,14 @@ private Map _toolRestoreSourceBackup(args) {
     boolean undoAvailable = false
     String undoWarning = null
     def currentVersion = null
+    // Read before taking the lock: inside it, a library read overflowed the hub's small thread stack
+    // when a library save had just reloaded this app.
+    def target = _itemBackupManifest().get(args.backupKey)
+    Map live = null
+    Exception liveError = null
+    if (target && target.type != "rm-rule") {
+        try { live = _readCurrentItemCode(target.type.toString(), target.id) } catch (Exception e) { liveError = e }
+    }
     // Resolve the manifest entry, recover pending metadata, read its file, and
     // capture undo as one transaction. Release before source saves or rule replay:
     // self-restore can recompile this app, and rule wizards can take minutes.
@@ -337,7 +345,8 @@ private Map _toolRestoreSourceBackup(args) {
         if (preRestoreBackupKey == args.backupKey.toString()) preRestoreBackupKey += "_undo"
         try {
             String restoreSourceHash = _mrtrSha256(source)
-            Map parsed = _readCurrentItemCode(entry.type.toString(), entry.id)
+            if (liveError != null) throw liveError
+            Map parsed = live
             currentVersion = parsed.version
             if (parsed.source == source) {
                 // A retry must not replace its original undo with already-restored
