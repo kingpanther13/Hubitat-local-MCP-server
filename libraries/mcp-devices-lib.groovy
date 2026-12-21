@@ -4619,7 +4619,7 @@ If no exact device match: suggest similar devices and get user confirmation befo
                     parameters: [type: "array", description: "Ordered command arguments as an array of strings, in the order the command declares them, e.g. [\"75\"] for setLevel[[FLAT_TRIM]] or [\"#FF0000\"] for setColor[[/FLAT_TRIM]].", items: [type: "string"]],
                     includeState: [type: "boolean", description: "false skips the state read-back after the command. Default true."],
                     waitFor: [type: "object", description: "Optional: after firing the command, block-poll an attribute for an expected value; check waitFor.converged to confirm the resulting state.[[FLAT_TRIM]] The native `state` snapshot is read after dispatch and any poll. Without waitFor it is an immediate read that may show the prior or resulting value.[[/FLAT_TRIM]]", properties: [
-                        attribute: [type: "string", description: "Attribute to poll until it converges, e.g. \"switch\". NOT checked before the command fires (native metadata lists reported attributes only): a name the device never reports times out with neverReported after the command has already executed."],
+                        attribute: [type: "string", description: "Attribute to poll until it converges, e.g. switch. NOT checked before the command fires: a wrong name times out with neverReported after the command ran.[[FLAT_TRIM]] The hub's metadata lists reported attributes only.[[/FLAT_TRIM]]"],
                         expectedValue: [type: "string", description: "Awaited value: eq/ne in-set, or gt/gte/lt/lte numeric threshold."],
                         expectedValues: [type: "array", items: [type: "string"], description: "Awaited set: eq/ne value list (OR), or between's two bounds [low, high]."],
                         comparator: [type: "string", enum: ["eq", "ne", "gt", "gte", "lt", "lte", "between"], description: "Match operator. Default eq.", default: "eq"],
@@ -4669,13 +4669,13 @@ If no exact device match: suggest similar devices and get user confirmation befo
             name: "hub_delete_device",
             description: """⚠️ MOST DESTRUCTIVE: Permanently delete a device. NO UNDO.[[FLAT_TRIM]] Requires Write master + confirm. For ghost/orphaned/stuck devices only.[[/FLAT_TRIM]]
 
-PRE-FLIGHT: 1) Backup <24h 2) review=true for the warnings (apps using it, radio, activity) 3) Warn user 4) Z-Wave/Zigbee → exclusion first 5) Get confirmation. Device + history lost, automations break.[[FLAT_TRIM]] A device apps use is refused without acknowledgeAppsUsing. An app's child device is deleted through its app. Refused when its app or an app using it is on Protected apps. A Hub Mesh LINKED device unlinks locally only. See hub_get_tool_guide(section='hub_admin_write_destructive').[[/FLAT_TRIM]]""",
+PRE-FLIGHT: 1) Backup <24h 2) review=true for the warnings[[FLAT_TRIM]] (apps using it, radio, activity)[[/FLAT_TRIM]] 3) Warn user 4) Z-Wave/Zigbee → exclusion first 5) Get confirmation. Device + history lost, automations break.[[FLAT_TRIM]] A device apps use is refused without acknowledgeAppsUsing. An app's child device is deleted through its app. Refused when its app or an app using it is on Protected apps. A Hub Mesh LINKED device unlinks locally only. See hub_get_tool_guide(section='hub_admin_write_destructive').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
                     deviceId: [type: "string", description: "Device ID to delete."],
                     review: [type: "boolean", description: "Delete nothing: return the warnings, appsUsing, radio, parentApp and any blocked reason (no confirm)."],
-                    acknowledgeAppsUsing: [type: "boolean", description: "Required true when apps use the device (review lists them); the user approved removing it from them."],
+                    acknowledgeAppsUsing: [type: "boolean", description: "Required true when apps use the device (review lists them)[[FLAT_TRIM]]; the user approved removing it from them[[/FLAT_TRIM]]."],
                     confirm: [type: "boolean", description: "REQUIRED to delete (omit for review): Must be true.[[FLAT_TRIM]] Confirms a backup exists (<24h), the device was verified, and the user approved the deletion.[[/FLAT_TRIM]]"]
                 ],
                 required: ["deviceId"]
@@ -4718,7 +4718,7 @@ Pre-flight: backup <24h (hub_create_backup) + user OK.""",
         ],
         [
             name: "hub_create_device",
-            description: """Create a device from a driver TYPE id. Requires Write master + confirm.[[FLAT_TRIM]] For LAN/integration/software drivers, NOT radio pairing (Z-Wave/Zigbee/Matter); for virtual devices use hub_manage_virtual_device. Or LINK a peer hub's shared device over Hub Mesh: pass meshSourceHubId + meshSourceDeviceId from hub_get_hub_mesh availableLinkedDevices[] instead of deviceTypeId; see hub_get_tool_guide(section='update_device').[[/FLAT_TRIM]] Or import MQTT devices: mqttRead (read-only, no confirm) lists them; mqttImport creates them.""",
+            description: """Create a device from a driver TYPE id. Requires Write master + confirm.[[FLAT_TRIM]] For LAN/integration/software drivers, NOT radio pairing (Z-Wave/Zigbee/Matter); for virtual devices use hub_manage_virtual_device. Or LINK a peer hub's shared device over Hub Mesh: pass meshSourceHubId + meshSourceDeviceId from hub_get_hub_mesh availableLinkedDevices[] instead of deviceTypeId; see hub_get_tool_guide(section='update_device').[[/FLAT_TRIM]] Or import MQTT devices: mqttRead lists them[[FLAT_TRIM]] (read-only, no confirm)[[/FLAT_TRIM]]; mqttImport creates them.""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -4726,13 +4726,13 @@ Pre-flight: backup <24h (hub_create_backup) + user OK.""",
                     label: [type: "string", description: "Optional display label for the new device.[[FLAT_TRIM]] Driver-based create only.[[/FLAT_TRIM]]"],
                     meshSourceHubId: [type: "string", description: "Hub Mesh: peer hubId.[[FLAT_TRIM]] From hub_get_hub_mesh availableLinkedDevices[]; send with meshSourceDeviceId, omit deviceTypeId.[[/FLAT_TRIM]]"],
                     meshSourceDeviceId: [type: "string", description: "Hub Mesh: peer device id.[[FLAT_TRIM]] From the same availableLinkedDevices[] row.[[/FLAT_TRIM]]"],
-                    mqttRead: [type: "object", description: "Read-only: {} lists MQTT connections (sourceKey) and capabilities; {type, sourceKey} lists that connection's detected devices[[FLAT_TRIM]] (manual: topics); {type:'manual', deviceId} reads one manual import[[/FLAT_TRIM]].", properties: [
+                    mqttRead: [type: "object", description: "Read-only: {} lists MQTT connections[[FLAT_TRIM]] (sourceKey) and capabilities[[/FLAT_TRIM]]; {type, sourceKey} lists one's devices[[FLAT_TRIM]] (manual: topics); {type:'manual', deviceId} reads one manual import[[/FLAT_TRIM]].", properties: [
                         type: [type: "string", enum: ["ha", "zigbee", "tasmota", "manual"]],
                         sourceKey: [type: "string"],
                         deviceId: [type: "string"],
-                        cursor: [type: "string", description: "Pages a connection's list[[FLAT_TRIM]]: \"\" first, then nextCursor (page size 50)[[/FLAT_TRIM]]."]
+                        cursor: [type: "string", description: "Page cursor[[FLAT_TRIM]]: \"\" first, then nextCursor (page size 50)[[/FLAT_TRIM]]."]
                     ]],
-                    mqttImport: [type: "object", description: "Import MQTT devices (needs confirm): {type, sourceKey} plus the type's fields, with values from mqttRead.[[FLAT_TRIM]] ha: sourceIds, labelsBySourceId?; zigbee: rootTopic, label, capabilities; tasmota: those + commandPrefix, relayCount; manual: rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?; add deviceId to change an existing manual import.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_devices')."],
+                    mqttImport: [type: "object", description: "Import MQTT devices: {type, sourceKey} plus the type's fields, from mqttRead.[[FLAT_TRIM]] ha: sourceIds, labelsBySourceId?; zigbee: rootTopic, label, capabilities; tasmota: those + commandPrefix, relayCount; manual: rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?; add deviceId to change an existing manual import.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_devices')."],
                     confirm: [type: "boolean", description: "REQUIRED to create or import (omit for mqttRead): must be true."]
                 ]
             ]
