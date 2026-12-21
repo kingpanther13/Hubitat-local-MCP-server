@@ -9685,11 +9685,9 @@ def toolUpdateHubMesh(args) {
     if (interval != null) {
         steps << [key: "fullRefreshInterval", what: "set the Hub Mesh full-refresh interval",
                   run: {
-            def before = _meshJson()?.fullRefreshInterval
             hubInternalGet("/device/setHubMeshFullRefreshInterval/${interval}".toString())
             def stored = _meshJson()?.fullRefreshInterval
             if (stored == null) return "the hub answered, but the interval could not be read back, so it may have changed"
-            if (stored != interval && stored == before) return "the hub kept the interval at ${stored} seconds".toString()
             if (stored != interval) adjusted = " The hub stored a fullRefreshInterval of ${stored} seconds, not ${interval}."
             return null
         }]
@@ -33937,13 +33935,15 @@ def hubInternalGet(String path, Map query = null, int timeout = 30, boolean isRe
 private Map _meshJson(List why = null) {
     def read = {
         String problem
+        boolean parsing = false
         try {
             def raw = hubInternalGet("/hub2/hubMeshJson")
+            parsing = true
             def parsed = raw?.trim() ? new groovy.json.JsonSlurper().parseText(raw) : null
             if (parsed instanceof Map) return parsed
             problem = raw?.trim() ? "the answer is not a JSON object" : "empty answer"
         } catch (Exception e) {
-            problem = (e.message ?: e.toString()).take(300)
+            problem = parsing ? "the answer is not valid JSON" : (e.message ?: e.toString()).take(300)
         }
         mcpLog("warn", "server", "Could not read Hub Mesh JSON (/hub2/hubMeshJson): ${problem}")
         why?.add(problem)
