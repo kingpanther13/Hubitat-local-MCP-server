@@ -984,7 +984,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'fresh Button Rule opens its native action editor before allocating and preserves its button binding'() {
         given:
         script.metaClass.getAppByAppId = { Long id -> [id: 42L, parentAppId: 28L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], installed: true] }
-        nativeState = [buttonRule: true, isButtonRule: true, trigDevs: ['7'], capabstrue: ['1': 'Button 1 pushed'], keep: [unknown: true]]
+        nativeState = [buttonRule: true, isButtonRule: true, trigDevs: ['7'], capabstrue: ['1': ' '], keep: [unknown: true]]
         typedSettings.putAll([tDev1: ['7'], tCapab1: 'Button', tstate1: 'pushed', ButtontDev1: 1])
         Map bindingBefore = [:] + typedSettings
         script.metaClass._nrHandle = { Long id -> new NativeDocumentButtonChild(events, lifecycle, nativeState, typedSettings) }
@@ -1010,7 +1010,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         typedSettings == bindingBefore
         nativeState.buttonRule && nativeState.isButtonRule
         nativeState.trigDevs == ['7']
-        nativeState.capabstrue == ['1': 'Button 1 pushed']
+        nativeState.capabstrue == ['1': ' ']
         nativeState.keep == [unknown: true]
         result.document.actions*.id == ['1']
     }
@@ -2955,6 +2955,37 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         def taken = thrown(IllegalArgumentException)
         taken.message.contains('next action id 3 is already in use')
+    }
+
+    def "a Button Rule's own trigger does not hold the first condition's id: #state"() {
+        given: 'the button is trigger 1 with a blank label, and its counter has not moved past it'
+        script.metaClass.getAppByAppId = { Long id -> [id: 42L, parentAppId: 28L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], installed: true] }
+        nativeState = [capabstrue: ['1': ' '], eval: [:]] + counters
+        def condition = [part: 'condition', value: [capability: 'Switch', fields: [
+            [name: 'rDev_#', type: 'capability.switch', value: ['789']], [name: 'state_#', type: 'enum', value: 'on']]]]
+        def ifAction = { String id -> [part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: [id]]] }
+        def endIf = [part: 'terminator', value: [subtype: 'endIf']]
+        def trigger = [part: 'trigger', value: [capability: 'Switch', fields: [
+            [name: 'tDev#', type: 'capability.switch', value: ['789']], [name: 'tstate#', type: 'enum', value: 'on']]]]
+        def refusal = { List changes ->
+            try { script._ndPreflight(42L, script._ndChanges(changes)); null }
+            catch (IllegalArgumentException refused) { refused.message }
+        }
+
+        expect: 'the first condition is 1, and a trigger after it takes the next id'
+        refusal([condition, ifAction('1'), endIf, trigger]) == null
+        refusal([condition, [part: 'delete', value: [part: 'condition', id: '1']]]) == null
+
+        and: "what would unbind the button or store an expression no page of the rule shows is refused"
+        refusal([[part: 'delete', value: [part: 'trigger', id: '1']]]).startsWith("changes[0]: Trigger 1 is this Button Rule's own button")
+        refusal([[part: 'trigger', value: trigger.value + [id: '1']]]).startsWith("changes[0]: Trigger 1 is this Button Rule's own button")
+        refusal([condition, [part: 'required', value: [tokens: ['1']]]]).startsWith('changes[1]: A Button Rule has no Required Expression')
+        refusal([trigger]).contains('add a condition first')
+
+        where:
+        state             | counters
+        'just created'    | [:]
+        'with an action'  | [ndx: 1, actNdx: 2, capabsfalse: [:], actions: ['1': [method: 'getLogMsg']], actionList: ['1']]
     }
 
     def "a rule's first Required Expression advances the condition counter, so a later append takes the next id"() {

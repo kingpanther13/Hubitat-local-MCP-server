@@ -8441,6 +8441,32 @@ def updated() {}
                 not any(f.get("name") == "newBut" for f in ctrl_form.get("fields") or []), \
                 f"the controller should render its Add Button and no picker after the refusal: {ctrl_form}"
 
+            # The button is trigger 1, yet Rule Machine numbers the first condition 1 as well. A new Button Rule
+            # takes one, with an IF that uses it, and refuses what would unbind its button or store a Required
+            # Expression that no page of the rule shows.
+            switch_id = self._ensure_perm_fixture("switch_a")
+            button_settings = {name: row for name, row in self._rm_settings(rule_id).items()
+                               if name in ("tCapab1", "tDev1", "tstate1", "ButtontDev1")}
+            assert set(button_settings) == {"tCapab1", "tDev1", "tstate1", "ButtontDev1"}, button_settings
+            own_button = "Trigger 1 is this Button Rule's own button"
+            own_edit = native_change("trigger", id="1", capability="Button", fields=[native_field("tstate#", "enum", "held")])
+            assert own_button in self._rm_refuse(rule_id, [native_delete("trigger", 1)])
+            assert own_button in self._rm_refuse(rule_id, [own_edit])
+            assert "add a condition first" in self._rm_refuse(rule_id, [native_change(
+                "trigger", capability="Switch", fields=self._rm_switch_fields(switch_id, trigger=True))])
+            guarded = self._write_once("hub_manage_rule_machine", "hub_set_rule",
+                {"operation": "update", "ruleId": int(rule_id), "args": {"changes": [
+                    self._rm_switch_condition(switch_id), native_change("action", type="condActs", subtype="getIfThen",
+                                                                     fields=[], expression=["1"]),
+                    native_change("terminator", subtype="endIf")]}, "confirm": True},
+                "button rule condition")
+            assert guarded.get("success") is True and guarded["results"][0]["result"]["id"] == "1", guarded
+            assert "has no Required Expression" in self._rm_refuse(rule_id, [native_change("required", tokens=["1"])])
+            self._rm_update(rule_id, [native_delete("action", 2), native_delete("action", 1), native_delete("condition", 1)])
+            kept = self._rm_settings(rule_id)
+            assert {name: kept.get(name) for name in button_settings} == button_settings, \
+                f"deleting condition 1 and action 1 must leave the button's own settings: {kept}"
+
             # The rule is RM-wire-format: author an action via hub_set_rule; its document's
             # native health below shows it renders (not the broken orphan a bare createchild produces).
             acted = self._write_once("hub_manage_rule_machine", "hub_set_rule",
