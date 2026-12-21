@@ -24,8 +24,8 @@ private Boolean _ndNativeFlag(Map health, String name) {
     _appStateFlag(health.get(name))
 }
 
-// out, when given, receives the lock-code parameters (lock) the settings name.
-private List _ndSettings(Long id, Map out = null) {
+// out, when given, receives the lock-code parameters (lock) the settings name. ruleMachine: a Rule Machine rule's settings.
+private List _ndSettings(Long id, Map out = null, boolean ruleMachine = false) {
     def response = _ndJson(hubInternalGet("/installedapp/settings/${id}"))
     if (!(response instanceof Map) || !(response.settings instanceof List)) throw new IllegalStateException('Native settings are unavailable')
     if (response.settings.any { !(it instanceof Map) || !(it.name instanceof String) }) throw new IllegalStateException('Unexpected native setting row')
@@ -34,7 +34,7 @@ private List _ndSettings(Long id, Map out = null) {
     Map lock = _ruleLockParams(response.settings.collectEntries { [(it.name): it.value] })
     if (out != null) out.lock = lock
     response.settings.collect { row ->
-        boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value) || row.name in lock.names)
+        boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value, ruleMachine) || row.name in lock.names)
         def setting = [name: row.name, type: row.type, multiple: row.multiple, value: secret ? null : _ruleSecretsMasked(row.value, lock), deviceIds: row.deviceList instanceof Map ? row.deviceList.keySet().collect { it.toString() }.sort() : null]
         // A {name, value} row: the token pass keys on map keys, so it never sees a setting named accessToken. The
         // result-wide token pass would mask an access_token= in a string value's URL only after this comparison, leaving
@@ -132,7 +132,7 @@ private Map _ndDocumentArgs(Map args, List allowed, String toolName) {
     [sections: sections, paged: paged, cursor: cursor, limit: limit]
 }
 
-// A rule's local variables as name/type/value rows, credential-named values hidden as settings are.
+// A rule's local variables as name/type/value rows, credential-named values hidden.
 private List _ndLocalVariables(Long id) {
     def all = _nrHandle(id).getAllLocalVars()
     // A rule with no locals answers an empty map, so a null is a failed read, not an empty list.
@@ -181,16 +181,25 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
                     note: "Nothing was read past this point; retry with the same cursor. See hub_get_tool_guide(section='builtin_app_tools_rules')."]
             }
         }
-        if ('actions' in sections) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
-            [id: actionId.toString(), value: nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null]
+        // Each line carries Rule Machine's current text, not the stored one; an action's stored label is left out of its
+        // value, so stale text is never returned. In a closure for the constant-pool limit.
+        Closure body = { wrapped ->
+            def handle = _nrHandle(id)
+            if ('actions' in sections) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
+                def entry = nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null
+                String label = _nmLineText(handle, 'action', actionId.toString())
+                [id: actionId.toString()] + (label == null ? [:] : [label: label]) + [value: entry instanceof Map ? entry.findAll { name, value -> name != 'label' } : entry]
+            }
+            [conditions: ['condition', nativeState?.capabsfalse], triggers: ['trigger', nativeState?.capabstrue]].each { section, source ->
+                if (section in sections) document.put(section, (source[1] instanceof Map ? source[1] : [:]).collectEntries { line, text -> [(line): _nmLineText(handle, source[0], line.toString())] })
+            }
+            if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
         }
-        if ('conditions' in sections) document.conditions = nativeState.capabsfalse instanceof Map ? nativeState.capabsfalse : [:]
-        if ('triggers' in sections) document.triggers = nativeState.capabstrue instanceof Map ? nativeState.capabstrue : [:]
-        if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
+        body.call(null)
         Map settingsRead = [:]
         if ('settings' in sections) {
             // A requested section that did not come back is a failed read, as on the Basic Rule path; the health stays.
-            try { document.settings = _ndSettings(id, settingsRead) }
+            try { document.settings = _ndSettings(id, settingsRead, true) }
             catch (Exception settingsFailure) {
                 String why = (settingsFailure.message ?: settingsFailure.toString()).toString()
                 return [success: false, health: document.health, ruleId: id, settings: null, settingsError: why, error: "Rule ${id} could not be read: ${why}".toString(),
@@ -237,8 +246,12 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
             int total = rows.size()
             int start = _parseListCursor(cursor, total, toolName)
             int end = Math.min(start + limit.toInteger(), total)
+            // Line text can carry live device values, so the revision hashes the stored rows: adding, removing or reordering
+            // a line changes it, a device event or rename does not.
+            def stored = section == 'actions' ? complete.collect { row -> row.findAll { name, value -> name != 'label' } } :
+                section in ['conditions', 'triggers'] ? _ruleSecretsMasked(nativeState.get(section == 'triggers' ? 'capabstrue' : 'capabsfalse') ?: [:], [names: [], codes: []]) : complete
             document.page = [offset: start, limit: limit, total: total,
-                revision: _mrtrSha256(groovy.json.JsonOutput.toJson(_mrtrCanonicalArgs(complete)))]
+                revision: _mrtrSha256(groovy.json.JsonOutput.toJson(_mrtrCanonicalArgs(stored)))]
             while (true) {
                 List selected = rows.subList(start, end)
                 document.put(section, complete instanceof Map ? selected.collectEntries { entry -> [(entry.key): entry.value] } : selected)
@@ -466,7 +479,7 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
             List named = change.part in ['expression', 'required'] ? value.tokens :
                 (change.part == 'action' ? (value.expression instanceof List ? value.expression : []) + (value.containsKey('condition') ? [value.condition] : []) : [])
             named.findAll { it != null && it.toString().isInteger() }.each { token -> _ndKnownRow(rows.condition, token.toString(), 'Expression references an unknown condition') }
-            // Rule Machine marks a condition whose device is gone once an expression or action names it, which would fail the write after it lands.
+            // Rule Machine marks an action that names a condition whose device is gone, which would fail the write after it lands.
             def gone = named.find { it?.toString() in emptied }
             if (gone != null) throw new IllegalArgumentException("${change.part == 'action' ? 'Action' : 'Expression'} names condition ${gone}, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition ${gone} a device first (earlier in the same batch works)".toString())
             // An action edit that leaves out condition keeps the action's simple condition (the write sends it), so
@@ -569,10 +582,10 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
     if (blockIssues) throw new IllegalArgumentException(blockIssues.join('; '))
 }
 
-// The rows Rule Machine marks right now, from the rule's live state and settings, so a write is compared with itself.
+// The rows Rule Machine draws as broken right now, from the rule's live state and settings, so a write is compared with itself.
 private Map _ndMarkedNow(Long id) {
     Map state = _nrState(id)
-    List settings = _nmSettingsInventory(id).collect { name, row -> [name: name, type: row.type?.toString(), value: row.value, deviceIds: row.deviceList instanceof Map ? row.deviceList.keySet().toList() : []] }
+    List settings = _nmSettingsInventory(id).collect { name, row -> [name: name, value: row.value] }
     _rmMarkedRows(_nrHandle(id), state, settings)
 }
 
@@ -634,23 +647,10 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         Map renderedState = _nrState(id) + (health instanceof Map ? health : [:])
         def structuralIssues = _ndStructuralIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
         structuralIssues.addAll(_nmValidateStructure(id, renderedState).structuralIssues ?: [])
-        // A simple conditional action whose condition renders nothing raises no broken flag; Rule Machine's labels mark
-        // it, so a row they mark that was not marked before the write fails it, while one already marked may stay or be repaired.
-        // A restore rebuild (no baseline, not created) is verified against its recovery state instead.
-        Map marks = before ?: (created ? [rows: [], marks: [:]] : null)
-        List added = []
-        if (marks != null) {
-            Map after = _ndMarkedNow(id)
-            added = after.rows.findAll { row -> row.id != null && !marks.rows.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
-            List grown = []
-            after.marks.each { kind, count -> if (count > (marks.marks.get(kind) ?: 0)) { grown << kind; added << "${kind} (${count} marked, ${marks.marks.get(kind) ?: 0} before)".toString() } }
-            // An id-less row is compared by kind and text too, so repairing one and adding another of the same kind shows.
-            // A row loses its id once nothing uses it (an action moved off a marked condition, C-7), so an id-less row of
-            // a kind that lost an id'd row is that row, not a new one.
-            List was = marks.rows.findAll { it.id == null }.collect { "${it.kind} ('${it.text}')".toString() }
-            List lost = marks.rows.findAll { row -> row.id != null && !after.rows.any { it.kind == row.kind && it.id == row.id } }*.kind
-            after.rows.findAll { it.id == null && !(it.kind in grown) }.each { row -> String key = "${row.kind} ('${row.text}')".toString(); if (!was.remove(key) && !lost.remove(row.kind)) added << key }
-        }
+        // A row marked now but not before the write fails it (broken() can stay false for one); one already marked may stay or be
+        // repaired. A restore rebuild (no baseline, not created) is verified against its recovery state instead.
+        List marked = before != null ? before.rows : (created ? [] : null)
+        List added = marked == null ? [] : _ndMarkedNow(id).rows.findAll { row -> !marked.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
         if (added) structuralIssues << "The write adds rows Rule Machine marks broken: ${added.join('; ')}".toString()
         if (structuralIssues) throw new IllegalStateException(structuralIssues.join('; '))
         // The verdict is the rule's own broken(), not the stored flag. Editing an action gated on a condition whose
@@ -719,13 +719,11 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         if (!(subscriptions instanceof List) || !(jobs instanceof List)) throw new IllegalStateException('Native activation status is malformed')
         if (stopped && (jobs || subscriptions)) throw new IllegalStateException('Stopped native rule retained jobs or subscriptions')
         def persistedState = _nrState(id)
-        def actualTriggers = persistedState.capabstrue instanceof Map ? persistedState.capabstrue.findAll { key, value -> key.toString().isInteger() && key.toString().toInteger() > 0 && value?.toString()?.trim() } : [:]
         def requiredTokens = persistedState.eval instanceof Map ? _nmEntry(persistedState.eval, '0') : null
         // Native Done evaluates expression 0 into stPrimed before removing trigger subscriptions.
         boolean suppressed = !stopped && !paused && _nrHandle(id).getSetting('useST') == true &&
             persistedState.hasPredicate == true && requiredTokens instanceof List && !requiredTokens.isEmpty() &&
             persistedState.stPrimed == false
-        if (actualTriggers && !stopped && !paused && !suppressed && subscriptions.empty && jobs.empty) throw new IllegalStateException('Native triggers have no active subscriptions or scheduled jobs')
         if (created && getAppByAppId(id)?.installed != true) throw new IllegalStateException('Native rule is not installed after Done')
         // The same masking as hub_get_app_config's App Status lists: an app may pass credentials as subscription or job data.
         Map lists = _appStatusLists(subscriptions, jobs)
@@ -1039,9 +1037,9 @@ String _ndGuide() {
 
 Call hub_set_rule without operation for help, or choose a write operation without confirm to inspect its schema without changing the rule. Top-level ruleId identifies the target; args cannot override it or confirm. When mandatory guide acknowledgment is enabled, pass its key as top-level bestPracticeKey alongside operation, ruleId, args and confirm.
 
-Read hub_set_rule(operation:"read",ruleId,args:{sections:[...]}) before editing an existing native rule; hub_get_rule returns the same document from the read-only tools, with the local variables as a localVariables list in place of the variables section. A read does not open the rule's page: it returns health, the same report hub_get_rule returns (broken from the rule's own check, brokenRows for the rows its page marks, paused, stopped, privateBoolean, structuralIssues; see builtin_app_tools_rules). The sections come from native state and typed settings. Sections: actions, conditions, triggers, expressions, variables, settings. variables and settings mask secrets as hub_get_rule does; every row that carries a marker has redacted:true, and its value must never be written back. Action IDs and order are native IDs, preserved for in-place edits; omitted parts and unknown settings remain native-owned.
+Read hub_set_rule(operation:"read",ruleId,args:{sections:[...]}) before editing an existing native rule; hub_get_rule returns the same document from the read-only tools, with the local variables as a localVariables list in place of the variables section. A read does not open the rule's page: it returns health, the same report hub_get_rule returns (broken from the rule's own check, brokenRows for the rows its page marks, paused, stopped, privateBoolean, structuralIssues; see builtin_app_tools_rules). The sections come from native state and typed settings, except each action, condition and trigger line's text, which is Rule Machine's current text as it draws it, markup included (a <span> around a marker, live value or result, <i> in a disabled action's line; names are not escaped, so a <...> can also be part of a name): an action row is {id, label, value} and conditions and triggers map each ID to its text. Rule Machine draws a condition or trigger whose device is gone as an empty line, so it reads "" (health.brokenRows names it by id), and such an action's label carries its marker: **Broken Action**, or **Broken Condition** for a gate, IF or wait on such a condition. Rule Machine gives no line text for a disabled rule (health.disabled): its conditions and triggers then map to null and its actions have no label. With Display current values on, the text also carries live device values. Sections: actions, conditions, triggers, expressions, variables, settings. variables and settings mask secrets as hub_get_rule does; every row that carries a marker has redacted:true, and its value must never be written back. Action IDs and order are native IDs, preserved for in-place edits; omitted parts and unknown settings remain native-owned.
 
-For large rules, read one section with args:{sections:["settings"],cursor:"",limit:50}. Paging requires exactly one section; limit is 1..100 (default 50). The section keeps its usual map or list shape. Pass the returned top-level nextCursor into args.cursor until nextCursor is null. page returns offset, limit, total and revision, a hash of the complete section; restart if revision changes. Pages may contain fewer than limit rows to fit the response size cap; a row too large to send beside the health alone returns success:false with the health, never truncated. Actions retain native order, settings sort by name, and map sections sort by string key. Omit cursor and limit for an unpaged read; one too large for the response cap returns health and the parts that fit whole, pages the first part that does not (pagedSection, nextCursor) and lists the other parts that do not fit in omittedSections.
+For large rules, read one section with args:{sections:["settings"],cursor:"",limit:50}. Paging requires exactly one section; limit is 1..100 (default 50). The section keeps its usual map or list shape. Pass the returned top-level nextCursor into args.cursor until nextCursor is null. page returns offset, limit, total and revision, a hash of the complete section; restart if revision changes. For actions, conditions and triggers it covers the rows Rule Machine stores, not the line text, so a device event or rename does not change it; neither does an edit of an action's settings alone. Pages may contain fewer than limit rows to fit the response size cap; a row too large to send beside the health alone returns success:false with the health, never truncated. Actions retain native order, settings sort by name, and map sections sort by string key. Omit cursor and limit for an unpaged read; one too large for the response cap returns health and the parts that fit whole, pages the first part that does not (pagedSection, nextCursor) and lists the other parts that do not fit in omittedSections.
 
 Writes require confirm=true and a recent hub backup. Automatic pre-edit recovery is enabled by default: an update captures one recovery point for its whole changes batch, and a rule form captures one before its first render and reuses it through that workflow. Recovery metadata is returned as backup, including after partial failure; capture failure stops the requested edit. Rule Machine parent creation/navigation has no existing child configuration to recover; opening the child starts its own protected workflow. hub_set_rule(operation:"update",ruleId,args:{changes:[...]},confirm:true) applies changes in order. hub_set_rule(operation:"create",args:{parentId,name,changes:[...]},confirm:true) creates a Rule-5.1 child under native Rule Machine; parentId is the installed Rule Machine app's id, which hub_list_apps(scope:"instances") lists. A failed creation can leave a native child: inspect returned ruleId and parent before retrying. A partial update can leave preceding changes committed; inspect before resubmitting. An update first reads the same health and, before any backup or write, refuses a rule that is already broken (its own broken() check), naming each marked row by kind and native id (trigger 2), or a rule whose broken flag, compiled state or marked rows cannot be read, with checkErrors saying why: repair broken rows with operation:"form" or in the Hubitat UI. A rule whose page marks rows without being broken (a condition whose device was deleted) is updated: brokenRowsBefore lists the rows marked before the write, and the write fails only if it adds a newly marked row, so it can also repair them. An expression or action that names a condition whose device is gone, or an action edit that keeps its simple condition on one (sent without condition), is refused before any backup. An action change whose action comes back marked or with no label is refused and rolled back, even when it was marked before: its results entry reads {part:"action",result:{success:false,rolledBack:true}}. An action left gated on a marked condition turns the rule's own broken() check true, so move the action to another condition, or repair or delete that condition, first. If that rollback does not verify (result.rolledBack:false in that entry, and the update reads partial:true), read the rule and repair it, or restore the pre-edit backup if one was returned. After a check that follows the writes fails, every change is on the rule: do not send them again, read the rule and repair it or restore the backup.
 
@@ -1062,13 +1060,13 @@ Typed fields use exact native names containing # for the allocated ID, for examp
 
 Example changes: [{part:"action",value:{type:"messageActs",subtype:"getLogMsg",fields:[{name:"logmsg.#",type:"textarea",value:"Document action"}]}}]. Writes render the native trigger/action/main pages, check health, submit native Done, and read subscriptions plus a fresh document (without health: the write's own checks stand for it); a document too large to send with the result is left out (documentOmitted:true), so read it by section, and a receipt still too large keeps each change's part and success and counts the subscriptions and jobs (trimmed says so). These pages can mutate native state; a document read renders none of them.
 
-A read and a write's per-change results mask secrets as hub_get_rule does (a secret URL parameter, a lock code; no redacted flag on the sections; lockCodesNote and <section>Error as there). When a write's per-change results cannot be masked, each keeps only its part and success and resultsNote says why; the write's verdict and backup stand, so read the rule with hub_get_rule for its rows. A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
+A read and a write's per-change results mask secrets as hub_get_rule does (a credential-named URL parameter, a lock code; no redacted flag on the sections; lockCodesNote and <section>Error as there). When a write's per-change results cannot be masked, each keeps only its part and success and resultsNote says why; the write's verdict and backup stand, so read the rule with hub_get_rule for its rows. A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
 
 ## Native Rule Forms
 
 hub_set_rule(operation:"form",ruleId,args:{steps:[{kind:"open"}]},confirm:true) operates an enabled Rule-5.1 or Button Rule-5.1 rule, or its Rule Machine parent; hub_set_native_app(operation:"form",appId,...) runs the same steps, with the same keys, on any other classic app. Read action variants, input names and option values from the returned forms instead of guessing them. Even open renders execute app code and can change state or cause side effects. An open's optional page names a registered native page, and from names the page that links to it, so a sub-page opened directly offers its Done back to that parent. Follow returned controls for page parameters and breadcrumbs. A create_child control creates the parent's native child type, returns createdAppId and closes the parent context; open the child separately to configure it. Apps are deleted with hub_delete_native_app.
 
-Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results mask the page much as hub_get_app_config does. With Hide passwords and credentials on (the default), password-typed fields and fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker, and so do, in field values, option and device labels, control titles, messages, unsupported entries and a failed step's error, a secret-named URL parameter, a URL's user:password@ password, a lock-code action's parameters, a rule's credential-named local variable values and the stored value of a password or credential-named field on the page wherever else the page prints it; with it off they read as stored, except for a per-client token. Unlike hub_get_app_config, a form does not search the page text for settings that are not on the page or for App Status values other than a rule's locals. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. When a rule's local variables cannot be read the form still returns, and localVariablesError says their values are not masked in the page text. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["field name"] expands a device field's choices on the final returned page and, on a compact page, keeps any named field's whole option list. args.controlsFor:["controlId"] keeps each named control whole (its full title, kind and flags) in a reply shortened to fit the response limit.
+Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results mask the page much as hub_get_app_config does. With Hide passwords and credentials on (the default), password-typed fields and, outside a Rule Machine rule or Button Rule, text or number fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker (a toggle or picker reads as stored), and so do, in field values (not a choice field's option keys, which are sent back as they are), option and device labels, control titles, messages, unsupported entries and a failed step's error, a credential-named URL parameter, a URL's user:password@ password, a lock-code action's parameters, a rule's credential-named local variable values and the stored value of any such field, on this page or another of the app's pages, wherever else the page prints it (a value under four characters only where it stands as a whole word, and a local's value that short not at all); with it off they read as stored, except for a per-client token. Unlike hub_get_app_config, a form does not search the page text for App Status values other than a rule's locals. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. When a rule's local variables cannot be read the form still returns, and localVariablesError says their values are not masked in the page text. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["field name"] expands a device field's choices on the final returned page and, on a compact page, keeps any named field's whole option list. args.controlsFor:["controlId"] keeps each named control whole (its full title, kind and flags) in a reply shortened to fit the response limit.
 
 A batch holds 1 through 16 steps, each using the form the step before it returned, so dependent fields require another submit after they appear. A button handler runs before its step's fields are saved, as in the browser: submit the fields it needs in an earlier step. A button without submitOnChange reloads and needs a separate field submission.
 

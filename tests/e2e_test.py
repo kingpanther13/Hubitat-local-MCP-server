@@ -29,6 +29,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -76,19 +77,31 @@ def _run_artifact_suffix(env: dict[str, str] | os._Environ[str] = os.environ) ->
 # server/discover advertises, what a modern MCP-Protocol-Version header is checked
 # against, and what a -32022 rejection hands back in data.supported.
 MODERN_PROTOCOL_VERSION = "2026-07-28"
-SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, "2025-11-25"]
+# The request metadata every 2026-07-28 request carries in params._meta: protocolVersion and
+# clientCapabilities are REQUIRED (missing either is 400 + -32602), clientInfo is a SHOULD.
+MODERN_REQUEST_META = {
+    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {"name": "hubitat-e2e", "version": "1.0"},
+}
 
-# Mirrors initializeProtocolVersions() / defaultProtocolVersion(): the handshake negotiates
-# every supported revision OLDER than the modern era (2026-07-28 or later). 2026-07-28 deleted
-# `initialize`, so a client that reaches it is legacy-era by construction and must never be handed
-# a version it cannot speak. Derived from the transport list above so the two cannot drift;
-# YYYY-MM-DD strings compare correctly as plain strings.
+
+def _with_modern_meta(params: dict | None) -> dict:
+    """A copy of params carrying the required modern _meta; keys a caller set win."""
+    out = dict(params or {})
+    out["_meta"] = {**MODERN_REQUEST_META, **(out.get("_meta") or {})}
+    return out
+
+# Mirrors initializeProtocolVersions() / defaultProtocolVersion(): the handshake negotiates the
+# supported legacy revision. 2026-07-28 deleted `initialize`, so a client that reaches it is
+# legacy-era by construction and must never be handed a version it cannot speak. Derived from the
+# transport list above so the two cannot drift; YYYY-MM-DD strings compare correctly as plain strings.
 INITIALIZE_PROTOCOL_VERSIONS = [v for v in SUPPORTED_PROTOCOL_VERSIONS if v < MODERN_PROTOCOL_VERSION]
 DEFAULT_PROTOCOL_VERSION = INITIALIZE_PROTOCOL_VERSIONS[0]
-# The revision the legacy_protocol group speaks on the wire. 2025-06-18 is the one that made
-# MCP-Protocol-Version REQUIRED on every POST, and it is what the shipping production clients
-# negotiate -- so it is the era gate's real-world case, not merely a supported one.
-LEGACY_PROTOCOL_VERSION = "2025-06-18"
+# The revision the legacy_protocol group speaks on the wire: the one legacy revision the server
+# still supports. Its clients send MCP-Protocol-Version on every request after the handshake.
+LEGACY_PROTOCOL_VERSION = "2025-11-25"
 
 MRTR_MIN_LOGICAL_SECONDS = 10.0
 MRTR_RELAY_LEG_CEILING_SECONDS = 9.5
@@ -653,8 +666,9 @@ class HubitatMcpClient:
         #   Cloud: https://cloud.hubitat.com/api/<UUID>/apps/<id>/mcp?access_token=...
         # In the cloud form, hub_url already includes /api/<UUID>/, so the
         # path under the app is just /apps/<id>/<endpoint> (no extra /api/).
-        # Detect cloud by the cloud.hubitat.com host marker and adjust.
-        if "cloud.hubitat.com" in self.hub_url:
+        # Detect cloud by the URL's host and adjust.
+        self.is_cloud = urllib.parse.urlparse(self.hub_url).hostname == "cloud.hubitat.com"
+        if self.is_cloud:
             self._app_path_prefix = f"{self.hub_url}/apps/{app_id}"
         else:
             self._app_path_prefix = f"{self.hub_url}/apps/api/{app_id}"
@@ -770,9 +784,8 @@ class HubitatMcpClient:
             "jsonrpc": "2.0",
             "id": self._request_id,
             "method": method,
+            "params": _with_modern_meta(params),
         }
-        if params is not None:
-            payload["params"] = params
 
         expected_headers = self._modern_headers(payload)
         if headers is None:
@@ -930,7 +943,7 @@ class HubitatMcpClient:
         """Use the stateless 2026-07-28 connection/capability entry point."""
         return self._send("server/discover")
 
-    def raw_request(self, payload: Any, headers: dict | None = None) -> requests.Response:
+    def raw_request(self, payload: Any, headers: dict | None = None, *, meta: bool = True) -> requests.Response:
         """POST a raw JSON-RPC body (single object, batch array, or notification)
         and return the raw requests.Response — no result-unwrapping, no
         error-raising. Retries transient 5xx/network flake like _send. Used by
@@ -942,9 +955,8 @@ class HubitatMcpClient:
         Omitting it derives the 2026-07-28 MCP-Protocol-Version / Mcp-Method /
         Mcp-Name headers from the single message. A batch therefore must provide its
         explicit modern routing headers. The cloud relay forwards these headers and
-        preserves the hub's status code, both probe-verified. Do NOT send an `Origin`
-        here: Origin handling is covered by the Spock matrix only, so the suite's own
-        hub connection can never depend on it.
+        preserves the hub's status code, both probe-verified. A single modern request gets
+        the required params._meta unless `meta=False` (the missing-metadata negative test).
         """
         if headers is None:
             assert isinstance(payload, dict), (
@@ -960,6 +972,9 @@ class HubitatMcpClient:
                 "raw E2E requests may use only 2026-07-28 or an unsupported-version "
                 "negative control; headerless and legacy revisions are forbidden"
             )
+        if (meta and isinstance(payload, dict) and payload.get("id") is not None
+                and headers.get("MCP-Protocol-Version") == MODERN_PROTOCOL_VERSION):
+            payload = {**payload, "params": _with_modern_meta(payload.get("params"))}
         time.sleep(REQUEST_GAP_SECONDS)   # same optional pacing as _send (see the limiter note there)
         last_exc: Exception | None = None
         for attempt in range(3):
@@ -1212,8 +1227,8 @@ class LegacyEraClient:
 
     Deliberately NOT a HubitatMcpClient subclass, and deliberately without any of its
     conveniences (gateway auto-routing, MRTR continuation, op timings, catalog maps).
-    The endpoint serves two eras and every currently shipping production client speaks
-    the legacy one, so the only way to keep proving that half of the contract is to put
+    The endpoint serves two eras and many shipping clients still speak the legacy
+    one (2025-11-25), so the only way to keep proving that half of the contract is to put
     the 2025 wire shape on the wire verbatim. Use it ONLY inside the legacy_protocol
     group -- the rest of the suite rides 2026-07-28 by contract (HubitatMcpClient._send
     asserts its own headers to keep it that way).
@@ -1224,8 +1239,8 @@ class LegacyEraClient:
         sent them would not be a legacy client, and the server must never require them
         of one.
       - MCP-Protocol-Version carries what `initialize` negotiated (REQUIRED on every POST
-        since 2025-06-18), which is never the modern revision. Before the handshake the
-        requests are headerless, which is what a pre-2025-06-18 client sends.
+        after the handshake), which is never the modern revision. Only the handshake itself
+        is headerless; the server refuses any other headerless request.
       - No params._meta protocol stamping.
       - Results are read VERBATIM and never expected to carry resultType: jsonRpcResult
         stamps it only on modern-era requests, because a legacy client parses an empty
@@ -4126,6 +4141,43 @@ class TestRunner:
                 f"enable + dataValues on a disabled device must land both: {re_enabled}"
             assert {row.get("property") for row in re_enabled.get("changes", [])} == {"enabled", "dataValue.afterEnable"}, \
                 f"both the enable and the data value must report as changes: {re_enabled}"
+            # A credential-named toggle preference holds no secret, so it reads and echoes as stored.
+            toggle_driver = "Deadman Test Target Toggle Driver"
+            driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
+                f'metadata {{ definition(name: "{toggle_driver}", namespace: "mcptest", author: "ci") {{ capability "Switch" }}\n'
+                'preferences { input "usePassword", "bool", title: "Use password"\ninput "lockPin", "text", title: "PIN" } }\n'
+                'def on() {}\ndef off() {}\n'}})
+            assert driver.get("driverId"), f"creating the toggle driver failed: {driver}"
+            toggle_dni = ""
+            try:
+                made = self.client.call_tool("hub_manage_virtual_device", {
+                    "action": "create", "customDriver": {"namespace": "mcptest", "name": toggle_driver},
+                    "deviceLabel": f"{PREFIX}Toggle", "confirm": True}).get("device") or {}
+                toggle_dni = str(made.get("deviceNetworkId") or "")
+                assert made.get("id") and toggle_dni, f"could not create the toggle device: {made}"
+                saved = self.client.call_tool("hub_update_device", {"deviceId": str(made["id"]), "preferences": {
+                    "usePassword": {"type": "bool", "value": True}, "lockPin": {"type": "text", "value": "4321"}}})
+                shown = {row.get("property"): (row.get("newValue") or {}).get("value") for row in saved.get("changes", [])}
+                assert shown == {"preference.usePassword": True, "preference.lockPin": "***redacted (password)***"}, saved
+                prefs = {p.get("name"): p for p in self.client.call_tool("hub_get_device", {
+                    "deviceId": str(made["id"]), "mode": "configuration"}).get("preferences") or []}
+                assert prefs["usePassword"].get("value") is True and "redacted" not in prefs["usePassword"], prefs
+                assert prefs["lockPin"].get("value") == "***redacted (password)***", prefs
+            finally:
+                # Best effort: a failed delete is reported, not raised, so it never replaces the result.
+                cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                    "type": "driver", "itemId": driver["driverId"], "confirm": True}})]
+                if toggle_dni:
+                    cleanup.insert(0, ("hub_manage_virtual_device", {
+                        "action": "delete", "deviceNetworkId": toggle_dni, "confirm": True}))
+                for tool, args in cleanup:
+                    try:
+                        res = self.client.call_tool_result(tool, args)
+                    except (McpError, requests.RequestException) as exc:
+                        print(f"  [WARN] toggle fixture cleanup: {tool} failed: {exc}")
+                        continue
+                    if isinstance(res, dict) and res.get("success") is False:
+                        print(f"  [WARN] toggle fixture cleanup: {tool} failed: {res.get('error')}")
             # A long written value is reported by its length instead of echoed, so the result stays under the
             # 99,000-byte cap and keeps its outcome. The fixture device and the value go in the finally below.
             big = "Q" * 105000
@@ -4388,7 +4440,10 @@ class TestRunner:
                                       device_update_args(device_id, patch), f"{profile['path']} configuration edit")
             assert result.get("success") is True, f"Configuration edit failed: {result}"
             assert not result.get("errors"), f"Configuration edit reported success with rejected fields: {result}"
-            assert result.get("mrtr", {}).get("continued") is True, f"Device update bypassed MRTR: {result}"
+            # A fast update finishes in its first request and carries no continuation block;
+            # a continued one reports how it continued.
+            assert "mrtr" not in result or result["mrtr"].get("continued") is True, \
+                f"Device update reported a malformed continuation block: {result}"
             # Read back as requested: changed, or already that value before the save.
             changed = {row.get("property") for row in result.get("changes", [])} | set(result.get("unchanged", []))
             pane_fields = {"retryEnabled", "showOnHome", "defaultCurrentState"} & patch.keys()
@@ -5208,6 +5263,9 @@ class TestRunner:
 
     @test("virtual_device_lifecycle")
     def test_create_virtual_switch(self) -> None:
+        # Write ids already logged, so the records asserted below belong to this create alone.
+        prior_write_ids = {(e.get("details") or {}).get("writeId") for e in self.client.call_tool(
+            "hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100}).get("entries", [])}
         cw = self._soft_write(
             lambda: self.client.call_tool("hub_manage_virtual_device", {
                 "action": "create",
@@ -5243,12 +5301,28 @@ class TestRunner:
                 self.created_device_dnis.append(found_dni)
         assert result.get("success") or result.get("id") or result.get("deviceId") or dni, \
             f"create virtual device failed: {result}"
-        assert result.get("mrtr", {}).get("continued") is True, f"Virtual-device creation bypassed MRTR: {result}"
-        # The first request reserves, claims and runs the write; a fast one completes there,
-        # so a client that never echoes requestState still gets the result.
+        # The first request reserves, claims and runs the write; a fast one completes there with
+        # the tool's own result and no continuation block, so a client that never echoes
+        # requestState still gets it.
+        assert "mrtr" not in result, f"a one-request create must carry no continuation block: {result}"
         assert create_rounds == 0, (
             "a fast virtual-device create should complete in its first request, saw "
             f"{create_rounds} continuation round(s)")
+        # A modern write that finished in one request is still on record for a client that lost
+        # the response: in recentWrites, and as a started/finished pair in the write log.
+        info = self.client.call_tool("hub_get_info", {})
+        rows = [r for r in info.get("recentWrites") or [] if r.get("tool") == "hub_manage_virtual_device"
+                and str(r.get("deviceId")) == str(self.virtual_switch_id)]
+        assert rows and rows[0].get("status") == "finished", f"recentWrites lacks the finished create: {info.get('recentWrites')}"
+        logs = self.client.call_tool("hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100})
+        records = [e.get("details") or {} for e in logs.get("entries", [])
+                   if (e.get("details") or {}).get("tool") == "hub_manage_virtual_device"
+                   and (e.get("details") or {}).get("writeId") not in prior_write_ids]
+        finished = [d for d in records if d.get("phase") == "finished" and d.get("transport") == "modern"]
+        assert finished and finished[-1].get("outcome") == "completed", \
+            f"the modern create left no completed write record: {records}"
+        assert any(d.get("phase") == "started" and d.get("writeId") == finished[-1].get("writeId") for d in records), \
+            f"the finished modern write record has no started record with the same writeId: {records}"
 
     def _native_device_command(self, args: dict) -> dict:
         result = self.client.call_tool("hub_call_device_command", args)
@@ -7631,6 +7705,7 @@ def pagePw() {
             input "doorLedPin", "text", title: "Door LED pin", required: false
             input "lockErrorCode", "text", title: "Lock error code", required: false
             input "note", "text", title: "Note", required: false
+            input "mirror", "text", title: "Mirror", options: ["1", "2"], required: false
             input "p2", "password", title: "Second password", required: false
             input "p3", "password", title: "Short password", required: false
             input "temperatureSensor", "text", title: "Sensor", required: false
@@ -7638,6 +7713,8 @@ def pagePw() {
             paragraph "p-state: ${settings.p == 'SECRET_VALUE' ? 'kept' : 'changed'}"
             paragraph "login: ${settings.p}"
             paragraph "short: ${settings.p3}; pw12 stays"
+            paragraph "toggle: true"
+            paragraph "broker: ${settings.broker}"
             href "pageMore", title: "More", description: "open"
         }
     }
@@ -7645,7 +7722,13 @@ def pagePw() {
 
 def pageMore() {
     dynamicPage(name: "pageMore", title: "More") {
-        section { input "note2", "text", title: "Second note", required: false }
+        section {
+            input "note2", "text", title: "Second note", required: false
+            input "usePassword", "bool", title: "Use password", required: false
+            input "authToken2", "text", title: "Second token", required: false
+            input "valToken.1", "text", title: "Token", required: false
+            input "broker", "password", title: "Broker login", required: false
+        }
     }
 }
 
@@ -7690,6 +7773,9 @@ def updated() {}
                                                            "doorLedPin": "13", "lockErrorCode": "E42",
                                                            "p2": "temp", "p3": "pw1"}}, instance_id)
             assert first.get("success") is True, f"setting the password failed: {first}"
+            # A credential-named toggle stored on another page: its "true" is not a secret to look for in this page's text.
+            toggled = self._native_app("update", {"fields": {"usePassword": True}, "page": "pageMore"}, instance_id)
+            assert toggled.get("success") is True, f"storing the toggle failed: {toggled}"
             # Credential-named text inputs: the form result masks them like hub_get_app_config does.
             form = self._native_app_form(instance_id, {"kind": "open"})
             shown = {f["name"]: f.get("value") for f in form.get("fields", []) if f["name"] in ("apiKey", "disarmPin")}
@@ -7713,6 +7799,7 @@ def updated() {}
                 text = json.dumps(payload)
                 assert "login: ***redacted (password)***" in text and secret not in text, f"{where} printed the stored password: {payload}"
                 assert "short: ***redacted (password)***; pw12 stays" in text, f"{where} did not mask the short password as a word: {payload}"
+                assert "toggle: true" in text, f"{where} masked a toggle's value in the page text: {payload}"
                 names = {i.get("name") for s in (payload.get("page") or {}).get("sections", []) for i in s.get("inputs", [])}
                 assert "temperatureSensor" in names, f"{where} rewrote an input name holding a password: {sorted(names)}"
                 ids = {c.get("controlId") for c in payload.get("controls") or []}
@@ -7733,6 +7820,50 @@ def updated() {}
             for where, text in (("configPageError", boom_config.get("configPageError")), ("the form", boom_form.get("error")),
                                 ("the update", boom_update.get("error"))):
                 assert "***redacted (password)***" in str(text), f"{where} did not carry the masked page error: {text}"
+            # A toggle beside a credential holding the same word reads as stored, in the page and in the form. A
+            # credential-named text is plain only among a Rule Machine rule's settings: here valToken.1 is a credential.
+            val_token, broker = "vt-e2e-7c3a", "brk-e2e-41aa"
+            same = self._native_app("update", {"fields": {"authToken2": "true", "valToken.1": val_token, "broker": broker}, "page": "pageMore"}, instance_id)
+            assert same.get("success") is True, f"storing the second token failed: {same}"
+            more_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageMore"}})
+            more_form = self._native_app_form(instance_id, {"kind": "open", "page": "pageMore"})
+            for where, rows in (("hub_get_app_config", [i for s in (more_config.get("page") or {}).get("sections", []) for i in s.get("inputs", [])]),
+                                ("the form", more_form.get("fields", []))):
+                values = {r.get("name"): r.get("value") for r in rows if r.get("name") in ("usePassword", "authToken2", "valToken.1")}
+                assert str(values.get("usePassword")).lower() == "true" and values.get("authToken2") == "***redacted (password)***" \
+                    and values.get("valToken.1") == "***redacted (password)***", f"{where} masked the toggle or showed a token: {values}"
+            toggle_row = next((f for f in more_form.get("fields", []) if f.get("name") == "usePassword"), None)
+            assert toggle_row is not None and "redacted" not in toggle_row, f"the form marked the toggle redacted: {toggle_row}"
+            for where, payload in (("hub_get_app_config", more_config), ("the form", more_form)):
+                assert val_token not in json.dumps(payload), f"{where} printed another app's valToken.1: {payload}"
+            # The root page leaves pageMore's settings untyped, so its text is checked against their App Status types:
+            # a text token holding "true" and a password under an ordinary name are both masked there.
+            root_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id}})
+            root_text = json.dumps(root_config)
+            assert "toggle: ***redacted (password)***" in root_text and "broker: ***redacted (password)***" in root_text \
+                and broker not in root_text and "pageTextNote" not in root_config, f"the page printed another page's secret: {root_config}"
+            # A text input can carry options; its value is still free text, so a password it repeats is masked.
+            mirrored = self._native_app("update", {"fields": {"mirror": broker}}, instance_id)
+            assert mirrored.get("success") is True, f"storing the mirror failed: {mirrored}"
+            for where, payload in (("hub_get_app_config", self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id}})),
+                                   ("the form", self._native_app_form(instance_id, {"kind": "open", "page": "pagePw"}))):
+                assert "mirror" in json.dumps(payload) and broker not in json.dumps(payload), f"{where} printed a password in an input with options: {payload}"
+            # Cleared, so the backup check below finds no copy of it.
+            self._native_app("update", {"fields": {"mirror": ""}}, instance_id)
+            # A URL parameter is judged by the credential-name test settings use: key= reads as stored, token= masked.
+            url_token = "E2E-URLTOK-607"
+            noted = self._native_app("update", {"fields": {"note2": f"http://h.invalid/?key=APPKEY607&token={url_token}"}, "page": "pageMore"}, instance_id)
+            assert noted.get("success") is True, f"storing the URL note failed: {noted}"
+            url_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {
+                "appId": instance_id, "pageName": "pageMore", "includeSettings": True}})
+            url_form = self._native_app_form(instance_id, {"kind": "open", "page": "pageMore"})
+            expected_url = "http://h.invalid/?key=APPKEY607&token=***redacted (password)***"
+            for where, value in (("includeSettings", (url_config.get("settings") or {}).get("note2")),
+                                 ("the page input", self._app_config_input_values(url_config).get("note2")),
+                                 ("the form", {f["name"]: f.get("value") for f in url_form.get("fields", [])}.get("note2"))):
+                assert value == expected_url, f"{where} read the URL note as {value!r}"
+            for where, payload in (("hub_get_app_config", url_config), ("the form", url_form)):
+                assert url_token not in json.dumps(payload), f"{where} printed the URL's token: {payload}"
             # A board pin and a status code next to a credential word are not credentials.
             assert named.get("doorLedPin") == "13" and named.get("lockErrorCode") == "E42", \
                 f"includeSettings hid a board pin or status code: {named}"
@@ -7787,7 +7918,8 @@ def updated() {}
             assert "login: ***redacted (password)***" in stored_page and "short: ***redacted (password)***; pw12 stays" in stored_page, \
                 f"the snapshot's page text does not mask the printed passwords: {stored_page}"
             assert '"temperatureSensor"' in stored_page, f"the snapshot rewrote an input name holding a password: {stored_page}"
-            assert api_key not in content and pin not in content, "the pre-write snapshot stores a credential-named text value"
+            assert not [v for v in (api_key, pin, val_token, broker) if v in content], \
+                "the pre-write snapshot stores a credential-named text value"
             assert {"p", "apiKey", "disarmPin"} <= set(json.loads(content).get("redactedSettings") or []), \
                 f"the snapshot does not list the redacted settings: {sorted(json.loads(content))}"
 
@@ -7805,7 +7937,7 @@ def updated() {}
             assert cleared.get("success") is True, f"clearing the password failed: {cleared}"
             again = self._rm_restore(key, preserveRuleId=True)
             assert again.get("success") is True and again.get("passwordsToReenter") == ["p"] \
-                and sorted(again.get("passwordsKept") or []) == ["apiKey", "disarmPin", "p2", "p3"], \
+                and sorted(again.get("passwordsKept") or []) == ["apiKey", "authToken2", "broker", "disarmPin", "p2", "p3", "valToken.1"], \
                 f"an in-place restore over an empty password should ask for it again and keep the live text secrets: {again}"
             assert "enter" in str(again.get("note")).lower(), f"the restore note should say to enter the password again: {again}"
 
@@ -8276,9 +8408,12 @@ def updated() {}
         return values
 
     def _rm_snapshot(self, app_id: Any) -> dict:
+        # Action labels are left out: Rule Machine draws some from the whole settings map (EcoMode Offset from a
+        # variable), whose order moves when its pages are posted, while the actions and settings are unchanged.
         doc = self._native_rule_document(app_id)
-        return {"document": {key: doc.get(key) for key in ("actions", "conditions", "triggers", "expressions", "variables")},
-                "settings": self._rm_settings(app_id)}
+        document = {key: doc.get(key) for key in ("conditions", "triggers", "expressions", "variables")}
+        document["actions"] = [{key: value for key, value in row.items() if key != "label"} for row in doc.get("actions") or []]
+        return {"document": document, "settings": self._rm_settings(app_id)}
 
     def _rm_call(self, args: dict) -> dict:
         """hub_set_rule, with a refusal (validation or runtime, always an isError result) returned as its payload."""
@@ -8723,6 +8858,11 @@ def updated() {}
                 # The hub accepts a click on a disabled rule but runs none of its handlers, so every hub_call_rule
                 # action is refused before anything is dispatched, a batch naming it included, and the rule is unchanged.
                 disabled_before = self._rm_health(app_id)
+                # Rule Machine gives no line text for a disabled rule, so the read returns none, never the stored text.
+                silent = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+                assert silent["health"]["disabled"] is True and silent["health"]["brokenRows"] is None and (silent.get("triggers") and silent.get("actions")), silent
+                assert all(text is None for section in ("conditions", "triggers") for text in silent[section].values()), silent
+                assert not any("label" in row or "label" in (row.get("value") or {}) for row in silent["actions"]), silent["actions"]
                 for action, rule_ids in (("actions", app_id), ("pause", app_id), ("stop", app_id), ("resume", [app_id]), ("start", [app_id])):
                     try:
                         refused_call = self.client.call_tool("hub_call_rule", {"ruleId": rule_ids, "action": action})
@@ -8914,16 +9054,25 @@ def updated() {}
 
     @test("native_apps")
     def test_clone_stage_disabled(self) -> None:
-        # Clone and import can stage the copy disabled; the source stays enabled.
+        # Clone and import can stage the copy disabled; the source stays enabled. An unnamed clone of a paused
+        # rule keeps the source's name, with one (Paused) tag.
         source, _ = self._rm_rule("StageSrc", [native_log("stage source")])
         copies = []
+
+        def label(app: Any) -> str:
+            return self.client.call_tool("hub_get_app_config", {"appId": app})["app"]["label"]
         try:
+            paused = self.client.call_tool("hub_call_rule", {"ruleId": source, "action": "pause"})
+            assert paused.get("success") is True, paused
             clone = self.client.call_tool("hub_clone_native_app", {
-                "appId": source, "newName": f"{PREFIX}StagedClone_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
+                "appId": source, "stageDisabled": True, "confirm": True})
             if clone.get("newAppId"):
                 copies.append(str(clone["newAppId"]))
                 self.created_native_app_ids.append(copies[-1])
             assert clone.get("success") is True and copies[-1] in map(str, clone.get("stagedDisabled", [])), clone
+            assert "hub_call_rule(action='stop')" in clone.get("note", ""), f"the clone note does not say a stopped rule's copy runs: {clone}"
+            self._rm_wait(lambda: label(source).count("(Paused)") == 1 and label(copies[0]) == label(source),
+                          what="the unnamed clone's name")
             exported = self.client.call_tool("hub_export_native_app", {"appId": source})
             assert exported.get("success") is True and exported.get("jsonContent"), exported
             imported = self.client.call_tool("hub_import_native_app", {
@@ -8953,6 +9102,10 @@ def updated() {}
             failed = [r for r in rows if r.get("success") is not True]
             assert result.get("success") is (not failed), result
             assert sorted(str(r["ruleId"]) for r in failed) == sorted(map(str, result.get("failedRuleIds", []))), result
+            # The suite's client speaks 2026-07-28, where a batch that outruns one request continues by
+            # itself and never hands its remainder back. Two rules usually fit one request; the rounds say.
+            assert "remainingRuleIds" not in result, f"a modern rule batch handed its remainder back: {result}"
+            print(f"    rule batch: rounds={self.client._last_continuation_rounds} mrtr={result.get('mrtr')}")
             for app_id in ids:
                 self._rm_wait(lambda app_id=app_id: self._rm_health(app_id).get("stopped") is True, what=f"rule {app_id} stopped")
         finally:
@@ -9057,6 +9210,18 @@ def updated() {}
             assert "e2e-cookie-value" not in json.dumps(plain), "the cookie local leaked through the rule's page"
             local_rows = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []
             assert [(row.get("name"), row.get("redacted")) for row in local_rows] == [("e2eSessionCookie", True)], local_rows
+            # Rule Machine's own page accepts a dot in a local's name, so a local can be named like a Token action's position
+            # setting; its value is masked. The page leaves a Boolean's true/false options on the text value input.
+            page = self._rm_open(app_id, "selectActions")
+            page = self._rm_submit(app_id, page, control=next(row for row in page["controls"] if row.get("name") == "moreVar"))
+            for fields in ({"hbVar": "valToken.1"}, {"varType": "String"}, {"varValue": "E2E_VT_LOCAL"}):
+                page = self._rm_submit(app_id, page, fields=fields)
+            vt_read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []})
+            vt_row = next((row for row in vt_read.get("localVariables") or [] if row.get("name") == "valToken.1"), None)
+            assert vt_row == {"name": "valToken.1", "type": "string", "value": None, "redacted": True}, vt_read
+            vt_page = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "includeStatus": True})
+            vt_form = self._rm_open(app_id, "selectActions")
+            assert "E2E_VT_LOCAL" not in json.dumps([vt_page, vt_form]), "the valToken.1 local leaked through a page or form"
             # A URL in a local's value has its secret query value masked as the same URL in settings is, in hub_get_rule's
             # localVariables and in the App Status appState.
             self._rm_update(app_id, [native_change("variable", operation="create", name="e2eNote", type="string", value="http://x.invalid/?token=E2E_QTOK")])
@@ -9069,18 +9234,18 @@ def updated() {}
             # A row carrying a marker is marked as not fit to write back.
             noted_locals = next((row for row in noted.get("appState") or [] if row.get("name") == "allLocalVars"), None)
             assert noted_locals is not None and noted_locals.get("redacted") is True, noted_locals
-            # An HTTP Get action keeps its URL, query string included, as a setting: a secret-named query value reads
-            # masked, by the short URL names (apikey) and by the credential names settings use (psw, clientSecret),
-            # whole even when the value holds a '?', so no tail after it (PSW&) survives.
+            # An HTTP Get action keeps its URL, query string included, as a setting: a query value whose name looks like
+            # a credential by the test settings use (apikey, psw, clientSecret) reads masked, whole even when the value
+            # holds a '?', so no tail after it (PSW&) survives; key= is not a credential name and reads as stored.
             # The URL's password holds an '@', so it runs to the authority's last '@' and is masked whole.
             http_id = self._rm_ids(self._rm_update(app_id, [self._rm_action("messageActs", "getHTTPGet", [(
-                "httper", "text", "http://user:E2EPW1@UPW2@192.0.2.1/x?apikey=E2E_SECRET&psw=E2E?PSW&clientSecret=E2E_CLIENT&room=den")])]))[0]
+                "httper", "text", "http://user:E2EPW1@UPW2@192.0.2.1/x?apikey=E2E_SECRET&psw=E2E?PSW&clientSecret=E2E_CLIENT&key=E2E_PLAINKEY&room=den")])]))[0]
             read_settings = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["settings"]})
             http_rows = [row for row in read_settings.get("settings") or [] if str(row.get("name", "")).startswith("httper.")]
             urls = [row.get("value") for row in http_rows]
             masked = "***redacted (password)***"
             # The URL's own password reads masked too, its user name kept.
-            assert urls == [f"http://user:{masked}@192.0.2.1/x?apikey={masked}&psw={masked}&clientSecret={masked}&room=den"], urls
+            assert urls == [f"http://user:{masked}@192.0.2.1/x?apikey={masked}&psw={masked}&clientSecret={masked}&key=E2E_PLAINKEY&room=den"], urls
             assert all(row.get("redacted") is True for row in http_rows), http_rows
             for secret in ("E2EPW1", "UPW2", "E2E_SECRET", "E2E?PSW", "PSW&", "E2E_CLIENT"):
                 assert secret not in json.dumps(read_settings), f"the HTTP action's {secret} came back in clear"
@@ -9117,13 +9282,13 @@ def updated() {}
             self._rm_update(app_id, [
                 native_change("variable", operation="create", name="e2eDoorPin", type="string", value="Q7ZX"),
                 native_change("variable", operation="create", name="e2ePassword", type="string", value="E2EhunterQ7ZX"),
-                native_change("variable", operation="create", name="e2eMatrix", type="string", value="http://192.0.2.1/m;key=E2E_SEMI&mode=on"),
-                native_change("variable", operation="create", name="e2eFragment", type="string", value="http://192.0.2.1/f#sig=E2E_HASH")])
+                native_change("variable", operation="create", name="e2eMatrix", type="string", value="http://192.0.2.1/m;apikey=E2E_SEMI&mode=on"),
+                native_change("variable", operation="create", name="e2eFragment", type="string", value="http://192.0.2.1/f#token=E2E_HASH")])
             locals_now = {row.get("name"): row for row in
                           self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []}
-            assert locals_now["e2eMatrix"].get("value") == f"http://192.0.2.1/m;key={masked}&mode=on" \
+            assert locals_now["e2eMatrix"].get("value") == f"http://192.0.2.1/m;apikey={masked}&mode=on" \
                 and locals_now["e2eMatrix"].get("redacted") is True, locals_now
-            assert locals_now["e2eFragment"].get("value") == f"http://192.0.2.1/f#sig={masked}" \
+            assert locals_now["e2eFragment"].get("value") == f"http://192.0.2.1/f#token={masked}" \
                 and locals_now["e2eFragment"].get("redacted") is True, locals_now
             page_dump = json.dumps(self.client.call_tool("hub_get_app_config", {"appId": str(app_id)}))
             for secret in ("E2Ehunter", "Q7ZX", "E2E_SEMI", "E2E_HASH"):
@@ -9224,9 +9389,8 @@ def updated() {}
     def test_rule_health_broken_true_on_dangling_trigger(self) -> None:
         # Deleting a trigger's device leaves the rule broken while its compiled flag still reads false until its
         # page renders. Nothing renders it here: hub_get_rule and the hub_set_rule update ask the rule's own
-        # broken() check, and name each row Rule Machine's label methods mark by its native id from the device
-        # settings. The two-trigger rule's page joins its triggers with an OR line, which must not shift the ids.
-        # A deleted condition device is marked without making the rule broken, so its rule stays editable.
+        # broken() check, and name each row Rule Machine draws as broken by its native id.
+        # A deleted condition device is listed without making the rule broken, so its rule stays editable.
         device_id, dni, _ = self._rm_disposable_switch("RHBrokenDev")
         second_id, second_dni, _ = self._rm_disposable_switch("RHBrokenDev2")
         app_id, _ = self._rm_rule("RHBroken", [self._rm_switch_trigger(device_id), self._rm_switch_trigger(second_id),
@@ -9244,6 +9408,11 @@ def updated() {}
             cond_rows = self._native_rule_document(cond_id).get("conditions") or {}
             gone, spare, bound = sorted(cond_rows, key=int)
             gated_action = self._rm_ids(self._rm_update(cond_id, [native_log("gated by a deleted device", condition=gone)]))[0]
+            # The gated action moves into an IF created after it, so its id no longer follows the rule's order.
+            nested = self._rm_ids(self._rm_update(cond_id, [self._rm_switch_condition(self._ensure_perm_fixture("switch_a"))]))[0]
+            wrap = self._rm_ids(self._rm_update(cond_id, [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[nested]),
+                                                          native_change("terminator", subtype="endIf")]))
+            self._rm_update(cond_id, [native_change("order", ids=[wrap[0], gated_action, wrap[1]])])
             bound_trigger = self._rm_ids(self._rm_update(cond_id, [native_change("trigger", capability="Switch", fields=[
                 *self._rm_switch_fields(self._ensure_perm_fixture("switch_a"), trigger=True),
                 native_field("isCondTrig.#", "bool", True), native_field("condTrig.#", "enum", bound)])]))[0]
@@ -9258,18 +9427,18 @@ def updated() {}
             self._rm_delete_device(dni)
             self._rm_delete_device(second_dni)
             # Rule Machine does not call a rule broken for a condition whose device was deleted: broken() stays false.
-            # Its label methods mark the row; the gated condition is in its own list of conditions in use, and the
-            # ticked Conditional Trigger's condition counts too, but not the spare one the unticked box still names.
+            # Its own lines show the rows: the three conditions it draws empty, the spare one nothing uses included, and the
+            # action gated on one of them.
             cond_health = self._rm_health(cond_id)
             assert cond_health.get("broken") is False and cond_health.get("ok") is False, cond_health
             marked_rows = cond_health.get("brokenRows") or []
-            assert sorted((row.get("kind"), str(row.get("id")), row.get("setting")) for row in marked_rows
-                          if row.get("kind") == "condition" and row.get("id") is not None) == \
-                sorted([("condition", str(gone), f"rDev_{gone}"), ("condition", str(bound), f"rDev_{bound}")]), (spare, cond_health)
-            # The spare condition is marked too but nothing uses it, so it is listed by its label line, without an id.
-            assert len([row for row in marked_rows if row.get("kind") == "condition" and row.get("id") is None]) == 1, (spare, cond_health)
-            # The action gated on the marked condition has no device of its own, so it is listed without an id.
-            assert all(row.get("id") is None for row in marked_rows if row.get("kind") == "action"), cond_health
+            assert [(row.get("kind"), str(row.get("id")), row.get("text")) for row in marked_rows[:-1]] == \
+                [("condition", str(row_id), "") for row_id in (gone, spare, bound)], (spare, cond_health)
+            assert [marked_rows[-1].get("kind"), str(marked_rows[-1].get("id"))] == ["action", str(gated_action)] \
+                and "**Broken Condition**" in str(marked_rows[-1].get("text")), cond_health
+            # Its text is the line the actions section shows, with the indent its IF gives it.
+            drawn = {str(row["id"]): row.get("label") for row in self._native_rule_document(cond_id).get("actions") or []}
+            assert marked_rows[-1].get("text") == drawn[gated_action] and drawn[gated_action].startswith("\t"), (drawn, cond_health)
             assert any("does not call the rule broken" in str(issue) for issue in cond_health.get("issues") or []), cond_health
             # The Hubitat UI edits such a rule, so the update goes ahead and reports the rows already marked.
             edited = self._rm_update(cond_id, [native_log("written beside marked rows")])
@@ -9305,18 +9474,17 @@ def updated() {}
             health = self._rm_health(app_id)
             assert health.get("broken") is True and health.get("ok") is False and health.get("ruleFormat") == "rm", health
             rows = health.get("brokenRows") or []
-            assert [(row.get("kind"), row.get("id"), row.get("setting")) for row in rows] == \
-                [("trigger", "1", "tDev1"), ("trigger", "2", "tDev2")], health
-            assert all(str(row.get("text") or "").endswith("turns on") for row in rows), health
+            # Rule Machine draws nothing for a trigger whose device is gone, in the health and in the section.
+            assert rows == [{"kind": "trigger", "id": "1", "text": ""}, {"kind": "trigger", "id": "2", "text": ""}], health
             # The read wrote nothing: the rule's actions are as created.
             read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["actions", "triggers"]})
-            assert sorted(read.get("triggers") or {}) == ["1", "2"], read
+            assert read.get("triggers") == {"1": "", "2": ""}, read
             # The update asks the same check before any backup or write, and names the row by kind and id.
             backups_before = self._rm_backup_keys(edit_id)
             refused = self._rm_call({"operation": "update", "ruleId": int(edit_id),
                                      "args": {"changes": [native_log("not written")]}, "confirm": True})
             error = self._rm_refused(refused)
-            assert "already broken: trigger 1 (" in error and refused.get("partial") is False, refused
+            assert "already broken: trigger 1;" in error and refused.get("partial") is False, refused
             assert [(row.get("kind"), row.get("id")) for row in refused.get("brokenRows") or []] == [("trigger", "1")], refused
             assert "operation:'form'" in str(refused.get("note")), refused
             assert self._rm_backup_keys(edit_id) == backups_before, "a refused update took a backup"
@@ -9703,7 +9871,18 @@ def updated() {}
     @test("native_apps")
     def test_set_rule_trigger_mutations(self) -> None:
         # Edit a trigger in place, refuse an unknown id, delete and re-add in one batch, stop a batch
-        # at its first invalid trigger, and bind a Conditional Trigger to a condition.
+        # at its first invalid trigger, and bind a Conditional Trigger to a condition. A rule whose only triggers
+        # register no subscription or job (End Point URLs, Private Boolean, Rule paused) still creates and updates.
+        for label, triggers in (("EndPoints", [native_change("trigger", capability=capability, fields=[])
+                                               for capability in ("Local End Point", "Cloud End Point")]),
+                                ("PBTrigger", [native_change("trigger", capability="Private Boolean",
+                                                             fields=[native_field("tstate#", "enum", "true")])]),
+                                ("RPTrigger", [native_change("trigger", capability="Rule paused", fields=[])])):
+            unsubscribed, _ = self._rm_rule(label, triggers)
+            try:
+                self._rm_update(unsubscribed, [native_log("no subscription")])
+            finally:
+                self._delete_native(unsubscribed)
         switch = self._ensure_perm_fixture("switch_a")
         # A log action: under deferred deletes the rule outlives the test, still triggered by the shared switch.
         app_id, created = self._rm_rule("TrigMut", [self._rm_switch_trigger(switch), native_log("trigger mutations")])
@@ -10438,7 +10617,8 @@ def updated() {}
     @test("native_apps")
     def test_set_rule_setvariable_from_device_and_math(self) -> None:
         # Set Variable from a device attribute, variable math, string copy and offsets; a numeric
-        # source cannot fill a String or Boolean target; running the actions computes the value.
+        # source cannot fill a String or Boolean target; running the actions computes the value. A Token
+        # action's position (valToken) is readable: a rule's setting is judged by its type, not its name.
         temperature = self.get_test_temperature_ids()[0]
         switch = self._ensure_perm_fixture("switch_a")
         names = self._ensure_perm_variables("sv_number", "sv_num_src", "sv_string", "sv_str_src", "sv_bool")
@@ -10457,10 +10637,14 @@ def updated() {}
             math("+", 10), math("-", target), math("+", 5.5), math("absolute", None),
             native_change("action", type="modeActs", subtype="getSetVariable", fields=[
                 native_field("xVarV.#", "enum", text), native_field("valStringOp.#", "enum", "Copy variable"),
-                native_field("xVar3.#", "enum", text_source)])])
+                native_field("xVar3.#", "enum", text_source)]),
+            native_change("action", type="modeActs", subtype="getSetVariable", fields=[
+                native_field("xVarV.#", "enum", text), native_field("valStringOp.#", "enum", "Token"),
+                native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", text_source),
+                native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
         runner = None
         try:
-            device, plus, minus, plus_dec, absolute, copied = [str(r["id"]) for r in created["actions"]]
+            device, plus, minus, plus_dec, absolute, copied, token = [str(r["id"]) for r in created["actions"]]
             values = self._rm_values(app_id)
             self._rm_assert_stored(values, device, {"tCustomAttr": "temperature", "customDev": [temperature]})
             self._rm_assert_stored(values, plus, {"xVar3": target, "valMathOp": "+", "valConst2": 10})
@@ -10468,6 +10652,8 @@ def updated() {}
             self._rm_assert_stored(values, plus_dec, {"valConst2": 5.5})
             assert "xVar4." + absolute not in values and "valConst2." + absolute not in values, values
             self._rm_assert_stored(values, copied, {"xVar3": text_source, "valStringOp": "Copy variable"})
+            self._rm_assert_stored(values, token, {"valStringOp": "Token", "valToken": 2})
+            assert "token(2)" in self._rm_page(app_id, "selectActions"), "the rule's page masked the token position"
             assert "numOp." + copied not in values and "customDev." + copied not in values, values
             self._rm_refuse_all(app_id, [[self._rm_variable_action(bad, "device attribute", [
                 native_field("customDev.#", "capability.*", str(switch)), native_field("tCustomAttr.#", "enum", "switch")])]
@@ -10479,6 +10665,16 @@ def updated() {}
             assert ran.get("success") is not False, ran
             self._rm_wait(lambda: float(self.client.call_tool("hub_get_variable", {"name": target})["value"]) == 10,
                           timeout=15, what=f"{target}=10")
+            # The native editor shows the token position as stored, not as a credential. Last: it leaves the editor open.
+            form = self._rm_open(app_id, "selectActions")
+            edit = [row for row in form["controls"] if row.get("kind") == "button"
+                    and row.get("name", "").split(".")[0] == token and row.get("controlId", "").endswith("||doAct")]
+            assert len(edit) == 1, form
+            form = self._rm_submit(app_id, form, control=edit[0])
+            form = self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+            token_field = next((f for f in form.get("fields") or [] if f.get("name") == "valToken." + token), None)
+            assert token_field is not None and "redacted" not in token_field and self._rm_equal(token_field.get("value"), 2), \
+                f"the form read the token position as {token_field}"
         finally:
             for rule in (app_id, runner):
                 if rule:
@@ -10512,11 +10708,15 @@ def updated() {}
             # sensor with no reading yet (the Omni fixture never reports energy) shows null there and compiles.
             self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
             omni = self._ensure_perm_fixture("omni")
-            energy = self._rm_ids(self._rm_update(app_id, [native_change("condition", capability="Energy meter", fields=[
+            added = self._rm_update(app_id, [native_change("condition", capability="Energy meter", fields=[
                 native_field("rDev_#", "capability.energyMeter", [str(omni)]), native_field("RelrDev_#", "enum", ">"),
-                native_field("state_#", "decimal", 70)])]))[0]
+                native_field("state_#", "decimal", 70)])])
+            energy = self._rm_ids(added)[0]
             label = str(self._native_rule_document(app_id)["conditions"][energy])
             assert "null" in label, f"the Omni fixture reported an energy value, so the no-reading label was not exercised: {label}"
+            assert "<span" in label, f"the drawn line lost its value's markup: {label}"
+            # The write's own result shows the line as the document does.
+            assert added["results"][0]["result"]["label"] == label, added["results"]
         finally:
             self._delete_native(app_id)
 
@@ -10595,31 +10795,89 @@ def updated() {}
             labelled = self._rm_update(app_id, [self._rm_switch_condition(odd_id), self._rm_switch_condition(url_id),
                                                 self._rm_switch_condition(word_id), self._rm_switch_trigger(word_id)])
             odd, url_cond, word_cond, word_trig = self._rm_ids(labelled)
-            assert "E2EN15KEY" not in json.dumps(labelled.get("results")), labelled.get("results")
+            assert "E2EN15" not in json.dumps(labelled.get("results")), labelled.get("results")
             read_conditions = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]}).get("conditions") or {}
             assert "**Broken Pipe**" in str(read_conditions.get(odd)), read_conditions
-            assert "?apikey=***redacted (password)***" in str(read_conditions.get(url_cond)) and "E2EN15KEY" not in json.dumps(read_conditions), read_conditions
+            assert "?apikey=***redacted (password)***" in str(read_conditions.get(url_cond)) and "E2EN15" not in json.dumps(read_conditions), read_conditions
             assert "BROKEN window null zone" in str(read_conditions.get(word_cond)), read_conditions
             self._rm_update(app_id, [native_delete("condition", odd), native_delete("condition", url_cond),
                                      native_delete("condition", word_cond), native_delete("trigger", word_trig)])
             self._rm_delete_device(odd_dni)
             self._rm_delete_device(url_dni)
             self._rm_delete_device(word_dni)
-            # Once a conditional action's device is deleted its condition renders "**Broken Condition**", which
+            # Rule Machine saves a line's text only when the line is edited, so after a device rename the read takes
+            # each line's text from Rule Machine itself: the new name, never the saved old one.
+            moved_id, moved_dni, old_label = self._rm_disposable_switch("RenameOld")
+            # Rule Machine does not escape a name, and the line comes back as drawn, so a name with brackets or tags is whole.
+            new_label = old_label.replace("RenameOld", "Rename <b>New</b> <Fan>")
+            moved = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(moved_id), self._rm_switch_trigger(moved_id),
+                                                          self._rm_switch_action(moved_id)]))
+            renamed = self.client.call_tool("hub_update_device", {"deviceId": moved_id, "fields": {"label": new_label}, "confirm": True})
+            assert renamed.get("success") is True, renamed
+            live = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+            assert live["health"]["broken"] is False, live["health"]
+            action_rows = {str(row["id"]): row for row in live.get("actions") or []}
+            lines = [str((live.get("conditions") or {}).get(moved[0])), str((live.get("triggers") or {}).get(moved[1])),
+                     str(action_rows.get(moved[2], {}).get("label"))]
+            assert all(new_label in line and old_label not in line for line in lines), lines
+            assert all("label" not in (row.get("value") or {}) for row in action_rows.values()), action_rows
+            # A device event changes the live values in the text, not the paged revision, so paging does not restart.
+            live_gate = self._rm_ids(self._rm_update(app_id, [native_log("live gate", condition=moved[0])]))[0]
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
+
+            def live_lines() -> list[str]:
+                read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+                return [str(read["conditions"][moved[0]]), str(read["triggers"][moved[1]]),
+                        next(str(row.get("label")) for row in read["actions"] if str(row["id"]) == live_gate)]
+
+            def first_page(section: str) -> str:
+                return self.client.call_tool("hub_get_rule", {
+                    "ruleId": int(app_id), "sections": [section], "cursor": "", "limit": 1})["page"]["revision"]
+            revisions = {section: first_page(section) for section in ("actions", "conditions", "triggers")}
+            for command in ("on", "off"):
+                self.client.call_tool("hub_call_device_command", {"deviceId": moved_id, "command": command})
+                self._rm_wait(lambda value=command: all(new_label in line and re.search(rf"\(<span[^>]*>{value}</span>\)", line) for line in live_lines()), what=f"live value {command}")
+                assert {section: first_page(section) for section in revisions} == revisions, command
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": False}))
+            self._rm_update(app_id, [native_delete("action", live_gate), native_delete("action", moved[2]), native_delete("condition", moved[0]), native_delete("trigger", moved[1])])
+            self._rm_delete_device(moved_dni)
+            # Once a condition's device is deleted Rule Machine draws it empty and marks the action it gates, which
             # Rule Machine does not call broken: the rule stays editable, until an edit of the gated action itself.
             gone_id, gone_dni, _ = self._rm_disposable_switch("CondGone")
             gone = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(gone_id)]))[0]
-            gated = self._rm_ids(self._rm_update(app_id, [native_log("gated by a deleted device", condition=gone)]))[0]
+            self._rm_update(app_id, [native_change("variable", operation="create", name="shown", type="integer", value=1)])
+            gated = self._rm_ids(self._rm_update(app_id, [native_log("gated by a deleted device %shown%", condition=gone)]))[0]
             self._rm_delete_device(gone_dni)
-            # Read before anything renders the page: broken() stays false, and the label methods mark the condition.
+            # Read before anything renders the page: broken() stays false, and the rows name the condition and its action.
             health = self._rm_health(app_id)
             assert health.get("broken") is False and health.get("ok") is False, health
-            assert ("condition", str(gone), f"rDev_{gone}") in \
-                [(row.get("kind"), str(row.get("id")), row.get("setting")) for row in health.get("brokenRows") or []], health
-            # Rule Machine's action labels carry a style block on the gated action's line, which is not the row's text.
+            assert {"kind": "condition", "id": str(gone), "text": ""} in (health.get("brokenRows") or []), health
+            # A row's text is the line alone, without the actions page's style block.
             assert not any("{" in str(row.get("text") or "") or "mdl-data-table" in str(row.get("text") or "")
                            for row in health.get("brokenRows") or []), health.get("brokenRows")
             assert "Broken Condition" in self._rm_page(app_id), "deleting the device did not break its condition"
+            gone_text = (self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]}).get("conditions") or {}).get(str(gone))
+            # Drawn as Rule Machine draws it, never the stored line with the deleted device's name.
+            assert gone_text == "", gone_text
+            # Rule Machine draws no actions page label while its Disable or Enable Actions view is open; the marked action is
+            # still listed, with an action disabled and after none is.
+            def marked_actions() -> list[tuple]:
+                return [(row.get("id"), "gated by a deleted device" in str(row.get("text"))) for row in self._rm_health(app_id).get("brokenRows") or []
+                        if row.get("kind") == "action"]
+            marked = marked_actions()
+            assert marked == [(str(gated), True)], marked
+            toggle = self._rm_open(app_id, "selectActions")
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name="disableL"))
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
+            assert self._rm_health(app_id).get("disabledActions") == [str(gated)] and marked_actions() == marked, self._rm_health(app_id)
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
+            assert self._rm_health(app_id).get("disabledActions") == [] and marked_actions() == marked, self._rm_health(app_id)
+            self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name="disableL"))
+            # With current values displayed, a write that changes one shown in the marked line adds no marked row.
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
+            self._rm_update(app_id, [native_change("variable", operation="set", name="shown", value=2)])
+            assert any("device 2)" in str(row.get("text")) for row in self._rm_health(app_id).get("brokenRows") or []), self._rm_health(app_id)
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": False}))
             # An unrelated edit is written, and reports the rows already marked before it.
             unrelated = self._rm_update(app_id, [native_log("unrelated")])
             assert any(str(row.get("id")) == str(gone) for row in unrelated.get("brokenRowsBefore") or []), unrelated
@@ -11130,11 +11388,36 @@ def updated() {}
             assert [v for k, v in values.items() if k.startswith("onOffSwitch.")] == [[str(replacement)]], values
         finally:
             self._delete_native(app_id)
+        # A deleted rule whose trigger device is gone too comes back by settings replay, which says why the exact
+        # copy was not used; the rule was stopped or paused when it was backed up, so the recreated rule is too.
+        for action, flag in (("stop", "stopped"), ("pause", "paused")):
+            trigger, trigger_dni, _ = self._rm_disposable_switch(f"Restore{flag}")
+            rule_id, _ = self._rm_rule(f"Restore{flag}Rule", [self._rm_switch_trigger(trigger), native_log(f"{flag} restore")])
+            recreated = None
+            try:
+                toggled = self.client.call_tool("hub_call_rule", {"ruleId": rule_id, "action": action})
+                assert toggled.get("success") is True, toggled
+                self._rm_wait(lambda rid=rule_id, f=flag: self._rm_health(rid).get(f) is True, what=f"{flag} before the delete")
+                deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
+                assert deleted.get("success") is True, deleted
+                self._untrack_native_app(rule_id)
+                self._rm_delete_device(trigger_dni)
+                restored = self.client.call_tool_result("hub_restore_backup", {
+                    "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+                recreated = restored.get("ruleId")
+                if recreated:
+                    self.created_native_app_ids.append(str(recreated))
+                assert restored.get("restoredVia") == "settingsReplay" and restored.get("nativeImportSkipped"), restored
+                assert f"{action} it now" not in restored.get("note", ""), restored
+                assert self._rm_health(recreated).get(flag) is True, f"the replayed copy of a {flag} rule runs"
+            finally:
+                self._delete_native(recreated or rule_id)
 
     @test("native_apps")
     def test_rm_rule_restore_brings_back_a_removed_trigger(self) -> None:
         # In place, a deleted trigger comes back; as a copy (preserveRuleId false) the backup builds a
-        # new rule; a repeated restore reports the copy it already made.
+        # new rule; a repeated restore reports the copy it already made. The rule is stopped when it is
+        # backed up, so the copy is stopped too.
         switch = self._ensure_perm_fixture("switch_a")
         app_id, created = self._rm_rule("RestoreTrigger", [self._rm_switch_trigger(switch, "on"), self._rm_switch_trigger(switch, "off"),
                                                           native_log("trigger recovery")])
@@ -11145,6 +11428,8 @@ def updated() {}
             self._rm_refuse(app_id, [self._rm_switch_condition(switch), native_change("required", tokens=["999999"])])
             assert self._native_rule_document(app_id)["triggers"] == created["triggers"] \
                 and not self._native_rule_document(app_id).get("conditions"), "a refused batch wrote a row"
+            stopped = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "stop"})
+            assert stopped.get("success") is True, stopped
             removed = self._rm_update(app_id, [native_delete("trigger", max(created["triggers"], key=int))])
             # Rule Machine's row counter does not step back when its highest row is deleted, so a new
             # condition takes the next id after the deleted trigger, never the deleted trigger's own.
@@ -11160,17 +11445,86 @@ def updated() {}
             copy_id = str(copied["ruleId"])
             self._untrack_native_app(app_id)
             self.created_native_app_ids.append(copy_id)
-            assert len(self._native_rule_document(copy_id)["triggers"]) == 2
+            doc = self._native_rule_document(copy_id)
+            assert len(doc["triggers"]) == 2 and doc["health"]["stopped"] is True and doc["health"]["eventSubscriptionCount"] == 0, doc
             again = self._rm_restore(key)
             assert again.get("alreadyRestored") is True and str(again.get("ruleId")) == copy_id, again
+            # Once the copy runs, a repeated restore no longer reports the stopped rule as restored.
+            started = self.client.call_tool("hub_call_rule", {"ruleId": copy_id, "action": "start"})
+            assert started.get("success") is True, started
+            again = self._rm_restore(key, refused=True)
+            assert again.get("alreadyRestored") is True and "not confirmed stopped" in again.get("error", ""), again
         finally:
             self._delete_native(copy_id or app_id)
+
+    def _rm_check_restore_without_token_position(self, key: str) -> None:
+        """A deleted rule's backup without its valToken, as older versions wrote it: the failed restore names the setting
+        and keeps the copy, and following its note repairs the copy. The backup file is put back afterwards."""
+        # A pre-delete backup carries no captureFormat, so _rm_recovery_file does not fit it.
+        file_name = self.client.call_tool("hub_get_backup", {"backupKey": key})["fileName"]
+        original = self._rm_read_file(file_name)
+        older = json.loads(original)
+        export = json.loads(older["nativeExport"])
+        rows = [r for d in export["appData"].values() for r in d["appSettings"]] + older["statusJson"]["appSettings"]
+        names = {r["name"] for r in rows if r["name"].startswith("valToken.")}
+        assert len(names) == 1, names
+        name = names.pop()
+        for row in rows:
+            if row["name"] == name:
+                row["value"] = None
+        older["configJson"]["settings"].pop(name, None)
+        older.update(nativeExport=json.dumps(export), redactedSettings=[name])
+        copies, copy_id = [], None
+        try:
+            written = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(older), "confirm": True})
+            assert written.get("success") is True, written
+            copies.append(written.get("backupFile"))
+            refused = self._rm_restore(key, refused=True)
+            copy_id = refused.get("importedAppId")
+            if copy_id:
+                self.created_native_app_ids.append(str(copy_id))
+            assert refused.get("partial") is True and copy_id and name in str(refused.get("error")) \
+                and "hub_set_app_disabled(disabled=false)" in str(refused.get("note")), refused
+            enabled = self.client.call_tool("hub_set_app_disabled", {"appId": copy_id, "disabled": False})
+            assert enabled.get("success") is True, enabled
+            action = name.split(".")[1]
+            form = self._rm_open(copy_id, "selectActions")
+            form = self._rm_submit(copy_id, form, control=self._rm_control(form, controlId=f"{action}.0.false||doAct"))
+            form = self._rm_submit(copy_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+            form = self._rm_submit(copy_id, form, {name: 2})
+            self._rm_submit(copy_id, form, control=self._rm_control(form, controlId="actionDone||"))
+            self._rm_assert_stored(self._rm_values(copy_id), action, {"valStringOp": "Token", "valToken": 2})
+            assert self._native_rule_document(copy_id)["health"]["broken"] is False
+        finally:
+            if copies:
+                back = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True})
+                if back.get("success") is not True:
+                    print(f"  WARNING: the original backup {file_name} was not put back: {back}")
+                copies.append(back.get("backupFile"))
+            for name in filter(None, copies):
+                self.client.call_tool_result("hub_delete_file", {"fileName": name, "confirm": True})
+            if copy_id:
+                # Inline: the caller restores the same backup next and counts the rules.
+                self._delete_native(copy_id, inline=True)
 
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
+        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back. A paused
+        # rule's label tag makes the App Cloner ask for a file name, so this covers that prompt too.
         switch = self._ensure_perm_fixture("switch_a")
-        app_id, _ = self._rm_rule("RestoreDeleted", [self._rm_switch_trigger(switch), native_log("deleted-rule marker")])
+        names = self._ensure_perm_variables("sv_string", "sv_str_src")
+        app_id, created = self._rm_rule("RestoreDeleted", [self._rm_switch_condition(switch), self._rm_switch_trigger(switch),
+            native_change("required", tokens=["1"]), native_log("deleted-rule marker"),
+            native_change("action", type="modeActs", subtype="getSetVariable", fields=[
+                native_field("xVarV.#", "enum", names["sv_string"]), native_field("valStringOp.#", "enum", "Token"),
+                native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", names["sv_str_src"]),
+                native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
+        paused = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "pause"})
+        assert paused.get("success") is True, paused
+        self._rm_wait(lambda: self._rm_health(app_id).get("paused") is True, what="paused before the export")
+        exported = self.client.call_tool("hub_export_native_app", {"appId": app_id})
+        assert exported.get("success") is True and str(app_id) in json.loads(exported["jsonContent"])["appData"], exported
         deleted = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "force": True, "confirm": True})
         assert deleted.get("success") is True, deleted
         self._untrack_native_app(app_id)
@@ -11183,7 +11537,9 @@ def updated() {}
                 cursor = page.get("nextCursor")
             return ids
         before = rule_ids()
-        restored = self._rm_restore(deleted["backup"]["backupKey"])
+        key = deleted["backup"]["backupKey"]
+        self._rm_check_restore_without_token_position(key)
+        restored = self._rm_restore(key)
         copy_id = restored.get("ruleId")
         if copy_id:
             self.created_native_app_ids.append(str(copy_id))
@@ -11193,9 +11549,20 @@ def updated() {}
             # The copy is the only new rule: when no other rule could seed the import, its temporary seed is gone.
             assert rule_ids() - before == {str(copy_id)}, f"the restore left a rule other than its copy {copy_id}"
             doc = self._native_rule_document(copy_id)
-            assert len(doc["triggers"]) == 1 and [r["value"]["method"] for r in doc["actions"]] == ["getLogMsg"], doc
-            assert self._rm_values(copy_id)["logmsg." + str(doc["actions"][0]["id"])] == "deleted-rule marker"
-            assert doc["health"]["broken"] is False, doc
+            assert len(doc["triggers"]) == 1 and len(doc["actions"]) == 2 \
+                and [r["value"]["method"] for r in doc["actions"]].count("getLogMsg") == 1, doc
+            log_id, token_id = [str(r["id"]) for r in sorted(doc["actions"], key=lambda r: r["value"]["method"] != "getLogMsg")]
+            copy_values = self._rm_values(copy_id)
+            assert copy_values["logmsg." + log_id] == "deleted-rule marker"
+            self._rm_assert_stored(copy_values, token_id, {"valStringOp": "Token", "valToken": 2})
+            assert "valToken" not in json.dumps(restored.get("passwordsToReenter") or []), restored
+            assert doc["health"]["broken"] is False and doc["health"]["paused"] is True, doc
+            def copy_label() -> str:
+                return self.client.call_tool("hub_get_app_config", {"appId": copy_id})["app"]["label"]
+            self._rm_wait(lambda: "(Paused)" in copy_label(), what="the copy's (Paused) tag")
+            label = copy_label()
+            assert label.count("(Paused)") == 1, f"the copy's name repeats Rule Machine's status tag: {label}"
+            assert doc["expressions"] == created["expressions"], (created["expressions"], doc["expressions"])
         finally:
             if copy_id:
                 self._delete_native(copy_id)
@@ -11790,6 +12157,53 @@ def updated() {}
             self._assert_rule_healthy(app_id)
         finally:
             self._delete_native(app_id)
+        self._mrtr_device_batch_continues()
+
+    def _mrtr_device_batch_continues(self) -> None:
+        """A device-command batch slower than one request continues by itself and sends each entry once.
+
+        A throwaway driver pauses 2.5 s per command, so four commands outrun one cloud request: the
+        batch pauses with its untried tail and continues through requestState. On a transport with
+        no request budget it runs in one request; the outcome is the same either way.
+        """
+        name = "Deadman Test Target Slow Switch"  # the prefix every purge sweeps, should cleanup not run
+        driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
+            f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") {{ capability "Switch" }} }}\n'
+            'def on() { pauseExecution(2500); sendEvent(name: "switch", value: "on") }\n'
+            'def off() { pauseExecution(2500); sendEvent(name: "switch", value: "off") }\n'}})
+        assert driver.get("driverId"), f"creating the slow driver failed: {driver}"
+        dni = ""
+        try:
+            made = self.client.call_tool("hub_manage_virtual_device", {
+                "action": "create", "customDriver": {"namespace": "mcptest", "name": name},
+                "deviceLabel": f"{PREFIX}SlowSwitch", "confirm": True}).get("device") or {}
+            dni = str(made.get("deviceNetworkId") or "")
+            assert made.get("id") and dni, f"could not create the slow device: {made}"
+            commands = [{"deviceId": str(made["id"]), "command": c} for c in ("on", "off", "on", "off")]
+            result = self.client.call_tool("hub_call_device_command", {"commands": commands})
+            rounds = self.client._last_continuation_rounds
+            print(f"    device batch continuation: rounds={rounds} mrtr={result.get('mrtr')}")
+            assert result.get("success") is True and result.get("sentCount") == 4, f"the slow batch did not send all four: {result}"
+            assert [r.get("command") for r in result.get("results") or []] == ["on", "off", "on", "off"], result
+            assert "remainingCommands" not in result and "stoppedEarly" not in result, \
+                f"a modern batch must never hand its remainder back: {result}"
+            if self.client.is_cloud:
+                assert rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
+                    f"a 10 s batch over the relay should have continued: rounds={rounds} {result}"
+        finally:
+            # Best effort: a failed delete is reported, not raised, so it never replaces the result.
+            cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                "type": "driver", "itemId": driver["driverId"], "confirm": True}})]
+            if dni:
+                cleanup.insert(0, ("hub_manage_virtual_device", {"action": "delete", "deviceNetworkId": dni, "confirm": True}))
+            for tool, args in cleanup:
+                try:
+                    res = self.client.call_tool_result(tool, args)
+                except (McpError, requests.RequestException) as exc:
+                    print(f"  [WARN] slow-switch fixture cleanup: {tool} failed: {exc}")
+                    continue
+                if isinstance(res, dict) and res.get("success") is False:
+                    print(f"  [WARN] slow-switch fixture cleanup: {tool} failed: {res.get('error')}")
 
 
     # ---- tests that keep their OWN rule (create/delete/lifecycle contracts) ----
@@ -13678,6 +14092,8 @@ def updated() {}
             triggers = disabled_rows(read("selectTriggers"))
             assert len(triggers) == 1 and "turns on" in triggers[0], \
                 f"selectTriggers should list exactly the disabled trigger, not its legend: {triggers}"
+            # With its only trigger disabled the rule has no subscription, and an edit still succeeds.
+            self._rm_update(app_id, [native_log("disabled trigger edit")])
         finally:
             self._delete_native(app_id)
 
@@ -15686,6 +16102,16 @@ def updated() {}
         assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
             and src.get("totalLength", 0) > 30000, \
             f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
+        # The hub answers success with no source for built-in code and for an app ID that does not exist, and HTTP 500
+        # for a driver ID that does not exist.
+        types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Rule Machine"})
+        built_in = next(a for a in types.get("apps") or [] if a.get("isBuiltIn"))
+        for code_type, code_id, expected, recovery in (("app", built_in["id"], "built-in", "isBuiltIn=false"),
+                                                       ("app", 999999, "was found", "hub_list_apps"),
+                                                       ("driver", 999999, "No driver code with ID 999999 was found", "hub_list_drivers")):
+            refused = self.client.call_tool_failure("hub_get_source", {"type": code_type, "id": str(code_id)})
+            assert refused.get("success") is False and expected in refused.get("error", "") \
+                and recovery in refused.get("note", ""), refused
         name = f"{PREFIX}chunk.txt"
         try:
             wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
@@ -17837,7 +18263,7 @@ def updated() {}
         The suite runs with the cap OFF (main() pins maxConcurrentWrites=0), so this is the
         ONLY place it is exercised live. Cap 1 + one slow bulk variable create saturates it,
         and the second write must be refused BEFORE dispatch -- the refusal is what proves
-        the lease was taken, since nothing else on the wire reports an in-flight write.
+        the slot was held, since nothing else on the wire reports an in-flight write.
         Probes start after a head start and then fire every 0.1 s, each from its own client
         instance, so one slow relay round trip cannot leave the holder's window unprobed. A probe
         refused by another probe (the refusal names hub_set_variable) is ignored; only a refusal
@@ -17998,9 +18424,9 @@ def updated() {}
             active = refusal.get("active") or []
             assert [a.get("tool") for a in active] == ["hub_create_variable"], \
                 f"refusal did not name the in-flight tool: {refusal}"
-            # transport is stamped from the request era, so this also proves the refused call
-            # was accounted to the modern transport the suite speaks -- not to a default.
-            assert active[0].get("transport") == "modern", f"refusal transport mismatch: {refusal}"
+            # A modern write holds its slot through its continuation record, so this also proves
+            # the holder was accounted to the modern path the suite speaks, not a legacy lease.
+            assert active[0].get("transport") == "mrtr", f"refusal transport mismatch: {refusal}"
             assert isinstance(active[0].get("startedAt"), int), \
                 f"refusal did not carry the in-flight write's start time: {refusal}"
             assert "maxConcurrentWrites" in (refusal.get("note") or ""), \
@@ -18182,8 +18608,10 @@ def updated() {}
             except McpToolError as exc:
                 assert f"is not enabled for client '{label}'" in str(exc), str(exc)
 
-            bearer = requests.post(client.endpoint, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-                                   headers={"Authorization": f"Bearer {token}"}, timeout=30)
+            bearer = requests.post(client.endpoint, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list",
+                                                          "params": _with_modern_meta({})},
+                                   headers={"Authorization": f"Bearer {token}", "MCP-Protocol-Version": MODERN_PROTOCOL_VERSION,
+                                            "Mcp-Method": "tools/list"}, timeout=30)
             assert bearer.status_code == 200, f"Bearer client token: HTTP {bearer.status_code}"
             assert {tool["name"] for tool in bearer.json()["result"]["tools"]} == names
 
@@ -18299,7 +18727,7 @@ def updated() {}
     @test("developer_mode")
     def test_t221_update_mcp_settings_ui_only_rejection(self) -> None:
         """T221: refuses the UI-only settings, and writes any other setting the app's pages show."""
-        for key, value in (("enableWrite", False), ("enforceOriginValidation", False)):
+        for key, value in (("enableWrite", False), ("additionalAllowedOrigins", "evil.example")):
             try:
                 self.client.call_tool("hub_manage_mcp", {
                     "tool": "hub_update_mcp_settings",
@@ -20175,32 +20603,6 @@ def updated() {}
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
 
-    @test("best_practice_gating")
-    def test_guide_sub_section_is_a_cheap_slice_of_its_parent(self) -> None:
-        """Issue #392: the four oversized sections split into sub-keys the same `section` parameter
-        takes. Proven on the hub, not just in unit tests: the sub-key resolves, names its parent,
-        carries the fact it is supposed to carry, and costs a fraction of the parent."""
-        parent = self.client.call_tool("hub_get_tool_guide", {"section": "builtin_app_tools"})
-        assert isinstance(parent, dict) and parent.get("success") is True, f"parent section not reachable: {parent}"
-        advertised = parent.get("subSections") or []
-        assert "builtin_app_tools_rules" in advertised, (
-            f"parent response does not advertise its sub-keys: {advertised!r}"
-        )
-
-        sub = self.client.call_tool("hub_get_tool_guide", {"section": "builtin_app_tools_rules"})
-        assert isinstance(sub, dict) and sub.get("success") is True, f"sub-section not reachable: {sub}"
-        assert sub.get("parentSection") == "builtin_app_tools", f"missing parent pointer: {sub!r}"
-
-        parent_len = len(parent.get("content", ""))
-        sub_content = sub.get("content", "")
-        # A focused rule-diagnostics slice excludes the separate native lifecycle reference.
-        assert "### hub_get_rule" in sub_content, f"rule diagnostics reference missing: {sub_content[:200]!r}"
-        assert "### Safety model for native CRUD" not in sub_content, "sub-section leaked the native CRUD reference"
-        assert len(sub_content) < parent_len / 2, (
-            f"sub-section is {len(sub_content)} chars against a "
-            f"{parent_len}-char parent -- the split is not paying off"
-        )
-
     # -----------------------------------------------------------------------
     # GROUP 11: waitFor on hub_get_device / hub_list_devices (wall-clock coverage, I7)
     # These exercise the real pauseExecution + now() path that Spock unit tests
@@ -20366,9 +20768,8 @@ def updated() {}
     # and preserves the hub's status code, so the HTTP-status half of the contract is only
     # provable here.
     #
-    # Origin validation is deliberately NOT exercised here in any form: sending an Origin
-    # header to the test hub risks the suite's own connection to it, so that contract lives
-    # entirely in the Spock matrix.)
+    # Origin: one request with a foreign Origin proves the live 403. No other request sends an
+    # Origin, so the suite's own connection never depends on the check.)
     # -----------------------------------------------------------------------
 
     @test("protocol")
@@ -20461,10 +20862,17 @@ def updated() {}
         assert "wrapper" in client, f"every identity must carry a wrapper verdict: {client!r}"
         assert client["wrapper"] is False, \
             f"the probe name is not a stdio-to-HTTP bridge and must not be flagged: {client!r}"
-        # Identity is read from the request in hand and nothing is kept, so an ordinary call
-        # that declares no clientInfo names nobody -- it cannot inherit the probe's name, and
-        # there is no history for it to fall back on either.
-        info2 = self.client.call_tool("hub_get_info", {})
+        # Identity is read from the request in hand and nothing is kept, so a call that declares
+        # no clientInfo (it is only a SHOULD) names nobody -- it cannot inherit the probe's name,
+        # and there is no history for it to fall back on either.
+        resp2 = self.client.raw_request({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "hub_get_info", "arguments": {}, "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {}}},
+        }, meta=False)
+        assert resp2.status_code == 200, f"a request without clientInfo must be served: {resp2.text[:300]!r}"
+        info2 = json.loads(resp2.json()["result"]["content"][0]["text"])
         client2 = (info2.get("mcpClient") or {}).get("client") or {}
         assert client2.get("name") is None, \
             f"a request without clientInfo must name nobody: {client2!r}"
@@ -20512,6 +20920,23 @@ def updated() {}
         assert err.get("code") == -32020, f"Expected -32020 HeaderMismatch, got: {str(resp.json())[:300]}"
         assert "Mcp-Method" in err.get("message", ""), \
             f"the message must name the offending header: {err.get('message')!r}"
+
+        # Every modern request carries params._meta protocolVersion + clientCapabilities:
+        # without them it is malformed, 400 + -32602, and never dispatched.
+        bare = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"}, meta=False)
+        assert bare.status_code == 400 and (bare.json().get("error") or {}).get("code") == -32602, \
+            f"a modern request without _meta must be 400 + -32602: {bare.status_code} {bare.text[:300]!r}"
+
+        # A present Origin naming no known identity is refused with 403 (DNS-rebinding guard).
+        # Only this request is refused: the suite's own requests send no Origin.
+        foreign = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list",
+                     "Origin": "https://e2e-foreign-origin.invalid"})
+        assert foreign.status_code == 403, \
+            f"a foreign Origin must be refused with 403: {foreign.status_code} {foreign.text[:300]!r}"
 
     @test("protocol")
     def test_modern_tools_call_requires_matching_mcp_name(self) -> None:
@@ -20611,6 +21036,13 @@ def updated() {}
         assert data.get("requested") == "2099-01-01", f"data.requested wrong: {data!r}"
         assert data.get("supported") == SUPPORTED_PROTOCOL_VERSIONS, \
             f"data.supported must be the live supported list {SUPPORTED_PROTOCOL_VERSIONS}, got: {data.get('supported')!r}"
+        # The revisions before 2025-11-25 are no longer served either.
+        dropped = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2025-06-18", "Mcp-Method": "tools/list"},
+        )
+        assert dropped.status_code == 400 and (dropped.json().get("error") or {}).get("code") == -32022, \
+            f"2025-06-18 must be refused as unsupported: {dropped.status_code} {dropped.text[:300]!r}"
 
     @test("protocol")
     def test_modern_unknown_method_returns_404(self) -> None:
@@ -20769,7 +21201,7 @@ def updated() {}
         resp = self.client.session.post(
             self.client.endpoint,
             headers={"Authorization": f"Bearer {self.client.access_token}", **modern_headers},
-            json={"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": _with_modern_meta({})},
             timeout=60,
         )
         assert resp.status_code == 200, \
@@ -20785,7 +21217,7 @@ def updated() {}
             self.client.endpoint,
             headers={"Authorization": "Bearer 00000000-dead-beef-0000-000000000000",
                      **modern_headers},
-            json={"jsonrpc": "2.0", "id": 2, "method": "server/discover"},
+            json={"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": _with_modern_meta({})},
             timeout=60,
         )
         assert bad.status_code != 200, \
@@ -20794,9 +21226,9 @@ def updated() {}
     # -----------------------------------------------------------------------
     # GROUP 14: legacy_protocol (the OTHER era, over the live relay).
     #
-    # Every test above rides 2026-07-28, but every currently shipping production client
-    # speaks the LEGACY era: it negotiates 2025-06-18 / 2025-11-25 through `initialize`
-    # and sends MCP-Protocol-Version with NO Mcp-Method / Mcp-Name. The endpoint splits
+    # Every test above rides 2026-07-28, but many shipping clients still speak the LEGACY
+    # era: they negotiate 2025-11-25 through `initialize` and send MCP-Protocol-Version with
+    # NO Mcp-Method / Mcp-Name. The endpoint splits
     # the eras on that header's VALUE, never its presence -- reading presence as "modern"
     # would 400 every one of those clients -- and the legacy branch has its own dispatcher
     # (handleToolsCallLegacy) with its own write-lease accounting. None of it is reachable
@@ -20885,6 +21317,25 @@ def updated() {}
         assert capped.get("protocolVersion") == DEFAULT_PROTOCOL_VERSION, \
             (f"initialize must negotiate {MODERN_PROTOCOL_VERSION} DOWN to "
              f"{DEFAULT_PROTOCOL_VERSION}, got {capped.get('protocolVersion')!r}")
+        # A dropped revision negotiates to the one legacy revision still served.
+        dropped = legacy.initialize("2025-06-18")
+        assert dropped.get("protocolVersion") == LEGACY_PROTOCOL_VERSION, \
+            f"initialize must negotiate 2025-06-18 to {LEGACY_PROTOCOL_VERSION}: {dropped.get('protocolVersion')!r}"
+
+        # Only the handshake runs without a version header: a headerless tools/call never
+        # selects legacy execution, and a legacy header over a body that declares the modern
+        # revision is refused rather than run as legacy.
+        call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "hub_get_info", "arguments": {}}}
+        headerless = LegacyEraClient(self.client, verbose=self.verbose)
+        conflicting = LegacyEraClient(self.client, verbose=self.verbose)
+        conflicting.protocol_version = LEGACY_PROTOCOL_VERSION
+        for label, probe, body in (
+                ("headerless tools/call", headerless, call),
+                ("legacy header + modern _meta", conflicting,
+                 {**call, "params": _with_modern_meta(call["params"])})):
+            resp = probe._post(body, replay_safe=True)
+            assert resp.status_code == 400 and (resp.json().get("error") or {}).get("code") == -32020, \
+                f"{label} must be refused with 400 + -32020: {resp.status_code} {resp.text[:300]!r}"
 
     @test("legacy_protocol")
     def test_legacy_read_carries_no_result_type(self) -> None:
@@ -20995,8 +21446,7 @@ def updated() {}
         takes. The lease brackets executeTool in a try/finally and is classified from the
         LEAF tool (hence the gateway envelope here, which is what a real gateway-mode
         client sends), so a mis-classification or a lease that is never released surfaces
-        here as a refused, failed, or hung write. Every write a shipping client makes
-        today goes down this path -- the modern MRTR dispatcher never runs for them.
+        here as a refused, failed, or hung write.
         """
         legacy = LegacyEraClient(self.client, verbose=self.verbose)
         init = legacy.initialize(LEGACY_PROTOCOL_VERSION)
@@ -21006,6 +21456,16 @@ def updated() {}
         assert "hub_get_logs" in instructions and "component='write'" in instructions \
             and "recentWrites" not in instructions, \
             f"legacy initialize instructions must point at the write log, not recentWrites: {instructions}"
+        # requestState belongs to 2026-07-28: a legacy request that carries one is refused, never run.
+        try:
+            legacy.rpc("tools/call", {"name": "hub_manage_variables", "requestState": "mrtr-not-a-legacy-thing",
+                                      "arguments": {"tool": "hub_get_variable", "args": {"name": "x"}}})
+        except McpError as exc:
+            refusal = exc.rpc_error or {}
+            assert refusal.get("code") == -32602 and "requestState requires MCP-Protocol-Version" in str(refusal.get("message")), \
+                f"wrong refusal for a legacy request carrying requestState: {refusal}"
+        else:
+            raise AssertionError("a legacy request carrying requestState was served")
         # Per-attempt nonce: a 504 re-run of this test must not match the earlier attempt's write records.
         var_name = f"{PREFIX}LegacyVar_{_run_artifact_suffix()}_{time.time_ns()}"
 
@@ -22310,6 +22770,16 @@ def main() -> None:
     assert _cap_res.get("success") is True, \
         f"could not disable the global write cap for the run: {_cap_res}"
     print("Write cap: maxConcurrentWrites=0 for the suite (the cap test sets and restores its own)\n")
+
+    # A LAN transport has no time budget by default, so a hub reached over the LAN would run every
+    # call in one request and never continue, while the relay lanes pace at 6 s. Pin the LAN budget
+    # to the relay's for the run so a LAN run continues the same way and its per-leg limits hold.
+    # The cloud transport ignores it. Left set at the end, like the cap above.
+    _budget_res = client.call_tool("hub_manage_mcp", {
+        "tool": "hub_update_mcp_settings",
+        "args": {"settings": {"lanBudgetMs": 6000}, "confirm": True}})
+    assert _budget_res.get("success") is True, f"could not pin the LAN time budget for the run: {_budget_res}"
+    print("LAN time budget: lanBudgetMs=6000 for the suite (matches the cloud relay's)\n")
 
     # Credential masking ON (its default) for the run, so a run that stopped inside the one test that
     # turns it off cannot fail the next run's masking assertions.

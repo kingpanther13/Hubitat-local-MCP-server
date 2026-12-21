@@ -978,8 +978,10 @@ private Map _lookupDevicePreference(Map model, name) {
     return model?.entries?.find { it.name == name?.toString() }
 }
 
+// A toggle ("usePassword") says something about a secret but never holds one.
 private boolean _devicePreferenceIsSecret(Map entry) {
-    return _redactsCredentials() && (entry?.type?.toString() == 'password' || _deviceConfigurationSecretKey(entry?.name))
+    String type = entry?.type?.toString()
+    return _redactsCredentials() && type != 'bool' && (type == 'password' || _deviceConfigurationSecretKey(entry?.name))
 }
 
 private boolean _deviceConfigurationSecretKey(key) {
@@ -1003,7 +1005,7 @@ private _deviceConfigurationPublicValue(value, key = '') {
     // neither skips the regex passes.
     if (value instanceof CharSequence) {
         String text = value.toString()
-        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: [], nameTestOnly: true])
+        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: []])
     }
     return value
 }
@@ -1747,6 +1749,11 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
 
 }
 
+// The recovery note of a batch with a failed entry; a continued batch's merged result carries it too.
+String _deviceBatchFailureNote() {
+    "The entries that succeeded ALREADY actuated -- do NOT re-send the whole batch. Before re-sending a failed entry, read its error/note: an outcome the hub did not CONFIRM may still have actuated, so verify with hub_get_device first. See hub_get_tool_guide(section='device_authorization') for what makes an entry fail."
+}
+
 def toolSendCommand(deviceId, command, parameters, waitFor = null, commands = null, reqT0 = null, includeState = true) {
     // Batch form: one call carrying several {deviceId, command, parameters?} entries, mutually
     // exclusive with the single-device arguments.
@@ -1970,7 +1977,7 @@ private _sendCommandBatch(commands, reqT0 = null) {
                 deviceId: deviceId,
                 command : e.command,
                 error   : "${cls}: ${ex.message ?: '(no message)'}".toString(),
-                note    : "This entry was not confirmed to actuate; the other attempted entries were still sent (entries the relay budget stopped are in remainingCommands, unsent). Verify the deviceId with hub_list_devices and the command with hub_get_device -- and if the failure happened mid-command, confirm the device state before re-sending this entry."
+                note    : "This entry was not confirmed to actuate; the other attempted entries were still sent, and entries not yet attempted were not sent. Verify the deviceId with hub_list_devices and the command with hub_get_device -- and if the failure happened mid-command, confirm the device state before re-sending this entry."
             ]
         }
     }
@@ -1988,7 +1995,7 @@ private _sendCommandBatch(commands, reqT0 = null) {
         result.failedDeviceIds = results.findAll { it.success == false }.collect { it.deviceId }
         if (failed < results.size()) result.partial = true
         result.error = "${failed} of ${results.size()} device command(s) failed; ${sent} were sent. See results[] for the per-device cause.".toString()
-        result.note = "The entries that succeeded ALREADY actuated -- do NOT re-send the whole batch. Before re-sending a failed entry, read its error/note: an outcome the hub did not CONFIRM may still have actuated, so verify with hub_get_device first. See hub_get_tool_guide(section='device_authorization') for what makes an entry fail."
+        result.note = _deviceBatchFailureNote()
     }
     if (remaining) {
         result.success = false

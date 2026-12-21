@@ -11,6 +11,8 @@
 # lastSelfDeploy success -- the only signal that works for a relay-dropped response AND a same-length
 # change AND a no-op, closing the "length match == landed" false-green class.
 
+source "$(dirname "${BASH_SOURCE[0]}")/mcp_modern.sh"
+
 mcp_call() { curl -sS --max-time 120 -X POST "$WATCHDOG_URL" -H "Content-Type: application/json" --data-binary "$1"; }
 
 # Echo the inner tool-result text, or empty. A JSON-RPC ERROR envelope ({"error":...}, no .result) is a
@@ -74,8 +76,7 @@ resolve_class_id() {
   fi
   echo "::warning::Apps Code class ${ns}:${name} not resolvable via the watchdog's hub_list_apps -- falling back to the MAIN server's listing." >&2
   if [ -n "${MCP_URL:-}" ]; then
-    main_text=$(curl -sS --max-time 60 -X POST "$MCP_URL" -H "Content-Type: application/json" \
-      --data-binary '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hub_read_apps_code","arguments":{"tool":"hub_list_apps","args":{"scope":"types"}}}}' 2>/dev/null \
+    main_text=$(modern_post "$MCP_URL" '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hub_read_apps_code","arguments":{"tool":"hub_list_apps","args":{"scope":"types"}}}}' -sS --max-time 60 2>/dev/null \
       | jq -r '.result.content[0].text // empty' 2>/dev/null || true)
     class_id=$(printf '%s' "$main_text" | jq -r --arg ns "$ns" --arg name "$name" \
       'first(.apps[]? | select(.namespace == $ns and .name == $name) | .id) // empty' 2>/dev/null || true)

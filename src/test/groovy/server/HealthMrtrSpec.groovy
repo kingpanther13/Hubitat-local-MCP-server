@@ -77,7 +77,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         mcpDriver.parseInner(replay) == payload
         hubGet.calls*.path.sort() == ['/hub/advanced/blinkLED', '/hub/networkTest/ping/gateway',
             '/hub/networkTest/traceroute/8.8.8.8']
-        !JsonOutput.toJson(atomicStateMap.mrtrRequests).contains('original route')
+        !JsonOutput.toJson(mrtrRecords()).contains('original route')
         !JsonOutput.toJson(payload).contains('readSnapshotFetchedAt')
         script._activeWrites().empty
 
@@ -234,7 +234,7 @@ class HealthMrtrSpec extends ToolSpecBase {
 
         then:
         complete.result.resultType == 'complete'
-        atomicStateMap.mrtrRequests[token].expiresAt == fetchedAt + 30000L
+        mrtrRecords()[token].expiresAt == fetchedAt + 30000L
 
         when:
         clock.set(fetchedAt + 30001L)
