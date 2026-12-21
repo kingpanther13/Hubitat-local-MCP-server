@@ -746,7 +746,7 @@ def test_room_stale_device_checks_clean_up_a_device_still_selected_when_setup_fa
 
 
 @pytest.mark.parametrize("native_label", ["Native original", ""])
-@pytest.mark.parametrize("failure", ["reported", "exception", "restore-lost"])
+@pytest.mark.parametrize("failure", ["reported", "exception", "restore-lost", "restore-reply-lost"])
 def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_failure(native_label, failure, monkeypatch):
     current_label = native_label
     label_attempts = []
@@ -812,6 +812,8 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
                 if failure == "restore-lost" and len(label_attempts) == 2:
                     raise et.RelayLostResponseError("504 on the restore, which never reached the hub")
                 current_label = arguments["fields"]["label"]
+                if failure == "restore-reply-lost" and len(label_attempts) == 2:
+                    raise et.RelayLostResponseError("504 on the restore, which the hub applied")
                 if len(label_attempts) == 1:
                     if failure != "reported":
                         raise et.McpError("Reply lost after committed rename")
@@ -837,7 +839,7 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
 
     restores = 2 if failure == "restore-lost" else 1
     assert label_attempts == [f"{native_label} _BWTEST"] + [native_label] * restores
-    assert len(settles) == restores - 1
+    assert len(settles) == (1 if failure.startswith("restore") else 0)
     assert current_label == native_label
     assert log_bypasses == [False, True]
     assert dashboard_calls == _BOUNDARY_DASHBOARD_CALLS

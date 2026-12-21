@@ -19401,7 +19401,7 @@ def updated() {}
                 label = profile["label"]
                 if len([d for d in devices if d.get("label") == label]) == 1:
                     continue
-                candidates = [d for d in devices if str(d.get("label") or "").startswith((f"{label}_", f"{label} "))]
+                candidates = [d for d in devices if d.get("label") in (f"{label}_Changed", f"{label} _BWTEST")]
                 if len(candidates) != 1:
                     print(f"  [ERROR] {stage}: permanent fixture '{label}' is missing and no single renamed "
                           f"candidate exists (found {[d.get('label') for d in candidates]}); provision it per "
@@ -20073,19 +20073,25 @@ def updated() {}
                 })
                 assert next(row["value"] for row in observed["editableFields"] if row["name"] == "label") == f"{orig_label} _BWTEST"
             finally:
-                restore_args = {"deviceId": unauth, "fields": {"label": orig_label}}
+                def restore_label():
+                    restore = self.client.call_tool("hub_update_device", {"deviceId": unauth, "fields": {"label": orig_label}})
+                    assert restore.get("success") is True, f"bypass label restore did not succeed: {restore}"
+
+                def read_label():
+                    observed = self.client.call_tool("hub_get_device", {
+                        "deviceId": unauth, "mode": "configuration", "fields": ["label"],
+                    })
+                    return next((row.get("value") for row in observed.get("editableFields", [])
+                                 if row.get("name") == "label"), None)
+
                 try:
-                    restore = self.client.call_tool("hub_update_device", restore_args)
+                    restore_label()
                 except RelayLostResponseError:
-                    # Setting the same label twice is harmless, and a lost restore strands the fixture.
+                    # A restore that never reached the hub strands the fixture, so send it again only then.
                     self._settle_before_504_retry("bypass label restore")
-                    restore = self.client.call_tool("hub_update_device", restore_args)
-                assert restore.get("success") is True, f"bypass label restore did not succeed: {restore}"
-                observed = self.client.call_tool("hub_get_device", {
-                    "deviceId": unauth, "mode": "configuration", "fields": ["label"],
-                })
-                restored_label = next((row.get("value") for row in observed.get("editableFields", [])
-                                       if row.get("name") == "label"), None)
+                    if read_label() != orig_label:
+                        restore_label()
+                restored_label = read_label()
                 assert restored_label == orig_label, f"bypass label restore read back {restored_label!r}, expected {orig_label!r}"
 
 

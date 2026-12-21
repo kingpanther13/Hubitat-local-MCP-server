@@ -227,9 +227,10 @@ def test_canonical_reconcile_patches_only_what_drifted(drift):
     assert not any(k in w for w in writes for k in ("name", "zigbeeId", "deviceNetworkId"))
 
 
-@pytest.mark.parametrize("suffix", ["_Changed", " _BWTEST"])
-def test_the_pre_run_pass_renames_a_stranded_fixture_back(suffix, monkeypatch):
-    """Both temporary names a test gives a permanent fixture are undone by the next run's pre-run pass."""
+@pytest.mark.parametrize("suffix,stranded", [("_Changed", True), (" _BWTEST", True), (" Spare", False), ("_Other", False)])
+def test_the_pre_run_pass_renames_only_a_stranded_fixture_back(suffix, stranded, monkeypatch):
+    """The next run's pre-run pass undoes the two temporary names a test gives a permanent fixture,
+    and leaves any other device whose label starts the same way alone."""
     label = "BAT_E2E_KEEP_Configuration_StandaloneBypass"
     renames = []
 
@@ -250,8 +251,8 @@ def test_the_pre_run_pass_renames_a_stranded_fixture_back(suffix, monkeypatch):
                         lambda stage, profile, device_id, canonical: reconciled.append(device_id))
     runner._restore_permanent_configuration_fixtures("pre-run")
 
-    assert renames == [{"deviceId": "10", "fields": {"label": label}}]
-    assert "10" in reconciled and not runner._fixture_reset_failures
+    assert renames == ([{"deviceId": "10", "fields": {"label": label}}] if stranded else [])
+    assert ("10" in reconciled) is stranded and not runner._fixture_reset_failures
 
 
 @pytest.mark.parametrize("rows,expected", [
