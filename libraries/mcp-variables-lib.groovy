@@ -1759,8 +1759,8 @@ def _getAllToolDefinitions_partVariables() {
                     newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name. A rename that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').[[/FLAT_TRIM]]"],
                     force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"],
-                    meshSourceHubId: [type: "string", description: "Hub Mesh: link this linked variable to another source, with meshSourceName.[[FLAT_TRIM]] Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone. Drops kept form pages, as newName does.[[/FLAT_TRIM]]"],
-                    meshSourceName: [type: "string", description: "Hub Mesh: the new source variable's name on that peer."]
+                    meshSourceHubId: [type: "string", description: "Hub Mesh: relink to this peer hubId.[[FLAT_TRIM]] Goes with meshSourceName. Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone. Drops kept form pages, as newName does.[[/FLAT_TRIM]]"],
+                    meshSourceName: [type: "string", description: "Hub Mesh: that peer's variable name."]
                 ],
                 required: ["name"]
             ]
@@ -1798,7 +1798,7 @@ def _getAllToolDefinitions_partVariables() {
                 properties: [
                     name: [type: "string", description: "Variable name to delete"],
                     confirm: [type: "boolean", description: "REQUIRED: true, with a backup <24h"],
-                    force: [type: "boolean", description: "true: delete even when the variable is in use or that cannot be checked.[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]] or that cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
                 ],
                 required: ["name", "confirm"]
             ]
