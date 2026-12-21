@@ -2984,7 +2984,7 @@ private String _naDone(Map context) { ['_action_update|Done|', '_action_previous
 // committed: the hub accepted the page's install Done, which it answers with a location; a page it
 // renders again instead means the app's update did not run. posted and rejected collect the defaults reports of each
 // post as it returns, so a caller still has them when a later step throws.
-private Map _naSave(Long id, Map context, Map supplied, String from, boolean existing, List posted, List rejected) {
+Map _naSave(Long id, Map context, Map supplied, String from, boolean existing, List posted, List rejected) {
     Map label = [:]
     Map page = context
     Map pending = supplied
@@ -3240,9 +3240,25 @@ private Map _naCreate(Map args) {
 
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
 
+// A Button Rule deleted while disabled never tells its controller, which then lists it forever and offers that button and
+// event no new rule. Drops what it kept, as the rule's own delete would, when its rule is gone from the hub; true when it did.
+private boolean _naForgetDeadButtonRule(Object controller, String event) {
+    if (controller.parentAppId == null) return false
+    def handle = getChildAppsByParentId(controller.parentAppId.toString().toLong())?.find { it.id?.toString() == controller.id.toString() }
+    def saved = handle?.getState()
+    def ruleId = saved?.childApps instanceof Map ? saved.childApps.get(event) : null
+    if (!ruleId?.toString()?.isLong() || getAppByAppId(ruleId.toString().toLong()) != null) return false
+    Map kept = [childApps: saved.childApps.findAll { key, value -> key != event }]
+    if (saved.buttons instanceof Map) kept.buttons = saved.buttons.findAll { key, value -> value?.toString() != event.replace('.', ' ') }
+    handle.setState([:] + saved + kept)
+    handle.saveState()
+    mcpLog('info', 'rm-native', "Button Controller ${controller.id} still listed deleted rule ${ruleId} for ${event}; that entry was removed")
+    true
+}
+
 // The Button Controller's own flow: Add Button, choose the number, then its "Create Button Rule"
 // control for that event, which opens the new rule.
-private Map _naCreateButtonRule(Map args) {
+Map _naCreateButtonRule(Map args) {
     Long controllerId = args.controllerId.toString().toLong()
     Integer number = args.buttonNumber as Integer
     String event = args.event
@@ -3265,6 +3281,10 @@ private Map _naCreateButtonRule(Map args) {
         backup = _nfBackup(controllerId, controller, null)
         Map context = _nfContext(controllerId, _nfPage(controllerId))
         Map setBut = _naSetBut(context, wanted)
+        if (!setBut && _naForgetDeadButtonRule(controller, "${number}.${event}".toString())) {
+            context = _nfContext(controllerId, _nfPage(controllerId))
+            setBut = _naSetBut(context, wanted)
+        }
         if (!setBut) {
             List defined = context.controls.values().findAll { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name.toString().startsWith("${number} ") }*.name
             if (defined) throw new IllegalArgumentException("Button ${number} on controller ${controllerId} offers no rule to create for ${event}; it offers ${defined}. That event may already have a rule.".toString())

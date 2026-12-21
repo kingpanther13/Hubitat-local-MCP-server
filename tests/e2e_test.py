@@ -8021,6 +8021,15 @@ def updated() {}
                 and both.get("labelRestored") in (None, True), f"a label posted with mode[mode] should land: {both}"
             form = self._native_app_form(defaults, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == together, f"the second rename did not hold: {form['fields']}"
+            # A restore in place puts the name and the mode restriction back too.
+            other = self._native_app("update", {"fields": {"label": renamed, "mode[mode]": [modes["options"][1]["value"]]}}, defaults)
+            assert other.get("success") is True, other
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": other["backup"]["backupKey"], "confirm": True})
+            assert restored.get("success") is True and "name and mode restriction" in restored.get("note", ""), restored
+            form = self._native_app_form(defaults, {"kind": "open"})
+            assert self._native_app_field(form, "label").get("value") == together \
+                and self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the restore left {form['fields']}"
         finally:
             for app_id in instances:
                 try:
@@ -8252,6 +8261,23 @@ def updated() {}
                 "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
             assert restored.get("success") is True and str(restored.get("ruleId")) == str(rule_id), restored
             assert len(self._native_rule_document(rule_id)["actions"]) == 1, restored
+            # Deleted, it comes back through its controller under a new id, and its own action that names it follows.
+            self._rm_update(rule_id, [self._rm_action("rulesActs", "getStopActions", [("stopAct", "enum", [str(rule_id)])])])
+            # Deleted while disabled, it never tells its controller, which must still take the restored rule.
+            off = self.client.call_tool("hub_set_app_disabled", {"appId": int(rule_id), "disabled": True})
+            assert off.get("success") is True, off
+            deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
+            assert deleted.get("success") is True, deleted
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+            assert restored.get("success") is True and restored.get("recreated") is True \
+                and str(restored["ruleId"]) != str(rule_id) and str(restored["controllerId"]) == str(controller_id), restored
+            assert len(restored.get("ownReferencesUpdated") or []) == 1, restored
+            rule_id = restored["ruleId"]
+            on = self.client.call_tool("hub_set_app_disabled", {"appId": int(rule_id), "disabled": False})
+            assert on.get("success") is True, on
+            assert [v for k, v in self._rm_values(rule_id).items() if k.startswith("stopAct.")] == [[str(rule_id)]], restored
+            assert len(self._native_rule_document(rule_id)["actions"]) == 2, restored
             # A Button Rule's backup holds no exact copy, so an unfinished one is not cleared. The import makes one: its
             # action order names an action that does not exist.
             exported = json.loads(self.client.call_tool("hub_export_native_app", {"appId": int(controller_id)})["jsonContent"])
@@ -11458,6 +11484,9 @@ def updated() {}
             self._rm_refuse(app_id, [self._rm_switch_condition(switch), native_change("required", tokens=["999999"])])
             assert self._native_rule_document(app_id)["triggers"] == created["triggers"] \
                 and not self._native_rule_document(app_id).get("conditions"), "a refused batch wrote a row"
+            # The rule pauses itself, so its copy must pause itself and not the rule it replaces.
+            self._rm_update(app_id, [self._rm_action("rulesActs", "getPauseResumeRules", [
+                ("pR", "bool", False), ("pauseRuleType", "enum", "Rule Machine"), ("pauseRule", "enum", [str(app_id)])])])
             stopped = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "stop"})
             assert stopped.get("success") is True, stopped
             removed = self._rm_update(app_id, [native_delete("trigger", max(created["triggers"], key=int))])
@@ -11477,6 +11506,7 @@ def updated() {}
             self.created_native_app_ids.append(copy_id)
             doc = self._native_rule_document(copy_id)
             assert len(doc["triggers"]) == 2 and doc["health"]["stopped"] is True and doc["health"]["eventSubscriptionCount"] == 0, doc
+            assert [v for k, v in self._rm_values(copy_id).items() if k.startswith("pauseRule.")] == [[copy_id]], copied
             again = self._rm_restore(key)
             assert again.get("alreadyRestored") is True and str(again.get("ruleId")) == copy_id, again
             # Once the copy runs, a repeated restore no longer reports the stopped rule as restored.

@@ -423,7 +423,7 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
     if (!_rmReadRuleState(priorCopy)) return null
     boolean keepStopped = entry?.restoredKeepStopped == true
     String stopLater = keepStopped ? " The backed-up rule was stopped: once app ${priorCopy} is enabled, stop it with hub_call_rule(action='stop')." : ""
-    def out = [type: "rm-rule", ruleId: priorCopy, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName, alreadyRestored: true]
+    def out = [type: "rm-rule", ruleId: priorCopy, originalRuleId: savedId, backupFile: fileName, alreadyRestored: true]
     if (exists) {
         out.success = false
         out.partial = true
@@ -546,6 +546,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return failed
     }
+    // Before the copy can run: a rule that pauses itself would otherwise act on the old id.
+    Map own = _rmRepointOwnId(newId, savedId, (snapshot.statusJson?.appSettings ?: parsed?.appData?.get(savedId.toString())?.appSettings ?: []) as List)
     // A rule disabled now stays disabled through the restore.
     boolean liveDisabled = exists && _rmIsAppDisabled(savedId) == true
     boolean stayDisabled = liveDisabled || snapshot?.configJson?.app?.disabled == true
@@ -605,8 +607,159 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
         (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
         (copyDisabled ? stopLater : "")).toString()
+    _rmReportOwnId(out, own, savedId)
     _rmReportPasswords(out, snapshot, newId)
     return out
+}
+
+// The settings of a rule's own actions on rules (pause, resume, run, cancel timers, private boolean) that name the rule
+// itself by its id: [setting: its value with newId in place of oldId]. A copy under a new id must name itself.
+Map _rmOwnIdSettings(List rows, Object oldId, Object newId) {
+    Map found = [:]
+    rows.each { row ->
+        if (!(row instanceof Map) || row.type != 'enum' || row.value == null) return
+        String name = row.name?.toString() ?: ''
+        String action = name.substring(name.lastIndexOf('.') + 1)
+        if (rows.find { it instanceof Map && it.name == "actType.${action}".toString() }?.value != 'rulesActs') return
+        def value = row.value
+        if (value instanceof String && value.startsWith('[')) value = new groovy.json.JsonSlurper().parseText(value)
+        List ids = (value instanceof Collection ? value : [value]).collect { it.toString() }
+        if (!ids.contains(oldId.toString())) return
+        ids = ids.collect { it == oldId.toString() ? newId.toString() : it }
+        found.put(name, value instanceof Collection ? ids : ids[0])
+    }
+    found
+}
+
+// Points the settings that named the rule at backup time at its copy; the copy is read back only when there are any.
+private Map _rmRepointOwnId(Integer newId, Integer oldId, List savedRows) {
+    Map wanted = _rmOwnIdSettings(savedRows, oldId, newId)
+    if (!wanted) return [:]
+    try {
+        wanted.each { name, value -> _nrHandle(newId as Long).updateSetting(name, [type: 'enum', value: value]) }
+        List left = _rmOwnIdSettings(_rmNativeCurrentSettings(newId as Long), oldId, newId).keySet().toList()
+        return [settings: wanted.keySet().toList(), error: left ? "the hub kept the old id in ${left.join(', ')}".toString() : null]
+    } catch (Exception failure) {
+        mcpLog("warn", "rm-native", "Restore of rule ${oldId}: pointing the rule's own references at ${newId} failed (${failure.message})")
+        return [settings: wanted.keySet().toList(), error: failure.message ?: failure.toString()]
+    }
+}
+
+private void _rmReportOwnId(Map out, Map own, Integer savedId) {
+    if (own.error) {
+        out.success = false
+        out.partial = true
+        out.error = [out.error, "Rule ${out.ruleId}'s actions named the rule itself as ${savedId} and may still do so: ${own.error}"].findAll { it }.join(" ").toString()
+        out.note = "${out.note} Check ${own.settings.join(', ')} with hub_get_rule, and point what still names ${savedId} at ${out.ruleId} with hub_set_rule.".toString()
+    } else if (own.settings) {
+        out.ownReferencesUpdated = own.settings
+        out.note = "${out.note} Its own actions that named rule ${savedId} now name ${out.ruleId}.".toString()
+    }
+}
+
+// A deleted Button Rule comes back through its own Button Controller, the only app that can create one: the controller
+// makes the rule for the same button and event, and the saved state then goes into it as in an in-place restore.
+private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName, String backupKey) {
+    return { wrapped ->
+        Map out = [success: false, type: "rm-rule", originalRuleId: savedId, backupFile: fileName]
+        Map complete = snapshot.containsKey('captureFormat') ? snapshot : _rmLegacyNativeRecovery(snapshot)
+        if (complete == null) return out + [error: "Button Rule ${savedId} no longer exists and this backup does not hold its complete state. Nothing was created.".toString()]
+        Map payload = _rmDecodeRuleExport(savedId, complete.nativeExport)
+        String oldKey = savedId.toString()
+        Map identity = payload.appReplacements.get(oldKey) as Map
+        Map data = payload.appData.get(oldKey) as Map
+        Long controllerId = identity.parentAppInstalledAppId.toString().toLong()
+        def setting = { String name -> data.appSettings.find { it.name == name }?.value?.toString() }
+        String button = setting('ButtontDev1')
+        String event = setting('tstate1')
+        if (getAppByAppId(controllerId) == null) return out + [error: "Button Rule ${savedId} belonged to Button Controller ${controllerId}, which no longer exists. Nothing was created.".toString(),
+            note: "Create a Button Controller and a Button Rule for button ${button} ${event} with hub_set_native_app(operation:'create'), then set its actions with hub_set_rule; hub_get_backup shows them.".toString()]
+        if (!button?.isInteger() || !event) return out + [error: "The backup of Button Rule ${savedId} does not say which button and event it was for. Nothing was created.".toString()]
+        Map made = _naCreateButtonRule([controllerId: controllerId, buttonNumber: button as Integer, event: event])
+        if (made.success != true) return out + [partial: made.partial == true, error: "Button Controller ${controllerId} did not create the rule again: ${made.error}".toString(), note: made.note]
+        Integer newId = made.appId as Integer
+        String newKey = newId.toString()
+        Map own = [:], restored
+        try {
+            own = _rmOwnIdSettings(data.appSettings, savedId, newId)
+            data.appSettings.each { row -> if (own.containsKey(row.name)) row.value = own.get(row.name) instanceof List ? groovy.json.JsonOutput.toJson(own.get(row.name)) : own.get(row.name) }
+            payload.appReplacements = [(newKey): identity]
+            payload.appData = [(newKey): data]
+            restored = _rmRestoreNativeEdit([:] + complete + [ruleId: newId, appId: newId, nativeExport: groovy.json.JsonOutput.toJson(payload)], backupKey)
+        } catch (Exception refused) { restored = [error: refused.message ?: refused.toString()] }
+        if (restored.success != true) {
+            boolean dropped = false
+            try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
+                mcpLog("warn", "rm-native", "Restore of Button Rule ${savedId}: deleting the unfinished rule ${newId} failed (${dropExc.message})")
+            }
+            Map failed = out + [error: "Button Rule ${savedId} could not be restored: ${restored.error}".toString(),
+                note: (dropped ? "The rule created for it was deleted again, so nothing was left behind." : "The rule created for it, ${newId}, is still there: delete it with hub_delete_native_app before retrying.").toString()]
+            if (restored.missingDeviceIds) failed.missingDeviceIds = restored.missingDeviceIds
+            if (!dropped) failed.putAll([partial: true, ruleId: newId])
+            return failed
+        }
+        boolean stayDisabled = snapshot.configJson?.app?.disabled == true
+        _rmRecordNativeRestore(backupKey, newId, stayDisabled, data.state.stopped == true)
+        out.putAll(restored.findAll { key, value -> !(key in ['backup', 'originalRuleId']) })
+        out.putAll([recreated: true, controllerId: controllerId,
+            note: "Rule was deleted; Button Controller ${controllerId} created it again as ${newId}, and its saved state was put back. Update anything that referenced rule ${savedId}.${restored.note ? ' ' + restored.note : ''}".toString()])
+        _rmReportOwnId(out, [settings: own.keySet().toList()], savedId)
+        if (stayDisabled) {
+            def disabled
+            try { disabled = toolSetAppDisabled([appId: newId, disabled: true]) } catch (Exception failure) { disabled = [error: failure.message] }
+            if (disabled?.success != true) {
+                out.putAll([success: false, partial: true, error: "Rule ${newId} was restored, but it was disabled when it was backed up and could not be disabled: ${disabled?.error}".toString()])
+                out.note = "${out.note} Disable it with hub_set_app_disabled(disabled=true).".toString()
+            } else out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
+        }
+        return out
+    }.call(null)
+}
+
+// Finishes the restore of a classic app: its page's Done, with the app's own name and mode restriction when they differ
+// from the backup. The page posts those two beside the settings, so a settings replay never carries them.
+// Returns [reason: why the Done did not commit, left: what still differs after it, restored: what was put back].
+private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
+    return { wrapped ->
+        Long id = appId as Long
+        Map backup = [app: savedApp ?: [:]]
+        // The saved name or mode ids when the app's differ; null when they match or the backup holds no name.
+        def differs = { Map model, String key ->
+            boolean mode = key != 'label'
+            Map shape = [name: key, type: mode ? 'mode' : 'text', multiple: mode, supported: true]
+            def saved = _nfAppValue(backup, mode)
+            (!mode && !saved) || _naComparable(shape, saved, true) == _naComparable(shape, _nfAppValue(model, mode), false) ? null : (saved ?: [])
+        }
+        Map gone = [:], want = [:]
+        String reason = null
+        _nfAcquire(id)
+        try {
+            Map model = _nfPage(id)
+            Map context = _nfContext(id, model)
+            ['label', 'mode[mode]'].each { String key ->
+                def saved = differs(model, key)
+                Map field = context.get('fields').get(key)
+                if (saved == null || field == null) return
+                List missing = key == 'label' ? [] : saved.findAll { modeId -> !field.options.any { it.value.toString() == modeId.toString() } }
+                if (missing) gone.put(key, missing) else want.put(key, saved)
+            }
+            if (want || !context.page.name) reason = _naSave(id, context, want, null, true, [], []).committed ? null : "the hub did not accept the page's Done"
+            else {
+                Map done = _rmSubmitMainPageDone(appId)
+                if (done?.done != true) reason = done?.reason ?: "the page's Done did not commit"
+            }
+            Map after = _nfPage(id)
+            List left = ['label', 'mode[mode]'].findAll { String key -> differs(after, key) != null }
+            return [reason: reason, restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' },
+                left: left.collect { String key ->
+                    def saved = _nfAppValue(backup, key != 'label')
+                    (key == 'label' ? "name (backup: '${saved}')" : "mode restriction (backup: ${saved ? 'mode ids ' + saved.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
+                }]
+        } finally {
+            _nfForgetApp(id, true)
+            _nfRelease(id)
+        }
+    }.call(null)
 }
 
 // Null when the imported copy matches the backup (not broken, and for a v1 export the same compiled
@@ -794,7 +947,7 @@ private String _rmRestoredRuleName(List plan, Map identity) {
     label
 }
 
-private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
+Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
     Long id = _ndId(snapshot.ruleId)
     Map payload = _rmDecodeRuleExport(id.toString().toInteger(), snapshot.nativeExport)
     Map identity = payload.appReplacements.find { key, value -> key.toString() == id.toString() }.value as Map
@@ -1011,6 +1164,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
         if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
+        // An edit backup records every rule as rule_machine, so the hub's own type name decides.
+        if (!exists && savedTypeName == _appTypeRegistry().button_rule.appName) return _rmRecreateButtonRule(snapshot, savedId, fileName?.toString(), backupKey)
         // A deleted rule gets a new id either way, so it comes back through the exact copy when the backup has one.
         if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
             if (savedAppType != "rule_machine") {
@@ -1116,9 +1271,13 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             return [(key): ids]
         }
         boolean isRm = savedAppType == "rule_machine"
+        Map own = !exists && isRm ? _rmOwnIdSettings((snapshot?.statusJson?.appSettings ?: []) as List, savedId, ruleId) : [:]
+        own = own.findAll { key, value -> replaySettings.containsKey(key) }
+        replaySettings.putAll(own)
         def settingsCleared = []
         def clearMiss = null
         def commitMiss = null
+        Map finished = null
         String step = "settings replay"
         try {
             _rmUpdateAppSettings(ruleId, replaySettings, savedSchema)
@@ -1132,8 +1291,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             }
             // The app's page Done runs its update, as the browser's Done does for every app type.
             step = "the closing Done"
-            def done = _rmSubmitMainPageDone(ruleId)
-            if (done?.done != true) commitMiss = done?.reason ?: "the page's Done did not commit"
+            finished = isRm ? _rmSubmitMainPageDone(ruleId) : _rmFinishAppRestore(ruleId, snapshot?.configJson?.app as Map)
+            if (isRm ? finished?.done != true : finished.reason) commitMiss = finished?.reason ?: "the page's Done did not commit"
         } catch (Exception e) {
             mcpLog("error", "rm-native", "restore of rule ${ruleId} from ${fileName} failed during ${step}: ${e.message}")
             // Rule Machine rules take their form through hub_set_rule; every other app through hub_set_native_app.
@@ -1171,6 +1330,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 + skippedDevices.collect { sd -> [key: sd.key, reason: "device(s) ${sd.ids.join(', ')} no longer exist on the hub; left out of the replay".toString()] },
             note: exists ? "Settings restored in place." : "Rule was deleted; recreated with new id ${ruleId} and replayed settings."
         ]
+        _rmReportOwnId(out, [settings: own.keySet().toList()], savedId)
+        if (!isRm && finished.restored) out.note = "${out.note} Put back from the backup: ${finished.restored.join(' and ')}.".toString()
         if (settingsCleared) {
             out.settingsCleared = settingsCleared
             out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()
@@ -1184,6 +1345,11 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             out.partial = true
             out.error = "Settings were replayed, but the app's closing Done did not commit: ${commitMiss}".toString()
             out.note = "${out.note} Open the app and click Done so its subscriptions match the restored settings.".toString()
+        }
+        if (!isRm && finished.left) {
+            out.putAll([success: false, partial: true])
+            out.error = [out.error, "Not put back from the backup: ${finished.left.join(' and ')}."].findAll { it }.join(" ").toString()
+            out.note = "${out.note} Set what was not put back on the app's page with hub_set_native_app.".toString()
         }
         if (nativeSkipped) {
             out.nativeImportSkipped = nativeSkipped

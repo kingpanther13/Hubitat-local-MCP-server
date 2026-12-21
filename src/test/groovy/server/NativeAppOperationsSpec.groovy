@@ -995,6 +995,39 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts*.body*.stateAttribute == ['setBut', null]
     }
 
+    @Unroll
+    def 'a button whose recorded rule #scenario'() {
+        given:
+        controller()
+        apps[60L].parentAppId = 50L
+        if (ruleExists) apps[94L] = [id: 94L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], disabled: true]
+        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
+        Map saved = [childApps: ['1.pushed': 94, '1.held': 96], buttons: ['1': '1 pushed', '2': '1 held'], btnNdx: 2]
+        def handle = new Expando(id: 60L, getState: { -> saved }, setState: { Map next -> saved = next }, saveState: { -> true })
+        script.metaClass.getChildAppsByParentId = { Object parent -> parent == 50L ? [handle] : [] }
+        pages['/installedapp/configure/json/60'] = [controllerPage([setButton('1 released'), addButton()]), controllerPage([setButton('1 pushed'), addButton()])]
+        replies['/installedapp/update/json'] = [openedRule(95L)]
+        Map result = null
+        String refusal = null
+
+        when:
+        try { result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed']) }
+        catch (IllegalArgumentException e) { refusal = e.message }
+
+        then:
+        result?.appId == created
+        (refusal != null) == ruleExists
+        !ruleExists || refusal.contains('offers no rule to create for pushed')
+        saved.childApps == kept
+        saved.buttons == buttons
+        saved.btnNdx == 2
+
+        where:
+        scenario                                        | ruleExists || created | kept                           | buttons
+        'is gone from the hub is offered again'         | false      || 95L     | ['1.held': 96]                 | ['2': '1 held']
+        'still exists is refused and the entry stays'   | true       || null    | ['1.pushed': 94, '1.held': 96] | ['1': '1 pushed', '2': '1 held']
+    }
+
     def 'a button rule create that writes to the controller drops every caller form context and too-large record of it, and only it'() {
         given:
         controller()
