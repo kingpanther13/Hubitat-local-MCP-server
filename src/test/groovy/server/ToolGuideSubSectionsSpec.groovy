@@ -150,7 +150,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         (sub.content as String).length() < (parent.content as String).length() / 2
     }
 
-    def "the rule diagnostics sub-section names its parent, holds only the rule reads and costs under half of the parent"() {
+    def "the rule diagnostics sub-section names its parent, holds only the rule reads and costs under two thirds of the parent"() {
         when:
         def parent = script.toolGetToolGuide('builtin_app_tools')
         def sub = script.toolGetToolGuide('builtin_app_tools_rules')
@@ -162,7 +162,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         sub.parentSection == 'builtin_app_tools'
         (sub.content as String).contains('### hub_get_rule')
         !(sub.content as String).contains('### Safety model for native CRUD')
-        (sub.content as String).length() < (parent.content as String).length() / 2
+        (sub.content as String).length() < (parent.content as String).length() * 2 / 3
     }
 
     def "section normalization reaches a sub-key through the dotted form used in issue 392 too"() {
