@@ -16126,12 +16126,16 @@ def updated() {}
         drivers = self.client.call_tool("hub_list_drivers", {"include": "all", "nameFilter": "Virtual Switch"})
         sys_driver = next((d for d in drivers.get("drivers") or [] if d.get("bucket") != "user"), None)
         assert built_in and sys_driver, f"no built-in app type or driver to read: {types.get('note')} {drivers.get('note')}"
-        for args, expected, recovery in (
-                ({"type": "app", "id": str(built_in["id"])}, "built-in", "isBuiltIn=false"),
-                ({"type": "driver", "id": str(sys_driver["id"])}, "built-in", "hub_list_drivers"),
-                ({"type": "app", "id": "999999"}, "was found", "hub_list_apps"),
-                ({"type": "driver", "id": "999999"}, "No driver code with ID 999999 was found", "hub_list_drivers"),
-                ({"type": "library", "id": "999999"}, "was found", "hub_list_libraries")):
+        refusals = [
+            ({"type": "app", "id": str(built_in["id"])}, "built-in", "isBuiltIn=false"),
+            ({"type": "driver", "id": str(sys_driver["id"])}, "built-in", "hub_list_drivers"),
+            ({"type": "app", "id": "999999"}, "was found", "hub_list_apps"),
+            ({"type": "driver", "id": "999999"}, "No driver code with ID 999999 was found", "hub_list_drivers")]
+        # Ephemeral lane only: the shared test hub's library list once stopped answering soon after
+        # this read. The read was not shown to be the cause.
+        if ephemeral_lane():
+            refusals.append(({"type": "library", "id": "999999"}, "was found", "hub_list_libraries"))
+        for args, expected, recovery in refusals:
             refused = self.client.call_tool_failure("hub_get_source", args)
             assert expected in refused.get("error", "") and recovery in refused.get("note", ""), (args, refused)
         self._expect_tool_refusal("hub_get_source", {"type": "app", "id": "abc"}, "id must be a positive integer")
