@@ -312,13 +312,12 @@ def toolGetHubInfo(args = null) {
     }
 
     // Transport header readability (see _noteHeadersReadable). Null until the first MCP request has
-    // been served. When false, TWO things are off and neither is visible anywhere else: Origin
-    // validation cannot run, and modern-era (2026-07-28 or later) requests are served as legacy.
+    // been served. When false, Origin validation cannot run and every request but initialize is
+    // refused for want of a readable version header, and nothing else says why.
     if (state.headersReadable != null) {
         def hv = [requestHeadersReadable: (state.headersReadable == true),
-                  originValidation: (state.headersReadable != true) ? "INACTIVE (headers unreadable)"
-                                    : ((settings.enforceOriginValidation == true) ? "enforcing (403 on mismatch)" : "log-only (default)"),
-                  modernEraDetection: (state.headersReadable == true) ? "active" : "INACTIVE (all requests served as legacy)"]
+                  originValidation: (state.headersReadable != true) ? "INACTIVE (headers unreadable)" : "enforcing (403 on mismatch)",
+                  protocolVersionDetection: (state.headersReadable == true) ? "active" : "INACTIVE (every request but initialize is refused)"]
         if (state.originLocalIpReadable == false) {
             hv.originAllowlist = "NARROWED -- location.hub.localIP unreadable, so a LAN browser origin naming this hub by address is rejected"
         }

@@ -48,6 +48,24 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         completed << [true, false]
     }
 
+    def "getHubInfo reports header validation, whose fields say what an unreadable header disables (readable=#readable)"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        stateMap.headersReadable = readable
+
+        when:
+        def hv = script.toolGetHubInfo().headerValidation
+
+        then:
+        hv.requestHeadersReadable == readable
+        hv.originValidation == (readable ? 'enforcing (403 on mismatch)' : 'INACTIVE (headers unreadable)')
+        hv.protocolVersionDetection == (readable ? 'active' : 'INACTIVE (every request but initialize is refused)')
+        !hv.containsKey('modernEraDetection')
+
+        where:
+        readable << [true, false]
+    }
+
     def "getHubInfo includes customRuleEngineEnabled=true when enableCustomRuleEngine is true"() {
         given:
         settingsMap.enableCustomRuleEngine = true
