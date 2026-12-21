@@ -240,7 +240,7 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
         then:
         result.success == false
         result.outcomeUnknown == true
-        result.isError == true
+        !result.containsKey("isError")
         result.note.toString().contains('Inspect')
         result.note.toString().contains('state')
         result.note.toString().contains('event')

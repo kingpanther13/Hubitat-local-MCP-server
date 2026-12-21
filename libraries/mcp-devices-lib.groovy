@@ -2121,7 +2121,7 @@ private Map _fireBypassCommand(deviceId, command, List params, Map fullJson) {
     def args = _buildRunMethodArgs(command, params, fullJson)
     def body = groovy.json.JsonOutput.toJson([id: _runMethodDeviceId(deviceId), method: command, args: args])
     def resp
-    def unknownOutcome = [success: false, isError: true, outcomeUnknown: true,
+    def unknownOutcome = [success: false, outcomeUnknown: true,
         note: "The command may already have executed. Inspect device state and events before deciding whether to repeat it; do not automatically replay non-idempotent commands."]
     try {
         resp = hubInternalPostJson("/device/runmethod", body)
@@ -2147,7 +2147,7 @@ private Map _fireBypassCommand(deviceId, command, List params, Map fullJson) {
         if (!(resp instanceof Map) || resp.success?.toString() != 'false') {
             return unknownOutcome + [error: "runmethod did not confirm success for '${command}': ${resp}"]
         }
-        return [success: false, isError: true, error: "runmethod did not confirm success for '${command}': ${resp}",
+        return [success: false, error: "runmethod did not confirm success for '${command}': ${resp}",
                 note: "The hub rejected or did not confirm the command. Verify the command and arguments against hub_get_device."]
     }
     return null
@@ -3507,17 +3507,17 @@ def toolCreateDevice(args) {
         def catalogText = hubInternalGet('/device/drivers')
         def catalog = catalogText ? new groovy.json.JsonSlurper().parseText(catalogText) : null
         if (!(catalog instanceof Map) || !(catalog.drivers instanceof List)) {
-            return [success: false, isError: true, error: 'The native driver catalog is unavailable or invalid; no device create request sent.',
+            return [success: false, error: 'The native driver catalog is unavailable or invalid; no device create request sent.',
                     note: "Verify the deviceTypeId via hub_list_drivers(include='all', nameFilter='<driver name>')."]
         }
         def matches = catalog.drivers.findAll { row -> row instanceof Map && row.id?.toString() == typeId }
         if (matches.size() != 1 || !(matches[0].type in ['sys', 'usr'])) {
-            return [success: false, isError: true, error: "Could not resolve one supported native driver type for ${typeId}; no device create request sent.",
+            return [success: false, error: "Could not resolve one supported native driver type for ${typeId}; no device create request sent.",
                     note: "Verify the deviceTypeId via hub_list_drivers(include='all', nameFilter='<driver name>')."]
         }
         driverType = matches[0].type.toString()
     } catch (Exception e) {
-        return [success: false, isError: true, error: 'Hub call failed reading the driver catalog; no device create request sent.',
+        return [success: false, error: 'Hub call failed reading the driver catalog; no device create request sent.',
                 note: "Verify the deviceTypeId via hub_list_drivers(include='all', nameFilter='<driver name>')."]
     }
 
@@ -3633,10 +3633,16 @@ private Object _mqttGetJson(String path, Map query = null) {
     return txt ? new groovy.json.JsonSlurper().parseText(txt) : null
 }
 
-// The hub accepts any sourceKey on its device reads, so it is checked against the hub's own connection list.
+// The hub's own error text when its reply carries one, else which list was missing.
+private String _mqttNoList(Object reply, String what) {
+    return reply instanceof Map && reply.error ? "the hub replied: ${reply.error}" : "the hub returned no ${what} list"
+}
+
+// The hub accepts any sourceKey on device reads and on zigbee/tasmota saves (creating the device
+// anyway), so it is checked against the hub's own connection list.
 private List _mqttSources(String sourceKey) {
     def sources = _mqttGetJson('sourcesJson')
-    if (!(sources instanceof List)) throw new IllegalStateException('the hub returned no MQTT connection list')
+    if (!(sources instanceof List)) throw new IllegalStateException(_mqttNoList(sources, 'MQTT connection'))
     if (sourceKey != null && !sources.any { it instanceof Map && it.sourceKey?.toString() == sourceKey }) {
         def known = sources.findAll { it instanceof Map }.collect { it.sourceKey?.toString() }
         throw new IllegalArgumentException("Unknown MQTT sourceKey '${sourceKey}'. " + (known ? "This hub's connections: ${known.join(', ')}." :
@@ -3646,14 +3652,21 @@ private List _mqttSources(String sourceKey) {
 }
 
 // A manual MQTT import's current topics and mappings; only devices imported that way have one.
+// Only the hub's not-found reply, or a reply naming no device, means the id is wrong.
 private Map _mqttManualDevice(Object id, String argName) {
     String deviceId = id.toString().trim()
     _requireDeviceToolAccess(deviceId)
-    def d = _mqttGetJson('manual/manualDeviceJson', [deviceId: deviceId])
-    if (!(d instanceof Map) || d.deviceId?.toString() != deviceId) {
+    def d
+    try {
+        d = _mqttGetJson('manual/manualDeviceJson', [deviceId: deviceId])
+    } catch (Exception e) {
+        throw new IllegalStateException("Could not read MQTT device ${deviceId} (${e.message})")
+    }
+    if (d instanceof Map && d.deviceId?.toString() == deviceId) return d
+    if (d instanceof Map && (d.error == null || d.error == 'Manual MQTT device not found')) {
         throw new IllegalArgumentException("${argName} ${deviceId} is not a manually imported MQTT device. Nothing was changed.")
     }
-    return d
+    throw new IllegalStateException("Could not read MQTT device ${deviceId} (${d instanceof Map ? "the hub replied: ${d.error}" : d == null ? 'empty reply' : 'unexpected reply'})")
 }
 
 private Map _createDeviceMqtt(Map args) {
@@ -3677,20 +3690,34 @@ private Map _createDeviceMqtt(Map args) {
             if (r.deviceId != null && (type != 'manual' || key != null || r.cursor != null)) throw new IllegalArgumentException("mqttRead.deviceId goes with type manual only: {type:'manual', deviceId} reads one manually imported device.")
             if (r.deviceId == null && (type == null) != (key == null)) throw new IllegalArgumentException("mqttRead takes both type and sourceKey (one connection's devices) or neither (the connection list).")
             if (r.cursor != null && key == null) throw new IllegalArgumentException("mqttRead.cursor needs type and sourceKey; the connection list is not paged.")
+            if (r.deviceId != null) {
+                try {
+                    return [success: true, type: type, device: _mqttManualDevice(r.deviceId, 'mqttRead.deviceId'),
+                            note: "To change it, send mqttImport={type:'manual', deviceId, ...} with the fields to change."]
+                } catch (IllegalStateException e) {
+                    return [success: false, error: "${e.message}.", note: "Retry, or check the device on the hub's Devices page."]
+                }
+            }
             try {
-                if (r.deviceId != null) return [success: true, type: type, device: _mqttManualDevice(r.deviceId, 'mqttRead.deviceId'),
-                                                note: "To change it, send mqttImport={type:'manual', deviceId, ...} with the fields to change."]
                 def sources = _mqttSources(key)
                 if (key == null) {
-                    return [success: true, connections: sources.findAll { it instanceof Map }.collect { [sourceKey: it.sourceKey, alias: it.alias, brokerUri: it.brokerUri?.toString()?.replaceAll('//.*@', '//'), connected: it.connected] },
-                            capabilities: _mqttGetJson('capabilitiesJson'),
+                    def caps = _mqttGetJson('capabilitiesJson')
+                    if (!(caps instanceof List)) throw new IllegalStateException(_mqttNoList(caps, 'MQTT capability'))
+                    def conns = sources.findAll { it instanceof Map }.collect {
+                        String uri = it.brokerUri?.toString()
+                        // The broker login is dropped from the address.
+                        def row = [sourceKey: it.sourceKey, alias: it.alias, brokerUri: uri?.replaceAll('//.*@', '//'), connected: it.connected]
+                        if (row.brokerUri != uri) row.redacted = true
+                        row
+                    }
+                    return [success: true, connections: conns, capabilities: caps,
                             note: sources ? "Read one connection's devices with mqttRead={type, sourceKey}." : "This hub has no MQTT connection; add one in the hub's MQTT settings first."]
                 }
                 boolean manual = type == 'manual'
                 def d = _mqttGetJson(manual ? 'manual/sourceTopicsJson' : "${type}/detectedDevicesJson", [sourceKey: key])
                 def rows = d instanceof Map ? (manual ? d.topics : d.devices) : null
-                if (!(rows instanceof List)) throw new IllegalStateException("the hub returned no ${manual ? 'topic' : 'device'} list")
-                def paged = _paginateList(rows, r.cursor, 50, "hub_create_device")
+                if (!(rows instanceof List)) throw new IllegalStateException(_mqttNoList(d, manual ? 'topic' : 'device'))
+                def paged = _paginateList(rows, r.cursor ?: "", 50, "hub_create_device")
                 Map out = [success: true, type: type, sourceKey: key, total: rows.size()]
                 out.put(manual ? 'topics' : 'devices', paged.page)
                 if (paged.nextCursor != null) out.nextCursor = paged.nextCursor
@@ -3712,6 +3739,8 @@ private Map _createDeviceMqtt(Map args) {
                 (type in types ? " Valid keys for type ${type}: ${allowed.join(', ')}." : " Set type first: ${types.join(', ')}."))
         }
         if (!(type in types)) throw new IllegalArgumentException("mqttImport.type must be one of ${types.join(', ')}.")
+        def notText = ['sourceKey', 'label', 'rootTopic', 'commandPrefix'].findAll { m.get(it) != null && !(m.get(it) instanceof String) }
+        if (notText) throw new IllegalArgumentException("mqttImport ${notText.join(', ')} must be text.")
         // Editing a manual device keeps what the call leaves out: the hub replaces the whole definition.
         Map current = null
         if (m.deviceId != null) {
@@ -3721,7 +3750,7 @@ private Map _createDeviceMqtt(Map args) {
             } catch (IllegalArgumentException e) {
                 throw e
             } catch (Exception e) {
-                return [success: false, error: "Could not read MQTT device ${m.deviceId} (${e.message}); nothing was changed.", note: "Retry, or check the device on the hub's Devices page."]
+                return [success: false, error: "${e.message}; nothing was changed.", note: "Retry, or check the device on the hub's Devices page."]
             }
             m = allowed.findAll { current.get(it) != null }.collectEntries { [(it): current.get(it)] } + m
         }
@@ -3732,17 +3761,21 @@ private Map _createDeviceMqtt(Map args) {
             if (!(m.sourceIds instanceof List) || !m.sourceIds || m.sourceIds.any { !it?.toString()?.trim() }) {
                 throw new IllegalArgumentException("mqttImport.sourceIds is required for type ha: a list of sourceId values from mqttRead={type:'ha', sourceKey}.")
             }
-            if (m.labelsBySourceId != null && !(m.labelsBySourceId instanceof Map)) throw new IllegalArgumentException("mqttImport.labelsBySourceId must be an object of sourceId to label.")
+            if (m.labelsBySourceId != null && !(m.labelsBySourceId instanceof Map && m.labelsBySourceId.values().every { it instanceof String })) {
+                throw new IllegalArgumentException("mqttImport.labelsBySourceId must be an object of sourceId to label text.")
+            }
             payload.sourceIds = m.sourceIds.collect { it.toString() }
             def strayLabels = (m.labelsBySourceId ?: [:]).keySet().collect { it.toString() } - payload.sourceIds
             if (strayLabels) throw new IllegalArgumentException("mqttImport.labelsBySourceId names sourceIds that are not in sourceIds: ${strayLabels.join(', ')}.")
-            payload.labelsBySourceId = (m.labelsBySourceId ?: [:]).collectEntries { k, v -> [(k.toString()): v?.toString()] }
+            payload.labelsBySourceId = (m.labelsBySourceId ?: [:]).collectEntries { k, v -> [(k.toString()): v] }
         } else {
             def missing = ['rootTopic', 'label'].findAll { !m.get(it)?.toString()?.trim() }
             if (type == 'tasmota') missing += ['commandPrefix', 'relayCount'].findAll { m.get(it) == null || !m.get(it).toString().trim() }
             if (!(m.capabilities instanceof List) || !m.capabilities) missing << 'capabilities'
             if (missing) throw new IllegalArgumentException("mqttImport for type ${type} needs ${missing.join(', ')}. capabilities is a non-empty list of names from mqttRead={}'s capabilities.")
-            if (type == 'tasmota' && !m.relayCount.toString().isInteger()) throw new IllegalArgumentException("mqttImport.relayCount must be a whole number.")
+            if (type == 'tasmota' && !(m.relayCount.toString().isInteger() && m.relayCount.toString().toInteger() >= 1)) {
+                throw new IllegalArgumentException("mqttImport.relayCount must be a whole number of 1 or more.")
+            }
             if (type == 'manual') {
                 def bad = ['stateMappings', 'stateValueMappings', 'commandMappings', 'commandPayloads'].findAll { m.get(it) != null && !(m.get(it) instanceof Map) }
                 if (bad) throw new IllegalArgumentException("mqttImport ${bad.join(', ')} must be objects.")
@@ -3753,12 +3786,26 @@ private Map _createDeviceMqtt(Map args) {
             if (type == 'manual') ['stateMappings', 'stateValueMappings', 'commandMappings', 'commandPayloads'].each { if (payload.get(it) == null) payload.put(it, [:]) }
         }
         if (args.confirm != true) throw new IllegalArgumentException("confirm=true is required to import an MQTT device.")
+        // Rows the hub already imported, by sourceId (ha) and device id: re-importing one returns
+        // its device, which must not count as new or join the device selection.
+        Map already = [:]
         try {
             _mqttSources(key)
+            if (type != 'manual') {
+                def d = _mqttGetJson("${type}/detectedDevicesJson", [sourceKey: key])
+                if (!(d instanceof Map && d.devices instanceof List)) throw new IllegalStateException(_mqttNoList(d, 'detected device'))
+                d.devices.findAll { it instanceof Map && (it.imported == true || _isCreatedDeviceId(it.deviceId)) }.each {
+                    already.put(it.sourceId?.toString() ?: it.deviceId?.toString(), it.deviceId?.toString())
+                }
+            }
         } catch (IllegalArgumentException e) {
             throw e
         } catch (Exception e) {
             return [success: false, error: "Could not read the hub's MQTT connections (${e.message}); nothing was created or changed.", note: "Check that the hub's MQTT connection is set up, then retry."]
+        }
+        def alreadyImported = type == 'ha' ? payload.sourceIds.findAll { already.containsKey(it) }.collect { [sourceId: it, deviceId: already.get(it)] } : []
+        if (alreadyImported && alreadyImported.size() == payload.sourceIds.size()) {
+            return [success: true, type: type, sourceKey: key, devices: [], alreadyImported: alreadyImported, message: "Nothing imported: every row was already imported."]
         }
 
         String path = type == 'ha' ? 'ha/importDevices' : "${type}/saveDevice"
@@ -3777,20 +3824,21 @@ private Map _createDeviceMqtt(Map args) {
         def warnings = []
         if (type == 'ha') {
             def rows = (resp.devices instanceof List ? resp.devices : []).findAll { it instanceof Map }
-            def made = rows.findAll { _isCreatedDeviceId(it.deviceId) }.collect { [sourceId: it.sourceId?.toString(), deviceId: it.deviceId.toString()] }
-            def missingIds = payload.sourceIds.findAll { sid -> !made.any { it.sourceId == sid } }
+            def returned = rows.findAll { _isCreatedDeviceId(it.deviceId) }.collect { [sourceId: it.sourceId?.toString(), deviceId: it.deviceId.toString()] }
+            def missingIds = payload.sourceIds.findAll { sid -> !returned.any { it.sourceId == sid } }
+            def made = returned.findAll { !already.containsKey(it.sourceId) }
             def selectWarning = made ? _selectCreatedDevice(made.collect { it.deviceId }) : null
             if (selectWarning) warnings << selectWarning
             if (resp.success != true || missingIds) {
                 mcpLog("warn", "device", "hub_create_device: Home Assistant MQTT import from ${key} incomplete (${made.size()} of ${payload.sourceIds.size()}): ${resp.error}")
                 return [success: false, partial: made ? true : null,
                         error: resp.error ?: (missingIds ? "The hub imported no device for sourceIds ${missingIds.join(', ')}." : "The hub reported the import as failed but returned a device for every sourceId."),
-                        devices: made ?: null, failedSourceIds: missingIds ?: null, warnings: warnings ?: null,
+                        devices: made ?: null, alreadyImported: alreadyImported ?: null, failedSourceIds: missingIds ?: null, warnings: warnings ?: null,
                         note: missingIds ? "Check the sourceIds with mqttRead={type:'ha', sourceKey}; re-send only failedSourceIds, without any the hub's error names." : "Check the listed devices with hub_get_device; do not re-send."]
             }
             mcpLog("info", "device", "hub_create_device: imported ${made.size()} Home Assistant MQTT device(s) from ${key}")
-            return [success: true, type: type, sourceKey: key, devices: made, deviceIds: made.collect { it.deviceId }, warnings: warnings ?: null,
-                    message: "Imported ${made.size()} device(s)."]
+            return [success: true, type: type, sourceKey: key, devices: made, deviceIds: made.collect { it.deviceId }, alreadyImported: alreadyImported ?: null,
+                    warnings: warnings ?: null, message: "Imported ${made.size()} device(s)" + (alreadyImported ? "; ${alreadyImported.size()} ${alreadyImported.size() == 1 ? 'was' : 'were'} already imported." : ".")]
         }
         if (resp.success != true || !_isCreatedDeviceId(resp.deviceId)) {
             mcpLog("warn", "device", "hub_create_device: MQTT ${type} import refused by the hub: ${resp.error}")
@@ -3798,11 +3846,12 @@ private Map _createDeviceMqtt(Map args) {
                     note: "Check rootTopic and capabilities against mqttRead, then retry."]
         }
         String newId = resp.deviceId.toString()
-        def w = current ? null : _selectCreatedDevice(newId)
+        boolean existed = already.containsValue(newId)
+        def w = current || existed ? null : _selectCreatedDevice(newId)
         if (w) warnings << w
         mcpLog("info", "device", "hub_create_device: ${current ? 'changed' : 'imported'} ${type} MQTT device ${newId} from ${key}")
-        return [success: true, type: type, sourceKey: key, deviceId: newId, label: payload.label, warnings: warnings ?: null,
-                message: "${current ? 'Changed' : 'Imported'} device ${newId}."]
+        return [success: true, type: type, sourceKey: key, deviceId: newId, label: payload.label, alreadyImported: existed ?: null, warnings: warnings ?: null,
+                message: existed ? "Nothing imported: device ${newId} was already imported." : "${current ? 'Changed' : 'Imported'} device ${newId}."]
     }.call(null)
 }
 
@@ -3818,7 +3867,8 @@ private String _selectCreatedDevice(Object created) {
         return null
     } catch (Exception e) {
         mcpLog("warn", "device", "Could not add device ${names} to the selected devices: ${e.message}")
-        return "Device ${names} was created but could not be added to this app's selected devices (${e.message}); add it in the app's device picker.".toString()
+        boolean many = newIds.size() > 1
+        return "${many ? 'Devices' : 'Device'} ${names} ${many ? 'were' : 'was'} created but could not be added to this app's selected devices (${e.message}); add ${many ? 'them' : 'it'} in the app's device picker.".toString()
     }
 }
 
@@ -3930,7 +3980,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     // Outcome 2: confirmed silent no-op -- the hub accepted the GET but no link appeared.
     if (linked == false) {
         mcpLogError("device", "hub_create_device Hub Mesh link was a silent no-op (hub ${meshHubId}, device ${meshDeviceId}): source still in availableLinkedDevices with linkedLocally=false", null)
-        return [success: false, isError: true,
+        return [success: false,
                 error: "Linking the shared device (hub ${meshHubId}, device ${meshDeviceId}) did not take: the hub accepted the request but the device is still unlinked (availableLinkedDevices shows linkedLocally=false).",
                 note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
                       "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
@@ -3942,7 +3992,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     // Outcome 3a: the GET errored AND the read-back could not prove it linked -- unknown, not a definite
     // failure (the timeout may have fired after the hub applied it). Fail, but say it MAY have applied.
     if (linked == null && linkThrew != null) {
-        return [success: false, isError: true,
+        return [success: false,
                 error: "Hub call errored linking the shared device (hub ${meshHubId}, device ${meshDeviceId}): ${linkThrew}",
                 note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
                       "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
@@ -4003,7 +4053,7 @@ def toolGetCompatibleDevices(args) {
     if (!(list instanceof List)) {
         return [success: false, error: "Unexpected response shape from /hub/compatibleDevices.", devices: []]
     }
-    // The hub fetches this catalog from the cloud and returns [] when it cannot reach it.
+    // The hub fetches this catalog from the cloud; an empty catalog usually means it could not reach the cloud.
     if (list.isEmpty()) {
         return [success: false, error: "The hub returned no compatible-device list; it needs cloud access to fetch it.",
                 note: "Check the hub's internet connection, then retry."]
@@ -4112,20 +4162,24 @@ def toolDeleteDevice(args) {
         def warnings = []
 
         // Every app using the device: the Remove dialog's list plus the apps it leaves out (dashboards).
-        // This server is left out: it lists every device in its own selection, so counting it would
-        // make the acknowledgement routine. So are dashboards the hub made itself, for the same reason.
+        // This server's own row is dropped: it lists every device in its selection. Dashboards the hub
+        // made itself stay listed (notAddedByUser) but are not counted, so they need no acknowledgement;
+        // Protected apps still applies to them.
+        String selfId = app?.id?.toString()
         def dependents = _deviceDependents(deviceId, fullJson, null)
-        def appsUsing = dependents.appsUsing.findAll { it.id?.toString() != app?.id?.toString() }.collect {
+        def appsUsing = dependents.appsUsing.findAll { it.id?.toString() != selfId }.collect {
             def row = [id: it.id?.toString(), label: stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)]
             if (it.notAddedByUser) row.notAddedByUser = true
             row
         }
         int ignored = dependents.appsUsing.size() - appsUsing.count { !it.notAddedByUser }
         int appsUsingCount = (dependents.appsUsingCount as int) - ignored
-        String unchecked = dependents.platformLookup || dependents.appsUsingError ? "the hub's app lookup failed" : null
+        // Every failed lookup is kept: each one is a reason the app check is incomplete.
+        List unchecked = dependents.platformLookup || dependents.appsUsingError ? ["the hub's app lookup failed"] : []
         if (_deviceFlag(deviceInfo.linkedDevice)) {
             warnings << "LINKED MESH DEVICE: This is a Hub Mesh linked device (a local proxy for a device shared by a peer hub). Deleting it removes ONLY the local link; the source device on the peer hub is untouched."
-            if (!fullJson.appsUsing) {
+            def pageRows = fullJson.appsUsing
+            if (!(pageRows instanceof List && pageRows.any { it instanceof Map && it.id?.toString() != selfId })) {
                 // The Hub Mesh page has its own list, by app name only. A failed read or a missing row is not "no apps".
                 def meshRows = _meshJson()?.localLinkedDevices
                 def linkedRow = meshRows instanceof List ? meshRows.find { it instanceof Map && it.id?.toString() == deviceId } : null
@@ -4135,19 +4189,21 @@ def toolDeleteDevice(args) {
                     appsUsing += named.collect { [id: null, label: it] }
                     appsUsingCount += named.size()
                 } else {
-                    unchecked = "the Hub Mesh read ${meshRows instanceof List ? 'did not list this device or its apps' : 'failed'}"
+                    unchecked << "the Hub Mesh read ${meshRows instanceof List ? 'did not list this device or its apps' : 'failed'}"
                 }
             }
         }
         // A mesh row names an app without its id, so a protected app is recognised there by name.
         Set<String> protectedIds = _protectedAppIds()
         def protectedNames = []
-        if (appsUsing.any { it.id == null } && protectedIds.any { it != app?.id?.toString() }) {
+        boolean otherProtected = protectedIds.any { it != selfId }
+        if (appsUsing.any { it.id == null } && otherProtected) {
             def live = _collectLiveApps()
-            if (live == null) unchecked = "the hub's app list could not be read"
+            if (live == null) unchecked << "the hub's app list could not be read"
             else protectedNames = live.findAll { id, row -> id.toString() in protectedIds }.collect { id, row -> stripAppConfigHtml(row.name) }
         }
-        if (unchecked) warnings << "COULD NOT CHECK every app that uses this device (${unchecked}); deleting it may break apps that reference it."
+        String uncheckedText = unchecked ? unchecked.join('; ') : null
+        if (unchecked) warnings << "COULD NOT CHECK every app that uses this device (${uncheckedText}); deleting it may break apps that reference it."
         def usingText = appsUsing.findAll { !it.notAddedByUser }.collect { it.id ? "${it.label} (app ${it.id})" : it.label }.join(', ')
         if (appsUsingCount > 0) {
             warnings << "IN USE BY ${appsUsingCount} APP(S): ${usingText}. Deleting the device removes it from them."
@@ -4188,7 +4244,8 @@ def toolDeleteDevice(args) {
             warnings << "ZIGBEE DEVICE: Reset or remove it from the Zigbee network first. Force-deleting it may leave it joined to the mesh."
         }
 
-        // Check if any MCP rules reference this device
+        // Check if any MCP rules reference this device; -1 when the rule list itself could not be read.
+        int unreadRules = 0
         try {
             def childApps = getChildApps()
             def referencingRules = []
@@ -4208,19 +4265,21 @@ def toolDeleteDevice(args) {
                     if (ruleData && containsDeviceRef(ruleData)) {
                         referencingRules << [id: ruleData.id, name: ruleData.name ?: "Unnamed"]
                     }
-                } catch (Exception e) { /* skip rule */ }
+                } catch (Exception e) { unreadRules++ }
             }
             if (referencingRules) {
                 warnings << "REFERENCED BY ${referencingRules.size()} MCP RULE(S): ${referencingRules.collect { "${it.name} (ID: ${it.id})" }.join(', ')}. These rules WILL BREAK after deletion."
             }
         } catch (Exception e) {
-            mcpLog("debug", "hub-admin", "Could not check MCP rules for device ${deviceId}: ${e.message}")
+            mcpLog("warn", "hub-admin", "Could not check MCP rules for device ${deviceId}: ${e.message}")
+            unreadRules = -1
         }
+        if (unreadRules) warnings << "COULD NOT CHECK ${unreadRules > 0 ? unreadRules : 'the'} MCP rule(s) for references to this device."
 
         // Refusals no argument overrides, worked out before review so it never suggests a confirm that cannot work.
         Map blocked = null
         def protectedUsers = appsUsing.findAll { it.id != null ? it.id in protectedIds : it.label in protectedNames }
-        if (parentAppId && parentAppId == app?.id?.toString()) {
+        if (parentAppId && parentAppId == selfId) {
             blocked = [error: "Device ${deviceId} belongs to this MCP server; nothing was deleted.",
                        note: "Delete it with hub_manage_virtual_device(action='delete')."]
         } else if (parentAppId && protectedIds.contains(parentAppId)) {
@@ -4229,6 +4288,9 @@ def toolDeleteDevice(args) {
         } else if (protectedUsers) {
             blocked = [error: "Device ${deviceId} is used by ${protectedUsers.collect { it.id ? "${it.label} (app ${it.id})" : it.label }.join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted.",
                        note: "Remove the device from those apps, or remove them from Protected apps on the MCP app's Advanced page."]
+        } else if (unchecked && otherProtected) {
+            blocked = [error: "Could not check whether an app on Protected apps uses device ${deviceId} (${uncheckedText}); nothing was deleted.",
+                       note: "Retry; if it keeps failing, remove the device from those apps by hand, or take them off Protected apps on the MCP app's Advanced page."]
         }
 
         if (review) {
@@ -4242,7 +4304,7 @@ def toolDeleteDevice(args) {
         if ((appsUsingCount > 0 || unchecked) && args.acknowledgeAppsUsing != true) {
             return [success: false, deviceId: deviceId, deviceName: deviceName, appsUsing: appsUsing, warnings: warnings,
                     error: (appsUsingCount > 0 ? "Device ${deviceId} is used by ${appsUsingCount} app(s): ${usingText}." :
-                        "Could not check which apps use device ${deviceId} (${unchecked}).") + " Nothing was deleted.",
+                        "Could not check which apps use device ${deviceId} (${uncheckedText}).") + " Nothing was deleted.",
                     note: "Check the apps with the user, then call again with acknowledgeAppsUsing=true."]
         }
 
@@ -4259,14 +4321,19 @@ def toolDeleteDevice(args) {
                 ? hubInternalGet("/installedapp/deleteDevice/${parentAppId}/${deviceId}", null, 30)
                 : hubInternalGet("/device/forceDelete/${deviceId}/json", null, 30)
             def resp = responseText ? new groovy.json.JsonSlurper().parseText(responseText) : null
-            if (parentAppId) {
-                deleteStatus = (resp instanceof Map && resp.error == false) ? "success" : "failed"
-                if (resp instanceof Map && resp.error == true) hubError = resp.errorMessage?.toString()
+            // A reply without the field the route reports says nothing; the re-read decides.
+            def field = resp instanceof Map ? resp.get(parentAppId ? 'error' : 'status') : null
+            if (field == null) {
+                deleteStatus = "unknown"
+                hubError = responseText?.toString()?.trim()?.take(200) ?: 'empty reply'
+            } else if (parentAppId) {
+                deleteStatus = field == false ? "success" : "failed"
+                if (field == true) hubError = resp.errorMessage?.toString()
             } else {
-                deleteStatus = (resp instanceof Map && resp.status) ? resp.status.toString() : "failed"
+                deleteStatus = field.toString()
             }
         } catch (Exception e) {
-            mcpLogError("hub-admin", "Device delete FAILED for '${deviceName}' (${deviceId})", e)
+            mcpLog("warn", "hub-admin", "Device delete reply lost for '${deviceName}' (${deviceId}): ${e.message}")
             deleteStatus = "unknown"
             hubError = e.message
         }

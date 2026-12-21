@@ -7,11 +7,13 @@ import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 
 /**
- * Spec for hub_manage_virtual_device (create path) in hubitat-mcp-server.groovy.
+ * Spec for hub_manage_virtual_device (create path) in libraries/mcp-virtual-devices-lib.groovy.
  *
  * Covers:
  *   - Dispatch validation: mutually exclusive deviceType / customDriver, both missing
- *   - customDriver shape validation: non-Map, missing namespace, missing name
+ *   - customDriver shape validation: non-Map, missing namespace, missing name, unknown key
+ *   - Built-in types read from the hub's driver catalog, and the refusal when it cannot be read
+ *   - addChildDevice run-time failures: success:false with a recovery note (outcomeUnknown when the cause is unknown)
  *   - Built-in deviceType path: success + unsupported type rejection
  *   - customDriver path: success (addChildDevice gets correct namespace + name)
  *   - customDriver not-found error translates to hub_list_drivers hint
@@ -986,6 +988,31 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    @spock.lang.Unroll
+    def "via dispatch: a built-in create whose addChildDevice throws '#hubMessage' is a run-time failure with its note"() {
+        given:
+        enableWrite()
+        childDeviceFactoryStub = { ns, name, dni, hubId, props -> throw new Exception(hubMessage) }
+
+        when:
+        def response = mcpDriver.callTool('hub_manage_virtual_device', [
+            action: 'create', deviceType: 'Virtual Switch', deviceLabel: 'Throwing Create', confirm: true])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.contains(error)
+        inner.note == note
+        (inner.outcomeUnknown == true) == unknown
+
+        where:
+        hubMessage       | unknown || error                                     | note
+        'already exists' | false   || "already exists or conflicts"             | 'Pass another deviceNetworkId, or omit it to have one generated.'
+        'boom'           | true    || 'Failed to create virtual device: boom'   | "Check hub_list_devices(scope='owned') before retrying."
+    }
+
     // -------- hub_list_devices(scope='owned') --------
 
     def "the owned inventory honors limit and cursor and clamps the maximum limit"() {
@@ -1093,7 +1120,7 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
     def "via dispatch: create with customDriver IllegalArgumentException root cause echoed in isError validation result message (useGateways=#useGateways)"() {
         // Dispatch envelope flattens exception to message string -- can't inspect .cause through render.
         // Parallel assertion: root-cause text is woven into the isError validation result message via the
-        // "(Hub reported: ...)" suffix at toolCreateVirtualDevice line 11302.
+        // "(Hub reported: ...)" suffix in toolCreateVirtualDevice (libraries/mcp-virtual-devices-lib.groovy).
         given:
         settingsMap.useGateways = useGateways
         enableWrite()

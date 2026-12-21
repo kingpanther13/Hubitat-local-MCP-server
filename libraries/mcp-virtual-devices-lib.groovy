@@ -149,7 +149,7 @@ def toolCreateVirtualDevice(args) {
         if (e.message?.contains("already exists") || e.message?.contains("unique")) {
             return [success: false, error: "A device with network ID '${dni}' already exists or conflicts with an existing device. (Hub reported: ${e.message})", note: "Pass another deviceNetworkId, or omit it to have one generated."]
         }
-        return [success: false, error: "Failed to create virtual device: ${e.message}", note: "Check hub_list_devices(scope='owned') before retrying."]
+        return [success: false, outcomeUnknown: true, error: "Failed to create virtual device: ${e.message}", note: "Check hub_list_devices(scope='owned') before retrying."]
     }
 
     if (!newDevice) {

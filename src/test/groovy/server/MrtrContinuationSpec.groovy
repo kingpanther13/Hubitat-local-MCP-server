@@ -497,6 +497,45 @@ class MrtrContinuationSpec extends ToolSpecBase {
         !inner.containsKey('remainingCommands') && !inner.containsKey('stoppedEarly') && !inner.containsKey('note')
     }
 
+    // A client token reads access tokens masked; the stored tail must keep the value the client sent,
+    // or the next slice would send the marker and be refused.
+    def "a client's device command batch continued with Hide access tokens on sends the tail's real access_token"() {
+        given:
+        settingsMap.enableWrite = true
+        settingsMap.redactAccessTokens = true
+        stateMap.accessToken = 'main,client-a'
+        stateMap.clientTokens = ['1': [label: 'Alpha', token: 'client-a']]
+        settingsMap['clientTools_1'] = ['hub_call_device_command']
+        script.metaClass._requestAccessToken = { -> 'client-a' }
+        String url = 'http://10.0.0.5/cb?access_token=REALTOKEN123456789'
+        def sent = []
+        script.metaClass.toolSendCommand = { deviceId, command, parameters, waitFor = null, commands = null, reqT0 = null, includeState = true ->
+            List batch = commands as List
+            batch.eachWithIndex { e, i -> script._refuseMaskedParameters(e.parameters, "commands[${i}].parameters") }
+            sent << batch
+            if (sent.size() == 1) {
+                return [success: false, count: 1, sentCount: 1, failedCount: 0, stoppedEarly: true,
+                        results: [[success: true, deviceId: batch[0].deviceId, command: batch[0].command]],
+                        remainingCommands: batch.drop(1)]
+            }
+            return [success: true, count: batch.size(), sentCount: batch.size(), failedCount: 0,
+                    results: batch.collect { [success: true, deviceId: it.deviceId, command: it.command] }]
+        }
+        def original = [commands: [[deviceId: '1', command: 'on'], [deviceId: '2', command: 'setUrl', parameters: [url]]]]
+
+        when:
+        def first = modernCall('hub_call_device_command', original)
+        def terminal = modernCall('hub_call_device_command', original, first.result.requestState as String)
+        def inner = mcpDriver.parseInner(terminal)
+
+        then: 'the second slice sends the real value and is not refused as a masked one'
+        first.result.resultType == 'input_required'
+        sent.size() == 2
+        sent[1]*.parameters == [[url]]
+        inner.success == true
+        inner.results*.deviceId == ['1', '2']
+    }
+
     def "a device command that failed in an earlier slice is not sent again and the batch keeps its recovery note"() {
         given: 'entry 1 fails in the first slice, which then stops before the rest'
         settingsMap.enableWrite = true

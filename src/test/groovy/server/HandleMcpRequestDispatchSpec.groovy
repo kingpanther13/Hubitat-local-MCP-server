@@ -2758,7 +2758,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         assert flatBytes < 124000 : "flat tools/list wire response is ${flatBytes} bytes, over the 124,000 cap"
 
         and: 'and fits the relay once escaped, so cloud clients get it too'
-        assert relayBytes <= 127900 : "flat tools/list escapes to ${relayBytes} bytes over the relay; its limit is 128,000 and a live hub's reply runs up to 100 bytes longer than this one"
+        assert relayBytes <= 127900 : "flat tools/list escapes to ${relayBytes} bytes over the relay; its limit is 128,000; 100 bytes are left for what a live hub's reply adds (one live run was 21 bytes longer)"
 
         and: '[[FLAT_TRIM]] is load-bearing: the full definitions are materially larger'
         fullBytes > flatBytes

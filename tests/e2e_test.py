@@ -5100,6 +5100,10 @@ class TestRunner:
             raise AssertionError("hub_create_device created a device without confirm")
         except (McpToolError, McpError):
             pass
+        # A driver-type id the catalog does not list is refused before any create request.
+        self._expect_tool_refusal("hub_manage_devices", {
+            "tool": "hub_create_device", "args": {"deviceTypeId": "999999999", "label": f"{PREFIX}NeverCreated", "confirm": True}},
+            "Could not resolve one supported native driver type for 999999999; no device create request sent.")
         count_before = self.client.call_tool("hub_get_info", {}).get("mcpDeviceCount")
         created = self.client.call_tool("hub_manage_devices", {
             "tool": "hub_create_device",
@@ -5133,6 +5137,10 @@ class TestRunner:
             review = self.client.call_tool("hub_manage_destructive_ops", {
                 "tool": "hub_delete_device", "args": {"deviceId": new_id, "review": True}})
             assert review.get("review") is True and review.get("radio") is None and not review.get("blocked"), review
+            # Every app check ran; with no app counted, the delete needs no acknowledgement.
+            assert not [w for w in review.get("warnings") or [] if "COULD NOT CHECK" in str(w)], review
+            if review.get("appsUsingCount") == 0:
+                assert "acknowledgeAppsUsing" not in str(review.get("note")), review
             self._expect_tool_refusal("hub_manage_destructive_ops", {
                 "tool": "hub_delete_device", "args": {"deviceId": new_id, "review": True, "confirm": True}},
                 "review deletes nothing")
@@ -5192,6 +5200,31 @@ class TestRunner:
              "Unknown MQTT sourceKey"),
             ({"mqttImport": {"type": "ha", "sourceKey": bogus, "rootTopic": "x"}, "confirm": True},
              "mqttImport has unknown keys: rootTopic"),
+            ({"mqttImport": "x", "confirm": True}, "mqttImport must be an object"),
+            ({"mqttImport": {"type": "bad", "sourceKey": bogus}, "confirm": True}, "mqttImport.type must be one of"),
+            ({"mqttImport": {"rootTopic": "x"}, "confirm": True}, "Set type first"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus}, "confirm": True}, "mqttImport.sourceIds is required"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": "x"}, "confirm": True},
+             "labelsBySourceId must be an object"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": {"x": 5}}, "confirm": True},
+             "labelsBySourceId must be an object of sourceId to label text"),
+            ({"mqttImport": {"type": "manual", "sourceKey": bogus, "rootTopic": "t", "label": "x", "capabilities": ["Switch"],
+                             "stateMappings": "x"}, "confirm": True}, "mqttImport stateMappings must be objects"),
+            ({"mqttImport": {"type": "zigbee", "rootTopic": "t", "label": "x", "capabilities": ["Switch"]}, "confirm": True},
+             "mqttImport.sourceKey is required"),
+            ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(), "label": "x"}},
+             "confirm=true is required to change an MQTT device"),
+            ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "rootTopic": ["t"], "label": "x", "capabilities": ["Switch"]},
+              "confirm": True}, "mqttImport rootTopic must be text"),
+            ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "rootTopic": "t", "label": {"a": 1}, "capabilities": ["Switch"]},
+              "confirm": True}, "mqttImport label must be text"),
+            ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": 5, "relayCount": 1,
+                             "label": "x", "capabilities": ["Switch"]}, "confirm": True}, "mqttImport commandPrefix must be text"),
+            ({"mqttImport": {"type": "ha", "sourceKey": 7, "sourceIds": ["x"]}, "confirm": True}, "mqttImport sourceKey must be text"),
+            ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": "c",
+                             "relayCount": 0, "label": "x", "capabilities": ["Switch"]}, "confirm": True},
+             "relayCount must be a whole number of 1 or more"),
+            ({"mqttRead": "x"}, "mqttRead must be an object"),
         ):
             self._expect_tool_refusal("hub_manage_devices", {"tool": "hub_create_device", "args": args}, needle)
 
@@ -5255,6 +5288,7 @@ class TestRunner:
         assert "Virtual Switch" in refusal and "Nothing was created" in refusal, refusal
         self._expect_tool_refusal("hub_manage_virtual_device", {
             **base, "customDriver": {"name": "X", "namespace": "y", "nmae": "z"}}, "customDriver has an unknown key: nmae")
+        self._expect_tool_refusal("hub_manage_virtual_device", base, "Either deviceType or customDriver is required")
 
     @test("virtual_device_lifecycle")
     def test_virtual_switch_fixture_identity_is_run_unique(self) -> None:
