@@ -1911,4 +1911,48 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'no app opened'         | null
         'another app type'      | [id: 96L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Notifier'], label: 'N', disabled: false]
     }
+
+    def "hub_delete_native_app refuses this server's own app before the backup (#mode)"() {
+        given:
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        def backups = []
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> backups << id; [:] }
+
+        when:
+        script.toolDeleteNativeApp([appId: '1'] + args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "hub_delete_native_app cannot target the MCP Rule Server app itself. Remove it or clear its state from its page under Apps in the hub's web UI."
+        backups.isEmpty()
+        gets.isEmpty() && raws.isEmpty() && posts.isEmpty()
+
+        where:
+        mode         | args
+        'delete'     | [confirm: true]
+        'force'      | [force: true, confirm: true]
+        'stateOnly'  | [stateOnly: true, confirm: true]
+        'no confirm' | [force: true, confirm: false]
+    }
+
+    def "hub_delete_native_app via dispatch refuses this server's own app (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        def backups = []
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> backups << id; [:] }
+
+        when:
+        def response = mcpDriver.callTool('hub_delete_native_app', [appId: 1, force: true, confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.toString().contains('cannot target the MCP Rule Server app itself')
+        backups.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
 }

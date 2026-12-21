@@ -6785,6 +6785,17 @@ class TestRunner:
         label = str(app_obj.get("label") or app_obj.get("name") or "")
         assert "_Renamed" in label, f"hub_set_native_app rename did not land; label={label!r} (cfg keys: {list(cfg.keys())})"
 
+        # This server's own app is refused before anything runs. confirm=false, so a broken refusal still deletes nothing.
+        assert self.server_app_id, "HUBITAT_APP_ID is needed for the own-app refusal"
+        try:
+            own = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app",
+                "args": {"appId": int(self.server_app_id), "force": True, "confirm": False}})
+        except McpToolError as exc:
+            own = _tool_error_payload(exc)
+        else:
+            raise AssertionError(f"hub_delete_native_app on this server's own app was not refused: {own}")
+        assert "cannot target the MCP Rule Server app itself" in str(own.get("error")), own
+
         # DELETE -- the lifecycle's delete contract. On a 504 verify by absence.
         dw = self._soft_write(
             lambda: self.client.call_tool("hub_manage_native_rules_and_apps", {
