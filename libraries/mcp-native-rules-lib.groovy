@@ -2683,6 +2683,8 @@ def toolDeleteNativeApp(args) {
             // The hub answers HTTP 200 with plain text either way.
             String answer = null
             Exception lost = null
+            // A form page opened before the clear shows the old state.
+            _nfForgetApp(appId, true)
             try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { lost = failed }
             if (answer != 'state deleted') {
                 mcpLogError("rm-native", "hub_delete_native_app: clearing the state of app ${appId} was not confirmed (answer: ${answer?.take(200)})", lost)
@@ -3241,19 +3243,18 @@ private Map _naCreate(Map args) {
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
 
 // A Button Rule deleted while disabled never tells its controller, which then lists it forever and offers that button and
-// event no new rule. Drops what it kept, as the rule's own delete would, when its rule is gone from the hub; true when it did.
-private boolean _naForgetDeadButtonRule(Object controller, String event) {
-    if (controller.parentAppId == null) return false
+// event no new rule. The controller's handle and its state without what it kept, as the rule's own delete would leave it,
+// when that rule is gone from the hub; else null.
+private Map _naDeadButtonRule(Object controller, String event) {
+    if (controller.parentAppId == null) return null
     def handle = getChildAppsByParentId(controller.parentAppId.toString().toLong())?.find { it.id?.toString() == controller.id.toString() }
     def saved = handle?.getState()
     def ruleId = saved?.childApps instanceof Map ? saved.childApps.get(event) : null
-    if (!ruleId?.toString()?.isLong() || getAppByAppId(ruleId.toString().toLong()) != null) return false
+    if (!ruleId?.toString()?.isLong() || getAppByAppId(ruleId.toString().toLong()) != null) return null
     Map kept = [childApps: saved.childApps.findAll { key, value -> key != event }]
     if (saved.buttons instanceof Map) kept.buttons = saved.buttons.findAll { key, value -> value?.toString() != event.replace('.', ' ') }
-    handle.setState([:] + saved + kept)
-    handle.saveState()
-    mcpLog('info', 'rm-native', "Button Controller ${controller.id} still listed deleted rule ${ruleId} for ${event}; that entry was removed")
-    true
+    mcpLog('info', 'rm-native', "Button Controller ${controller.id} still lists deleted rule ${ruleId} for ${event}; removing that entry")
+    [handle: handle, state: [:] + saved + kept]
 }
 
 // The Button Controller's own flow: Add Button, choose the number, then its "Create Button Rule"
@@ -3281,7 +3282,11 @@ Map _naCreateButtonRule(Map args) {
         backup = _nfBackup(controllerId, controller, null)
         Map context = _nfContext(controllerId, _nfPage(controllerId))
         Map setBut = _naSetBut(context, wanted)
-        if (!setBut && _naForgetDeadButtonRule(controller, "${number}.${event}".toString())) {
+        Map dead = setBut ? null : _naDeadButtonRule(controller, "${number}.${event}".toString())
+        if (dead) {
+            attempted = true
+            dead.handle.setState(dead.state)
+            dead.handle.saveState()
             context = _nfContext(controllerId, _nfPage(controllerId))
             setBut = _naSetBut(context, wanted)
         }

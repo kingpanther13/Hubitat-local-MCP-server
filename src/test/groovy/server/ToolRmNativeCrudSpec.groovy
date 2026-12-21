@@ -2146,6 +2146,12 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> reasons << reason; [backupKey: 'rm-rule_100_x'] }
         script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1']] }
         hubGet.register('/installedapp/deleteState/100') { if (answer == 'throws') throw new IOException('Read timed out'); answer }
+        def field = script.class.getDeclaredField('NATIVE_FORM_CONTEXTS')
+        field.accessible = true
+        Map kept = field.get(null) as Map
+        kept.clear()
+        kept['other:caller'] = [appId: 100L, page: [name: 'mainPage']]
+        kept['another:caller'] = [appId: 101L, page: [name: 'mainPage']]
 
         when:
         def result = script.toolDeleteNativeApp([appId: 100, stateOnly: true, confirm: true])
@@ -2155,9 +2161,13 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.mode == 'clearState'
         result.backup.backupKey == 'rm-rule_100_x'
         reasons == ['pre-clear-state']
+        kept.keySet() == ['another:caller'] as Set
         ok ? result.note.contains('settings were kept') : result.error.contains('did not confirm')
         ok || result.note.contains('may or may not be cleared')
         result.error?.contains('Read timed out') == (ok ? null : answer == 'throws')
+
+        cleanup:
+        kept?.clear()
 
         where: "the hub answers an unknown id with HTTP 200 too"
         answer               || ok

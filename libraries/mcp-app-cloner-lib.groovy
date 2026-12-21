@@ -422,6 +422,7 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
     // The hub answers {} for an id that no longer exists.
     if (!_rmReadRuleState(priorCopy)) return null
     boolean keepStopped = entry?.restoredKeepStopped == true
+    boolean keepDisabled = entry?.restoredKeepDisabled == true
     String stopLater = keepStopped ? " The backed-up rule was stopped: once app ${priorCopy} is enabled, stop it with hub_call_rule(action='stop')." : ""
     def out = [type: "rm-rule", ruleId: priorCopy, originalRuleId: savedId, backupFile: fileName, alreadyRestored: true]
     if (exists) {
@@ -429,22 +430,18 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         out.partial = true
         out.error = "This backup was already imported as app ${priorCopy}, and rule ${savedId} still exists.".toString()
         out.note = "Nothing was created. Keep one of the two: delete rule ${savedId} and enable app ${priorCopy} (hub_set_app_disabled(disabled=false)), or delete app ${priorCopy}, then retry the restore.${stopLater}".toString()
-    } else if (entry?.restoredKeepDisabled != true && _rmIsAppDisabled(priorCopy) != false) {
-        // A copy the restore meant to enable is disabled (the earlier run stopped before its re-enable),
-        // or its state could not be read.
-        Boolean disabled = _rmIsAppDisabled(priorCopy)
-        out.success = false
-        out.partial = true
-        out.error = (disabled == true ?
-            "This backup was already restored as app ${priorCopy}, but that app is still disabled." :
-            "This backup was already restored as app ${priorCopy}, but whether that app is enabled could not be read.").toString()
-        out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and enable it with hub_set_app_disabled(disabled=false) if it is disabled.${stopLater}".toString()
     } else if (keepStopped && _rmIsAppDisabled(priorCopy) != true && !_rmIsStopped(priorCopy)) {
         // The earlier run did not stop the copy, it was started or enabled since, or its state cannot be read.
         out.success = false
         out.partial = true
         out.error = "This backup was already restored as app ${priorCopy}. The rule was stopped when it was backed up, but app ${priorCopy} is not confirmed stopped.".toString()
         out.note = "Nothing was created. If app ${priorCopy} should not run, stop it with hub_call_rule(action='stop').".toString()
+    } else if (_rmIsAppDisabled(priorCopy) != keepDisabled) {
+        // The earlier run stopped before it enabled or disabled the copy, it was changed since, or its state could not be read.
+        out.success = false
+        out.partial = true
+        out.error = "This backup was already restored as app ${priorCopy}, but that app is not confirmed ${keepDisabled ? 'disabled, as the rule was when it was backed up' : 'enabled'}.".toString()
+        out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and set it with hub_set_app_disabled(disabled=${keepDisabled}).${stopLater}".toString()
     } else {
         out.success = true
         out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
@@ -727,8 +724,10 @@ private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
         def differs = { Map model, String key ->
             boolean mode = key != 'label'
             Map shape = [name: key, type: mode ? 'mode' : 'text', multiple: mode, supported: true]
-            def saved = _nfAppValue(backup, mode)
-            (!mode && !saved) || _naComparable(shape, saved, true) == _naComparable(shape, _nfAppValue(model, mode), false) ? null : (saved ?: [])
+            def saved = _nfAppValue(backup, mode), live = _nfAppValue(model, mode)
+            // A status the hub shows in the name (Paused) is not part of it.
+            if (!mode) (saved, live) = [_rmLabelName(saved), _rmLabelName(live)]
+            (!mode && !saved) || _naComparable(shape, saved, true) == _naComparable(shape, live, false) ? null : (saved ?: [])
         }
         Map gone = [:], want = [:]
         String reason = null
@@ -750,7 +749,9 @@ private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
             }
             Map after = _nfPage(id)
             List left = ['label', 'mode[mode]'].findAll { String key -> differs(after, key) != null }
-            return [reason: reason, restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' },
+            def paused = { Map read -> String name = _nfAppValue(read, false); name?.contains('Paused') && _rmLabelName(name) != name }
+            return [reason: reason, unpaused: paused(backup) && !paused(after),
+                restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' },
                 left: left.collect { String key ->
                     def saved = _nfAppValue(backup, key != 'label')
                     (key == 'label' ? "name (backup: '${saved}')" : "mode restriction (backup: ${saved ? 'mode ids ' + saved.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
@@ -1332,6 +1333,10 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         ]
         _rmReportOwnId(out, [settings: own.keySet().toList()], savedId)
         if (!isRm && finished.restored) out.note = "${out.note} Put back from the backup: ${finished.restored.join(' and ')}.".toString()
+        if (!isRm && finished.unpaused) {
+            out.partial = true
+            out.note = "${out.note} The app was paused when it was backed up and is not paused now: pause it on its page if it should not run.".toString()
+        }
         if (settingsCleared) {
             out.settingsCleared = settingsCleared
             out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()

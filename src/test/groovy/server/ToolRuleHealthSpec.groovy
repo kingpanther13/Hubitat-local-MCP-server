@@ -765,6 +765,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         "Away<span style='color:red'> (Required Expression false)</span>" | 'Away'
         "Away <span class='text-hubitat-danger'>(Required Expression false)</span> <span class='text-hubitat-warning'>(Repeating)</span>" | 'Away'
         "Away <span class='text-hubitat-danger'>(Paused)</span>"   | 'Away'
+        "Away <span  class='text-hubitat-danger'>Paused</span>"    | 'Away'
         'Away (Required Expression false)'                        | 'Away (Required Expression false)'
     }
 

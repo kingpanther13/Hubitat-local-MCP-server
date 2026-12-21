@@ -1028,6 +1028,27 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'still exists is refused and the entry stays'   | true       || null    | ['1.pushed': 94, '1.held': 96] | ['1': '1 pushed', '2': '1 held']
     }
 
+    def 'a page that cannot be read after a dead entry was removed is reported as a write'() {
+        given:
+        controller()
+        apps[60L].parentAppId = 50L
+        Map saved = [childApps: ['1.pushed': 94], buttons: ['1': '1 pushed']]
+        def handle = new Expando(id: 60L, getState: { -> saved }, setState: { Map next -> saved = next }, saveState: { -> true })
+        script.metaClass.getChildAppsByParentId = { Object parent -> [handle] }
+        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), [:]]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
+
+        when:
+        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+
+        then:
+        saved.childApps == [:]
+        result.success == false
+        result.partial == true
+        !result.note.contains('Nothing was changed')
+        !sharedMap('NATIVE_FORM_CONTEXTS').containsKey('other:caller')
+    }
+
     def 'a button rule create that writes to the controller drops every caller form context and too-large record of it, and only it'() {
         given:
         controller()

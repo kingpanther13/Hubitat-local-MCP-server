@@ -6972,6 +6972,9 @@ class TestRunner:
             recreated_id = back.get("ruleId")
             assert back.get("success") is True and back.get("recreated") is True and recreated_id, \
                 f"the deleted Basic Rule was not recreated: {back}"
+            # It was paused, which the hub shows in its name; the new rule runs, and the result says so.
+            assert back.get("partial") is True and "is not paused now" in str(back.get("note")), \
+                f"the restore did not say the paused Basic Rule came back running: {back}"
             rb = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_get_app_config", "args": {"appId": int(recreated_id)}})
             assert not (rb.get("app") or {}).get("configPageError") and not rb.get("configPageError"), \
@@ -8021,11 +8024,14 @@ def updated() {}
                 and both.get("labelRestored") in (None, True), f"a label posted with mode[mode] should land: {both}"
             form = self._native_app_form(defaults, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == together, f"the second rename did not hold: {form['fields']}"
-            # A restore in place puts the name and the mode restriction back too.
+            # A restore in place puts the name and the mode restriction back too. Pre-edit backups are off here, so the
+            # backup is the one stateOnly always takes.
+            saved = self.client.call_tool("hub_delete_native_app", {"appId": defaults, "stateOnly": True, "confirm": True})
+            assert saved.get("success") is True, saved
             other = self._native_app("update", {"fields": {"label": renamed, "mode[mode]": [modes["options"][1]["value"]]}}, defaults)
             assert other.get("success") is True, other
             restored = self.client.call_tool("hub_restore_backup", {
-                "scope": "source", "backupKey": other["backup"]["backupKey"], "confirm": True})
+                "scope": "source", "backupKey": saved["backup"]["backupKey"], "confirm": True})
             assert restored.get("success") is True and "name and mode restriction" in restored.get("note", ""), restored
             form = self._native_app_form(defaults, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == together \

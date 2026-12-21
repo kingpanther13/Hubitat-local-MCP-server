@@ -781,6 +781,34 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'the hub kept its own' | [label: "First", restrictedModes: ["2": "Evening"]] | false | [label: "First"]                            | null                        | "name (backup: 'First')"
     }
 
+    @spock.lang.Unroll
+    def "the Paused status in a classic app's saved name is not a name to put back (now '#now')"() {
+        given:
+        nativeStubs()
+        script.metaClass._rmClearSettingsNotInBackup = { Integer id, Map kept, Collection keep = [] -> [] }
+        script.metaClass._rmSubmitMainPageDone = { Integer id -> [done: true] }
+        def saves = []
+        script.metaClass._naSave = { Long id, Map context, Map supplied, String from, boolean existing, List ok, List refused -> saves << supplied; [committed: true] }
+        hubGet.register('/installedapp/configure/json/100') { params -> groovy.json.JsonOutput.toJson(appPage([label: now])) }
+        def snapshot = communitySnapshot()
+        snapshot.configJson.app.label = "First <span  class='text-hubitat-danger'>Paused</span>"
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
+
+        then:
+        out.success == true
+        !out.error
+        saves.every { !it }
+        (out.partial == true) == unpaused
+        out.note.contains("is not paused now") == unpaused
+
+        where:
+        now                                                      || unpaused
+        "First"                                                  || true
+        "First <span  class='text-hubitat-danger'>Paused</span>" || false
+    }
+
     private Map buttonRuleSnapshot(Map extra = [:]) {
         [ruleId: 100, appType: "button_rule",
          configJson: [app: [id: 100, parentAppId: 90, label: "Btn", appType: [name: "Button Rule-5.1", namespace: "hubitat"]], configPage: [sections: []], settings: [:]],
@@ -982,6 +1010,35 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
     }
 
+    @spock.lang.Unroll
+    def "a retry checks that the copy is disabled only when the backed-up rule was: kept #keep, now #now"() {
+        given:
+        def rec = nativeStubs()
+        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"]}' }
+        hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[]}]}' }
+        script.metaClass._rmIsAppDisabled = { Integer id -> now }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200, restoredKeepDisabled: keep], nativeSnapshot(), false)
+
+        then:
+        out.alreadyRestored == true
+        out.success == ok
+        (out.partial == true) == !ok
+        ok || out.note.contains("hub_set_app_disabled(disabled=${keep})")
+        rec.imports.isEmpty()
+
+        where:
+        keep  | now   || ok
+        true  | true  || true
+        true  | false || false
+        true  | null  || false
+        false | false || true
+        false | true  || false
+        false | null  || false
+    }
+
     def "a retry while the old rule still exists says the backed-up rule was stopped"() {
         given:
         def rec = nativeStubs()
@@ -1061,7 +1118,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         out.success == false
-        out.error.contains("could not be read")
+        out.error.contains("not confirmed enabled")
         rec.imports.isEmpty()
     }
 
