@@ -2667,7 +2667,8 @@ def toolDeleteNativeApp(args) {
 
     try {
         if (stateOnly) {
-            def appType = getAppByAppId(appId as Long)?.appType
+            def app = getAppByAppId(appId as Long)
+            def appType = app?.appType
             if (backup.definitionMissing) return [success: false, appId: appId, mode: "clearState", backup: backup,
                 error: "Visual Rule ${appId} has no readable definition, so its backup could not bring one back".toString(),
                 note: "Nothing was cleared. Read the rule with hub_get_visual_rule(appId=${appId}); to remove it, delete it.".toString()]
@@ -2691,7 +2692,7 @@ def toolDeleteNativeApp(args) {
             }
             return [success: true, appId: appId, mode: "clearState", backup: backup,
                 note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
-                    "hub_restore_backup with backup.backupKey brings the state back." + (backup.inPlaceOnly ? "" : " If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id.") :
+                    "hub_restore_backup with backup.backupKey brings the state back." + (app?.disabled == true ? " The rule is disabled: enable it with hub_set_app_disabled(disabled=false) before the restore, then disable it again." : "") + (backup.inPlaceOnly ? "" : " If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id.") :
                     _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
                     "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
         }

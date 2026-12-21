@@ -8238,9 +8238,16 @@ def updated() {}
             top = next(r["parentId"] for r in self._installed_app_rows() if str(r.get("id")) == str(controller_id))
             refused = self.client.call_tool_failure("hub_export_native_app", {"appId": top})
             assert str(refused.get("error")).startswith("The export failed") and "jsonContent" not in refused, refused
-            # A Button Rule's cleared state comes back from its backup, under the same id.
+            # A Button Rule's cleared state comes back from its backup, under the same id. A disabled rule is
+            # enabled first, as the clear's note says.
+            self.client.call_tool("hub_set_app_disabled", {"appId": rule_id, "disabled": True})
             cleared = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "stateOnly": True, "confirm": True})
             assert cleared.get("success") is True and not self._native_rule_document(rule_id)["actions"], cleared
+            assert "enable it with hub_set_app_disabled" in cleared.get("note", ""), cleared
+            refused = self.client.call_tool_failure("hub_restore_backup", {
+                "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
+            assert "Enable the native rule" in str(refused.get("error")), refused
+            self.client.call_tool("hub_set_app_disabled", {"appId": rule_id, "disabled": False})
             restored = self.client.call_tool("hub_restore_backup", {
                 "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
             assert restored.get("success") is True and str(restored.get("ruleId")) == str(rule_id), restored

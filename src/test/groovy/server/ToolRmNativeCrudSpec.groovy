@@ -2172,7 +2172,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         given:
         enableWrite()
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] }
-        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: namespace, name: type]] }
+        script.metaClass.getAppByAppId = { id -> [id: id, disabled: disabled, appType: [namespace: namespace, name: type]] }
         hubGet.register('/installedapp/deleteState/100') { 'state deleted' }
 
         when:
@@ -2180,14 +2180,17 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         then:
         result.note.contains(restores)
+        // An in-place restore refuses a disabled rule, so the note names the step.
+        result.note.contains('enable it with hub_set_app_disabled') == enableFirst
 
         where:
-        namespace | type                  || restores
-        'hubitat' | 'Rule-5.1'            || 'brings the state back'
-        'hubitat' | 'Button Rule-5.1'     || 'brings the state back'
-        'hubitat' | 'Visual Rule Builder' || "brings the rule's definition back"
-        'hubitat' | 'Notifier'            || 'settings only'
-        'someone' | 'Rule-5.1'            || 'settings only'
+        namespace | type                  | disabled || restores                            | enableFirst
+        'hubitat' | 'Rule-5.1'            | false    || 'brings the state back'             | false
+        'hubitat' | 'Button Rule-5.1'     | false    || 'brings the state back'             | false
+        'hubitat' | 'Button Rule-5.1'     | true     || 'brings the state back'             | true
+        'hubitat' | 'Visual Rule Builder' | false    || "brings the rule's definition back" | false
+        'hubitat' | 'Notifier'            | true     || 'settings only'                     | false
+        'someone' | 'Rule-5.1'            | false    || 'settings only'                     | false
     }
 
     def "stateOnly clears nothing when a Visual Rule's backup holds no definition"() {
