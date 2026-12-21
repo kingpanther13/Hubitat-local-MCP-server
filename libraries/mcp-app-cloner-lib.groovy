@@ -806,7 +806,8 @@ private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
     if (target.disabled == true) throw new IllegalArgumentException('Enable the native rule before restoring its configuration')
     Map expectedState = data.state as Map
     if (_ndStructuralIssues(expectedState, data.appSettings.any { it.name == 'useST' && it.value?.toString() == 'true' }) ||
-        _nmValidateStructure(id, expectedState).success != true) throw new IllegalArgumentException('Recovery contains an unfinished native rule model. Pass preserveRuleId=false to bring the rule back under a new id')
+        _nmValidateStructure(id, expectedState).success != true) throw new IllegalArgumentException('Recovery contains an unfinished native rule model' +
+            (snapshot.exactCopy == false || identity.appTypeName == 'Button Rule-5.1' ? ', and this backup holds no copy to restore under a new id. Nothing was restored; rebuild the rule with hub_set_rule' : '. Pass preserveRuleId=false to bring the rule back under a new id'))
     List plan = _rmNativeSettingPlan(data.appSettings)
     List redacted = _rmRedactedSettings(snapshot)
     def deviceIds = payload.deviceReplacements.keySet().collect { it.toString() }
@@ -939,7 +940,7 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
         payload = [appReplacements: [(id.toString()): identity], deviceReplacements: [:],
             appData: [(id.toString()): [state: savedState, appSettings: status.appSettings, subscriptions: subscriptions]]]
     }
-    Map adapted = [:] + snapshot + [captureFormat: 'native-rule-edit-v1', nativeExport: groovy.json.JsonOutput.toJson(payload)]
+    Map adapted = [:] + snapshot + [captureFormat: 'native-rule-edit-v1', nativeExport: groovy.json.JsonOutput.toJson(payload), exactCopy: snapshot.nativeExport != null]
     _rmDecodeRuleExport(id.toString().toInteger(), adapted.nativeExport)
     adapted
 }
@@ -949,7 +950,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
     return { wrapped ->
         def fileName = entry.fileName
         Map snapshot = preparedSnapshot != null ? preparedSnapshot : _rmReadBackupSnapshot(entry)
-        if (!snapshot.containsKey('captureFormat') && preserveRuleId) {
+        // Without an exact copy there is no new id to restore under, and a settings replay would report success without the state.
+        if (!snapshot.containsKey('captureFormat') && (preserveRuleId || !snapshot.nativeExport)) {
             Map adapted = _rmLegacyNativeRecovery(snapshot)
             if (adapted != null && getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(adapted, backupKey)
         }

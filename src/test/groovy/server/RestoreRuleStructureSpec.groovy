@@ -1312,17 +1312,18 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
         def exportCalls = []
         script.metaClass._rmNativeExportForBackup = { Integer id -> exportCalls << id; [json: '{"appReplacements":{}}'] }
-        hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100,"label":"r","appType":{"name":"Rule-5.1"}},"configPage":{"sections":[]},"settings":{}}' }
+        hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100,"label":"r","appType":{"namespace":"hubitat","name":"Rule-5.1"}},"configPage":{"sections":[]},"settings":{}}' }
         hubGet.register('/installedapp/statusJson/100') { params ->
             groovy.json.JsonOutput.toJson([appSettings: [], appState: [[name: "eval", value: tokens ? ["0": tokens] : [:]]]])
         }
 
         when:
-        script._rmBackupRuleSnapshot(100, "pre-test")
+        def backup = script._rmBackupRuleSnapshot(100, "pre-test")
         def snap = new groovy.json.JsonSlurper().parseText(uploads.values().first())
 
         then:
         snap.nativeExport != null
+        !backup.containsKey("inPlaceOnly")
         snap.nativeExportSkipped == null
         exportCalls == [100]
 
@@ -1335,16 +1336,17 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def uploads = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
         script.metaClass._rmNativeExportForBackup = { Integer id -> [error: "cloner failed"] }
-        hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100,"label":"r","appType":{"name":"Rule-5.1"}},"configPage":{"sections":[]},"settings":{}}' }
+        hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100,"label":"r","appType":{"namespace":"hubitat","name":"Rule-5.1"}},"configPage":{"sections":[]},"settings":{}}' }
         hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[],"appState":[]}' }
 
         when:
-        script._rmBackupRuleSnapshot(100, "pre-test")
+        def backup = script._rmBackupRuleSnapshot(100, "pre-test")
         def snap = new groovy.json.JsonSlurper().parseText(uploads.values().first())
 
         then:
         !snap.containsKey("nativeExport")
         snap.nativeExportSkipped == "cloner failed"
+        backup.inPlaceOnly == true
     }
 
     def "a classic app the registry does not know carries no App Cloner export"() {

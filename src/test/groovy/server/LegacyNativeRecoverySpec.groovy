@@ -93,6 +93,28 @@ class LegacyNativeRecoverySpec extends ToolSpecBase {
         new JsonSlurper().parseText(adapted.nativeExport).appData['42'].subscriptions == []
     }
 
+    def 'an unfinished rule is told of a new id only when its backup holds an exact copy (#type, copy #copy, preserveRuleId #preserve)'() {
+        given: 'without a copy a settings replay would report success and bring no actions back'
+        snapshot.statusJson.appState = [[name: 'actionList', value: ['1']], [name: 'actions', value: ['1': [method: 'getIfThen', rule: null]]]]
+        snapshot.configJson.app.appType.name = type
+        if (copy) snapshot.nativeExport = JsonOutput.toJson([deviceReplacements: [:],
+            appReplacements: ['42': [appTypeNamespace: 'hubitat', appTypeName: type, parentAppInstalledAppId: '28']],
+            appData: ['42': [state: [actionList: ['1'], actions: ['1': [method: 'getIfThen']]], appSettings: [], subscriptions: []]]])
+        script.metaClass.getAppByAppId = { Long id -> [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: type]] }
+        when:
+        script._rmRestoreFromBackup([fileName: 'old.json'], snapshot, preserve, 'source')
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('unfinished native rule model')
+        refused.message.contains(advice)
+        where:
+        type              | copy  | preserve || advice
+        'Rule-5.1'        | true  | true     || 'Pass preserveRuleId=false'
+        'Rule-5.1'        | false | true     || 'Nothing was restored'
+        'Rule-5.1'        | false | false    || 'Nothing was restored'
+        'Button Rule-5.1' | false | false    || 'Nothing was restored'
+    }
+
     def 'a device row without a deviceList map plans its devices from deviceIdsForDeviceList'() {
         when:
         def plan = script._rmNativeSettingPlan([[name: 'tDev1', type: 'capability.switch', deviceList: null, deviceIdsForDeviceList: [16], multiple: true]])

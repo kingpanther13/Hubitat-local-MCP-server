@@ -2025,6 +2025,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     mcpLog("info", "rm-native", "Backed up rule ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
     return (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
         (snapshot.appType == 'visual_rule' && !snapshot.vrbDefinition && !snapshot.vrbRuleJson ? [definitionMissing: true] : [:]) +
+        (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
         [backupKey: backupKey,
             baselineReused: false,
             rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
@@ -2646,7 +2647,8 @@ def toolDeleteNativeApp(args) {
     if (args?.appId == null) throw new IllegalArgumentException("appId is required")
     def appId = normalizeRuleId(args.appId)
     boolean force = _booleanArg("force", args?.force)
-    boolean stateOnly = _booleanArg("stateOnly", args?.stateOnly)
+    // An explicit null would otherwise read as omitted and delete the app the caller meant to keep.
+    boolean stateOnly = _booleanArg("stateOnly", args.containsKey("stateOnly") && args.stateOnly == null ? "null" : args.stateOnly)
     if (stateOnly && force) throw new IllegalArgumentException("stateOnly keeps the app, so it cannot be combined with force")
     if (stateOnly) _requireUnprotectedAppMutation(appId, "clear the state of")
     else _requireUnprotectedAppDeletion(appId)
@@ -2669,6 +2671,14 @@ def toolDeleteNativeApp(args) {
             if (backup.definitionMissing) return [success: false, appId: appId, mode: "clearState", backup: backup,
                 error: "Visual Rule ${appId} has no readable definition, so its backup could not bring one back".toString(),
                 note: "Nothing was cleared. Read the rule with hub_get_visual_rule(appId=${appId}); to remove it, delete it.".toString()]
+            // Without an export only an in-place restore brings the state back, and that refuses an unfinished rule.
+            if (backup.inPlaceOnly) {
+                Map live = _nrState(appId as Long)
+                List open = _ndStructuralIssues(live, _nrHandle(appId as Long).getSetting('useST') == true) + _nmValidateStructure(appId as Long, live).structuralIssues
+                if (open) return [success: false, appId: appId, mode: "clearState", backup: backup,
+                    error: "Rule ${appId} is unfinished (${open.join('; ')}), so its backup could not bring the state back".toString(),
+                    note: "Nothing was cleared. Finish the rule in the hub UI or with hub_set_rule first, or delete it.".toString()]
+            }
             // The hub answers HTTP 200 with plain text either way.
             String answer = null
             Exception lost = null
@@ -2681,7 +2691,7 @@ def toolDeleteNativeApp(args) {
             }
             return [success: true, appId: appId, mode: "clearState", backup: backup,
                 note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
-                    "hub_restore_backup with backup.backupKey brings the state back. If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id." :
+                    "hub_restore_backup with backup.backupKey brings the state back." + (backup.inPlaceOnly ? "" : " If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id.") :
                     _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
                     "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
         }

@@ -2206,6 +2206,32 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "stateOnly clears an unfinished rule only when its backup holds an exact copy (#flags, #state)"() {
+        given:
+        enableWrite()
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + flags }
+        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Button Rule-5.1']] }
+        script.metaClass._nrState = { Long id -> state }
+        script.metaClass._nrHandle = { Long id -> [getSetting: { String name -> null }] }
+        hubGet.register('/installedapp/deleteState/100') { 'state deleted' }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 100, stateOnly: true, confirm: true])
+
+        then:
+        result.success == ok
+        hubGet.calls.any { it.path.contains('deleteState') } == ok
+        !ok || result.note.contains('preserveRuleId=false') == !flags.inPlaceOnly
+        ok || (result.error.contains('no END-IF') && result.note.startsWith('Nothing was cleared'))
+
+        where:
+        flags               | state                                                         || ok
+        [inPlaceOnly: true] | [actionList: ['1'], actions: ['1': [method: 'getIfThen']]]     || false
+        [inPlaceOnly: true] | [actionList: [], actions: [:]]                                || true
+        [:]                 | [actionList: ['1'], actions: ['1': [method: 'getIfThen']]]     || true
+    }
+
+    @spock.lang.Unroll
     def "a force delete promises a restore only where one works (#flags)"() {
         given:
         enableWrite()
@@ -2262,6 +2288,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         where: "a flag sent as text must not fall back to a delete or to an enabled copy"
         tool                  | args
         'toolDeleteNativeApp' | [stateOnly: 'true']
+        'toolDeleteNativeApp' | [stateOnly: null]
         'toolDeleteNativeApp' | [force: 1]
         'toolCloneNativeApp'  | [stageDisabled: 'true']
         'toolImportNativeApp' | [stageDisabled: 'true']

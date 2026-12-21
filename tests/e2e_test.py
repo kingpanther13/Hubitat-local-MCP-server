@@ -8133,7 +8133,7 @@ def updated() {}
         # The "Button Controllers" built-in parent app is auto-installed by
         # _discoverParentAppId (via the Add Built-In App / sysApp endpoint) when absent,
         # so this runs on a clean hub (e.g. the CI test hub) that doesn't have it yet.
-        controller_id = copy_id = None
+        controller_id = copy_id = unfinished_id = None
         known_controllers: set = set()
         try:
             # This test is a tightly-coupled CHAIN: each step's RESPONSE feeds the next
@@ -8245,6 +8245,24 @@ def updated() {}
                 "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
             assert restored.get("success") is True and str(restored.get("ruleId")) == str(rule_id), restored
             assert len(self._native_rule_document(rule_id)["actions"]) == 1, restored
+            # A Button Rule's backup holds no exact copy, so an unfinished one is not cleared. The import makes one: its
+            # action order names an action that does not exist.
+            exported = json.loads(self.client.call_tool("hub_export_native_app", {"appId": int(controller_id)})["jsonContent"])
+            exported["appData"][str(rule_id)]["state"]["actionList"].append("99")
+            imported = self._write_once("hub_manage_native_rules_and_apps", "hub_import_native_app",
+                {"jsonContent": json.dumps(exported), "newName": f"{PREFIX}Unfinished_{_run_artifact_suffix()}", "confirm": True}, "unfinished controller import")
+            unfinished_id = imported.get("newAppId")
+            if unfinished_id:
+                self.created_native_app_ids.append(str(unfinished_id))
+            assert imported.get("success") is True and unfinished_id, imported
+            unfinished_rule = next(str(r.get("id")) for r in self._installed_app_rows() if str(r.get("parentId")) == str(unfinished_id))
+            refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": unfinished_rule, "stateOnly": True, "confirm": True})
+            assert "is unfinished" in str(refused.get("error")) and refused["note"].startswith("Nothing was cleared"), refused
+            assert self._native_rule_document(unfinished_rule)["actions"], "a refused clear must keep the rule's actions"
+            for keep_id in (True, False):
+                restored = self.client.call_tool_failure("hub_restore_backup", {"scope": "source", "confirm": True,
+                    "backupKey": refused["backup"]["backupKey"], "preserveRuleId": keep_id})
+                assert "Nothing was restored" in str(restored.get("error")), restored
             # The controller itself copies with its Button Rule, and staging disables both.
             copied = self._write_once("hub_manage_native_rules_and_apps", "hub_clone_native_app",
                 {"appId": int(controller_id), "stageDisabled": True, "confirm": True}, "button controller clone")
@@ -8278,7 +8296,7 @@ def updated() {}
             # the controller stays tracked for the global-cleanup backstop. A 504 on
             # the delete is swallowed too (the cascade likely committed; the tracked id
             # + prefix sweep backstop a strand).
-            for doomed in filter(None, (copy_id, controller_id)):
+            for doomed in filter(None, (copy_id, unfinished_id, controller_id)):
                 try:
                     self.client.call_tool("hub_manage_native_rules_and_apps", {
                         "tool": "hub_delete_native_app", "args": {"appId": doomed, "force": True, "confirm": True},
@@ -12228,6 +12246,7 @@ def updated() {}
             for args, expected in (
                     ({"stateOnly": True, "force": True, "confirm": True}, "cannot be combined with force"),
                     ({"stateOnly": "true", "confirm": True}, "stateOnly must be true or false"),
+                    ({"stateOnly": None, "confirm": True}, "stateOnly must be true or false"),
                     ({"force": "true", "confirm": True}, "force must be true or false"),
                     ({"stateOnly": True}, "confirm")):
                 try:
