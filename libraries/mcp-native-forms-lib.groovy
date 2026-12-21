@@ -53,6 +53,16 @@ private Map _nfPost(String path, Map values, Map mark = null) {
     answer
 }
 
+// A post that another step follows (a mode write before its Done, a label repair). The hub can save the fields and then
+// fail to render the page; in the browser's one request the Done still runs then, so that failure does not stop the step.
+private Map _nfPostSaved(Map values, Map mark) {
+    try { return _nfPost('/installedapp/update/json', values, mark) }
+    catch (Exception broken) {
+        if (!mark.posted) throw broken
+        return [:]
+    }
+}
+
 private List _nfOptions(Object options) {
     if (options instanceof Map) return options.collect { key, value -> [value: key.toString(), label: _nfText(value)] }
     if (options instanceof List) return options.collectMany { item ->
@@ -942,7 +952,7 @@ private Map _nfExecute(Long id, Map plan) {
         // A mode write can lose the app's name, and the app's own code, which may set a name of its own, runs on the
         // Done. So the fields are posted first, the name is checked, and the Done, Next or link follows on its own.
         if (plan.relabel) {
-            Map fieldsOnly = plan + [control: null]
+            Map fieldsOnly = plan + [control: null, pressing: true]
             Map saved
             try { saved = _nfExecute(id, fieldsOnly) }
             finally { if (fieldsOnly.posted) plan.posted = true }
@@ -961,7 +971,7 @@ private Map _nfExecute(Long id, Map plan) {
         body.put(control.name, control.value ?: '')
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
     }
-    Map model = _nfPost('/installedapp/update/json', body, plan)
+    Map model = plan.pressing ? _nfPostSaved(body, plan) : _nfPost('/installedapp/update/json', body, plan)
     Map label = plan.relabel ? _nfRelabel(id, plan, model) : [:]
     if (plan.relabel && plan.labelSeen instanceof Map) plan.labelSeen.putAll([wanted: _nfLabelText(plan.relabel.field, plan.relabel.value), supplied: plan.relabel.supplied] + label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
     [model: model, posted: true] + label
@@ -993,7 +1003,7 @@ private Map _nfRelabel(Long id, Map plan, Map answer) {
     plan = plan + [lock: _nfPageLock(answer.settings, plan.lock)]
     try { return _nfRelabelChecked(id, plan, answer, wanted) }
     catch (Exception unchecked) {
-        // The repair page's error can quote a stored value, so it is masked as a failed step's is.
+        // The error can quote a stored value, so it is masked as a failed step's is.
         Map masked = _nfFailureLogged(id, "App ${id}: the label could not be checked after a mode write".toString(), unchecked, plan.lock, plan.locals == true)
         return [labelLost: [posted: _nfLabelMasked(wanted, plan), unchecked: masked.error ?: unchecked.class.name, note: masked.unchecked]]
     }
@@ -1014,7 +1024,7 @@ private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
         // The label alone, as a label posted with mode[mode] is the one that gets lost.
         Map repair = [:] + plan.envelope + _nfWire(field, plan.relabel.value)
         if (app?.containsKey('version')) repair.version = app.version
-        Map reply = _nfPost('/installedapp/update/json', repair)
+        Map reply = _nfPostSaved(repair, [:])
         if (reply.configPage instanceof Map) rendered = reply
         app = _nfStoredApp(_nfJson(hubInternalGet("/installedapp/statusJson/${id}")))
         shown = _nfLabelText(field, app?.trueLabel ?: app?.label)

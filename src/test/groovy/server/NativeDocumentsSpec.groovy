@@ -620,12 +620,11 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def refusal = thrown(IllegalArgumentException)
         refusal.message.contains('unfinished')
         refusal.message.contains(hint)
-        when: 'an action change comes before the rewrite'
-        script._ndPreflight(42L, [log, repair])
+        when: 'an action change comes before the rewrite, which only a Required Expression refuses'
+        String early = null
+        try { script._ndPreflight(42L, [log, repair]) } catch (IllegalArgumentException refused) { early = refused.message }
         then:
-        def early = thrown(IllegalArgumentException)
-        early.message.contains(hint)
-        early.message.contains('ahead of any action change')
+        kind == 'action expression' ? early == null : early.contains(hint) && early.contains('ahead of any action change')
         when: 'an action change comes after it'
         script._ndPreflight(42L, [repair, log])
         then:

@@ -8045,6 +8045,8 @@ def mainPage() {
     }
     // Renaming itself on every render undoes each label posted, so the server's two repairs both fail.
     if (note == "keep") app.updateLabel("Kept ${state.spentLogin}")
+    // Shown before the Done that saves it, note "unsaved" throws.
+    if (note == "unsaved" && state.saved != note) throw new IllegalStateException("unsaved page broke")
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
             input "note", "text", title: "Note", required: false
@@ -8067,6 +8069,7 @@ def second() {
 
 def installed() {}
 def updated() {
+    state.saved = note
     if (note == "self") app.updateLabel("Named self")
     state.spent = state.code
     state.code = settings["cpVal1.1"]
@@ -8201,6 +8204,11 @@ def updated() {
                 time.sleep(2)
             form = self._native_app_form(own_name, {"kind": "open"})
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
+            # Fields the hub saves while the page that shows them throws still get their Done: updated() clears the error.
+            saved = self._native_app("update", {"fields": {"note": "unsaved", "label": "Own Name Unsaved", "mode[mode]": []}}, own_name)
+            assert saved.get("success") is True, f"the Done should follow a page error: {saved}"
+            form = self._native_app_form(own_name, {"kind": "open"})
+            assert self._native_app_field(form, "label").get("value") == "Own Name Unsaved", f"the page error lost the name: {form['fields']}"
             # Neither the reply nor the repair log shows a URL password in a name, or a name that is a lock code.
             saved = self._native_app("update", {"fields": {"note": "", "label": "http://u:E2EURLPW@h.example/", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True and "E2EURLPW" not in str(saved), f"a label holding a URL password: {saved}"
@@ -10951,9 +10959,16 @@ def updated() {}
             half_if = self._rm_refuse(app_id, [native_log("BAT_E2E half-built IF")])
             assert "which an action uses, is unfinished" in half_if and "part:'expression'" in half_if, half_if
             expression_id = str(if_row["value"]["rule"])
-            repair = [native_change("expression", id=expression_id, tokens=[changed]), native_log("BAT_E2E IF repaired")]
-            assert "ahead of any action change" in self._rm_refuse(app_id, repair[::-1])
-            fixed = self._rm_update(app_id, repair)
+            # Unlike the Required Expression, it can be rewritten after other action changes: an action added while it is
+            # half built, then, half built again, an edit of the IF itself.
+            repair = native_change("expression", id=expression_id, tokens=[changed])
+            fixed = self._rm_update(app_id, [native_log("BAT_E2E IF repaired"), repair])
+            assert "BAT_E2E IF repaired" in self._rm_page(app_id)
+            assert fixed["document"]["expressions"][expression_id] == [changed], fixed["document"]["expressions"]
+            self._rm_submit(app_id, self._rm_open_action(app_id, if_row["id"]), {"oper": "AND"})
+            assert self._native_rule_document(app_id)["expressions"][expression_id] == [changed, "AND"]
+            fixed = self._rm_update(app_id, [
+                native_change("action", id=if_row["id"], type="condActs", subtype="getIfThen", fields=[], expression=[changed]), repair])
             assert fixed["document"]["expressions"][expression_id] == [changed], fixed["document"]["expressions"]
             assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
             # An action's editor left open, its expression whole, does not get in the way of the next action.

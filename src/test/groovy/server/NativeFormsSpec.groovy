@@ -3036,21 +3036,63 @@ class NativeFormsSpec extends ToolSpecBase {
         result.error.contains("could not be checked after its mode write (Hub timed out)")
     }
 
-    // A label repair's page error can quote a stored password, as a failed step's can.
-    def 'a label repair whose page error quotes a stored password is masked in the result and the log'() {
+    def 'a label repair the hub saved with a page error is read back like any other'() {
         given:
         model.defaultFields = true
         model.modeMap = ['1': 'Day']
         model.app.label = 'G'
         assert open().success
+        replies.addAll([[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])],
+            [status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'page boom'])]])
+        statusReads.addAll([[id: 42, version: 4, label: 'Old'], [id: 42, version: 5, label: 'G']])
+        when:
+        def result = submit(['mode[mode]': ['1']])
+        then:
+        result.success && result.labelRestored == true
+    }
+
+    def 'a Done submitted with a mode write follows fields the hub saved with a page error, and no others: #label'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        assert open().success
+        replies.addAll(answers)
+        statusReads.addAll((1..3).collect { [id: 42, version: 5, label: 'New'] })
+        when:
+        def result = submit(['mode[mode]': ['1'], label: 'New'], '_action_update|Done|')
+        List posts = calls.findAll { it.path == '/installedapp/update/json' }
+        then:
+        posts*.body*._action_update == sent
+        result.success == (sent.size() == 2)
+        result.closed == (sent.size() == 2 ? true : null)
+        where:
+        label                             | sent           | answers
+        'saved, then the page threw'      | [null, 'Done'] | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'page boom'])], [status: 200, data: JsonOutput.toJson([location: '/installedapp/list'])]]
+        'the hub rejects the request'     | [null]         | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
+        'the post fails'                  | [null]         | [[status: 500, data: '']]
+    }
+
+    // The read after a label repair can fail with an error that quotes a stored password, as a failed step's can.
+    def 'a failed read after a label repair that quotes a stored password is masked in the result and the log'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        assert open().success
+        boolean failed = false
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path, query: query]
+            if (path == '/installedapp/statusJson/42' && calls.any { it.body?.label == 'G' && !it.body.containsKey('mode[mode]') } && !failed) {
+                failed = true
+                throw new IllegalStateException('For input string: "R18SECRETPW"')
+            }
             JsonOutput.toJson(path == '/installedapp/statusJson/42' ? [installedApp: [id: 42, version: 4, label: 'Old'],
                 appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: [], eventSubscriptions: [], scheduledJobs: []] :
                 path == '/device/listJson' ? devices : model)
         }
         replies.addAll([[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])],
-            [status: 200, data: JsonOutput.toJson([configPage: [name: 'edit', error: 'For input string: "R18SECRETPW"', sections: []]])]])
+            [status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])]])
         List records = []
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
         when:
