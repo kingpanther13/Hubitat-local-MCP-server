@@ -137,7 +137,7 @@ private Map _vrbParentNode(boolean allowMissing = false) {
     }
     def parent = (parsed?.apps ?: []).find { it?.data?.type == "Visual Rules Builder" }
     if (parent == null && !allowMissing) {
-        throw new IllegalStateException("The Visual Rules Builder parent app is not installed on this hub. Install it via Apps -> Add Built-In App -> Visual Rules Builder, then retry.")
+        throw new IllegalStateException("The Visual Rules Builder app is not installed on this hub. Install it in the hub UI (Automations -> Add Automation -> Visual Rules Builder), then retry.")
     }
     return parent
 }
@@ -178,17 +178,20 @@ private List _vrbNewChildIds(Collection before) {
 private Map _vrbCreateChild() {
     // Resolved outside the catch below: an unreadable inventory, a missing parent or an
     // authorization refusal is its own error, never a lost create answer.
-    boolean checkProtection = !_protectedAppIds().isEmpty()
-    def checkedParent = checkProtection ? _vrbParentNode(true) : null
-    if (checkedParent != null) {
-        _requireUnprotectedAppMutation(checkedParent.data.id, "create a visual rule under")
+    def parent = _vrbParentNode(true)
+    if (parent == null) {
+        // Confirmed absent: the hub's own Add Automation link installs the parent. It is a singleton,
+        // so the GET cannot duplicate it; if it still is not there, the read below says how to install it.
+        hubInternalGetRaw("/installedapp/sysApp/Visual Rules Builder")
+        parent = _vrbParentNode()
+    } else if (!_protectedAppIds().isEmpty()) {
+        _requireUnprotectedAppMutation(parent.data.id, "create a visual rule under")
     }
     // The VRB parent's child-create route for the 2.0 builder (the hub keeps 1.0 rules read-only):
     //   /installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/<parentId>
     //     -> 302 /installedapp/configure/<newId>
     // A freshly created child answers /app/ruleBuilder20Json straight away (empty ruleJson).
     // A lost answer is reconciled against the parent's children, never retried.
-    def parent = checkedParent ?: _vrbParentNode()
     def before = ((parent.children ?: []).collect { it?.data?.id?.toString() }.findAll { it }) as Set
     try {
         def path = "/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/${parent.data.id}".toString()
@@ -1867,7 +1870,7 @@ VRB2 separates STORAGE from ACTIVATION. A document that fails the hub's own vali
 - `activated` — whether the rule actually RUNS. `false` with a non-empty `validationErrors` is an inactive draft; `false` with an empty list means the hub stored the document but reports no live runtime (an `activationError` is passed through when the hub gives one). The response note says which.
 - `validationErrors` — the hub's human-readable problems. `validationIssues` is the same list in editor form (`{nodeId, field, message}`) so you can highlight the offending node, and `referencedDeviceIds` lists the devices the graph touched.
 - `revision` (reads and writes) — the hub's opaque optimistic-concurrency token for the stored document. `ruleApps` (reads with `includeRuleApps: true`; otherwise `ruleAppCount`) lists the installed apps a `runRule` action can legally target. The raw `ruleJson` string is left out of a read whose `definition` parsed. `runtimeGraph` (reads) summarizes the live runtime, and is absent when nothing is active.
-- `createRoute` (create and restore-recreate) — always `createchild`, the Visual Rules Builder app's own route for a new 2.0 rule. That app must be installed on the hub: without it the create is refused with the install steps. `createRouteNote` appears beside it when the child route answered with a redirect to the new rule's builder page instead of a configure Location (the id was adopted from that redirect).
+- `createRoute` (create and restore-recreate) — always `createchild`, the Visual Rules Builder app's own route for a new 2.0 rule. On a hub that does not have that app yet, the create adds it first, the same as Automations > Add Automation in the hub UI. `createRouteNote` appears beside it when the child route answered with a redirect to the new rule's builder page instead of a configure Location (the id was adopted from that redirect).
 - Every field in the two bullets above is OPTIONAL on the wire and appears only when the firmware sends it. `hub_get_rule(ruleId)` reads the same verdict later as `health`; for a graph Visual Rule `broken: true` means non-empty `validationErrors`.
 - When the firmware sends them, the hub's own `storedSuccessfully` / `activatedSuccessfully` flags are passed through verbatim. `activatedSuccessfully` takes precedence over the inferred `activated`.
 

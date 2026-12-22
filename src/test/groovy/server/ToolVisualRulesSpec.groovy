@@ -54,6 +54,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
     // The per-version child-create routes the VRB parent (id 700 in registerAppsList) exposes.
     private static final String CREATE_2_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/700'
+    private static final String INSTALL_PARENT = '/installedapp/sysApp/Visual Rules Builder'
 
     // Fresh per feature (Spock builds a new spec instance per feature method).
     List rawPaths = []
@@ -267,8 +268,8 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.contains('Visual Rules Builder parent app is not installed')
-        result.error.contains('Add Built-In App')
+        result.error.contains('Visual Rules Builder app is not installed')
+        result.error.contains('Automations -> Add Automation -> Visual Rules Builder')
     }
 
     def "list mode with an installed parent but zero children notes how to create one"() {
@@ -500,7 +501,28 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         status << [404, 405, 501]
     }
 
-    def "create on a hub without the Visual Rules Builder app says how to install it"() {
+    def "create on a hub without the Visual Rules Builder app installs it first, then creates the rule"() {
+        given: 'the parent appears in the app list once the hub\'s own install route was called'
+        enableWrite()
+        stubCreateChild(1236)
+        stubGraphChild(1236)
+        def paths = rawPaths
+        hubGet.register('/hub2/appsList') { params ->
+            def apps = [[key: 5, data: [id: 5, appTypeId: 1, name: 'Rule Machine', type: 'Rule Machine 5.1', disabled: false], children: []]]
+            if (paths.contains(INSTALL_PARENT)) apps << [key: 700, data: [id: 700, appTypeId: 99, name: 'Visual Rules Builder', type: 'Visual Rules Builder', disabled: false], children: []]
+            json([apps: apps])
+        }
+
+        when:
+        def result = script.toolSetVisualRule([name: 'First rule', definition: graphDefinition(), confirm: true])
+
+        then:
+        result.success == true
+        result.appId == 1236
+        rawPaths == [INSTALL_PARENT, CREATE_2_0]
+    }
+
+    def "create says how to install the Visual Rules Builder app when the hub's install route does not add it"() {
         given:
         enableWrite()
         hubGet.register('/hub2/appsList') { params ->
@@ -512,12 +534,12 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         when:
         def result = script.toolSetVisualRule([name: 'X', definition: classicDefinition(), confirm: true])
 
-        then: 'an envelope, not an uncaught exception, and no create was attempted'
+        then: 'an envelope, not an uncaught exception, and no rule was created'
         noExceptionThrown()
         result.success == false
         result.error.contains('Creating the Visual Rule child app failed')
-        result.error.contains('Add Built-In App -> Visual Rules Builder')
-        rawPaths.isEmpty()
+        result.error.contains('Automations -> Add Automation -> Visual Rules Builder')
+        rawPaths == [INSTALL_PARENT]
         posts.isEmpty()
     }
 
