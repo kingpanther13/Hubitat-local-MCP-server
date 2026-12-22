@@ -1755,6 +1755,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         result.fieldsNotLanded == ['at']
+        posts[0].body['settings[at]'] == '07:30'  // the page shows any other form as an empty input
     }
 
     private Map pickerPage(List options) {

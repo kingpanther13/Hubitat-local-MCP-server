@@ -165,7 +165,21 @@ class NativeRuntimeSpec extends ToolSpecBase {
         then:
         noExceptionThrown()
         where:
-        value << ['00:00', '09:05', '23:59', '2026-01-01T23:59:00.000+0000']
+        value << ['00:00', '9:05', '23:59', '2026-01-01T23:59:00.000+0000']
+    }
+
+    @Unroll
+    def 'a rule time given as #value is saved as #saved, the form its page shows'() {
+        when:
+        def result = script._nrWriteSettings(42L, [[name: 'atTime1', type: 'time', value: value]])
+        then:
+        result.settingsVerified
+        typedSettings.atTime1.value == saved
+        where:
+        value                          | saved
+        '9:05'                         | '09:05'
+        '2026-01-01T23:59:00.000+0000' | '23:59'
+        ''                             | ''
     }
 
     @Unroll
@@ -177,7 +191,7 @@ class NativeRuntimeSpec extends ToolSpecBase {
         error.message == 'Time required as HH:mm in hub time for atTime1'
         calls.empty
         where:
-        value << ['__invalid_time__', '24:00', '10:60', '9:05', '2026-01-01', '', 1000]
+        value << ['__invalid_time__', '24:00', '10:60', '', 1000]
     }
 
     def 'native dates validate as calendar yyyy-MM-dd and may be cleared'() {
@@ -228,8 +242,8 @@ class NativeRuntimeSpec extends ToolSpecBase {
         expect:
         script._nrComparableSetting('time', '17:00') ==
             script._nrComparableSetting('time', '2026-10-20T17:00:00.000-0400')
-        script._nrComparableSetting('time', '00:00') == '00:00:00.000'
-        script._nrComparableSetting('time', '23:59') == '23:59:00.000'
+        script._nrComparableSetting('time', '00:00') == '00:00'
+        script._nrComparableSetting('time', '23:59') == '23:59'
         script._nrComparableSetting('time', '9:05') == script._nrComparableSetting('time', '09:05')
     }
 
