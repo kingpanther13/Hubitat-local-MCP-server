@@ -1445,7 +1445,8 @@ class ToolManageFilesSpec extends ToolSpecBase {
 
         where:
         fileName << ['notes_backup_old.txt', 'my_backup_plan.txt', 'notes_backup_20260419.txt',
-                     'notes_backup_20260419-100000-final.txt', 'notes_backup_20260419-100000.old.txt']
+                     'notes_backup_20260419-100000-final.txt', 'notes_backup_20260419-100000.old.txt',
+                     'mcp_rule_backup_notes.txt']
     }
 
     def "hub_delete_file unlinks every manifest entry for the deleted backup file"() {

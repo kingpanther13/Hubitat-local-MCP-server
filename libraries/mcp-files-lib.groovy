@@ -333,7 +333,7 @@ def toolDeleteFile(args) {
 
     // No copy of a file the server named as a backup, which would chain copies of copies. A copy is known by its
     // timestamp, so a user's own notes_backup_old.txt still gets one.
-    boolean isBackupFile = fileName ==~ /(mcp-backup-|mcp-rm-backup-|mcp-prerestore-|mcp_rule_backup_).*|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
+    boolean isBackupFile = fileName ==~ /(mcp-backup-|mcp-rm-backup-|mcp-prerestore-).*|mcp_rule_backup_\w+_\d{8}-\d{6}\.json|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
 
     // deleteHubFile does not fail for a missing name, so existence is checked first: through the
     // backup download for a normal file, and through the listing when that download fails for
