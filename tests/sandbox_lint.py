@@ -819,6 +819,16 @@ def _scan_handwritten_checks(display_path: str, source: str, inventory: dict | N
     return findings
 
 
+def check_handwritten_inventory() -> list[dict]:
+    """A listed file that is not scanned (a deleted or renamed library) would keep dead entries."""
+    listed = json.loads(HANDWRITTEN_FILE.read_text(encoding="utf-8"))
+    scanned = {str(path.relative_to(REPO_ROOT)).replace("\\", "/") for path in GROOVY_FILES if path.exists()}
+    return [{
+        "file": "tests/handwritten_checks.json", "line": 1, "rule": "HANDWRITTEN_CHECK", "severity": "error", "source": path,
+        "message": f"tests/handwritten_checks.json lists {path}, which is not a scanned file: remove its entries.",
+    } for path in sorted(set(listed) - scanned)]
+
+
 def scan_source(source: str, display_path: str) -> list[dict]:
     """Scan Groovy source text for sandbox anti-patterns.
 
@@ -5461,6 +5471,8 @@ def main() -> int:
             all_findings.extend(scan_file(gf))
         else:
             print(f"WARNING: Expected file not found: {gf}")
+
+    all_findings.extend(check_handwritten_inventory())
 
     # Check version consistency
     all_findings.extend(check_versions())

@@ -1279,7 +1279,7 @@ def test_a_reboot_already_under_way_is_followed_until_the_hub_is_back_without_a_
     assert seen["order"] == ["clear_hold", "apply"]
     assert left == []
     assert hub.calls[-1] == ("main", "probe")
-    assert "Not rebooting: a hub reboot was initiated 30s ago" in capsys.readouterr().out
+    assert "A reboot is under way: a hub reboot was initiated 30s ago" in capsys.readouterr().out
 
 
 def test_a_refused_reboot_the_hub_never_makes_fails_the_job(cli, ticking):
@@ -1288,6 +1288,27 @@ def test_a_refused_reboot_the_hub_never_makes_fails_the_job(cli, ticking):
     firmware(hub, seen, [under_way], ["2.5.3.149"])
     rebooting(hub, seen, {"success": True}, range(86_430, 90_000, 30))
     with pytest.raises(SystemExit, match="did not come back from its reboot within 15 min"):
+        module.main(["firmware-update", "--reboot"])
+    assert seen["order"] == ["clear_hold", "apply"]
+
+
+def test_an_e2e_run_also_waits_out_a_reboot_already_under_way_before_it_installs(cli, ticking):
+    module, hub, seen, _dist = cli
+    under_way = {**CURRENT, "success": False, "refused": True, "error": "a hub reboot was initiated 30s ago"}
+    firmware(hub, seen, [under_way], ["2.5.3.149"])
+    left = rebooting(hub, seen, {"success": True}, [86_430, OSError("rebooting"), 20])
+    module.main(["firmware-update"])
+    assert seen["order"] == ["clear_hold", "apply"]
+    assert left == []
+    assert hub.calls[-1] == ("main", "probe")
+
+
+def test_an_update_request_that_did_not_finish_cleanly_is_never_followed_by_a_reboot(cli):
+    module, hub, seen, _dist = cli
+    unknown = {**CURRENT, "success": False, "updateMayHaveStarted": True, "error": "No response from updatePlatform"}
+    firmware(hub, seen, [unknown], ["2.5.3.149"])
+    rebooting(hub, seen, {"success": True}, [])
+    with pytest.raises(SystemExit, match="Not rebooting: the update request did not finish cleanly"):
         module.main(["firmware-update", "--reboot"])
     assert seen["order"] == ["clear_hold", "apply"]
 

@@ -750,14 +750,17 @@ def command_firmware_update(args):
     status, target = update_check(reply)
     if status == "NO_UPDATE_AVAILABLE":
         log(f"Hub firmware {before} is current.")
-        if args.reboot and reply.get("refused") is True:
-            # Someone else's reboot is under way: follow it, so the lease is not released over a hub going down.
-            log(f"Not rebooting: {reply.get('error')}")
+        if reply.get("refused") is True:
+            # A reboot is already under way: follow it, so nothing starts or ends over a hub going down.
+            log(f"A reboot is under way: {reply.get('error')}")
             down_until = reply.get("expectedDownUntil")
             under_way_s = time.time() - (down_until / 1000 - 600) if isinstance(down_until, (int, float)) else 0
             wait_for_reboot(transport, v3, mcp, time.monotonic() - max(0, under_way_s))
-        elif args.reboot:
+        elif args.reboot and reply.get("success") is True:
             reboot(transport, v3, mcp)
+        elif args.reboot:
+            # The check said no update, but the request did not finish cleanly: an install may be running.
+            raise HubError(f"Not rebooting: the update request did not finish cleanly ({reply.get('error')})")
         return
     if reply.get("success") is not True and reply.get("updateMayHaveStarted") is not True:
         raise HubError(f"The hub refused the firmware update: {reply.get('error')}")

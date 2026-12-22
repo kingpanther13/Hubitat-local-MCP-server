@@ -2538,3 +2538,12 @@ def test_a_date_format_key_holds_the_whole_format():
         "at | Date.parse(\"yyyy-MM-dd'T'HH:mm:ssZ\"", "at | Date.parse(\"yyyy-MM-dd'T'HH:mm\"",
     ]
 
+
+def test_a_listed_file_that_is_not_scanned_is_an_error(tmp_path, monkeypatch):
+    listed = sl.json.loads(sl.HANDWRITTEN_FILE.read_text(encoding="utf-8"))
+    assert sl.check_handwritten_inventory() == []
+    stale = tmp_path / "handwritten_checks.json"
+    stale.write_text(sl.json.dumps({**listed, "libraries/mcp-gone-lib.groovy": {"old | /x/": "arg"}}), encoding="utf-8")
+    monkeypatch.setattr(sl, "HANDWRITTEN_FILE", stale)
+    assert [finding["source"] for finding in sl.check_handwritten_inventory()] == ["libraries/mcp-gone-lib.groovy"]
+

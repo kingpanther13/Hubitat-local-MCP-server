@@ -3011,12 +3011,12 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 ```json
 {
   "setup_prompt": "Create a virtual switch named 'BAT Time Switch'.",
-  "test_prompt": "Create a Basic Rule that turns on 'BAT Time Switch' at 5:00 PM every day, then tell me the time the rule's own page shows and when it will next run.",
-  "teardown_prompt": "Delete the Basic Rule and the 'BAT Time Switch' device."
+  "test_prompt": "Create a Basic Rule that turns on 'BAT Time Switch' at 5:00 PM every day, then tell me its app ID, the time the rule's own page shows and when it will next run.",
+  "teardown_prompt": "Delete the Basic Rule with the app ID you just created, and the 'BAT Time Switch' device."
 }
 ```
 
-**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The rule's label reads "When Time of Day is 5:00 PM", its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
+**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
 
 ### T209 — Pause and resume an RM rule (reversible)
 
