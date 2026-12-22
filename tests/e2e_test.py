@@ -19633,9 +19633,9 @@ def updated() {}
 
     def _dashboard_selection_boundary_checks(self, unauth: str, auth: str) -> None:
         """With the bypass off, a dashboard update may keep an unselected device but not add or drop
-        one, a copy may not carry one, and a dashboard with no devices takes a selected one. Makes its
-        fixtures with the bypass on, runs the checks with it off, leaves it off, and deletes the
-        fixtures."""
+        one, a copy may not carry one, and a dashboard with no devices, never picked or since deleted,
+        takes a selected one. Makes most fixtures with the bypass on, runs the checks with it off,
+        leaves it off, and deletes the fixtures."""
         suffix = _run_artifact_suffix()
         made: list[str] = []
         try:
@@ -19670,6 +19670,31 @@ def updated() {}
                 "dashboardId": empty, "deviceIds": [auth]}})
             assert added.get("success") is True, f"a selected device could not be added to an empty dashboard: {added}"
             assert devices(empty) == [auth], f"the selected device did not reach dashboard {empty}"
+
+            # An Easy Dashboard whose only device is deleted: the hub then stores a null device list.
+            only = self._create_virtual_switch_device(f"{PREFIX}Dashboard_Only_{suffix}")
+            only_dni = self._last_created_dni
+            assert only and only_dni, "could not create the only-device fixture"
+            self.created_device_dnis.append(only_dni)
+            ids_before = self._dashboard_ids()
+            emptied_name = f"{PREFIX}Dashboard_Emptied_{suffix}"
+            ew = self._soft_write(
+                lambda: self.client.call_tool("hub_manage_dashboards", {"tool": "hub_create_dashboard", "args": {
+                    "name": emptied_name, "deviceIds": [only]}}),
+                lambda: self._find_dashboard_id_by_name(emptied_name, ids_before),
+                f"create {emptied_name}",
+            )
+            emptied = str(ew["evidence"] if ew["relayDropped"] else ew["response"].get("id") or "")
+            assert emptied and emptied != "None", f"creating {emptied_name} failed: {ew}"
+            self.created_dashboard_ids.append(emptied)
+            made.append(emptied)
+            self.client.call_tool("hub_manage_virtual_device", {"action": "delete", "deviceNetworkId": only_dni, "confirm": True})
+            self.created_device_dnis.remove(only_dni)
+            assert devices(emptied) == [], f"dashboard {emptied} still lists the deleted device"
+            refilled = self.client.call_tool("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
+                "dashboardId": emptied, "name": emptied_name, "deviceIds": [auth]}})
+            assert refilled.get("success") is True, f"a dashboard emptied by a device delete could not be updated: {refilled}"
+            assert devices(emptied) == [auth], f"the selected device did not reach dashboard {emptied}"
 
             ids_before = self._dashboard_ids()
             copy_refusal = self._expect_tool_refusal("hub_manage_dashboards", {"tool": "hub_create_dashboard", "args": {
