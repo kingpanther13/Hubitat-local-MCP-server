@@ -223,6 +223,21 @@ def toolDeleteVirtualDevice(args) {
     def fullJson = _fetchDeviceFullJson(deviceId)
     def deviceLabel = fullJson?.device?.label ?: fullJson?.device?.name ?: "MCP-managed virtual device"
 
+    // The hub takes a deleted device out of every app that uses it, so a protected app refuses the delete.
+    def protectedIds = _protectedAppIds().findAll { it != app?.id?.toString() }
+    if (protectedIds) {
+        def dependents = _deviceDependents(deviceId, fullJson, null)
+        def users = dependents.appsUsing.findAll { it.id?.toString() in protectedIds }
+        boolean unchecked = !fullJson || dependents.platformLookup || dependents.appsUsingError
+        if (users || unchecked) {
+            return [success: false, deviceId: deviceId, deviceNetworkId: dni, deviceLabel: deviceLabel,
+                error: users ? "Device ${deviceId} is used by ${users.collect { "${stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)} (app ${it.id})" }.join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted."
+                    : "Could not check whether an app on Protected apps uses device ${deviceId}; nothing was deleted.",
+                note: users ? "Remove the device from those apps, or remove them from Protected apps on the MCP app's Advanced page."
+                    : "Retry; if it keeps failing, delete the device on the hub's Devices page."]
+        }
+    }
+
     mcpLog("warn", "device", "DELETE VIRTUAL DEVICE: Deleting '${deviceLabel}' (ID: ${deviceId}, DNI: ${dni})")
 
     try {

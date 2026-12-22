@@ -634,7 +634,7 @@ MCP-managed virtual devices:
 
 **`customDriver` object:** Both fields (`namespace`, `name`) are required, e.g. `{namespace: 'level99-vesync', name: 'Levoit Classic 200S Humidifier'}`.
 
-**action="delete":** `deviceNetworkId` is required; find it with `hub_list_devices(scope='owned')`.
+**action="delete":** `deviceNetworkId` is required; find it with `hub_list_devices(scope='owned')`. The hub removes the device from every app that uses it, so the delete is refused when one of them is on Protected apps, or when that cannot be checked.
 
 **action="delete" response shape:**
 `{success, deviceId, deviceNetworkId, deviceLabel, message}`; on failure `error` and `note` replace `message`.

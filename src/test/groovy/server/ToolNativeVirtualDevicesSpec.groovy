@@ -348,6 +348,36 @@ class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def 'virtual delete with another app on Protected apps: #scenario'() {
+        given:
+        owned('77')
+        atomicStateMap.protectedAppsPolicy = [ids: ['4002']]
+        models['77'].appsUsing = pageRows
+        models['77'].appsUsingCount = pageRows.size()
+        script.metaClass.getAppsUsingDevice = { Long id ->
+            if (lookupFails) throw new IOException('offline')
+            platformRows
+        }
+
+        when:
+        def response = mcpDriver.callTool('hub_manage_virtual_device', [action: 'delete', deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        def result = mcpDriver.parseInner(response)
+        result.success == !error
+        (response.result.isError == true) == (error != null)
+        deletions == (error ? [] : ['mcp-77'])
+        error ? result.error.contains(error) && result.note : true
+
+        where:
+        scenario                               | pageRows                       | platformRows                   | lookupFails || error
+        'used by it, on the device page'       | [[id: 4002, name: 'Den']]      | []                             | false       || 'used by Den (app 4002), on Protected apps'
+        'used by it, only in the app lookup'   | []                             | [[id: 4002, name: 'Den']]      | false       || 'used by Den (app 4002), on Protected apps'
+        'used by another app only'             | [[id: 50, name: 'Hall']]       | []                             | false       || null
+        'the app lookup fails'                 | []                             | []                             | true        || 'Could not check whether an app on Protected apps uses device 77'
+    }
+
+    @Unroll
     def 'virtual delete uses owned identity when native metadata is #failure with bypass #bypass'() {
         given:
         owned('77')
