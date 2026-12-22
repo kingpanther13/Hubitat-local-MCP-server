@@ -1417,7 +1417,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         'notes_backup_20260419-100000-123.txt' | _  // a copy
         'notes_backup_20260419-100000-123'    | _   // a copy of a file with no extension
         'site.tar_backup_20260419-100000-123.gz' | _ // a copy of a file with two dots
-        'mcp_rule_backup_Porch_20260419-100000.json' | _ // a deleted custom rule
+        'mcp_rule_backup_Porch_Light_20260419-100000.json' | _ // a deleted custom rule
         'mcp-backup-app-42.groovy'            | _   // prefix mcp-backup-
         'mcp-rm-backup-42-20260419.json'       | _   // native-rule backup prefix
         'mcp-prerestore-driver-9.groovy'      | _   // prefix mcp-prerestore-
@@ -1446,7 +1446,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         where:
         fileName << ['notes_backup_old.txt', 'my_backup_plan.txt', 'notes_backup_20260419.txt',
                      'notes_backup_20260419-100000-final.txt', 'notes_backup_20260419-100000.old.txt',
-                     'mcp_rule_backup_notes.txt']
+                     'mcp_rule_backup_notes.json']
     }
 
     def "hub_delete_file unlinks every manifest entry for the deleted backup file"() {
