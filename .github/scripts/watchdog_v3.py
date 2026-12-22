@@ -637,6 +637,8 @@ def command_install_main(_args):
 FIRMWARE_WAIT_S = 45 * 60
 # After the new firmware answers, give the hub a minute to finish starting its apps.
 FIRMWARE_SETTLE_S = 60
+# A plain reboot takes about 4 minutes.
+REBOOT_WAIT_S = 15 * 60
 
 
 def update_check(reply):
@@ -656,37 +658,74 @@ def update_check(reply):
     return check["status"], check.get("version")
 
 
-def wait_for_firmware(transport, v3, mcp, target, *, interval=30, wait_s=FIRMWARE_WAIT_S, settle_s=FIRMWARE_SETTLE_S):
-    """Poll until the watchdog reports `target` and the MCP endpoint answers, then let the hub settle."""
+def wait_for_hub(transport, mcp, goal, check, *, interval=30, wait_s=FIRMWARE_WAIT_S, settle_s=FIRMWARE_SETTLE_S):
+    """Poll until `check` reports the goal reached and the MCP endpoint answers, then let the hub settle.
+
+    `check` returns (reached, what the hub reports); an OSError from it is a hub that does not answer.
+    """
     began = time.monotonic()
     while True:
         time.sleep(interval)
         elapsed = int(time.monotonic() - began)
         try:
-            version = transport.call(v3, "hub_get_info", {}).get("firmwareVersion")
+            reached, state = check()
         except OSError:
-            version = None
-        if version == target:
+            reached, state = False, "not answering (installing or rebooting)"
+        if reached:
             try:
                 transport.probe(mcp)
             except OSError:
-                state = f"on {target}, the MCP server not answering yet"
+                state = f"{state}, the MCP server not answering yet"
             else:
-                log(f"The hub runs firmware {target} and both endpoints answer ({elapsed}s); settling {settle_s}s")
+                log(f"The hub is back {goal} and both endpoints answer ({elapsed}s); settling {settle_s}s")
                 time.sleep(settle_s)
                 return
-        else:
-            state = f"reports {version}" if version else "not answering (installing or rebooting)"
         if elapsed >= wait_s:
-            raise HubError(f"The hub did not come back on firmware {target} within {wait_s // 60} min (hub {state})")
-        log(f"Waiting for firmware {target} ({elapsed}s, hub {state})")
+            raise HubError(f"The hub did not come back {goal} within {wait_s // 60} min (hub {state})")
+        log(f"Waiting for the hub to come back {goal} ({elapsed}s, hub {state})")
 
 
-def command_firmware_update(_args):
+def wait_for_firmware(transport, v3, mcp, target):
+    def check():
+        version = transport.call(v3, "hub_get_info", {}).get("firmwareVersion")
+        return version == target, f"reports {version}"
+
+    wait_for_hub(transport, mcp, f"on firmware {target}", check)
+
+
+def reboot(transport, v3, mcp):
+    """Reboot the hub once and wait until it has restarted. Only for a hub with no update pending.
+
+    The watchdog refuses a reboot for 25 minutes after any update check, in case an install started;
+    force overrides that. A hub that accepts the reboot can go down before it answers, so an
+    unanswered request is followed, never resent. The hub has restarted once its uptime is shorter
+    than the time since the request.
+    """
+    requested = time.monotonic()
+    try:
+        reply = transport.call(v3, "hub_reboot", {"confirm": True, "force": True})
+    except ToolError as error:
+        raise HubError(f"The hub refused the reboot: {error}") from None
+    except OSError:
+        reply = {"ambiguous": True}
+    if reply.get("success") is not True and reply.get("ambiguous") is not True:
+        raise HubError(f"The hub refused the reboot: {reply.get('error')}")
+    log("Reboot requested; the hub goes dark until it restarts")
+
+    def check():
+        uptime = (transport.call(v3, "hub_get_metrics", {}).get("current") or {}).get("uptimeSeconds")
+        restarted = isinstance(uptime, (int, float)) and uptime < time.monotonic() - requested
+        return restarted, f"reports an uptime of {uptime}s"
+
+    wait_for_hub(transport, mcp, "from its reboot", check, wait_s=REBOOT_WAIT_S)
+
+
+def command_firmware_update(args):
     """Ask the watchdog once to install a pending firmware update, and wait for it.
 
     The watchdog checks for an update first; with none pending the hub does nothing. The caller
-    holds the lease, so nothing else runs on the hub meanwhile.
+    holds the lease, so nothing else runs on the hub meanwhile. With --reboot a hub that has no update
+    pending is rebooted instead: an install already reboots it.
     """
     transport, v3, mcp = endpoints()
     clear_hold(transport, v3)  # v3 refuses the call while a deployment holds the hub
@@ -708,6 +747,8 @@ def command_firmware_update(_args):
     status, target = update_check(reply)
     if status == "NO_UPDATE_AVAILABLE":
         log(f"Hub firmware {before} is current.")
+        if args.reboot:
+            reboot(transport, v3, mcp)
         return
     if reply.get("success") is not True and reply.get("updateMayHaveStarted") is not True:
         raise HubError(f"The hub refused the firmware update: {reply.get('error')}")
@@ -733,7 +774,9 @@ def main(argv=None):
     teardown.add_argument("--cancelled", action="store_true", help="the run was cancelled: best effort, never fails")
     teardown.set_defaults(run=command_teardown)
     commands.add_parser("install-main").set_defaults(run=command_install_main)
-    commands.add_parser("firmware-update").set_defaults(run=command_firmware_update)
+    firmware_update = commands.add_parser("firmware-update")
+    firmware_update.add_argument("--reboot", action="store_true", help="reboot the hub when no update is pending")
+    firmware_update.set_defaults(run=command_firmware_update)
     commands.add_parser("endpoint").set_defaults(run=command_endpoint)
     args = parser.parse_args(argv)
     try:

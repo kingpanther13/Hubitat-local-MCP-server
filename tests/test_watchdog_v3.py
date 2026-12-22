@@ -1220,3 +1220,77 @@ def test_an_unrecognised_update_status_fails_hard(cli):
     firmware(hub, seen, [{"success": True, "checkForUpdate": check("UPDATE_DOWNLOADING")}], ["2.5.3.123"])
     with pytest.raises(SystemExit, match="Unrecognised update check status UPDATE_DOWNLOADING"):
         module.main(["firmware-update"])
+
+
+def rebooting(hub, seen, reply, uptimes):
+    """Script the reboot reply and the uptimes read after it (an exception is raised)."""
+    original, uptimes = hub.call, list(uptimes)
+
+    def call(url, name, args):
+        if name == "hub_reboot":
+            assert args == {"confirm": True, "force": True}
+            seen["order"].append("reboot")
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        if name == "hub_get_metrics":
+            uptime = uptimes.pop(0)
+            if isinstance(uptime, Exception):
+                raise uptime
+            return {"current": {"uptimeSeconds": uptime}}
+        return original(url, name, args)
+
+    hub.call = call
+    return uptimes
+
+
+@pytest.fixture
+def ticking(module, monkeypatch):
+    """A clock that only sleeping advances."""
+    now = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+
+@pytest.mark.parametrize("reply", [
+    {"success": True, "status": 200},
+    {"success": False, "ambiguous": True, "status": None},
+    OSError("relay timeout"),
+])
+def test_the_nightly_reboot_is_sent_once_and_followed_until_the_uptime_restarts(cli, ticking, reply):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [CURRENT], ["2.5.3.149"])
+    # Still up from before the reboot, then dark, then an unreadable uptime, then restarted.
+    left = rebooting(hub, seen, reply, [86_430, OSError("rebooting"), "unavailable", 45])
+    module.main(["firmware-update", "--reboot"])
+    assert seen["order"] == ["clear_hold", "apply", "reboot"]
+    assert left == []
+    assert hub.calls[-1] == ("main", "probe")
+
+
+def test_a_night_that_installs_firmware_does_not_reboot_again(cli):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [PENDING], ["2.5.3.123", "2.5.3.149"])
+    module.main(["firmware-update", "--reboot"])
+    assert seen["order"] == ["clear_hold", "apply"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"success": False, "status": 500, "error": "reboot POST returned status 500"},
+    "tool error",
+])
+def test_a_refused_reboot_fails_without_waiting(cli, reply):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [CURRENT], ["2.5.3.149"])
+    rebooting(hub, seen, module.ToolError("reboot POST returned status 500") if reply == "tool error" else reply, [])
+    with pytest.raises(SystemExit, match="refused the reboot: reboot POST returned status 500"):
+        module.main(["firmware-update", "--reboot"])
+
+
+def test_a_hub_that_never_restarts_fails_after_15_minutes(cli, ticking):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [CURRENT], ["2.5.3.149"])
+    rebooting(hub, seen, OSError("relay timeout"), range(86_430, 90_000, 30))
+    with pytest.raises(SystemExit, match="did not come back from its reboot within 15 min .*uptime of 87300s"):
+        module.main(["firmware-update", "--reboot"])
+    assert seen["order"].count("reboot") == 1

@@ -41,6 +41,7 @@ Read this before editing anything under `.github/workflows/` or `.github/scripts
 - A hub write is submitted once. A lost response is followed by reading status, never by sending the write again.
 - The lease blocks a CI run only while a person holds the hub by hand. Runs are serialized by the workflow's concurrency group, not by the lease. Its 120-minute TTL covers a whole run, and the run clears it when it ends.
 - Firmware is installed only by a CI job holding the lease in the `hub-e2e-serialized` group: `hub-firmware-update.yml` daily, and the e2e job before its install. The watchdog never installs it on its own.
+- The hub's nightly reboot is that same daily `hub-firmware-update.yml` job: when no firmware is pending, it reboots the hub instead. Never schedule a reboot on the hub itself, because it would land in the middle of an e2e run.
 - Nothing reinstalls `main` after a run. The next run installs over the PR's package; the `install_main` dispatch installs `main` on demand.
 - A purge that reports leftovers fails the job. A cancelled run does a best-effort purge and never fails.
 - On cancel the runner signals only a step's own process, so a step that runs a test suite against the shared test hub starts it with `exec` and sets `PYTHONUNBUFFERED: '1'`. The suite gets SIGINT and then 7.5 s to clean up before SIGTERM ends it, which loses any output still buffered. The ephemeral lanes pipe through `tee` and need no `exec`: their hub is thrown away. The cancelled-run purge also stops any test process still running before it purges.
