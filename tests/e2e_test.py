@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import base64
 import html
+import itertools
 import json
 import os
 import random
@@ -12223,6 +12224,34 @@ def updated() {}
                       {"from": "d1", "to": "a1", "port": "true"}],
         }
 
+    def _vrb_guide_types(self) -> dict[str, list[str]]:
+        """The 2.0 type names the served guide lists, per node kind."""
+        guide = json.dumps(self.client.call_tool("hub_get_tool_guide", {"section": "visual_rule_reference"}))
+        out = {}
+        for kind in ("Triggers", "Conditions", "Actions"):
+            line = re.search(rf"- {kind}: (.+?)\.(?:\\n|\n)", guide)
+            assert line, f"the guide must list the 2.0 {kind.lower()}"
+            plain, _, suffixed = line.group(1).partition("; with the suffix `Condition` (switchCondition): ")
+            out[kind] = plain.split(", ") + [f"{t}Condition" for t in suffixed.split(", ") if t]
+            assert all(re.fullmatch(r"[a-zA-Z]+", t) for t in out[kind]), out[kind]
+        return out
+
+    @staticmethod
+    def _vrb_graph_of_types(types: dict[str, list[str]]) -> dict:
+        """One 2.0 document with a node or condition of every given type and no config, so the hub
+        validates each type and never activates the rule."""
+        triggers = [{"id": f"t{i}", "kind": "trigger", "type": t, "config": {}} for i, t in enumerate(types["Triggers"])]
+        actions = [{"id": f"a{i}", "kind": "action", "type": t, "config": {}} for i, t in enumerate(types["Actions"])]
+        conditions = [{"id": f"c{i}", "type": t, "config": {}} for i, t in enumerate(types["Conditions"])]
+        return {
+            "version": 1,
+            "nodes": [*triggers, {"id": "tm", "kind": "merge", "type": "triggerMerge", "config": {}},
+                      {"id": "d1", "kind": "decision", "type": "all", "config": {"conditions": conditions}}, *actions],
+            "edges": [*({"from": t["id"], "to": "tm", "port": "next"} for t in triggers),
+                      {"from": "tm", "to": "d1", "port": "next"}, {"from": "d1", "to": "a0", "port": "true"},
+                      *({"from": a["id"], "to": b["id"], "port": "next"} for a, b in itertools.pairwise(actions))],
+        }
+
     @staticmethod
     def _assert_trigger_device(got: Any, switch_id: Any, where: str = "") -> None:
         """Assert the test switch's id is on the rule's trigger node, in whichever shape it speaks.
@@ -12679,18 +12708,24 @@ def updated() {}
             "a refused hub_set_visual_rule create must not create the rule"
 
         # (c) A new rule whose document fails the hub's validation is not left behind: the create
-        # fails with the hub's own errors and the shell is deleted.
+        # fails with the hub's own errors and the shell is deleted. The document uses every type the
+        # guide lists plus one made-up type per kind; only the made-up ones may be unsupported.
+        types = self._vrb_guide_types()
+        for listed in types.values():
+            listed.append("bogusType")
         invalid_name = f"{PREFIX}VrbInvalid"
         try:
             failed = self.client.call_tool_failure("hub_manage_rule_machine", {
                 "tool": "hub_set_visual_rule",
-                "args": {"name": invalid_name, "confirm": True, "definition": self._vrb_invalid_graph(switch_id)}})
+                "args": {"name": invalid_name, "confirm": True, "definition": self._vrb_graph_of_types(types)}})
         except requests.HTTPError as exc:
             if "504" not in str(exc):
                 raise
             failed = None
         if failed is not None:
-            assert failed.get("validationErrors"), f"the hub's verdict must be forwarded: {failed}"
+            unsupported = [e for e in failed.get("validationErrors") or [] if "unsupported type" in e]
+            assert len(unsupported) == 3 and all("'bogusType'" in e for e in unsupported), \
+                f"the hub must accept every type the guide lists: {failed}"
             assert "nothing was left behind" in str(failed.get("note") or ""), f"the note must say the shell was removed: {failed}"
         leftover = self._find_visual_rule_id_by_name(invalid_name, strict=True)
         if leftover:

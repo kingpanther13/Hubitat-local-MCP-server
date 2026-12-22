@@ -410,7 +410,9 @@ The 2.0 dialog has its own AI path, distinct from the classic 1.0 one:
 `POST /app/ruleBuilder20GenerateRule` with a JSON body `{appId, prompt}` →
 `{success, graphDocument | ruleJson, message}`. The builder prefers
 `graphDocument` and falls back to `JSON.parse(ruleJson)`, then feeds the result
-straight through `W()` into the editor without saving. A failure surfaces as
+straight through `W()` into the editor without saving; Save then makes the ordinary
+`POST /app/ruleBuilder20Json/<id>`. An MCP client writes the document itself, so the server
+calls that save endpoint and not the generator. A failure surfaces as
 `success:false` plus `message`. Prompt suggestions come from
 `GET /app/ruleBuilder20Suggestions`.
 
@@ -418,7 +420,12 @@ straight through `W()` into the editor without saving. A failure surfaces as
 
 Hubitat's built-in **AI Connector Integration** app ships an MCP server at
 `/mcp` that authors VRB 2.0 by handing the LLM the raw graph document plus the
-authoring guide. Its surface (live-read on 2.5.1.181):
+authoring guide. It answers only after the owner adds that app and enables it (`/mcp` is 404
+until then) and only with its own bearer token, so the MCP server cannot rely on it. It also
+adds no other way in: `hubitat_vrb2_get_rule` returns the same JSON as
+`GET /app/ruleBuilder20Json/<id>`, `hubitat_vrb2_create_rule` answers with the same verdict fields
+as the `POST`, and only `hubitat_vrb2_validate_rule` (check without storing) has no
+`/app/ruleBuilder*` equivalent. Its surface (live-read on 2.5.1.181, unchanged on 2.5.3.152):
 
 | Tool | Arguments |
 |---|---|
