@@ -1418,9 +1418,13 @@ class ToolManageFilesSpec extends ToolSpecBase {
         'notes_backup_20260419-100000-123'    | _   // a copy of a file with no extension
         'site.tar_backup_20260419-100000-123.gz' | _ // a copy of a file with two dots
         'mcp_rule_backup_Porch_Light_20260419-100000.json' | _ // a deleted custom rule
-        'mcp-backup-app-42.groovy'            | _   // prefix mcp-backup-
-        'mcp-rm-backup-42-20260419.json'       | _   // native-rule backup prefix
-        'mcp-prerestore-driver-9.groovy'      | _   // prefix mcp-prerestore-
+        'mcp-backup-app-42.groovy'            | _   // app, driver or library source
+        'mcp-backup-library-7-0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f.groovy' | _ // a second one of the same item
+        'mcp-prerestore-driver-9.groovy'      | _   // the source a restore replaced
+        'mcp-rm-backup-42-20260419-100000-123.json' | _ // a native rule
+        'mcp-rm-backup-42-20260419-100000-123-0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f.json' | _
+        'mcp-backup-index.json'               | _   // the backup index
+        'mcp-backup-index.corrupt-20260419-100000.json' | _ // an unreadable index, set aside
     }
 
     def "hub_delete_file takes a copy of a user's file whose name only looks like a backup (#fileName)"() {
@@ -1446,31 +1450,32 @@ class ToolManageFilesSpec extends ToolSpecBase {
         where:
         fileName << ['notes_backup_old.txt', 'my_backup_plan.txt', 'notes_backup_20260419.txt',
                      'notes_backup_20260419-100000-final.txt', 'notes_backup_20260419-100000.old.txt',
-                     'mcp_rule_backup_notes.json']
+                     'mcp_rule_backup_notes.json', 'mcp-backup-notes.txt', 'mcp-backup-app-notes.groovy',
+                     'mcp-rm-backup-notes.json', 'mcp-prerestore-notes.groovy']
     }
 
     def "hub_delete_file unlinks every manifest entry for the deleted backup file"() {
         given:
         enableWrite()
         backupIndex = [
-            "rm-rule_42_old": [type: "rm-rule", ruleId: 42, fileName: "mcp-rm-backup-42-old.json", timestamp: 1L],
-            "rm-rule_42_alias": [type: "rm-rule", ruleId: 42, fileName: "mcp-rm-backup-42-old.json", timestamp: 2L],
-            "rm-rule_43_keep": [type: "rm-rule", ruleId: 43, fileName: "mcp-rm-backup-43-keep.json", timestamp: 3L]
+            "rm-rule_42_old": [type: "rm-rule", ruleId: 42, fileName: "mcp-rm-backup-42-20260419-100000-123.json", timestamp: 1L],
+            "rm-rule_42_alias": [type: "rm-rule", ruleId: 42, fileName: "mcp-rm-backup-42-20260419-100000-123.json", timestamp: 2L],
+            "rm-rule_43_keep": [type: "rm-rule", ruleId: 43, fileName: "mcp-rm-backup-43-20260419-100000-123.json", timestamp: 3L]
         ]
         def deleted = []
-        listing([fileEntry('mcp-rm-backup-42-old.json')])
+        listing([fileEntry('mcp-rm-backup-42-20260419-100000-123.json')])
         script.metaClass.downloadHubFile = { String name -> throw new AssertionError("backup files must not be backed up again") }
         script.metaClass.uploadHubFile = { String name, byte[] content -> throw new AssertionError("backup files must not be uploaded again") }
         script.metaClass.deleteHubFile = { String name -> deleted << name }
 
         when:
-        def result = script.toolDeleteFile([fileName: "mcp-rm-backup-42-old.json", confirm: true])
+        def result = script.toolDeleteFile([fileName: "mcp-rm-backup-42-20260419-100000-123.json", confirm: true])
 
         then:
         result.success == true
         result.message.contains("deleted permanently")
         !result.containsKey('warning')
-        deleted == ["mcp-rm-backup-42-old.json"]
+        deleted == ["mcp-rm-backup-42-20260419-100000-123.json"]
         backupIndex.keySet() == ["rm-rule_43_keep"] as Set
     }
 
@@ -1548,7 +1553,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         fileName                           | retryHint | listings
         'missing.txt'                      | true      | 0
         'notes_backup_20260419-100000.txt' | false     | 1
-        'mcp-rm-backup-42-old.json'        | false     | 1
+        'mcp-rm-backup-42-20260419-100000-123.json' | false     | 1
     }
 
     def "hub_delete_file still reports an unlisted name as missing when its download fails another way"() {

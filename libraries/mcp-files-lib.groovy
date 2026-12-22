@@ -331,9 +331,10 @@ def toolDeleteFile(args) {
     _filesRequireRootName(fileName, "hub_delete_file")
     String missingError = "File '${fileName}' does not exist in File Manager; nothing was deleted."
 
-    // No copy of a file the server named as a backup, which would chain copies of copies. A copy is known by its
-    // timestamp, so a user's own notes_backup_old.txt still gets one.
-    boolean isBackupFile = fileName ==~ /(mcp-backup-|mcp-rm-backup-|mcp-prerestore-).*|mcp_rule_backup_\w+_\d{8}-\d{6}\.json|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
+    // No copy of a file the server named as a backup, which would chain copies of copies. Each kind is known by its
+    // full name, so a user's own notes_backup_old.txt or mcp-backup-notes.txt still gets one.
+    String uuid = "(-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?"
+    boolean isBackupFile = fileName ==~ /mcp-(backup|prerestore)-(app|driver|library)-\d+${uuid}\.groovy|mcp-backup-index(\.corrupt-\d{8}-\d{6})?\.json|mcp-rm-backup-\d+-\d{8}-\d{6}(-\d{3})?${uuid}\.json|mcp_rule_backup_\w+_\d{8}-\d{6}\.json|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
 
     // deleteHubFile does not fail for a missing name, so existence is checked first: through the
     // backup download for a normal file, and through the listing when that download fails for
