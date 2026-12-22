@@ -20,7 +20,7 @@ Read this before adding a tool, changing how a tool is classified, or touching a
 
 - A client token's tool list, Read and Write switches and local or cloud switches apply on top of everything above. The main token, the hub UI and scheduled runs keep full behaviour.
 - Self-administration, the Developer Mode deploy and the code-management tools stay main-token only (`_ungrantableToolNames()`), and so does `hub_set_native_app(operation='set_type')`, which changes the code an app runs.
-- An operation that deletes an app needs the caller to be allowed `hub_delete_native_app` too, as `hub_set_native_app(operation='config')` with `enabled:false` does.
+- `hub_set_native_app(operation='config')` with `enabled:false` deletes the room's app, so it also needs `hub_delete_native_app` to be allowed, by the per-tool overrides and by the client token. `hub_restore_backup` does not: it deletes a rule only after its restored copy has replaced it.
 - A client token may not target the MCP app itself with an app tool, and its results are always token-redacted and credential-redacted whatever the settings say.
 - The hub caches token checks for 60 seconds and revoking or rotating a token does not clear that cache, so a retired token is refused by its hash. Keep that check when changing token handling.
 - The client id travels with continuations and cursors, so neither crosses clients.

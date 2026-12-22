@@ -8938,16 +8938,19 @@ private boolean _booleanArg(String name, value) {
     return value == true
 }
 
-// The JSON object one of the hub's own app pages answers: a GET without a body, a POST with one. These saves take
-// seconds, so a hub that never answers one must not hold the call for the usual seven minutes.
+// The JSON object one of the hub's own app pages answers: a GET without a body, a POST with one. A POST waits 60 s,
+// not the usual 420: these saves take seconds, and a hub that never answers one must not hold the call.
 Map _naJson(String path, Map body = null) {
     def answer
     if (body == null) {
         String text = hubInternalGet(path)
-        if (!text) throw new IllegalStateException("the hub's answer from ${path} was empty".toString())
-        try { answer = new groovy.json.JsonSlurper().parseText(text) }
-        catch (Exception unparsed) { mcpLog('warn', 'rm-native', "${path} answered no JSON: ${text.take(200)}") }
+        if (text) try { answer = new groovy.json.JsonSlurper().parseText(text) }
+        catch (Exception unparsed) {
+            mcpLog('warn', 'rm-native', "${path} answered no JSON: ${text.take(200)}")
+            answer = text
+        }
     } else answer = hubInternalPostJson(path, groovy.json.JsonOutput.toJson(body), 60)
+    if (answer == null) throw new IllegalStateException("the hub's answer from ${path} was empty".toString())
     if (!(answer instanceof Map) || answer._unparseable) throw new IllegalStateException("the hub's answer from ${path} was not a JSON object".toString())
     answer
 }

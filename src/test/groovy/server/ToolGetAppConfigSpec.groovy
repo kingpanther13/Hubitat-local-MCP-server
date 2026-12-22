@@ -4620,6 +4620,22 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'a room of another app'    | [[name: 'roomId', value: 1]]  | 26    || null  | 'room 1 is held by app 26'
     }
 
+    def "a room app whose status cannot be read says why, after one try"() {
+        given:
+        settingsMap.enableRead = true
+        int tries = 0
+        hubGet.register('/installedapp/configure/json/25') { params -> builtInAppJson(25, 'Room Occupancy Lighting') }
+        hubGet.register('/installedapp/statusJson/25') { params -> tries++; throw new RuntimeException('status timed out') }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '25', includeStatus: true])
+
+        then:
+        tries == 1
+        !result.containsKey('config')
+        result.configNote.contains('status timed out')
+    }
+
     @spock.lang.Unroll
     def "an oversized #big of a Climate Scheduler is left out before anything the caller asked for"() {
         given:

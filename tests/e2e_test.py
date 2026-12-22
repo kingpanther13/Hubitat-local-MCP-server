@@ -4062,6 +4062,7 @@ def updated() {}
 
             moved = self._native_app("set_type", {"appTypeId": int(target)}, app_id)
             assert moved.get("success") is True and "SetType2-" in moved["type"] and "SetType-" in moved["previousType"], moved
+            assert moved.get("previousTypeId") and str(moved["previousTypeId"]) != str(target), moved
             read = self.client.call_tool("hub_get_app_config", {"appId": app_id, "includeSettings": True})
             assert read["page"].get("title") == "New code" and read["settings"].get("keepMe") == "kept", read
             again = self._native_app("set_type", {"appTypeId": int(target)}, app_id)
@@ -4095,6 +4096,7 @@ def updated() {}
             areas = [{**before["config"]["areas"][0], "name": "BAT area"}]
             saved = self._native_app("config", {"config": {"areas": areas}}, app_id)
             assert saved.get("success") is True and saved.get("configApplied") == ["areas"], saved
+            assert saved.get("previousConfig") == {"areas": before["config"]["areas"]}, saved
             after = self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"]
             assert after == {**before["config"], "areas": areas}, after
             for config, reason in (({"season": "bananas"}, "Invalid version, temperature unit, or season."),
@@ -4138,6 +4140,7 @@ def updated() {}
             written = self._native_app("config", {"roomId": room_id, "config": {"offDelayMinutes": wanted}})
             assert written.get("success") is True and written.get("configApplied") == ["offDelayMinutes"], written
             assert written["config"].get("offDelayMinutes") == wanted, written
+            assert written.get("previousConfig") == {"offDelayMinutes": on["config"].get("offDelayMinutes")}, written
             read = self.client.call_tool("hub_get_app_config", {"appId": app_id})
             assert (read.get("config") or {}).get("appId") == app_id, f"the room app's read carries no config: {read}"
             refusal({"roomId": 1}, "Read-only config key: roomId")
@@ -18898,6 +18901,21 @@ def updated() {}
                     assert "needs the main access token" in str(exc), str(exc)
                 else:
                     raise AssertionError(f"set_type was not refused for a client token: {allowed}")
+                # Turning a room's lighting off deletes its app, which this client may not do.
+                room_id = int(self.client.call_tool("hub_manage_rooms", {"tool": "hub_create_room", "args": {"name": label + "_room", "confirm": True}})["room"]["id"])
+                try:
+                    room_app = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})["config"]["appId"]
+                    try:
+                        allowed = wr.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+                            "operation": "config", "args": {"roomId": room_id, "config": {"enabled": False}}, "confirm": True}})
+                    except McpToolError as exc:
+                        assert "needs hub_delete_native_app" in str(exc), str(exc)
+                    else:
+                        raise AssertionError(f"a client without hub_delete_native_app turned the room off: {allowed}")
+                    assert self._app_still_present(room_app), f"the refused call deleted app {room_app}"
+                finally:
+                    self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
+                    self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
             finally:
                 manage({"action": "revoke", "clientId": writer["clientId"]})
             # A client token always reads credentials and access tokens redacted, so includeStatus says so

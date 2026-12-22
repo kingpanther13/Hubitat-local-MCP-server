@@ -3,6 +3,7 @@ package server
 import groovy.json.JsonOutput
 import spock.lang.Shared
 import spock.lang.Unroll
+import support.HubHttpException
 import support.TestChildApp
 import support.TestLocation
 import support.ToolSpecBase
@@ -2214,6 +2215,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success
         result.type == 'NA561 B'
         result.previousType == 'NA561 A'
+        result.previousTypeId == 174
         result.note.contains("updated() has not run")
         gets.count('/hub/advanced/setAppType/23/175') == 1
         hub.saves == [[id: 175, source: 'definition(name: "NA561 B")', version: 4]]
@@ -2261,6 +2263,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         result.success && result.type == 'NA561 B'
+        !result.containsKey('previousTypeId')
         !gets.contains('/hub/advanced/setAppType/23/175')
         hub.saves.size() == 1
     }
@@ -2315,6 +2318,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         if (label == 'save refused') hubPosts(['/app/saveOrUpdateJson': [success: false, message: 'compile failed']])
         if (label == 'still old') hubPosts(['/app/saveOrUpdateJson': [success: true, id: 175]])
         if (label == 'empty, stored') pages['/hub/advanced/setAppType/23/175'] = { -> hub.stored = 175L; '' }
+        if (label == 'empty, unread') pages['/hub/advanced/setAppType/23/175'] = { -> pages['/hub2/userAppTypes'] = [oops: true]; '' }
         if (label == 'no answer') pages['/hub/advanced/setAppType/23/175'] = { -> throw new RuntimeException('Read timed out') }
 
         when:
@@ -2334,6 +2338,20 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'still old'    || 'the hub still runs the app as NA561 A'
         'no answer'    || 'The hub gave no usable answer to the type change: Read timed out'
         'empty, stored' || 'The hub gave no usable answer to the type change'
+        'empty, unread' || 'The hub gave no usable answer to the type change'
+    }
+
+    def 'an unreadable app whose id holds 404 is not called missing'() {
+        given:
+        typeHub()
+        pages['/installedapp/json/1404'] = ''
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 1404)
+
+        then:
+        !result.success && !result.partial
+        result.error == "App 1404 and its type could not be read: the hub's answer from /installedapp/json/1404 was empty"
     }
 
     private static Map climateDocument() {
@@ -2357,6 +2375,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.configApplied == ['season', 'ceilingFans']
+        result.previousConfig == [season: 'off']
         result.revision == 5
         jsonPosts == [[path: '/app/climateSchedulerJson/19', body: [document: climateDocument() + config, revision: 4]]]
 
@@ -2413,6 +2432,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success && result.partial
         result.configNotLanded == lost
+        result.previousConfig == [season: 'off', unit: 'F']
         result.error.contains(text)
 
         where:
@@ -2434,10 +2454,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/app/roomOccupancyLighting/1/config'] = { -> [success: true, message: '', config: hub.config] }
         hubPosts(['/app/roomOccupancyLighting/1/config': { Map body ->
             if (opts.dead) return [success: false, message: null]
+            if (opts.silent) return new RuntimeException('Read timed out')
+            if (body.enabled != true && opts.stuck) return [success: false, message: 'busy']
             if (body.enabled != true) { hub.config = [:]; return [success: true, message: '', config: [:]] }
             boolean keeps = opts.stores == true || (opts.stores == 'rendered' && hub.rendered)
             hub.config = (hub.config ?: on) + (keeps ? body : [:])
-            keeps ? [success: true, message: '', config: hub.config] : new RuntimeException('status code: 500, reason phrase: java.lang.StackOverflowError')
+            keeps ? [success: true, message: '', config: hub.config] : new HubHttpException(500, 'java.lang.StackOverflowError')
         }])
         hub
     }
@@ -2541,10 +2563,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         where:
         label                | opts                     | config                             || partial | lost                       | applied     | text
-        'values dropped'     | [on: true]               | [targetLevel: 40, logging: true]   || true    | ['targetLevel']            | ['logging'] | 'The hub did not store targetLevel. The hub answered: status code: 500'
+        'values dropped'     | [on: true]               | [targetLevel: 40, logging: true]   || true    | ['targetLevel']            | ['logging'] | 'The hub did not store targetLevel. The save returned: status code: 500'
         'on, then dropped'   | [:]                      | [enabled: true, targetLevel: 40]   || true    | ['targetLevel']            | ['enabled'] | 'The hub did not store targetLevel.'
-        'never turned on'    | [dead: true]             | [enabled: true, targetLevel: 40]   || null    | ['enabled', 'targetLevel'] | []          | 'The hub answered: success:false without a reason'
+        'never turned on'    | [dead: true]             | [enabled: true, targetLevel: 40]   || null    | ['enabled', 'targetLevel'] | []          | 'The hub did not store enabled, targetLevel. The save returned: success:false without a reason'
         'never turned off'   | [on: true, dead: true]   | [enabled: false]                   || true    | ['enabled']                | []          | 'The hub did not store enabled.'
+        'on, no answer'      | [silent: true]           | [enabled: true]                    || true    | ['enabled']                | []          | 'The room does not show enabled yet, and the hub may still be storing it. The save returned: Read timed out.'
+        'unknown, stuck on'  | [stuck: true]            | [enabled: true, bogus: 1]          || true    | ['bogus']                  | ['enabled'] | 'Turning Room Occupancy Lighting off again failed, so it is on in room 1 with its default settings. The save returned: status code: 500, reason phrase: java.lang.StackOverflowError; busy.'
     }
 
     def 'enabled false turns the room off and is confirmed by the read-back'() {
@@ -2559,6 +2583,57 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.config == [:]
         result.previousConfig.appId == 25
         jsonPosts*.body == [[enabled: false]]
+    }
+
+    @Unroll
+    def 'a room that cannot be read back after a switch says which was sent: #config'() {
+        given:
+        roomHub(on: on)
+        def page = pages['/app/roomOccupancyLighting/1/config']
+        pages['/app/roomOccupancyLighting/1/config'] = { -> if (jsonPosts.size() == sent) throw new RuntimeException('Read timed out'); page.call() }
+
+        when:
+        Map result = run('config', [roomId: 1, config: config])
+
+        then:
+        !result.success && result.partial
+        result.error.contains(text)
+        result.previousConfig?.appId == held
+        result.note.contains(retry)
+
+        where:
+        on    | config                    | sent || held | retry                | text
+        true  | [enabled: false]          | 1    || 25   | 'the same arguments' | 'The request to turn it off was sent, but reading the room back failed: Read timed out'
+        false | [enabled: true]           | 1    || null | 'the same arguments' | 'The request to turn it on was sent and no other setting, but'
+        false | [enabled: true, bogus: 1] | 2    || null | 'only valid keys'    | 'Unknown config key: bogus. Valid: enabled,'
+    }
+
+    def 'a failed read of the app page before a save is named when the save is dropped'() {
+        given:
+        roomHub(on: true, stores: 'rendered')
+        pages['/installedapp/configure/json/25'] = { -> throw new RuntimeException('page timed out') }
+
+        when:
+        Map result = run('config', [roomId: 1, config: [targetLevel: 40]])
+
+        then:
+        !result.success && result.partial
+        result.configNotLanded == ['targetLevel']
+        result.error.contains("The save returned: the app's page did not render first (page timed out)")
+    }
+
+    def 'an oversized config reply drops previousConfig, not the result'() {
+        given:
+        climateHub()
+        pages['/app/climateSchedulerJson/19'].document.areas = [[id: 'x' * 130000]]
+
+        when:
+        Map result = run('config', [config: [areas: []]], 19)
+
+        then:
+        result.success && result.configApplied == ['areas']
+        !result.containsKey('previousConfig')
+        result.note == 'previousConfig was left out to fit the response limit.'
     }
 
     @Unroll
@@ -2625,7 +2700,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         where:
         before || error
-        false  || 'The settings were sent, but reading the room back failed: Read timed out. The hub answered: status code: 500, reason phrase: java.lang.StackOverflowError'
+        false  || 'The settings were sent, but reading the room back failed: Read timed out. The save returned: status code: 500, reason phrase: java.lang.StackOverflowError'
         true   || 'Nothing was sent, but reading the room back failed: Read timed out'
     }
 
@@ -2642,6 +2717,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         jsonTimeouts == [60]
         result.success && !result.note
         result.configApplied == config.keySet() as List
+        result.previousConfig == [enabled: true, offDelayMinutes: 5].subMap(config.keySet())
         jsonPosts.size() == 1
         jsonPosts[0].body.offDelayMinutes == 7
         jsonPosts[0].body.dimLevelBeforeOff == 25
@@ -2655,12 +2731,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         Map hub = roomHub()
 
         when:
-        run('config', [roomId: 1, config: [enabled: true, bogus: 1]])
+        Map result = run('config', [roomId: 1, config: [enabled: true, bogus: 1]])
 
         then:
-        def refused = thrown(IllegalArgumentException)
-        refused.message.startsWith('Unknown config key: bogus. Valid: enabled, selectedLightIds,')
-        refused.message.endsWith('Room Occupancy Lighting was turned off again in room 1.')
+        !result.success && !result.partial
+        result.error.startsWith('Unknown config key: bogus. Valid: enabled, selectedLightIds,')
+        result.error.endsWith('Room Occupancy Lighting was turned off again in room 1.')
         jsonPosts*.body == [[enabled: true], [enabled: false]]
         hub.config == [:]
     }

@@ -2988,12 +2988,14 @@ Map toolSetNativeApp(Map request) {
     }.call(null)
 }
 
-// Only create and update replies have a part to shorten; a group, set_type or config reply past the limit meets the
-// response guard. A page's defaults reports are the one part of a create or update reply that grows with the page, so past the response
-// limit they are given as counts rather than losing the whole reply, measured after access-token redaction as sent.
+// Past the response limit, a create or update reply gives its page's defaults reports as counts and a config reply
+// drops previousConfig, rather than losing the whole reply. Measured after access-token redaction, as sent.
 private Map _naFit(Map result) {
     Map sent = _redactsAccessTokens() ? _redactAccessTokens(result) : result
-    _toolResultEnvelopeBytes(sent) <= _responseSizeLimitBytes() - 2048 ? sent : _nfCountDefaults(sent)
+    if (_toolResultEnvelopeBytes(sent) <= _responseSizeLimitBytes() - 2048) return sent
+    // A room turned off answers an empty config, so what is dropped here is only the older copy of a long one.
+    if (sent.previousConfig && sent.config != [:]) return sent.findAll { key, value -> key != 'previousConfig' } + [note: "${sent.note ? sent.note + ' ' : ''}previousConfig was left out to fit the response limit.".toString()]
+    _nfCountDefaults(sent)
 }
 
 private void _naValidateCreate(Map args) {
@@ -3535,8 +3537,8 @@ private Map _naGroup(Long id, List groups) {
     }.call(null)
 }
 
-// Moves a user app to another user app type. The hub's done proves little: it says it for a built-in app too,
-// and it only means the type is stored. The app runs the old code until app code is saved.
+// Moves a user app to another user app type. The hub answers 'done' for a built-in app too, and 'done' only means
+// the new type is stored: the app runs its old code until some app code is saved.
 private Map _naSetType(Long id, Long typeId) {
     return { wrapped ->
         _requireUnprotectedAppMutation(id, 'change the type of')
@@ -3594,7 +3596,10 @@ private Map _naSetType(Long id, Long typeId) {
             boolean mayBeStored = failed != null
             if (!mayBeStored && answer != 'done') {
                 try { mayBeStored = stored(types(null)) }
-                catch (Exception unread) { mayBeStored = true }
+                catch (Exception unread) {
+                    mcpLogError('rm-native', "hub_set_native_app set_type: app ${id} to type ${typeId} was answered '${answer?.take(200)}', and the stored type could not be checked", unread)
+                    mayBeStored = true
+                }
             }
             if (mayBeStored) return base + [partial: true, error: "The hub gave no usable answer to the type change${failed || answer ? ": ${failed ?: answer.take(200)}" : ''}".toString(),
                 note: "The new type may be stored without being in effect. Call set_type again with the same arguments: it finishes a stored change.${guide}".toString()]
@@ -3636,19 +3641,20 @@ private Map _naClimateConfig(Long id, Map config) {
         List unknown = config.keySet().collect { it.toString() } - valid
         if (unknown) throw new IllegalArgumentException("Unknown config key: ${unknown.join(', ')}. Valid: ${valid.join(', ')}. Nothing was changed.".toString())
         Map answer
+        Map previous = [previousConfig: current.document.findAll { key, value -> config.containsKey(key) }]
         try { answer = _naJson(path, [document: [:] + current.document + config, revision: current.revision]) }
         catch (Exception lost) {
             mcpLogError('rm-native', "hub_set_native_app config: saving Climate Scheduler ${id} failed", lost)
-            return base + [partial: true, error: "Saving the settings of app ${id} got no usable answer: ${lost.message}".toString(),
+            return base + previous + [partial: true, error: "Saving the settings of app ${id} got no usable answer: ${lost.message}".toString(),
                 note: "The hub may have saved them. Read config with hub_get_app_config(appId=${id}) before sending them again.${guide}".toString()]
         }
         if (answer.success != true) return base + [error: "The hub refused the settings: ${(answer.errors instanceof List ? answer.errors.join(' ') : null) ?: answer.message ?: 'it gave no reason'}".toString(),
             note: "Nothing was changed. Read config with hub_get_app_config(appId=${id}), correct the settings and send them again.${guide}".toString()]
         List lost = config.keySet().findAll { key -> !(answer.document instanceof Map) || _naPlainValue(answer.document.get(key)) != _naPlainValue(config.get(key)) }.collect { it.toString() }
         List landed = config.keySet().collect { it.toString() } - lost
-        if (lost) return base + [partial: true, configApplied: landed, configNotLanded: lost, revision: answer.revision,
+        if (lost) return base + previous + [partial: true, configApplied: landed, configNotLanded: lost, revision: answer.revision,
             error: "The hub saved the settings, but not as sent: ${lost.join(', ')}".toString(), note: "Read what it holds with hub_get_app_config(appId=${id}).${guide}".toString()]
-        [success: true, appId: id, configApplied: landed, revision: answer.revision]
+        previous + [success: true, appId: id, configApplied: landed, revision: answer.revision]
     }.call(null)
 }
 
@@ -3710,15 +3716,21 @@ private Map _naRoomConfig(Object roomId, Map config) {
             List missing = picked - present
             if (missing) throw new IllegalArgumentException("No device has id ${missing.join(', ')}. Nothing was changed. Call hub_list_devices for device ids.".toString())
         }
-        List refusals = []
+        // The values this call replaces; turning the room off deletes them all.
+        if (on) base.previousConfig = off ? before : before.findAll { key, value -> config.containsKey(key) }
+        List replies = []
+        boolean unanswered = false
         Closure send = { Map body ->
             String why = null
             try {
                 Map answer = _naJson(path, body)
                 if (answer.success != true) why = (answer.message ?: 'success:false without a reason').toString()
-            } catch (Exception failure) { why = failure.message ?: failure.toString() }
+            } catch (Exception failure) {
+                why = failure.message ?: failure.toString()
+                if (_httpStatusOf(failure) == null) unanswered = true
+            }
             if (why) {
-                refusals << why.take(300)
+                replies << why.take(300)
                 mcpLog('warn', 'rm-native', "hub_set_native_app config: a save for room ${room} was answered: ${why.take(300)}")
             }
         }
@@ -3739,7 +3751,10 @@ private Map _naRoomConfig(Object roomId, Map config) {
                 } else {
                     // Until the app's own page has rendered once, the hub answers HTTP 500 to a save and drops it.
                     try { _rmFetchConfigJson(after.appId.toString().toInteger()) }
-                    catch (Exception unrendered) { refusals << "the app's page did not render first (${unrendered.message}), and the hub drops saves until it has".toString() }
+                    catch (Exception unrendered) {
+                        mcpLog('warn', 'rm-native', "hub_set_native_app config: the page of app ${after.appId} did not render before its save: ${unrendered.message}")
+                        replies << "the app's page did not render first (${unrendered.message}), and the hub drops saves until it has".toString()
+                    }
                     // The room page sends its whole current config back.
                     after = read(null)
                     settingsSent = true
@@ -3749,18 +3764,19 @@ private Map _naRoomConfig(Object roomId, Map config) {
             }
         } catch (Exception unread) {
             mcpLogError('rm-native', "hub_set_native_app config: reading back Room Occupancy Lighting of room ${room} failed", unread)
-            String did = settingsSent ? 'The settings were sent' : off ? 'The request to turn it off was sent' : on ? 'Nothing was sent' : 'The request to turn it on was sent and no other setting'
-            return base + (on && !off && !settingsSent ? [:] : [partial: true]) + [error: "${did}, but reading the room back failed: ${unread.message}${refusals ? ". The hub answered: ${refusals.join('; ')}" : ''}".toString(),
-                note: "${on && !off && !settingsSent ? 'Nothing was changed.' : 'The change may be saved.'} Call config again with the same arguments: it reads what the room holds first.${guide}".toString()]
+            String did = unknown ? "${unknown} Room Occupancy Lighting was turned on to read the valid keys and a request to turn it off again was sent".toString() : settingsSent ? 'The settings were sent' : off ? 'The request to turn it off was sent' : on ? 'Nothing was sent' : 'The request to turn it on was sent and no other setting'
+            return base + (on && !off && !settingsSent ? [:] : [partial: true]) + [error: "${did}, but reading the room back failed: ${unread.message}${replies ? ". The save returned: ${replies.join('; ')}" : ''}".toString(),
+                note: "${on && !off && !settingsSent ? 'Nothing was changed.' : 'The change may be saved.'} Call config again with ${unknown ? 'only valid keys' : 'the same arguments'}: it reads what the room holds first.${guide}".toString()]
         } finally { if (on) _nfForgetApp(before.appId, true) }
-        if (unknown && after.enabled != true) throw new IllegalArgumentException("${unknown} Room Occupancy Lighting was turned off again in room ${room}.".toString())
+        if (unknown && after.enabled != true) return base + [error: "${unknown} Room Occupancy Lighting was turned off again in room ${room}.".toString(), note: "Send config again with only valid keys.${guide}".toString()]
         List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : _naPlainValue(after.get(key)) != _naPlainValue(config.get(key)) || !after.containsKey(key) }
-        String said = refusals ? "The hub answered: ${refusals.join('; ')}.".toString() : null
-        Map result = base + [configApplied: sent - lost, config: after] + (off ? [previousConfig: before] : [:])
+        String said = replies ? "The save returned: ${replies.join('; ')}.".toString() : null
+        Map result = base + [configApplied: sent - lost, config: after]
         if (!lost) return result + [success: true] + (said ? [note: "${said} The config read back holds everything sent, so the change landed.".toString()] : [:])
-        result + (on || after.enabled == true ? [partial: true] : [:]) + [configNotLanded: lost,
-            error: (unknown ? "${unknown} Room Occupancy Lighting is now on in room ${room} with its default settings.".toString() : "The hub did not store ${lost.join(', ')}.${said ? ' ' + said : ''}".toString()),
-            note: "config is what the room holds now. Correct the settings and send them again, or finish them on the room's page in the hub's web UI; config {enabled:false} turns it off.${guide}".toString()]
+        String missed = unknown ? "${unknown} Turning Room Occupancy Lighting off again failed, so it is on in room ${room} with its default settings." :
+            unanswered ? "The room does not show ${lost.join(', ')} yet, and the hub may still be storing it." : "The hub did not store ${lost.join(', ')}."
+        result + (on || unanswered || after.enabled == true ? [partial: true] : [:]) + [configNotLanded: lost, error: "${missed}${said ? ' ' + said : ''}".toString(),
+            note: "${unanswered ? 'Wait a minute, then call config again with the same arguments: it reads what the room holds first. ' : ''}config is what the room holds now. Correct the settings and send them again, or finish them on the room's page in the hub's web UI; config {enabled:false} turns it off.${guide}".toString()]
     }.call(null)
 }
 
@@ -3802,6 +3818,8 @@ String _naGuide() {
 
 hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and community apps included; Rule Machine rules use hub_set_rule and Visual Rules hub_set_visual_rule. With write access, call it without operation for help; a write operation without confirm returns its schema. Without write access the tool is hidden and this reference is its full description. Top-level appId names the app, except for create and for config with args.roomId. Writes need confirm=true and a recent hub backup. When mandatory guide acknowledgment is enabled, pass this section's key as top-level bestPracticeKey.
 
+update and form save a recovery point first while pre-edit backups are on; group, set_type and config never do. Their results return what they replaced, to send back: previousGroups, previousTypeId and previousConfig.
+
 ### create
 
 operation:"create" with args:{appType,name?,fields?} does what Apps does: it opens the type's parent app (installing it first when the hub lacks it), presses that page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. appType button_controller requires fields.buttonDev and is refused without it before anything is installed. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed; if removing it fails, the reply names it in appId with the defaults reports of its posts. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written, and, as update does, defaultsPosted and defaultsNotPosted (as counts when the reply is too long). installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType rule_machine makes only an empty rule. Only the appType values listed are created here; another built-in type that discovery lists (Mirror, for one) is added in the hub's Apps page first, then edited with update or form when it has a classic page.
@@ -3818,8 +3836,6 @@ Each update first takes a recovery point, before it renders any page: an exact e
 
 operation:"form" with args:{steps:[...],optionsFor?,controlsFor?} runs the native form engine on any enabled classic app. Steps, control IDs, validation, limits and result keys are those of Native Rule Forms in set_rule_reference, with appId in place of ruleId. While pre-edit backups are on (the default), a workflow takes the same recovery point as update before its first render. Protected and disabled apps are refused. A create_child control works only for built-in child app types.
 
-update and form save a recovery point first; group, set_type and config do not. To be able to go back, keep childAppGroups or config from hub_get_app_config before the write, or previousGroups, previousTypeId or previousConfig from its result.
-
 ### group
 
 operation:"group" with appId (the parent) and args:{groups:[{id?,name,appIds}]} saves the parent's child-app groups, as the group editor on the hub's Apps page does. It replaces the whole list: a group left out is removed and its apps become ungrouped, and groups:[] removes every group. Take childAppGroups from hub_get_app_config(appId), which has exactly this shape, change it and send all of it back; leave id out for a new group. The hub checks the groups and its refusal is relayed: a child of another app, an app in two groups, a blank name, or a group id of another parent. The result gives groups as the hub now holds them and previousGroups.
@@ -3832,9 +3848,9 @@ operation:"set_type" with appId and args:{appTypeId} makes an installed user or 
 
 operation:"config" writes the settings of two built-in apps whose settings are not on a classic page. args.config holds only the settings to change, each replaced whole; the rest are kept.
 
-Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused (ceilingFans is accepted even when absent), and the hub's own check of the values is relayed. configApplied lists what was saved. Add the scheduler itself with hub_create_app(codeAppId), the Climate scheduler id from hub_list_apps(scope='types').
+Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused (ceilingFans is accepted even when absent), and the hub's own check of the values is relayed. configApplied lists what was saved, and previousConfig holds the values it replaced. Add the scheduler itself with hub_create_app(codeAppId), the Climate scheduler id from hub_list_apps(scope='types').
 
-Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too.
+Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too.
 
 ### Room Lighting
 

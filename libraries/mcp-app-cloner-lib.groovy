@@ -545,14 +545,19 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     }
     // Before the copy can run: a rule that pauses itself would otherwise act on the old id.
     Map own = _rmRepointOwnId(newId, savedId, (snapshot.statusJson?.appSettings ?: parsed?.appData?.get(savedId.toString())?.appSettings ?: []) as List)
-    // Not recorded as restored: a retry must not return this copy as done.
-    if (own.error) return [success: false, partial: true, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, importedAppId: newId, restoredVia: "nativeImport", backupFile: fileName,
-        error: "The backup was imported as app ${newId}, but its actions that name the rule itself still name ${savedId}: ${own.error}".toString(),
-        note: ("App ${newId} is left DISABLED${exists ? ", and rule ${savedId} was not changed" : ''}. Either delete app ${newId} with hub_delete_native_app and retry the restore, " +
-            "or enable it with hub_set_app_disabled(disabled=false), point ${own.settings.join(', ')} at ${newId} with hub_set_rule${exists ? ", and then delete rule ${savedId}" : ''}.${stopLater}").toString()]
     // A rule disabled now stays disabled through the restore.
     boolean liveDisabled = exists && _rmIsAppDisabled(savedId) == true
     boolean stayDisabled = liveDisabled || snapshot?.configJson?.app?.disabled == true
+    if (own.error) {
+        // Not recorded as restored: a retry must not return this copy as done.
+        def failed = [success: false, partial: true, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, importedAppId: newId, restoredVia: "nativeImport", backupFile: fileName,
+            error: "The backup was imported as app ${newId}, but its actions that name the rule itself may still name ${savedId}: ${own.error}".toString(),
+            note: ("App ${newId} is left DISABLED${exists ? ", and rule ${savedId} was not changed" : ''}. Either delete app ${newId} with hub_delete_native_app and retry the restore, or finish it: " +
+                "${exists ? "disable rule ${savedId} so the two never run together, " : ''}enable app ${newId} with hub_set_app_disabled(disabled=false), point ${own.settings.join(', ')} at ${newId} with hub_set_rule${exists ? ", and then delete rule ${savedId}" : ''}." +
+                "${stayDisabled ? " The rule was disabled, so disable app ${newId} again afterwards." : ''}${stopLater}").toString()]
+        _rmReportPasswords(failed, snapshot, newId)
+        return failed
+    }
     _rmRecordNativeRestore(backupKey, newId, stayDisabled, wasStopped)
     def out = [success: true, type: "rm-rule", ruleId: newId, originalRuleId: savedId, recreated: true,
                restoredVia: "nativeImport", backupFile: fileName]

@@ -799,7 +799,7 @@ private void _appConfigAttachHubSettings(Map result, String id, String builtInTy
         drop('childAppGroups')
         drop('configStatus')
         drop('config')
-        if (dropped) result.responseLimitNote = "Left out to fit the response limit: ${dropped.join(', ')}. Read it on the app's page in the hub's web UI.".toString()
+        if (dropped) result.responseLimitNote = "Left out to fit the response limit: ${dropped.join(', ')}. The hub's web UI shows groups on its Apps page and the rest on the app's own page.".toString()
     }
     attach.call(null)
 }
@@ -2878,7 +2878,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     source: [type: "string", description: "Inline Groovy source (stubs only)."],
                     sourceFile: [type: "string", description: "File Manager filename (write it first via hub_write_file), e.g. my-app.groovy."],
                     importUrl: [type: "string", description: "URL the hub fetches directly (http/https)."],
-                    codeAppId: [type: "integer", description: "Second-step mode: instantiate already-installed code (the appId from a prior call) and commit the install; not combinable with source/sourceFile/importUrl."],
+                    codeAppId: [type: "integer", description: "Second-step mode: instantiate already-installed code (the appId from a prior call, or a built-in type's id from hub_list_apps(scope='types')) and commit the install; not combinable with source/sourceFile/importUrl."],
                     confirm: [type: "boolean", description: "REQUIRED: Must be true. Confirms backup was created and user approved."]
                 ],
                 required: ["confirm"]
@@ -3074,7 +3074,7 @@ A transport drop can lose the response while the hub still commits this write; v
         // Hub Admin App Configuration Read (grouped with installed-apps peers)
         [
             name: "hub_get_app_config",
-            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. A parent's childAppGroups reads as hub_set_native_app's group takes it; config holds the settings of a Climate Scheduler or Room Occupancy Lighting app, which its config writes. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
+            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. A parent's childAppGroups reads as hub_set_native_app operation 'group' takes it; config holds the settings of a Climate Scheduler or Room Occupancy Lighting app, which operation 'config' writes. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
             inputSchema: [
                 type: "object",
                 properties: [

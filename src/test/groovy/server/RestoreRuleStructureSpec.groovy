@@ -720,7 +720,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "a rule that names itself names its copy after the restore, and a miss stops before the original goes (#scenario)"() {
         given:
-        def rec = nativeStubs()
+        def rec = nativeStubs(liveDisabled: off)
         if (gone) appGone()
         def order = []
         def live = pauserRows()
@@ -740,12 +740,15 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.ownReferencesUpdated == (lands ? ["pauseRule.1", "stopAct.2"] : null)
         lands || (out.partial && out.importedAppId == 200 && out.error.contains("the hub kept the old id in pauseRule.1, stopAct.2") && out.note.contains("App 200 is left DISABLED"))
         lands || out.note.contains("rule 100 was not changed") == !gone
+        lands || out.note.contains("disable rule 100 so the two never run together") == !gone
+        lands || out.note.contains("so disable app 200 again afterwards") == off
 
         where:
-        scenario                      | lands | gone  | after
-        'landed'                      | true  | false | ["deleted 100", "enabled"]
-        'did not land'                | false | false | []
-        'did not land, original gone' | false | true  | []
+        scenario                      | lands | gone  | off   | after
+        'landed'                      | true  | false | false | ["deleted 100", "enabled"]
+        'did not land'                | false | false | false | []
+        'did not land, disabled now'  | false | false | true  | []
+        'did not land, original gone' | false | true  | false | []
     }
 
     // The page of an app that shows the hub's own name and mode fields; it names no page when its preferences hold only sections.
