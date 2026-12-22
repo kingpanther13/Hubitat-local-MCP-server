@@ -653,6 +653,29 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         !variables.containsKey(mirror)
     }
 
+    @spock.lang.Unroll
+    def 'unlinking a linked variable whose connector device #label'() {
+        given: 'inUseByApps leaves out apps that use only the connector, as measured on 2.5.3'
+        String mirror = 'Counter on Peer'
+        seed(mirror, 'Number', 1, [], connectorUsedBy)
+        seedConnector(mirror)
+        if (unreadable) variables[mirror].nativeRow.remove('connectorUsedBy')
+        meshJson.localLinkedHubVariables = [[name: mirror, sourceVarName: 'Counter', sourceHubName: 'Peer', inUseByApps: false]]
+        when:
+        def result = null
+        String refused = null
+        try { result = script.toolDeleteHubVariable([confirm: true, name: mirror] + (force ? [force: true] : [:])) }
+        catch (IllegalArgumentException e) { refused = e.message }
+        then:
+        (needle == null) ? (result.unlinked && posts().size() == 1) : (refused.contains(needle) && refused.contains('force=true') && posts().isEmpty())
+        where:
+        label                                  | connectorUsedBy              | unreadable | force | needle
+        'an app uses is refused'               | [[id: 50, label: 'Porch']]   | false      | false | 'also deletes its connector device, which is in use by Porch (id=50)'
+        'an app uses goes with force'          | [[id: 50, label: 'Porch']]   | false      | true  | null
+        'has unreadable use is refused'        | []                           | true       | false | 'which apps use that device could not be read'
+        'nothing uses goes without force'      | []                           | false      | false | null
+    }
+
     def 'variable missing from the native model is unknown, not unused'() {
         given:
         seed('Counter')

@@ -2824,7 +2824,7 @@ These operations are too destructive for automated testing. Test manually with e
 | Share a device / variable over Hub Mesh | `hub_update_device` (`fields.meshEnabled`) / `hub_set_variable` (meshShared) | hub_manage_devices | Reversible; shares one entity into the LAN mesh |
 | Link a peer hub's shared device / variable | `hub_create_device` / `hub_create_variable` (meshSource*) | hub_manage_devices | Creates a local proxy; needs the peer's mesh token if it has UI login security |
 | Unlink a Hub Mesh linked device | `hub_delete_device` | hub_manage_destructive_ops | Removes only the local link; the peer's source device is untouched |
-| Unlink a Hub Mesh linked variable | `hub_delete_variable` (decorated `"<var> on <peer>"` name) | hub_manage_variables | Removes only this hub's linked copy; peer source untouched; `force` only if a real local app uses it (`inUseByApps`) |
+| Unlink a Hub Mesh linked variable | `hub_delete_variable` (decorated `"<var> on <peer>"` name) | hub_manage_variables | Removes only this hub's linked copy; peer source untouched; `force` only if a real local app uses it (`inUseByApps`) or its connector device |
 | Install app | `hub_create_app` | hub_manage_code | Modifies hub code |
 | Install driver | `hub_create_driver` | hub_manage_code | Modifies hub code |
 | Update app code | `hub_update_app` | hub_manage_code | Modifies production code |

@@ -15399,7 +15399,7 @@ def updated() {}
         var_name = self._ensure_perm_variables("mesh_share")["mesh_share"]
         # Linking to another source needs a variable linked from a peer, which this hub lacks: only the refusals run.
         print("    [E2E-GAP] a relink that lands, one refused because its new name is taken or a protected or other app uses the "
-              "variable, and the note on a write whose source is gone need a peer hub; NativeHubVariablesSpec covers them.")
+              "variable, the note on a write whose source is gone, and unlinking a variable whose connector is in use need a peer hub; NativeHubVariablesSpec covers them.")
         for relink_args, needle in (({"meshSourceHubId": "e2e-no-such-hub"}, "needs BOTH meshSourceHubId and meshSourceName"),
                                     ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x"}, "is not a linked Hub Mesh variable"),
                                     ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "value": "y"}, "run on their own"),

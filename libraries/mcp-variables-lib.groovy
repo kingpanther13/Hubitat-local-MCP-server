@@ -1611,7 +1611,7 @@ def toolDeleteHubVariable(args) {
     // Rule Machine and the other apps that register Hub Variable use with the hub are
     // not MCP children, so ask the hub itself. Unreadable means unknown, not unused.
     Boolean platformInUse = null
-    List registryApps = null
+    List registryApps = null, connectorApps = null
     String registryError = null
     def linkedRow = null
     if (isHubVar) {
@@ -1625,7 +1625,9 @@ def toolDeleteHubVariable(args) {
             linkedRow = meshRows.find { it instanceof Map && it.name?.toString() == varName }
         }
         try {
-            registryApps = _hubVarsNativeAppsUsing(_hubVarsNativeRow(_hubVarsNativeModel(), varName)).all
+            Map using = _hubVarsNativeAppsUsing(_hubVarsNativeRow(_hubVarsNativeModel(), varName))
+            registryApps = using.all
+            connectorApps = using.connector
             platformInUse = !registryApps.isEmpty()
         } catch (Exception e) {
             registryError = e.message ?: e.class.simpleName
@@ -1645,6 +1647,12 @@ def toolDeleteHubVariable(args) {
                     "Hub Variable '${varName}' is a Hub Mesh variable linked to '${linkedRow.sourceVarName}' on ${srcHub}: " +
                     "deleting it UNLINKS it -- only this hub's local copy is removed, the source variable on ${srcHub} is untouched. " +
                     "${why} Update or remove the consuming apps first, or pass force=true to unlink anyway.")
+            }
+            // inUseByApps leaves out apps that use only the connector device, which the unlink deletes too.
+            if (!force && hubVar.deviceId != null && (connectorApps == null || connectorApps)) {
+                throw new IllegalArgumentException("Unlinking '${varName}' also deletes its connector device, " + (connectorApps ?
+                    "which is in use by ${_hubVarsConsumerText(connectorApps)}. Update or remove those apps first, or pass force=true to unlink anyway." :
+                    "and which apps use that device could not be read (${registryError}). Retry, or pass force=true to unlink anyway."))
             }
             // Clean unlink (inUseByApps==false) or forced: the generic in-use force-gate is skipped. requireDestructiveConfirm
             // (confirm + recent backup) still applied above; force is NOT required for the clean case.
