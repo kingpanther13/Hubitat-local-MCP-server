@@ -86,9 +86,11 @@ private Object _nrComparableSetting(String type, Object value) {
     value.toString()
 }
 
-// The hub-local HH:mm a page's time input sends, read from a clock or a full date and time by the hub's
-// own functions; they throw on anything else. The hub stores what it is sent, and its page then shows
-// any other form as an empty input. A clock is read in GMT so a DST change cannot move it.
+// A time as a page's time input sends it: the hub's own functions read it (and throw on anything
+// else), printed as the hub's setting writer prints one. That writer (updateSetting) does this itself
+// and is given the caller's value untouched. A page post has no such step on the hub: it stores what
+// it is sent, and the page shows any other form as an empty input. A clock is read in GMT so a DST
+// change cannot move it.
 private String _nrClock(Object value) {
     // In a closure, whose class carries the call sites: the server class sits at the JVM's constant-pool limit.
     Closure read = { String text ->
@@ -140,7 +142,7 @@ Map _nrWriteSettings(Long ruleId, List rows) {
     try {
         for (row in rows) {
             attempted << row.name
-            results << handle.updateSetting(row.name, [type: row.type, value: row.type == 'time' ? _nrClock(row.value) : row.value])
+            results << handle.updateSetting(row.name, [type: row.type, value: row.value])
         }
     } catch (Exception failure) {
         return [success: false, verificationNeeded: true, settingsVerified: false, partial: !attempted.empty, attempted: attempted,

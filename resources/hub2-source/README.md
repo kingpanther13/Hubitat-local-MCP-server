@@ -169,6 +169,13 @@ Supporting files:
 - **No `image` element.** Apps have no `image()` method (a page calling it errors
   with "No signature of method ... image()"); main.js draws images only as an
   `href`'s `image:` option.
+- **A `time` input sends `HH:mm`** (24-hour, hub time) as `settings[<name>]`; its
+  `hours[..]`, `minutes[..]` and `amPm[..]` fields post empty. The page save
+  stores whatever it is sent, unchecked, and the page shows any stored form but
+  `HH:mm` as an empty input, which the next Done saves as empty. An app's
+  `updateSetting(name, [type: 'time', value: ..])` checks the value itself: it
+  keeps a clock, stores a full date and time as its `HH:mm` in hub time, and
+  throws on anything else (observed 2026-12-22, platform 2.5.3.152).
 
 ### On the "Rule Machine is a black box" note
 

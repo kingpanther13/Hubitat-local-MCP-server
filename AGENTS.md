@@ -20,7 +20,7 @@ When you are unsure about anything (what a request or a rule means, whether a la
 ./gradlew test --tests "<spec>"  # one spec
 ./gradlew -p ci/groovy2x-spock test -PharnessStrictMetaClass=true  # Groovy 2.5 lane
 ./gradlew -p ci/groovy24-parse parse24  # hub Groovy 2.4 parse, sandbox-allowlist and size guard
-python tests/sandbox_lint.py  # Groovy sandbox lint; its warnings list hand-written checks to replace with the hub's own
+python tests/sandbox_lint.py  # Groovy sandbox lint
 pytest tests/ .github/scripts/release_bump.py --doctest-modules  # Python tests
 ruff check .
 python tools/build-tool-guide.py  # regenerate TOOL_GUIDE.md

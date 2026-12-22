@@ -169,17 +169,14 @@ class NativeRuntimeSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def 'a rule time given as #value is saved as #saved, the form its page shows'() {
+    def 'a rule time given as #value goes to the hub writer untouched: it validates and converts'() {
         when:
         def result = script._nrWriteSettings(42L, [[name: 'atTime1', type: 'time', value: value]])
         then:
         result.settingsVerified
-        typedSettings.atTime1.value == saved
+        typedSettings.atTime1.value == value
         where:
-        value                          | saved
-        '9:05'                         | '09:05'
-        '2026-01-01T23:59:00.000+0000' | '23:59'
-        ''                             | ''
+        value << ['9:05', '17:00', '2026-01-01T23:59:00.000+0000', '']
     }
 
     @Unroll
