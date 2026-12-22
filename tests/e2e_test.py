@@ -13534,9 +13534,9 @@ def updated() {}
                     })
                 except Exception as exc:
                     print(f"  [WARN] app-code restore cleanup: delete code class {code_app_id} failed: {exc}")
-        self._large_driver_restore_answers()
 
-    def _large_driver_restore_answers(self) -> None:
+    @test("app_code_update")
+    def test_large_driver_restore_answers(self) -> None:
         """A driver restore slower than one cloud request still returns its answer, and so does its undo.
 
         A C-7 needs longer than the relay allows to compile this driver, so the restore has to

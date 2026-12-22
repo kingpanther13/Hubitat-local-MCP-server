@@ -9027,7 +9027,10 @@ Map backupLibrarySource(String libraryId) {
 // protectedKeys are backup keys retention must not evict while this one is published (backups an
 // operation still depends on); fetched is the [source, version] _readItemBackupSource already read.
 Map _backupCodeItem(String type, String id, Collection protectedKeys, Map fetched) {
-    return _withBackupLock("backup ${type} ${id}") { _backupItemSourceLocked(type, id, protectedKeys, fetched) }
+    // Read before the lock, with few frames on the stack: see _liveCodeForRestore.
+    Map src = fetched
+    if (src == null && !_isReusableItemBackup(_itemBackupManifest().get("${type}_${id}".toString()))) src = _readItemBackupSource(type, id)
+    return _withBackupLock("backup ${type} ${id}") { _backupItemSourceLocked(type, id, protectedKeys, src) }
 }
 
 private Map _backupItemSourceLocked(String type, String id, Collection protectedKeys, Map fetched) {

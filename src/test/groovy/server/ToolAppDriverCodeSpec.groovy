@@ -2586,7 +2586,9 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
     def "hub_update_driver (single mode) delegates to toolUpdateItemCode with the driver paths"() {
         given:
         enableWrite()
+        def lockHeldAtRead = []
         hubGet.register('/driver/ajax/code') { params ->
+            lockHeldAtRead << script.ITEM_BACKUP_LOCK_STATE.holder
             '{"status": "ok", "version": 4, "source": "metadata { }"}'
         }
         script.metaClass.uploadHubFile = { String name, byte[] content -> }
@@ -2604,6 +2606,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.success == true
         result.driverId == '55'
         result.sourceMode == 'source'
+        lockHeldAtRead == [null] // the backup reads once, before its lock: deeper overflowed the hub's thread stack right after a library save
     }
 
     def "hub_update_driver returns a compile error without the hub's markup"() {
