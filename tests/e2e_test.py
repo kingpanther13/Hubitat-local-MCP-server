@@ -3851,6 +3851,12 @@ class TestRunner:
         self._expect_tool_refusal("hub_call_zwave", {"action": "local_backup_import", "confirm": True,
                                                      "backupUrl": "http://127.0.0.1:8080/hub/zwave2/enable"},
                                   "points at this hub")
+        # confirm must be the JSON boolean: the text "false" is refused, not read as a yes. The job id and the
+        # URL point nowhere, so even a broken check would save and upload nothing.
+        for action, extra in (("local_backup_download", {"jobId": "e2e-no-such-job"}),
+                              ("local_backup_import", {"backupUrl": "https://example.invalid/z.tar.gz"})):
+            self._expect_tool_refusal("hub_call_zwave", {"action": action, "confirm": "false", **extra},
+                                      "confirm must be true or false (got 'false'): send the JSON boolean, not text or a number.")
 
     @test("diagnostics")
     def test_set_zigbee_enabled_idempotent(self) -> None:

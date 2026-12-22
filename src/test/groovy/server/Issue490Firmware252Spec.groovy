@@ -727,6 +727,42 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.error.contains('Job not complete')
     }
 
+    @Unroll
+    def "#action refuses a confirm that is not a JSON boolean (#confirm) before touching the hub"() {
+        given:
+        enableWrite()
+        def calls = []
+        script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map f = null, int t = 300 -> calls << path; [status: 200, bytes: new byte[1]] }
+        script.metaClass._fetchCappedBackup = { String u, long cap -> calls << u; [bytes: new byte[1]] }
+
+        when:
+        script.toolCallZwave([action: action, confirm: confirm] + extra)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "confirm must be true or false (got '${confirm}'): send the JSON boolean, not text or a number."
+        calls.isEmpty()
+
+        where:
+        action                  | extra                                          | confirm
+        'local_backup_download' | [jobId: 'job-9']                               | 'false'
+        'local_backup_download' | [jobId: 'job-9']                               | 1
+        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'false'
+        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'true'
+    }
+
+    def "local_backup_download and local_backup_import refuse confirm=false"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolCallZwave([action: 'local_backup_download', jobId: 'job-9', confirm: false])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('pass confirm=true')
+    }
+
     def "a single-device firmware start reports the hub's refusal and defaults the target to 0"() {
         given:
         enableWrite()
