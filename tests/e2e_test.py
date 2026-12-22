@@ -8060,6 +8060,7 @@ def mainPage() {
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
             input "note", "text", title: "Note", required: false
+            input "reveal", "text", title: "Reveal", required: false, submitOnChange: true
             input "cCmd.1", "text", title: "Command", required: false
             input "cpVal1.1", "text", title: "Code", required: false
             input "brokerPw", "password", title: "Login", required: false
@@ -8216,9 +8217,18 @@ def updated() {
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
             # Fields the hub saves while the page that shows them throws still get their Done: updated() clears the error.
             saved = self._native_app("update", {"fields": {"note": "unsaved", "label": "Own Name Unsaved", "mode[mode]": []}}, own_name)
-            assert saved.get("success") is True, f"the Done should follow a page error: {saved}"
+            assert saved.get("success") is True and "unsaved page broke" in str(saved.get("note")), f"the Done should follow a page error, which the note names: {saved}"
             form = self._native_app_form(own_name, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == "Own Name Unsaved", f"the page error lost the name: {form['fields']}"
+            # So does an update with a field that posts the page on its own first.
+            cleared = self._native_app("update", {"fields": {"note": ""}}, own_name)
+            assert cleared.get("success") is True, cleared
+            saved = self._native_app("update", {"fields": {"note": "unsaved", "reveal": "x", "label": "Own Name Revealed", "mode[mode]": [mode_id]}}, own_name)
+            assert saved.get("success") is True and saved.get("committed") is not False and "unsaved page broke" in str(saved.get("note")), \
+                f"the Done should follow the page error of a field that posts the page: {saved}"
+            form = self._native_app_form(own_name, {"kind": "open"})
+            assert self._native_app_field(form, "label").get("value") == "Own Name Revealed" \
+                and self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the page error lost the name or the modes: {form['fields']}"
             # Neither the reply nor the repair log shows a URL password in a name, or a name that is a lock code.
             saved = self._native_app("update", {"fields": {"note": "", "label": "http://u:E2EURLPW@h.example/", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True and "E2EURLPW" not in str(saved), f"a label holding a URL password: {saved}"
@@ -8268,6 +8278,12 @@ def updated() {
                 if "E2EURLPW" in text or any(code in text for code in (
                     "E2EPAGEPW", "739182", "648205", "519374", "E2EFIRSTPW", "E2ENEXTPW", "E2ELASTPW", "E2EFORMPW", "E2EBADPW", "E2EKEEPPW"))]
             assert not unmasked, f"a password or lock code was returned or logged: {unmasked}"
+            # A submit with no Done fails on that error, and still has the name checked. Last, as the page then stays broken.
+            form = self._native_app_form(own_name, {"kind": "open"})
+            alone = self._native_app("form", {"steps": [self._native_app_step(
+                form, {"note": "unsaved", "label": "Own Name Alone", "mode[mode]": [mode_id]})]}, own_name, refused=True)
+            lost = alone.get("fieldsNotLanded") == ["label"]
+            assert "unsaved page broke" in str(alone.get("error")) and lost == ("put back an older label" in str(alone.get("error"))), alone
         finally:
             for app_id in instances:
                 try:
@@ -9172,7 +9188,8 @@ def updated() {}
                 native_change("condition", capability="Water sensor", fields=[
                     native_field("rDev_#", "capability.waterSensor", [str(omni)]), native_field("state_#", "enum", "wet")]),
                 native_change("condition", capability="Mode", fields=[native_field("modes#", "enum", [day])]),
-                native_change("condition", capability="Rule paused", fields=[native_field("rDev_#", "enum", [str(referenced)])]),
+                native_change("condition", capability="Rule paused", fields=[
+                    native_field("rDev_#", "enum", [str(referenced)]), native_field("state_#", "enum", "false")]),
                 self._rm_action("rulesActs", "getRuleActions", [
                     ("runRuleType", "enum", "Rule Machine"), ("ruleAct", "enum", [str(referenced)])]),
                 self._rm_action("modeActs", "getDefinedAction", [
@@ -9231,6 +9248,11 @@ def updated() {}
                     native_field("rDev_#", "capability.switch", sw), native_field("RelrDev_#", "enum", "*changed*")])],
                 [native_change("condition", capability="Last Event Device", fields=[])],
                 [native_change("condition", capability="Lock codes", fields=[])],
+                # Rule Machine's page offers no Done for these rows, though it would draw a text for each.
+                [native_change("condition", capability="Rule paused", fields=[native_field("rDev_#", "enum", [str(referenced)])])],
+                [native_change("trigger", capability="Rule paused", fields=[])],
+                [native_change("condition", capability="Between two times", fields=[
+                    native_field("starting#", "enum", "Sunrise"), native_field("startSunriseOffset#", "number", 0)])],
                 # Edits of the compiled baseline rows.
                 [action("sceneActs", "getBlindTilt", [
                     ("blindTilt", "capability.windowBlind", [str(blind)]), ("uVar", "bool", True),
@@ -10200,16 +10222,17 @@ def updated() {}
                 unwrapped["document"]["actions"]
             assert self._rm_health(app_id).get("broken") is False
             self._rm_update(app_id, [native_delete("action", row) for row in (outer_if, inner_log, outer_end)])
-            # Rule Machine takes local names that start with a digit; set and delete take any name the rule lists.
+            # Rule Machine takes local names that start with a digit or hold a dash or a dot; set and delete take any name the rule lists.
             self._rm_update(app_id, [native_change("variable", operation="create", name="100", type="string", value="a"),
                                      native_change("variable", operation="create", name="1", type="integer", value=1),
-                                     native_change("variable", operation="create", name="7up", type="integer", value=7)])
+                                     native_change("variable", operation="create", name="7up", type="integer", value=7),
+                                     native_change("variable", operation="create", name="my-var.2", type="integer", value=8)])
             self._rm_update(app_id, [native_change("variable", operation="set", name="1", value=2),
                                      native_change("variable", operation="set", name="100", value="b")])
             local_vars = self._native_rule_document(app_id)["variables"]
-            assert {name: local_vars[name]["value"] for name in ("1", "100", "7up")} == {"1": 2, "100": "b", "7up": 7}, local_vars
-            self._rm_update(app_id, [native_change("variable", operation="delete", name=name) for name in ("1", "100", "7up")])
-            assert not {"1", "100", "7up"} & set(self._native_rule_document(app_id)["variables"])
+            assert {name: local_vars[name]["value"] for name in ("1", "100", "7up", "my-var.2")} == {"1": 2, "100": "b", "7up": 7, "my-var.2": 8}, local_vars
+            self._rm_update(app_id, [native_change("variable", operation="delete", name=name) for name in ("1", "100", "7up", "my-var.2")])
+            assert not {"1", "100", "7up", "my-var.2"} & set(self._native_rule_document(app_id)["variables"])
             # Run Custom Action takes any number of parameters on any action, and an edit rewrites the stored ones.
             dimmer = self._ensure_perm_fixture("dimmer")
             customs = self._rm_ids(self._rm_update(app_id, [
@@ -10249,6 +10272,16 @@ def updated() {}
             self._rm_update(app_id, [back])
             page = self._rm_page(app_id, "selectActions")
             assert "on(12, 3, 9)" in page and "setLevel(20, 2)" in page, page
+            # Text takes no variable, so a parameter that goes from a variable to text lets go of it; without a value it is refused.
+            self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("variable", variable)}, id=customs[1])])
+            error = self._rm_refuse(app_id, [native_change("action", id=customs[1], type="modeActs", subtype="getDefinedAction",
+                                                           fields=[native_field("cpType1.#", "enum", "string")])])
+            assert "Parameter 1 is set from a hub variable" in error, error
+            self._rm_update(app_id, [native_change("action", id=customs[1], type="modeActs", subtype="getDefinedAction", fields=[
+                native_field("cpType1.#", "enum", "string"), native_field("cpVal1.#", "text", "44")])])
+            assert self._rm_values(app_id)[f"uVar1.{customs[1]}"] in (False, "false"), self._rm_values(app_id)
+            assert "setLevel('44', 2)" in self._rm_page(app_id, "selectActions"), self._rm_page(app_id, "selectActions")
+            self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("number", 20)}, id=customs[1])])
             # Deleting a parameter is done in the editor.
             form = self._rm_submit(app_id, self._rm_open_action(app_id, customs[0]), fields={"delParam": "2"})
             form = self._rm_submit(app_id, form)

@@ -126,14 +126,14 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "removing an extra action keeps the condition of the Conditional Trigger with the same number (written back: #lands)"() {
+    def "removing an extra action keeps the condition of the Conditional Trigger with the same number (written back: #lands, delete throws: #fails)"() {
         given: "Rule Machine's delete of action 2 drops trigger 2's condition settings (live)"
         Map stored = ['isCondTrig.2': [name: 'isCondTrig.2', type: 'bool', value: 'true', multiple: false], 'condTrig.2': [name: 'condTrig.2', type: 'enum', value: '1', multiple: false]]
         hubGet.register('/installedapp/settings/100') { params -> groovy.json.JsonOutput.toJson([settings: stored.values()]) }
         and: 'the delete stays pending, so the next render of the Actions page drops them again (live)'
         Integer pending = null
         Closure drop = { if (pending == 2) stored.clear() }
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> pending = idx; drop(); [success: true] }
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> pending = idx; drop(); if (fails && idx == 2) throw new IllegalStateException('relay 504'); [success: true] }
         Closure actionsPage = { params -> drop(); pending = null; '{"app":{"id":100},"configPage":{"name":"selectActions"},"settings":{}}' }
         hubGet.register('/installedapp/configure/json/100/selectActions', actionsPage)
         List written = []
@@ -156,12 +156,15 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         then: "action 3 shares no trigger's number, so nothing is written for it"
         stored.keySet() == (lands ? ['isCondTrig.2', 'condTrig.2'] : []) as Set
         written == ['isCondTrig.2', 'condTrig.2']
-        out.removedActions == ["3", "2"]
+        out.removedActions == (fails ? ["3"] : ["3", "2"])
         out.structureRestored == lands
         lands || out.structureError.contains("removing action 2 also removed the condition of trigger 2, which has the same number, and it could not be put back: setting rejected (isCondTrig.2, condTrig.2)")
 
         where:
-        lands << [true, false]
+        lands | fails
+        true  | false
+        false | false
+        true  | true
     }
 
     @spock.lang.Unroll
@@ -826,7 +829,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         }
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(redactedSettings: redacted), false)
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot([redactedSettings: redacted] + (unfinished ? [nativeExport: unfinishedExport()] : [:])), false)
 
         then:
         out.success == false
@@ -837,13 +840,16 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.partial == partial
         out.importedAppId == kept
         out.note.contains(next)
+        and: 'a copy that is gone has nothing left to finish'
+        !out.containsKey('structuralIssues') && !out.note.contains('unfinished')
 
         where:
-        label                          | mismatch                  | exists | redacted       | cause                                                                                | deletes | partial | kept | next
-        'the rule is gone'             | 'app 200 reads as broken' | false  | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | []      | true    | 200  | 'lets its triggers run, set valToken.1 (a setting'
-        'the rule still exists'        | 'app 200 reads as broken' | true   | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'rule 100 was not changed. Pass preserveRuleId:true'
-        'nothing was left out'         | 'app 200 reads as broken' | false  | null           | ''                                                                                   | [200]   | null    | null | 'The copy was deleted.'
-        'the copy is not broken'       | 'triggers [] vs [1]'      | false  | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'The copy was deleted.'
+        label                          | mismatch                  | exists | unfinished | redacted       | cause                                                                                | deletes | partial | kept | next
+        'the rule is gone'             | 'app 200 reads as broken' | false  | false      | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | []      | true    | 200  | 'lets its triggers run, set valToken.1 (a setting'
+        'the rule still exists'        | 'app 200 reads as broken' | true   | false      | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'rule 100 was not changed. Pass preserveRuleId:true'
+        'nothing was left out'         | 'app 200 reads as broken' | false  | false      | null           | ''                                                                                   | [200]   | null    | null | 'The copy was deleted.'
+        'the copy is not broken'       | 'triggers [] vs [1]'      | false  | false      | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'The copy was deleted.'
+        'the backup was unfinished'    | 'triggers [] vs [1]'      | false  | true       | null           | ''                                                                                   | [200]   | null    | null | 'The copy was deleted.'
     }
 
     def "the copy is recorded on the backup before the old rule is deleted"() {

@@ -605,8 +605,11 @@ class NativeDocumentsSpec extends ToolSpecBase {
         typedSettings.useST = true
         nativeState.eval = stored
         if (kind == 'action expression') {
-            nativeState.actions = ['1': [method: 'getIfThen', rule: '7'], '2': [method: 'getEndIf']]
-            nativeState.actionList = ['1', '2']
+            // A deleted IF would leave its END-IF alone, so that row uses a wait.
+            boolean alone = repair.part == 'delete'
+            nativeState.actions = alone ? ['1': [method: 'getWaitRule', rule: '7']] : ['1': [method: 'getIfThen', rule: '7'], '2': [method: 'getEndIf']]
+            nativeState.actionList = alone ? ['1'] : ['1', '2']
+            typedSettings.putAll(['actType.1': alone ? 'delayActs' : 'condActs', 'actSubType.1': alone ? 'getWaitRule' : 'getIfThen'])
         }
         Map unrelated = [part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]
         Map log = [part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', fields: []]]
@@ -634,6 +637,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         'Required Expression' | ['0': ['4', 'AND']]                | [part: 'required', value: [tokens: ['4']]]                  | "{part:'required'"
         'action expression'   | ['0': ['4'], '7': ['4', 'AND']]   | [part: 'expression', value: [id: '7', tokens: ['4']]]       | "{part:'expression', value:{id:7,"
         'action expression'   | ['0': ['4']]                       | [part: 'expression', value: [id: '7', tokens: ['4']]]       | "{part:'expression', value:{id:7,"
+        'action expression'   | ['0': ['4'], '7': ['4', 'AND']]   | [part: 'action', value: [id: '1', type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]] | "{part:'expression', value:{id:7,"
+        'action expression'   | ['0': ['4'], '7': ['4', 'AND']]   | [part: 'delete', value: [part: 'action', id: '1']]          | "{part:'expression', value:{id:7,"
     }
 
     def 'an empty Required Expression (#expression) is no structural issue and does not fail an update'() {
@@ -733,8 +738,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.empty
     }
 
-    // A name Rule Machine accepts passes the batch check: a create may start with a digit, and set and delete leave the
-    // name to the write, which checks the rule lists it.
+    // A name Rule Machine accepts passes the batch check: Rule Machine decides, and the write
+    // reads the name back or checks the rule lists it.
     @spock.lang.Unroll
     def 'a variable #operation of #name passes the batch check'() {
         when:
@@ -745,6 +750,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         operation | name
         'create'  | '100'
         'create'  | '7up'
+        'create'  | 'my-var'
+        'create'  | 'my.var'
         'set'     | '1'
         'delete'  | 'odd-name'
     }
@@ -758,7 +765,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         failure.message.contains('Invalid native variable change')
         where:
         operation | name
-        'create'  | 'odd-name'
         'create'  | ' 1'
         'set'     | ''
         'delete'  | ' x'
@@ -2980,6 +2986,12 @@ class NativeDocumentsSpec extends ToolSpecBase {
         refusal([[part: 'trigger', value: trigger.value + [id: '1']]]).startsWith("changes[0]: Trigger 1 is this Button Rule's own button")
         refusal([condition, [part: 'required', value: [tokens: ['1']]]]).startsWith('changes[1]: A Button Rule has no Required Expression')
         refusal([trigger]).contains('add a condition first')
+
+        and: 'a trigger added to the rule is edited and deleted like any other'
+        [[part: 'trigger', value: trigger.value + [id: '2']], [part: 'delete', value: [part: 'trigger', id: '2']]].every { change ->
+            nativeState.putAll([ndx: 3, capabstrue: ['1': ' ', '2': 'Switch A turns on'], capabsfalse: ['1': 'Switch A is on']])
+            refusal([change]) == null
+        }
 
         where:
         state             | counters

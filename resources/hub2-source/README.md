@@ -465,6 +465,7 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 | `triggerLabel()`, `conditionLabel()`, `actionLabelText()` | Every line of that kind, one per line; `''` when there are none. A row whose device is gone carries a `**Broken …**` status span. |
 | `actionLabel()` | The actions page's whole table. `null` while that page is left on its Disable or Enable Actions view, even once no action is disabled. |
 
+- A row's text does not say whether the row is complete: `Rule paused` with no state draws `is running`, and `Between two times` with no end draws `Time between Sunrise`. The page's `hasAll` button (Done with this condition, trigger or wait event) does: it is drawn only once the row is complete (live).
 - Markup is a `<span>` (markers, live values, results) or `<i>` (a disabled action). Names and typed text are not escaped, so a device named `Fan <Office>` comes back with its brackets.
 - With Display current values on, the text carries the live value in a span of its own (`(<span …>off</span>)`, `<span …> FALSE</span>`), so it changes on device events.
 - `actionLabel()` rebuilds `state.inUseConds` from nothing; `thisActionLabel` and `actionLabelText` only add to it.

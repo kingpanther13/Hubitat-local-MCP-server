@@ -1537,7 +1537,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: All four Run Custom Action actions are written, each with its command and one string parameter. `hub_get_app_config` paragraphs show each action rendering with its parameter value (e.g. "setDisplay(on)", "setChildLock(on)", etc.). No action shows a missing/empty parameter. RM allocates each action's parameter slot (`cpType<P>.<N>` / `cpVal<P>.<N>`) on its own action page, so actions 2-4 must not reuse action 1's slot. [INV-1] no `configPageError`.
+**Expected**: All four Run Custom Action actions are written, each with its command and one string parameter. `hub_get_app_config` paragraphs show each action rendering with its parameter value (e.g. "setDisplay(on)", "setChildLock(on)", etc.). No action shows a missing/empty parameter. RM numbers parameters per action, so each action stores its one parameter as number 1 under its own id (`cpVal1.1`, `cpVal1.2`, `cpVal1.3`, `cpVal1.4`). [INV-1] no `configPageError`.
 
 ## Section 5: HTTP endpoints + edge cases (T430–T459)
 

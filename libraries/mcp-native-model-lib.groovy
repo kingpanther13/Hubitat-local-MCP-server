@@ -131,6 +131,14 @@ private Map _nmOpenParameter(Long ruleId, String id, List pending, Map stored, C
             }
             Map chosen = _nrWriteSettings(ruleId, [[name: 'editParam', type: 'enum', value: slot.toString()]])
             if (chosen.success != true) return [error: "Rule Machine did not open parameter ${slot} for editing: ${chosen.error ?: chosen.reason ?: 'the choice was not saved'}".toString()]
+            // Rule Machine shows uVar for some types only and keeps a stored true, which then hides the value from the
+            // command. So a parameter that gets a value lets go of its variable before its type changes.
+            String variable = "uVar${slot}.${id}".toString()
+            if (pending.any { it.name == "cpVal${slot}.${id}".toString() } && stored.get(variable)?.value?.toString() == 'true' && !pending.any { it.name == variable && it.value == true }) {
+                Map cleared = _nrWriteSettings(ruleId, [[name: variable, type: 'bool', value: false]])
+                if (cleared.success != true) return [error: "Rule Machine did not switch parameter ${slot} from a variable to a value".toString()]
+                pending.removeAll { it.name == variable }
+            }
             found = look.call(render.call())
         } else if (inputs.containsKey('moreParams')) {
             _nrHandle(ruleId).appButtonHandler('moreParams')
@@ -138,7 +146,7 @@ private Map _nmOpenParameter(Long ruleId, String id, List pending, Map stored, C
         }
         String offered = inputs.keySet().find { it ==~ /cpType\d+\..*/ }
         if (found || !offered) return found
-        [error: "Rule Machine does not offer '${next.name}', it offers '${offered}'. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Each parameter takes cpType with cpVal, or cpType with uVar true and xVar, not both; send uVar false to go from a variable back to cpVal".toString()]
+        [error: "Rule Machine does not offer '${next.name}', it offers '${offered}'. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Each parameter takes cpType with cpVal, or cpType number or decimal with uVar true and xVar, not both; send uVar false to go from a variable back to cpVal".toString()]
     }.call(null)
 }
 
@@ -149,6 +157,13 @@ private Object _nmCloseParameter(Long ruleId, Closure render) {
     Map inputs = [:]
     if (page instanceof Map) _nmCollectInputs(page, inputs)
     if (!inputs.containsKey('doneParams')) return page
+    // A type that takes no variable shows no uVar, and Rule Machine then runs the command without the parameter.
+    String type = inputs.keySet().find { it ==~ /cpType\d+\..*/ }
+    String variable = type?.replace('cpType', 'uVar')
+    if (type && !inputs.containsKey(variable) && _nrSettings(ruleId, [variable]).get(variable)?.value?.toString() == 'true') {
+        String slot = type.replaceAll(/\..*|\D/, '')
+        throw new IllegalStateException("Parameter ${slot} is set from a hub variable, which its new type does not take: send cpVal${slot}.# with the type".toString())
+    }
     _nrHandle(ruleId).appButtonHandler('doneParams')
     render.call()
 }
@@ -278,7 +293,7 @@ private void _nmLocalValue(String type, Object value) {
 
 Map _nmLocal(Long ruleId, String operation, String name = null, Object value = null, String type = null) {
     if (!(operation in ['list', 'get', 'create', 'set', 'delete'])) throw new IllegalArgumentException('Unsupported local operation')
-    if (operation != 'list' && (!(name instanceof String) || !name || name != name.trim() || (operation == 'create' && !(name ==~ /[A-Za-z0-9_][A-Za-z0-9_ ]{0,79}/)))) throw new IllegalArgumentException('A valid local variable name is required')
+    if (operation != 'list' && (!(name instanceof String) || !name || name != name.trim())) throw new IllegalArgumentException('A valid local variable name is required')
     def handle = _nrHandle(ruleId)
     def allBefore = handle.getAllLocalVars()
     if (operation == 'list') return [success: allBefore instanceof Map, localVariables: allBefore]
@@ -439,86 +454,73 @@ private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSetti
         [firstR: expressionIds.unique(), waitNdx: [".${id}".toString()], waitDone: [".${id}".toString()]], cancel, failure)
 }
 
-// A row's compiled label without the null and BROKEN its own fields put there, longest text first: each field's value,
-// the text of the option it picks (from page, where the fields were written) and the labels of the devices it selects
-// (from the rule's stored settings). An edit may send only some fields, so the row's stored ones count too: those the
-// page shows. Each text goes once, so a null Rule Machine printed beside one is still seen.
-private String _nmWithoutOwnTexts(Long ruleId, List fields, Object page, String label) {
+// Rule Machine offers a row's Done (hasAll) once the row is complete. Null when page offers it, else the refusal, naming
+// the row's own inputs that hold no value yet.
+private String _nmIncomplete(Long ruleId, Object page, String id) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
-        Map inventory = _nmSettingsInventory(ruleId), inputs = [:]
+        Map inputs = [:]
         _nmCollectInputs(page, inputs)
-        List stored = inventory.findAll { name, setting -> inputs.containsKey(name) && !fields.any { it.name == name } }.collect { name, setting -> [name: name, value: setting.value] }
-        List own = (fields + stored).collectMany { field ->
-            List values = (field.value instanceof List ? field.value : [field.value])*.toString()
-            def devices = inventory.get(field.name)?.deviceList
-            if (devices instanceof Map) return devices.values()*.toString()
-            List options = _nfOptions(inputs.get(field.name)?.options) ?: []
-            values.collect { value -> options.find { it.value == value }?.label?.toString() ?: value }
-        }.findAll { it?.contains('null') || it?.contains('BROKEN') }.sort { -it.length() }
-        String text = label
-        own.each { name ->
-            int at = text.indexOf(name)
-            if (at >= 0) text = text.substring(0, at) + ' ' + text.substring(at + name.length())
-        }
-        text
+        if (inputs.containsKey('hasAll')) return null
+        Map stored = _nmSettingsInventory(ruleId)
+        List empty = inputs.findAll { name, input -> name ==~ /[A-Za-z]+_?${id}/ && !(input.type in ['bool', 'button']) && !stored.get(name)?.value?.toString() && !stored.get(name)?.deviceList }.keySet().toList()
+        "Rule Machine does not offer Done for this row, so it is incomplete${empty ? "; without a value: ${empty.join(', ')}" : ''}".toString()
     }.call(null)
 }
 
 Map _nmUpsertCondition(Long ruleId, boolean trigger, Map row) {
-    if (row == null || row.keySet().any { !(it in ['id', 'capability', 'fields']) } || !(row.capability instanceof String) || !row.capability.trim()) throw new IllegalArgumentException('A capability and typed fields are required')
-    Map before = _nrState(ruleId)
-    String collection = trigger ? 'capabstrue' : 'capabsfalse'
-    Map prior = before.get(collection) instanceof Map ? [:] + before.get(collection) : [:]
-    boolean editing = row.containsKey('id')
-    String id = _nmId(editing ? row.id : before.ndx)
-    if (editing && !_nmEntry(prior, id)?.toString()?.trim()) throw new IllegalArgumentException('Native row does not exist')
-    if (!editing && prior.keySet().any { it.toString() == id }) throw new IllegalArgumentException('Native allocation slot is already occupied')
-    List fields = _nmFields(row.get('fields') as List, id)
-    String selector = trigger ? "tCapab${id}".toString() : "rCapab_${id}".toString()
-    if (fields.any { it.name == selector }) throw new IllegalArgumentException('Capability selector must not be repeated in fields')
-    List settings = [[name: selector, type: 'enum', value: row.capability]] + fields
-    Map savedSettings = _nmSettingsInventory(ruleId)
-    Map baseline = [:] + before
-    if (before.containsKey(collection)) baseline.put(collection, prior)
-    if (before.predCapabs instanceof List) baseline.predCapabs = new ArrayList(before.predCapabs)
-    // Native condition pages only expose edits in the row's predicate group.
-    boolean predicate = !trigger && editing && before.predCapabs instanceof List && before.predCapabs.any { it?.toString() == id }
-    Closure render = { unused -> trigger ? _nrHandle(ruleId).selectTriggers() : _nrHandle(ruleId).selectConditions([pred: predicate]) }
-    try {
-        Map context = [hasAll: false]
-        if (editing) context.editCond = id
-        else { context.moreCond = true; context.ndx = id.toInteger() }
-        _nrStatePatch(ruleId, context, editing ? ['moreCond'] : ['editCond'])
-        Map inputValidation = _nmWriteExposed(ruleId, settings, [selector], render.call(), render)
-        if (inputValidation.success != true) return _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render, inputValidation)
-        _nrStatePatch(ruleId, [hasAll: true])
-        render.call()
-        Map after = _nrState(ruleId)
-        if (predicate && after.predCapabs != baseline.predCapabs) {
-            // Editing a predicate must not add a second binding with a different ID type.
-            _nrStatePatch(ruleId, [predCapabs: new ArrayList(baseline.predCapabs)])
-            after = _nrState(ruleId)
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        if (row == null || row.keySet().any { !(it in ['id', 'capability', 'fields']) } || !(row.capability instanceof String) || !row.capability.trim()) throw new IllegalArgumentException('A capability and typed fields are required')
+        Map before = _nrState(ruleId)
+        String collection = trigger ? 'capabstrue' : 'capabsfalse'
+        Map prior = before.get(collection) instanceof Map ? [:] + before.get(collection) : [:]
+        boolean editing = row.containsKey('id')
+        String id = _nmId(editing ? row.id : before.ndx)
+        if (editing && !_nmEntry(prior, id)?.toString()?.trim()) throw new IllegalArgumentException('Native row does not exist')
+        if (!editing && prior.keySet().any { it.toString() == id }) throw new IllegalArgumentException('Native allocation slot is already occupied')
+        List fields = _nmFields(row.get('fields') as List, id)
+        String selector = trigger ? "tCapab${id}".toString() : "rCapab_${id}".toString()
+        if (fields.any { it.name == selector }) throw new IllegalArgumentException('Capability selector must not be repeated in fields')
+        List settings = [[name: selector, type: 'enum', value: row.capability]] + fields
+        Map savedSettings = _nmSettingsInventory(ruleId)
+        Map baseline = [:] + before
+        if (before.containsKey(collection)) baseline.put(collection, prior)
+        if (before.predCapabs instanceof List) baseline.predCapabs = new ArrayList(before.predCapabs)
+        // Native condition pages only expose edits in the row's predicate group.
+        boolean predicate = !trigger && editing && before.predCapabs instanceof List && before.predCapabs.any { it?.toString() == id }
+        Closure render = { unused -> trigger ? _nrHandle(ruleId).selectTriggers() : _nrHandle(ruleId).selectConditions([pred: predicate]) }
+        try {
+            Map context = [hasAll: false]
+            if (editing) context.editCond = id
+            else { context.moreCond = true; context.ndx = id.toInteger() }
+            _nrStatePatch(ruleId, context, editing ? ['moreCond'] : ['editCond'])
+            Map inputValidation = _nmWriteExposed(ruleId, settings, [selector], render.call(), render)
+            if (inputValidation.success != true) return _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render, inputValidation)
+            String incomplete = _nmIncomplete(ruleId, inputValidation.page, id)
+            if (incomplete) return _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render, [error: incomplete])
+            _nrStatePatch(ruleId, [hasAll: true])
+            render.call()
+            Map after = _nrState(ruleId)
+            if (predicate && after.predCapabs != baseline.predCapabs) {
+                // Editing a predicate must not add a second binding with a different ID type.
+                _nrStatePatch(ruleId, [predCapabs: new ArrayList(baseline.predCapabs)])
+                after = _nrState(ruleId)
+            }
+            boolean membership = !predicate || after.predCapabs == baseline.predCapabs
+            def label = _nmEntry(after.get(collection) instanceof Map ? after.get(collection) : [:], id)
+            Map echoed = _nrSettings(ruleId, settings.collect { it.name })
+            boolean persisted = settings.every { echoed.get(it.name)?.type?.toString() == it.type && _nrComparableSetting(it.type, echoed.get(it.name)?.value) == _nrComparableSetting(it.type, it.value) }
+            // Only Rule Machine's status span marks a row: a device can be labelled **Broken Pipe** (_nmActionLabel's test).
+            boolean compiled = label instanceof String && label.trim() && !(label =~ /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/)
+            if (!(compiled && persisted && membership)) return _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render,
+                [error: compiled ? 'Native input persistence failed' : 'Native row did not compile a valid label', compiledLabel: label?.toString()])
+            [success: true, id: id, label: label, partial: false, settingsVerified: true]
+        } catch (Exception failure) {
+            String error = _nmFailureLogged(ruleId, "Native ${trigger ? 'trigger' : 'condition'} change failed for rule ${ruleId}".toString(), failure, savedSettings, settings)
+            _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render, [error: error ?: 'Native row authoring failed'])
         }
-        boolean membership = !predicate || after.predCapabs == baseline.predCapabs
-        def label = _nmEntry(after.get(collection) instanceof Map ? after.get(collection) : [:], id)
-        Map echoed = _nrSettings(ruleId, settings.collect { it.name })
-        boolean persisted = settings.every { echoed.get(it.name)?.type?.toString() == it.type && _nrComparableSetting(it.type, echoed.get(it.name)?.value) == _nrComparableSetting(it.type, it.value) }
-        // With "Display current values" on, RM shows each device's value in a span after it (inline black on 2.5.2,
-        // classed on 2.5.3); a device with no value yet shows null there. Only that value span is removed.
-        String bare = label instanceof String ? label.replaceAll(/\(?<span (?:style='color:black'|class='text-color')>\(?[^<]*\)?<\/span>\)?/, '') : null
-        // Rule Machine prints null for a value it could not render and BROKEN for its own marking, but a device, a
-        // variable or a compared text can hold either word, so the row's own texts are taken out first. Only its status
-        // span marks a row: a device can be labelled **Broken Pipe** (_nmActionLabel's test).
-        if (bare != null && (bare.contains('null') || bare.contains('BROKEN'))) bare = _nmWithoutOwnTexts(ruleId, settings, inputValidation.page, bare)
-        boolean compiled = bare?.trim() && !bare.contains('null') && !bare.contains('BROKEN') && !(bare =~ /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/)
-        if (!(compiled && persisted && membership)) return _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render,
-            [error: compiled ? 'Native input persistence failed' : 'Native row did not compile a valid label', compiledLabel: label?.toString()])
-        [success: true, id: id, label: label, partial: false, settingsVerified: true]
-    } catch (Exception failure) {
-        String error = _nmFailureLogged(ruleId, "Native ${trigger ? 'trigger' : 'condition'} change failed for rule ${ruleId}".toString(), failure, savedSettings, settings)
-        _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render, [error: error ?: 'Native row authoring failed'])
-    }
+    }.call(null)
 }
 
 Map _nmUpsertAction(Long ruleId, Map row) {
@@ -595,7 +597,7 @@ Map _nmUpsertAction(Long ruleId, Map row) {
             if (row.subtype == 'getDefinedAction') {
                 _nmCloseParameter(ruleId, render)
                 String empty = _nmEmptyParameter(ruleId, id, fields)
-                if (empty) return reject.call([error: "Parameter ${empty} has no value: send cpType${empty}.# with cpVal${empty}.#, or with uVar${empty}.#:true and xVar${empty}.#".toString()])
+                if (empty) return reject.call([error: "Parameter ${empty} has no value: send cpType${empty}.# with cpVal${empty}.#, or, for a number or decimal, with uVar${empty}.#:true and xVar${empty}.#".toString()])
             }
             List waitIds = null
             if (waitEvents) {
@@ -657,38 +659,43 @@ Map _nmUpsertAction(Long ruleId, Map row) {
 }
 
 private Map _nmCompileWait(Long ruleId, String actionId, List events, boolean editing) {
-    String key = ".${actionId}".toString()
-    List settings = []
-    List eventIds = []
-    for (int position = 0; position < events.size(); position++) {
-        Map fresh = _nrState(ruleId)
-        def allocated = fresh.waitNdx instanceof Map ? fresh.waitNdx.get(key) : null
-        if (!(allocated instanceof List) || allocated.size() <= position) return [success: false, error: 'Native wait event allocation failed']
-        String eventId = _nmId(allocated.get(position))
-        if (eventIds.contains(eventId)) return [success: false, error: 'Native wait event identity was repeated']
-        eventIds << eventId
-        Map event = events.get(position)
-        List fields = [[name: "tCapab-${eventId}".toString(), type: 'enum', value: event.capability]] + _nmFields(event.get('fields') as List, "-${eventId}".toString())
-        Closure render = { unused -> _nrHandle(ruleId).doActPage() }
-        Map inputValidation = _nmWriteExposed(ruleId, fields, [fields.get(0).name], render.call(), render)
-        settings.addAll(fields)
-        if (inputValidation.success != true) return [success: false, error: inputValidation.error, fieldErrors: inputValidation.fieldErrors]
-        if (!_nmWaitDuration(ruleId, eventId)) return [success: false, error: 'Native wait duration did not compile', eventId: eventId]
-        if (!editing) {
-            _nrHandle(ruleId).appButtonHandler('hasAll')
-            _nrHandle(ruleId).doActPage()
-            Map completed = _nrState(ruleId)
-            def done = completed.waitDone instanceof Map ? completed.waitDone.get(key) : null
-            if (!(done instanceof Map) || done.get(eventId) != true) return [success: false, error: 'Native wait event did not complete', eventId: eventId]
-            if (position + 1 < events.size()) {
-                _nrStatePatch(ruleId, [anotherWait: true])
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        String key = ".${actionId}".toString()
+        List settings = []
+        List eventIds = []
+        for (int position = 0; position < events.size(); position++) {
+            Map fresh = _nrState(ruleId)
+            def allocated = fresh.waitNdx instanceof Map ? fresh.waitNdx.get(key) : null
+            if (!(allocated instanceof List) || allocated.size() <= position) return [success: false, error: 'Native wait event allocation failed']
+            String eventId = _nmId(allocated.get(position))
+            if (eventIds.contains(eventId)) return [success: false, error: 'Native wait event identity was repeated']
+            eventIds << eventId
+            Map event = events.get(position)
+            List fields = [[name: "tCapab-${eventId}".toString(), type: 'enum', value: event.capability]] + _nmFields(event.get('fields') as List, "-${eventId}".toString())
+            Closure render = { unused -> _nrHandle(ruleId).doActPage() }
+            Map inputValidation = _nmWriteExposed(ruleId, fields, [fields.get(0).name], render.call(), render)
+            settings.addAll(fields)
+            if (inputValidation.success != true) return [success: false, error: inputValidation.error, fieldErrors: inputValidation.fieldErrors]
+            if (!_nmWaitDuration(ruleId, eventId)) return [success: false, error: 'Native wait duration did not compile', eventId: eventId]
+            if (!editing) {
+                String incomplete = _nmIncomplete(ruleId, inputValidation.page, "-${eventId}".toString())
+                if (incomplete) return [success: false, error: incomplete, eventId: eventId]
+                _nrHandle(ruleId).appButtonHandler('hasAll')
                 _nrHandle(ruleId).doActPage()
+                Map completed = _nrState(ruleId)
+                def done = completed.waitDone instanceof Map ? completed.waitDone.get(key) : null
+                if (!(done instanceof Map) || done.get(eventId) != true) return [success: false, error: 'Native wait event did not complete', eventId: eventId]
+                if (position + 1 < events.size()) {
+                    _nrStatePatch(ruleId, [anotherWait: true])
+                    _nrHandle(ruleId).doActPage()
+                }
             }
         }
-    }
-    _nrStatePatch(ruleId, [doneWaitEvents: true])
-    _nrHandle(ruleId).doActPage()
-    [success: true, eventIds: eventIds, settings: settings]
+        _nrStatePatch(ruleId, [doneWaitEvents: true])
+        _nrHandle(ruleId).doActPage()
+        [success: true, eventIds: eventIds, settings: settings]
+    }.call(null)
 }
 
 private boolean _nmWaitDuration(Long ruleId, String eventId) {

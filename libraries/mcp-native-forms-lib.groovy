@@ -55,12 +55,19 @@ private Map _nfPost(String path, Map values, Map mark = null) {
 
 // A post that another step follows (a mode write before its Done, a label repair). The hub can save the fields and then
 // fail to render the page; in the browser's one request the Done still runs then, so that failure does not stop the step.
-private Map _nfPostSaved(Map values, Map mark) {
+// It is logged, and kept masked in mark.labelSeen for the reply.
+private Map _nfPostSaved(Long id, Map values, Map mark) {
     try { return _nfPost('/installedapp/update/json', values, mark) }
     catch (Exception broken) {
         if (!mark.posted) throw broken
+        _nfPageError(id, broken, mark)
         return [:]
     }
+}
+
+private void _nfPageError(Long id, Exception broken, Map mark) {
+    Map masked = _nfFailureLogged(id, "App ${id}: the page failed after its fields were saved".toString(), broken, mark.lock, mark.locals == true)
+    if (mark.labelSeen instanceof Map) mark.labelSeen.pageError = "The hub saved the fields, but the app's page then failed: ${masked.error ?: broken.class.name}.${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()
 }
 
 private List _nfOptions(Object options) {
@@ -553,7 +560,7 @@ String _nfUncheckedNote(String unread) {
     "Stored secrets could not be checked against this error text (App Status unreadable: ${unread}), so only URL secrets and lock codes are masked in it; retry for a fully masked error.".toString()
 }
 
-// A failure's text and its log entry, masked: lock (URL secrets, lock codes), a rule's credential-named locals when
+// A failure's text and its log entry, masked: lock (URL secrets, lock codes and replaced passwords), a rule's credential-named locals when
 // locals, and, for a page's error (any failure when always), every stored secret App Status types, since a failed page
 // names no secret input. With no id only URL secrets are masked. Returns [error], plus unchecked (a note for the
 // client) when App Status could not be read.
@@ -927,7 +934,8 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
 // parent), navigation for an app link, posted when the page itself was posted, and the label repair
 // of a mode write (labelRestored or labelLost). plan.posted is set once the hub took the page post, so a caller
 // knows it even when the answer reports an error or the label repair throws. plan.labelSeen gets the label check: the
-// label posted, unmasked, as wanted, whether the caller supplied it, and labelRestored or labelLost.
+// label posted, unmasked, as wanted, whether the caller supplied it, and labelRestored or labelLost; and pageError, the
+// masked note on a page that failed after its fields were saved.
 private Map _nfExecute(Long id, Map plan) {
     Map control = plan.control
     Map body = plan.body
@@ -971,9 +979,25 @@ private Map _nfExecute(Long id, Map plan) {
         body.put(control.name, control.value ?: '')
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
     }
-    Map model = plan.pressing ? _nfPostSaved(body, plan) : _nfPost('/installedapp/update/json', body, plan)
+    Exception broken = null
+    Map model = [:]
+    if (plan.pressing) model = _nfPostSaved(id, body, plan)
+    else {
+        try { model = _nfPost('/installedapp/update/json', body, plan) }
+        catch (Exception failed) {
+            // The hub took the mode write, so the name is checked all the same.
+            if (!(plan.posted && plan.relabel)) throw failed
+            broken = failed
+        }
+    }
     Map label = plan.relabel ? _nfRelabel(id, plan, model) : [:]
     if (plan.relabel && plan.labelSeen instanceof Map) plan.labelSeen.putAll([wanted: _nfLabelText(plan.relabel.field, plan.relabel.value), supplied: plan.relabel.supplied] + label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
+    if (broken != null) {
+        // The caller reports this failure itself.
+        if (plan.labelSeen instanceof Map) plan.labelSeen.remove('pageError')
+        if (!label.labelLost || plan.labelSeen instanceof Map) throw broken
+        throw new IllegalStateException("${broken.message} ${_nfLabelLostError(label.labelLost)}".toString(), broken)
+    }
     [model: model, posted: true] + label
 }
 
@@ -1024,7 +1048,7 @@ private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
         // The label alone, as a label posted with mode[mode] is the one that gets lost.
         Map repair = [:] + plan.envelope + _nfWire(field, plan.relabel.value)
         if (app?.containsKey('version')) repair.version = app.version
-        Map reply = _nfPostSaved(repair, [:])
+        Map reply = _nfPostSaved(id, repair, [lock: plan.lock, locals: plan.locals, labelSeen: plan.labelSeen])
         if (reply.configPage instanceof Map) rendered = reply
         app = _nfStoredApp(_nfJson(hubInternalGet("/installedapp/statusJson/${id}")))
         shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
@@ -1102,6 +1126,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Map labelOutcome = [:]
     // The label outcome of the submit in progress, filled before its Done, Next or link is sent.
     Map stepLabel = [:]
+    String pageError = null
     Map context = _nfKept(NATIVE_FORM_CONTEXTS[key])
     Map backup = null
     Map pageLock = null
@@ -1136,6 +1161,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 // A submit that writes can change what any caller's page of this app shows; this caller's page is kept
                 // again below. A link to another app writes nothing here.
                 if (plan.control?.kind != 'local_app') _nfForgetApp(id, true)
+                pageError = stepLabel.pageError ?: pageError
                 stepLabel = [:]
                 // After a loss, a label sent without a mode write is checked too, as it can settle it.
                 if (labelOutcome.labelLost && plan.named?.supplied) plan.relabel = plan.named
@@ -1161,6 +1187,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             }
         }
         Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor, controlsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        pageError = stepLabel.pageError ?: pageError
+        if (pageError) result.note = ([result.note, pageError] - null).join(' ')
         context ? (notRetained && !notRetained.full ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
@@ -1189,7 +1217,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
         // What this or an earlier step did to the label, kept beside the failure's own error and note.
         Map labelled = _nfLabelReport(_nfLabelSettled(labelOutcome, stepLabel))
-        String note = ([unread ? _nfUncheckedNote(unread) : null, labelled.note] - null).join(' ')
+        String note = ([unread ? _nfUncheckedNote(unread) : null, labelled.note, stepLabel.pageError ?: pageError] - null).join(' ')
         if (labelled.error) labelled.error = ([error, labelled.error] - null).join(' ')
         _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
          reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + labelled + (note ? [note: note] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)

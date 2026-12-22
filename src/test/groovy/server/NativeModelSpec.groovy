@@ -12,6 +12,7 @@ class NativeModelSpec extends ToolSpecBase {
     List writes
     Expando nativeRule
     String nativeType
+    boolean rowComplete
 
     void setupSpec() {
         appExecutor.getLocation() >> sharedLocation
@@ -23,6 +24,7 @@ class NativeModelSpec extends ToolSpecBase {
     void setup() {
         sharedLocation.timeZone = TimeZone.getTimeZone('UTC')
         nativeType = 'Rule-5.1'
+        rowComplete = true
         nativeState = [keep: [unknown: true], ndx: 4, actNdx: 1,
                        capabsfalse: ['1': 'Switch A on', '2': 'Switch B off'], eval: ['0': ['1']]]
         locals = [:]
@@ -87,7 +89,8 @@ class NativeModelSpec extends ToolSpecBase {
         if (nativeState.waitNdx instanceof Map) nativeState.waitNdx.values().flatten().unique().each { eventId ->
             selectors << [name: "tCapab-${eventId}".toString(), type: 'enum', multiple: false, options: ['Switch'], submitOnChange: true]
         }
-        nativeForm(selectors + descriptors)
+        // Rule Machine draws a row's Done (hasAll) once the row is complete.
+        nativeForm(selectors + descriptors + (rowComplete ? [[name: 'hasAll', type: 'button']] : []))
     }
 
     def 'a dated Certain Time trigger writes atDate as the date type the page declares'() {
@@ -244,7 +247,6 @@ class NativeModelSpec extends ToolSpecBase {
         'value' | 1     | 'boolean'
         'value' | true  | 'Boolean'
         ' bad'  | ''    | 'string'
-        'bad%'  | ''    | 'string'
         ''      | ''    | 'string'
         null    | ''    | 'string'
         'value' | -1L   | 'datetime'
@@ -288,9 +290,9 @@ class NativeModelSpec extends ToolSpecBase {
         '9999-99-99T12:30:00.000-0500' | 'datetime'
     }
 
-    // Live: Rule Machine creates, sets and deletes locals named 1, 100 and 7up; the name check refused them.
+    // Live: Rule Machine creates, sets and deletes locals with these names; the name check refused them.
     @spock.lang.Unroll
-    def 'a local named #name, starting with a digit, is created, set and deleted'() {
+    def 'a local named #name is created, set and deleted'() {
         when:
         def created = script._nmLocal(42L, 'create', name, 1, 'integer')
         def changed = script._nmLocal(42L, 'set', name, 2)
@@ -299,7 +301,7 @@ class NativeModelSpec extends ToolSpecBase {
         created.success && changed.success && changed.variable.value == 2 && removed.deleted
         locals.isEmpty()
         where:
-        name << ['1', '100', '7up']
+        name << ['1', '100', '7up', 'my-var', 'my.var']
     }
 
     def 'set and delete take any name the rule lists, and refuse one it does not'() {
@@ -504,115 +506,65 @@ class NativeModelSpec extends ToolSpecBase {
         'trigger'   | "<span style='color:red'>**Broken Trigger**</span>"                    | false
     }
 
-    // Live: a condition and a trigger on a switch labelled "BROKEN window sensor" or "Annulled null zone" were refused,
-    // since the null and BROKEN checks matched the device's own label.
+    // Live: a name or compared text with null or BROKEN in it is a complete row, which Rule Machine offers its Done for.
     @spock.lang.Unroll
-    def 'a #kind on a device labelled #device compiles=#compiles when its label reads #label'() {
+    def 'a #kind Rule Machine offers its Done for is written whatever its label reads (#label)'() {
         given:
-        String field = kind == 'trigger' ? 'tDev4' : 'rDev_4'
         nativeRule.selectConditions = { Map params ->
             if (nativeState.hasAll == true) nativeState.capabsfalse.put('4', label)
-            authorForm([[name: 'rDev_4', type: 'capability.switch', multiple: true], [name: 'state_4', type: 'enum', multiple: false, options: ['on', 'off']]])
+            authorForm([[name: 'state_4', type: 'text', multiple: false]])
         }
         nativeRule.selectTriggers = { ->
             if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
-            authorForm([[name: 'tDev4', type: 'capability.switch', multiple: true], [name: 'tstate4', type: 'enum', multiple: false, options: ['on', 'off']]])
+            authorForm([[name: 'tstate4', type: 'text', multiple: false]])
         }
-        // The stored settings carry each picker's devices with their labels, as /installedapp/settings returns them.
+        when:
+        def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Variable', fields: [[name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'text', value: 'null BROKEN']]])
+        then:
+        result.success
+        result.label == label
+        where:
+        kind        | label
+        'condition' | "Variable nullCount is = 'null BROKEN'"
+        'trigger'   | "Variable nullCount becomes = 'null BROKEN'"
+        'condition' | 'BROKEN window sensor is on'
+        'trigger'   | 'Annulled null zone turns on'
+    }
+
+    // Live: Rule paused with a rule and no state, and Between two times with no end, were saved as finished rows, and an
+    // IF on them then went the wrong way. Rule Machine offers no Done for either.
+    @spock.lang.Unroll
+    def 'a #kind Rule Machine offers no Done for is refused, names what has no value and leaves the rule as it was'() {
+        given:
+        rowComplete = false
         script.metaClass.hubInternalGet = { String path, Map query = null ->
-            if (path == '/device/listJson') return [[id: 7], [id: 8]]
-            if (path.startsWith('/app/ruleBuilderJson/')) return [broken: nativeState.broken == true]
-            [settings: settings.collect { name, row -> [name: name, type: row.type, value: row.value, multiple: row.multiple,
-                deviceList: name == field ? ['7': device] : null] }]
+            // The hub returns a device picker's choice as deviceList, with no value.
+            path.startsWith('/app/ruleBuilderJson/') ? [broken: false] : [settings: settings.collect { name, row ->
+                boolean picker = name in ['rDev_4', 'tDev4']
+                [name: name, type: row.type, value: picker ? null : row.value, multiple: picker, deviceList: picker ? ['7': 'Switch A'] : null] }]
         }
+        Map before = [:] + nativeState
+        nativeRule.removeSetting = { String name -> settings.remove(name) }
+        nativeRule.appButtonHandler = { String name -> nativeState.cancelCapab = true }
+        Closure page = { String device, String state ->
+            nativeState.remove('cancelCapab')
+            nativeForm([[name: kind == 'trigger' ? 'tCapab4' : 'rCapab_4', type: 'enum', multiple: false, options: ['Switch'], submitOnChange: true], [name: device, type: 'enum', multiple: true, options: ['7': 'Rule 7']], [name: state, type: 'enum', multiple: false, options: ['true', 'false']],
+                        [name: 'not4', type: 'bool', multiple: false], [name: 'cancelCapab', type: 'button'], [name: 'state_9', type: 'enum', options: ['on']]])
+        }
+        nativeRule.selectConditions = { Map params -> page('rDev_4', 'state_4') }
+        nativeRule.selectTriggers = { -> page('tDev4', 'tstate4') }
         when:
-        def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Switch', fields: [
-            [name: kind == 'trigger' ? 'tDev#' : 'rDev_#', type: 'capability.switch', value: ['7']],
-            [name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'enum', value: 'on']]])
+        def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Switch', fields: [[name: kind == 'trigger' ? 'tDev#' : 'rDev_#', type: 'enum', value: ['7']]]])
         then:
-        result.success == compiles
-        compiles || result.error == 'Native row did not compile a valid label'
+        !result.success && result.rolledBack
+        result.error == "Rule Machine does not offer Done for this row, so it is incomplete; without a value: ${empty}"
+        !writes.any { it instanceof Map && it.hasAll == true }
+        settings.isEmpty()
+        nativeState.capabsfalse == before.capabsfalse && nativeState.capabstrue == before.capabstrue
         where:
-        kind        | device                 | label                                | compiles
-        'condition' | 'BROKEN window sensor' | 'BROKEN window sensor is on'         | true
-        'trigger'   | 'BROKEN window sensor' | 'BROKEN window sensor turns on'      | true
-        'condition' | 'Annulled null zone'   | 'Annulled null zone is on'           | true
-        'trigger'   | 'Annulled null zone'   | 'Annulled null zone turns on'        | true
-        'condition' | 'Lamp'                 | 'null is on'                         | false
-        'trigger'   | 'Lamp'                 | 'Lamp turns null'                    | false
-    }
-
-    // Live: a condition and a trigger on a variable named nullCount, and a compare with the text null or BROKEN, were
-    // refused although their labels were right.
-    @spock.lang.Unroll
-    def 'a #kind naming #variable and comparing with #value compiles=#compiles when its label reads #label'() {
-        given:
-        List inputs = [[name: kind == 'trigger' ? 'xVar4' : 'xVar_4', type: 'enum', multiple: false, options: [nullCount: 'nullCount', BROKENlamp: 'BROKENlamp', plain: 'plain', '7': 'The null rule']],
-                       [name: kind == 'trigger' ? 'tstate4' : 'state_4', type: 'text', multiple: false]]
-        nativeRule.appButtonHandler = { String name -> }
-        nativeRule.selectConditions = { Map params ->
-            if (nativeState.hasAll == true) nativeState.capabsfalse.put('4', label)
-            authorForm(inputs)
-        }
-        nativeRule.selectTriggers = { ->
-            if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
-            authorForm(inputs)
-        }
-        when:
-        def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Variable', fields: [
-            [name: kind == 'trigger' ? 'xVar#' : 'xVar_#', type: 'enum', value: variable],
-            [name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'text', value: value]]])
-        then:
-        result.success == compiles
-        compiles || result.error == 'Native row did not compile a valid label'
-        where:
-        kind        | variable     | value    | label                             | compiles
-        'condition' | 'nullCount'  | '5'      | 'Variable nullCount is > 5'       | true
-        'trigger'   | 'nullCount'  | '5'      | 'Variable nullCount becomes > 5'  | true
-        'condition' | 'BROKENlamp' | '5'      | 'Variable BROKENlamp is > 5'      | true
-        'condition' | 'plain'      | 'null'   | "Variable plain is = 'null'"      | true
-        'condition' | 'plain'      | 'BROKEN' | "Variable plain is = 'BROKEN'"    | true
-        'condition' | 'nullCount'  | 'null'   | "Variable nullCount is = 'null'"  | true
-        'condition' | '7'          | '5'      | 'The null rule is > 5'            | true
-        'condition' | 'nullCount'  | '5'      | 'Variable nullCount is > null'    | false
-        'condition' | 'plain'      | 'null'   | "Variable null is = 'null'"       | false
-        'condition' | 'nullCount'  | 'null'   | "Variable nullCount is null = 'null'" | false
-        'condition' | 'nullCount'  | '5'      | 'Variable nullCount *BROKEN*'     | false
-    }
-
-    // Live: changing only the compared number of a condition on nullCount was refused, as the name was not among the
-    // fields sent.
-    @spock.lang.Unroll
-    def 'an edit of only the compared value of a #kind on nullCount compiles=#compiles when its label reads #label'() {
-        given:
-        String variable = kind == 'trigger' ? 'xVar4' : 'xVar_4'
-        String compared = kind == 'trigger' ? 'tstate4' : 'state_4'
-        settings.put(variable, [type: 'enum', value: 'nullCount'])
-        settings.put(compared, [type: 'number', value: 5])
-        settings.put('logmsg.4', [type: 'text', value: 'null'])
-        nativeState.ndx = 5
-        nativeState[kind == 'trigger' ? 'capabstrue' : 'capabsfalse'] = ['4': 'Variable nullCount is > 5']
-        List inputs = [[name: variable, type: 'enum', multiple: false, options: [nullCount: 'nullCount']], [name: compared, type: 'number', multiple: false]]
-        nativeRule.appButtonHandler = { String name -> }
-        nativeRule.selectConditions = { Map params ->
-            if (nativeState.hasAll == true) nativeState.capabsfalse = ['4': label]
-            authorForm(inputs)
-        }
-        nativeRule.selectTriggers = { ->
-            if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
-            authorForm(inputs)
-        }
-        when:
-        def result = script._nmUpsertCondition(42L, kind == 'trigger', [id: '4', capability: 'Variable', fields: [
-            [name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'number', value: 6]]])
-        then:
-        result.success == compiles
-        where:
-        kind        | label                          | compiles
-        'condition' | 'Variable nullCount is > 6'    | true
-        'trigger'   | 'Variable nullCount is > 6'    | true
-        'condition' | 'Variable nullCount is > null' | false
-        'trigger'   | 'Variable nullCount is > null' | false
+        kind        | empty
+        'condition' | 'state_4'
+        'trigger'   | 'tstate4'
     }
 
     @spock.lang.Unroll
@@ -739,8 +691,9 @@ class NativeModelSpec extends ToolSpecBase {
             if (settings["cCmd.${id}".toString()] && (settings.editParam || !nativeState.paramsDone)) {
                 inputs << [name: "cpType${slot}.${id}", type: 'enum', multiple: false, options: ['number', 'string'], submitOnChange: true]
                 if (settings.containsKey("cpType${slot}.${id}".toString())) {
-                    inputs << [name: "uVar${slot}.${id}", type: 'bool', multiple: false, submitOnChange: true]
-                    inputs << (settings["uVar${slot}.${id}".toString()]?.value == true ? [name: "xVar${slot}.${id}", type: 'enum', multiple: false, options: ['Level']]
+                    boolean variable = settings["cpType${slot}.${id}".toString()].value != 'string'
+                    if (variable) inputs << [name: "uVar${slot}.${id}", type: 'bool', multiple: false, submitOnChange: true]
+                    inputs << (variable && settings["uVar${slot}.${id}".toString()]?.value == true ? [name: "xVar${slot}.${id}", type: 'enum', multiple: false, options: ['Level']]
                                                                                       : [name: "cpVal${slot}.${id}", type: 'text', multiple: false])
                 }
                 if (settings.editParam) inputs << [name: 'doneParams', type: 'button']
@@ -842,6 +795,42 @@ class NativeModelSpec extends ToolSpecBase {
         then:
         edited.success
         settings['uVar1.1'].value == false && settings['cpVal1.1'].value == '12'
+    }
+
+    // Live: Rule Machine shows no uVar for text, kept the stored true and ran the command without the parameter.
+    def 'an edit from a hub variable to #type lets go of the variable first (uVar sent: #sent)'() {
+        given:
+        savedCustomAction()
+        settings.remove('cpVal2.2')
+        settings.putAll(['uVar2.2': [type: 'bool', value: true], 'xVar2.2': [type: 'enum', value: 'Level']])
+        customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields:
+            [[name: 'cpType2.#', type: 'enum', value: type], [name: 'cpVal2.#', type: 'text', value: '5678']] + (sent ? [[name: 'uVar2.#', type: 'bool', value: false]] : [])])
+        then:
+        result.success
+        settings['uVar2.2'].value == false && settings['cpVal2.2'].value == '5678' && settings['cpType2.2'].value == type
+        settings['cpVal1.2'].value == '10'
+        where:
+        type     | sent
+        'string' | false
+        'string' | true
+        'number' | false
+    }
+
+    def 'an edit that gives a hub variable parameter a type that takes none, and no value, is refused and rolled back'() {
+        given:
+        savedCustomAction()
+        settings.remove('cpVal2.2')
+        settings.putAll(['uVar2.2': [type: 'bool', value: true], 'xVar2.2': [type: 'enum', value: 'Level']])
+        Map before = [:] + settings
+        customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: [[name: 'cpType2.#', type: 'enum', value: 'string']]])
+        then:
+        !result.success && result.rolledBack
+        result.error.contains('Parameter 2 is set from a hub variable, which its new type does not take: send cpVal2.# with the type')
+        settings == before
     }
 
     def 'a new custom action is refused before its commit and rolled back, naming what is wrong (#label)'() {
@@ -1612,7 +1601,7 @@ class NativeModelSpec extends ToolSpecBase {
             }
             nativeForm([[name: 'rCapab_1', type: 'enum', options: ['Switch'], submitOnChange: true],
                 [name: 'rDev_1', type: 'capability.switch', multiple: true],
-                [name: 'state_1', type: 'enum', options: ['on', 'off']]])
+                [name: 'state_1', type: 'enum', options: ['on', 'off']], [name: 'hasAll', type: 'button']])
         }
         List fields = [[name: 'rDev_#', type: 'capability.switch', value: ['7']],
             [name: 'state_#', type: 'enum', value: 'off']]
@@ -1635,15 +1624,13 @@ class NativeModelSpec extends ToolSpecBase {
         where:
         reject | compiledLabel
         false  | 'Switch A off'
-        true   | 'BROKEN'
+        true   | "<span class='text-hubitat-danger'>**Broken Condition**</span>"
         // A device that has no current value yet: RM renders it as null inside its value span, styled
         // inline on 2.5.2 firmware and classed on 2.5.3.
         false  | "Switch A(<span style='color:black'>null</span>) is off"
         false  | "Switch A(<span class='text-color'>null</span>) is off"
         false  | "Counter <span class='text-color'>(null)</span> is > 5"
-        // A status span is not a value span: its marker still refuses the row, and RM's own type-mismatch
-        // label is kept as text rather than stripped away.
-        true   | "Switch A off <span class='text-hubitat-danger'>*BROKEN*</span>"
+        // Rule Machine's own type-mismatch label is no Broken marker.
         false  | "<span class='text-hubitat-danger'>Mismatched attribute value(power: NUMBER) and type(70: STRING)</span>"
         false  | "<span style='color:red'>Mismatched attribute value(power: NUMBER) and type(70: STRING)</span>"
     }

@@ -2997,23 +2997,26 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'luxOff', type: 'number', defaultValue: 100]
         assert open().success
         replies.addAll(answers)
-        statusReads.addAll((1..stale).collect { [id: 42, version: 4, label: 'Old'] })
+        statusReads.addAll([[id: 42, version: 4, label: 'Old']] * stale + (stale == 1 ? [[id: 42, version: 5, label: 'G']] : []))
         when:
         def result = submit(['mode[mode]': ['1']])
         then:
         !result.success
         // A failed label repair still returns the saved page, with the unchecked name as its error.
-        result.partial == (stale ? null : true)
-        !stale || (result.fieldsNotLanded == ['label'] && result.error.startsWith("The app's name could not be checked after its mode write"))
+        result.partial == (stale == 3 ? null : true)
+        stale != 3 || (result.fieldsNotLanded == ['label'] && result.error.startsWith("The app's name could not be checked after its mode write"))
         result.defaultsPosted == posted
-        calls.count { it.body?.label == 'G' && !it.body?.containsKey('mode[mode]') } == (stale ? 1 : 0)
+        calls.count { it.body?.label == 'G' && !it.body?.containsKey('mode[mode]') } == reposts
+        and: 'the hub took the write whose answer reports an app error, so the name was checked and put back'
+        result.labelRestored == (stale == 1 ? true : null)
+        stale != 1 || (result.error.contains('Rule is busy') && result.note.contains('the label was posted again on its own'))
         where:
-        label                                  | posted     | stale | answers
-        'its answer reports an app error'      | ['luxOff'] | 0     | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
-        'the label repair after it fails'      | ['luxOff'] | 3     | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])], [status: 500, data: '']]
-        'the hub rejects the request'          | null       | 0     | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
-        'the answer is unreadable'             | null       | 0     | [[status: 200, data: '<html>login</html>']]
-        'the post fails'                       | null       | 0     | [[status: 500, data: '']]
+        label                                  | posted     | stale | reposts | answers
+        'its answer reports an app error'      | ['luxOff'] | 1     | 1       | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
+        'the label repair after it fails'      | ['luxOff'] | 3     | 1       | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])], [status: 500, data: '']]
+        'the hub rejects the request'          | null       | 0     | 0       | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
+        'the answer is unreadable'             | null       | 0     | 0       | [[status: 200, data: '<html>login</html>']]
+        'the post fails'                       | null       | 0     | 0       | [[status: 500, data: '']]
     }
 
     def 'a Done submitted with a mode write is still sent when the label cannot be read back'() {
@@ -3059,6 +3062,8 @@ class NativeFormsSpec extends ToolSpecBase {
         assert open().success
         replies.addAll(answers)
         statusReads.addAll((1..3).collect { [id: 42, version: 5, label: 'New'] })
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
         when:
         def result = submit(['mode[mode]': ['1'], label: 'New'], '_action_update|Done|')
         List posts = calls.findAll { it.path == '/installedapp/update/json' }
@@ -3066,9 +3071,13 @@ class NativeFormsSpec extends ToolSpecBase {
         posts*.body*._action_update == sent
         result.success == (sent.size() == 2)
         result.closed == (sent.size() == 2 ? true : null)
+        and: 'the page error is in the reply and the log, masked'
+        (result.note?.contains("the app's page then failed: Native form reported an error: page boom at http://u:***redacted (password)***@h.example/") ?: false) == (sent.size() == 2)
+        records.any { it.contains('the page failed after its fields were saved') && it.contains('page boom') } == (sent.size() == 2)
+        !(JsonOutput.toJson(result) + records).contains('PW77')
         where:
         label                             | sent           | answers
-        'saved, then the page threw'      | [null, 'Done'] | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'page boom'])], [status: 200, data: JsonOutput.toJson([location: '/installedapp/list'])]]
+        'saved, then the page threw'      | [null, 'Done'] | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'page boom at http://u:PW77@h.example/'])], [status: 200, data: JsonOutput.toJson([location: '/installedapp/list'])]]
         'the hub rejects the request'     | [null]         | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
         'the post fails'                  | [null]         | [[status: 500, data: '']]
     }
