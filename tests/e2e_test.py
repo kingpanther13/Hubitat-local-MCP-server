@@ -21967,12 +21967,16 @@ def updated() {}
         litter_budget = 120
         litter_seen = 0
 
+        # The exact shape hub_write_file and hub_delete_file give their copies, so another
+        # e2e-* file that merely contains "_backup_" is left alone.
+        e2e_backup_copy = re.compile(r"e2e-.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?")
+
         def _is_litter(nm: str) -> bool:
-            # The e2e- stem matches ONLY _backup_ siblings: any other e2e-* file (such as
-            # watchdog v2's control files, kept on the hub) carries no marker and is left
-            # alone. The rm-backup stem
-            # matches outright: those files ARE the snapshots, and deleting one spawns no copy.
-            return (nm.startswith(litter_stems[0]) and "_backup_" in nm) or nm.startswith(litter_stems[1])
+            # The e2e- stem matches ONLY timestamped _backup_ copies: any other e2e-* file
+            # (such as watchdog v2's control files, kept on the hub) is left alone. The
+            # rm-backup stem matches outright: those files ARE the snapshots, and deleting
+            # one spawns no copy.
+            return bool(e2e_backup_copy.fullmatch(nm)) or nm.startswith(litter_stems[1])
 
         def _sweepable(nm: str) -> bool:
             return nm.startswith(PREFIX) or _is_litter(nm)
