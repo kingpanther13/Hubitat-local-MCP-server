@@ -3692,7 +3692,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
             files.get(fileName)
         }
 
-        and: 'current on-hub source fetch + version lookup (both hit /app/ajax/code)'
+        and: 'the current on-hub source and version, read once from /app/ajax/code'
         hubGet.register('/app/ajax/code') { params ->
             '{"status": "ok", "version": 9, "source": "current source on hub"}'
         }
@@ -3999,7 +3999,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then: 'success is inferred, flagged as assumed (not hub-confirmed) with a verification pointer'
         result.success == true
         result.assumed == true
-        result.note.contains('hub_get_info')
+        result.note.contains('Read the source back with hub_get_source')
 
         and: 'the lastSelfDeploy stash records the restore outcome for a follow-up read'
         atomicStateMap.lastSelfDeploy?.success == true
@@ -4060,7 +4060,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then: 'empty-body leniency fires via the class-id match'
         result.success == true
         result.assumed == true
-        result.note.contains('hub_get_info')
+        result.note.contains('Read the source back with hub_get_source')
 
         and: 'the stash records the restore outcome'
         atomicStateMap.lastSelfDeploy?.success == true

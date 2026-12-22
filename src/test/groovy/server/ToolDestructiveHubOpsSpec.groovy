@@ -253,11 +253,12 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
     // -------- toolCreateHubBackup (async trigger; never slurps the .lzf) --------
 
-    def "hub_create_backup triggers /hub/backupDB asynchronously and confirms via statusJson"() {
+    def "hub_create_backup triggers /hub/backupDB asynchronously and confirms from the hub's backup list"() {
         given:
         settingsMap.enableWrite = true
         asyncCalls.clear()
         hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":false}' }
+        hubGet.register('/hub2/localBackups') { params -> asyncCalls ? '[{"name":"new.lzf","createTimeOrig":"2009-02-13T23:31:00+0000"}]' : '[]' }
 
         when:
         def result = script.toolCreateHubBackup([confirm: true])

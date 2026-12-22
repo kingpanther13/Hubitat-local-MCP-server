@@ -292,8 +292,8 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             ]
         }
 
-        // RM rule snapshots use a different restore path (re-apply settings via
-        // the wizard wire format, not POST source code). Dispatch by type.
+        // Rule snapshots restore through _rmRestoreFromBackup (native replay, import or settings
+        // replay), not by posting source code.
         if (entry.type == "rm-rule") {
             try {
                 ruleSnapshot = _rmReadBackupSnapshot(entry)
@@ -471,7 +471,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             }
             if (isSelfRestore && parsed == null) {
                 restoreResult.assumed = true
-                restoreResult.note = "This restored the MCP server's own code, so the hub's response was dropped by the recompile -- success is inferred, not hub-confirmed. Verify via hub_get_info (lastSelfDeploy) or hub_get_source."
+                restoreResult.note = "This restored the MCP server's own code, so the hub's response was dropped by the recompile -- success is inferred, not hub-confirmed. Read the source back with hub_get_source to verify it; lastSelfDeploy holds the same inference."
             }
             return restoreResult
         } else {
@@ -488,7 +488,8 @@ private Map _toolRestoreSourceBackup(args, Map live) {
     }
 }
 
-// unconfirmed: the hub's answer was lost, so the save may have landed.
+// unconfirmed: no answer, a server error or an unreadable one, so the save may have landed.
+// assumed: the hub answered with an empty body, so success is inferred.
 private void _stashSelfRestore(boolean success, error, boolean unconfirmed, source, boolean assumed) {
     try {
         def stash = [success: success, error: unconfirmed ? "The save may have landed; read the source back with hub_get_source. ${error}" : error,
@@ -713,14 +714,13 @@ def toolCreateHubBackup(args) {
             // limiter punishes with a STICKY device-dispatch block ~13 minutes later (verified A/B
             // on fw 2.5.0.157: every slurping backup wedged the hub; async-triggered backups never
             // did). So: fire the request asynchronously (the hub still creates the backup; the
-            // async client's truncated body is discarded) and confirm completion via the hub's own
-            // /hub/backup/statusJson instead of the binary response.
-            // Pre-trigger snapshot of the hub's newest local backup: completion is confirmed by a
-            // NEWER entry appearing in the hub's own list (ground truth), with statusJson quiet as
-            // the fast-path signal. statusJson ALONE wedged real hubs (issue #361): a Hub Protect
-            // cloud upload holds cloudBackupInProgress=true for minutes after the local .lzf is
-            // already written, so a real, listed backup read as unconfirmed and the 24h gate never
-            // stamped -- blocking every destructive tool despite a fresh recovery point.
+            // async client's truncated body is discarded) and confirm completion from the hub's own
+            // backup list instead of the binary response.
+            // Only a NEWER entry in the hub's own list proves a backup. An idle statusJson does not:
+            // it reads the same before the backup starts and after one that failed (on a hub that
+            // could not write the file it went idle with nothing listed). The entry is listed while
+            // the hub is still writing it, so a local backup in progress is waited for; a cloud upload
+            // is not, because Hub Protect holds it for minutes after the .lzf is written (issue #361).
             Long preEpoch = _latestLocalHubBackupEpoch("database")
             long confirmT0 = now()
             def asyncParams = [uri: hubBaseUri(), path: "/hub/backupDB", query: [fileName: "latest"], timeout: 300]
@@ -728,11 +728,8 @@ def toolCreateHubBackup(args) {
             if (cookie) asyncParams.headers = [Cookie: cookie]
             asynchttpGet("backupResponseSink", asyncParams)
 
-            // Confirm via statusJson OR the backup list (small JSON reads). A small-DB backup can
-            // finish before the first poll, so backupInProgress=false is treated as completion
-            // rather than requiring an observed true->false transition. The loop is ALSO
-            // wall-clock-capped: with slow reads the 20 iterations could otherwise stretch to
-            // minutes of blocking (far past any transport ceiling) while pollers see "running".
+            // The loop is ALSO wall-clock-capped: with slow reads the 20 iterations could otherwise
+            // stretch to minutes of blocking (far past any transport ceiling) while pollers see "running".
             def confirmed = false
             def statusUnreadable = false
             int unreadableRounds = 0
@@ -742,17 +739,11 @@ def toolCreateHubBackup(args) {
                 try { statusText = hubInternalGet("/hub/backup/statusJson", null, 10) } catch (Exception ignored) { }
                 def parsed = null
                 try { parsed = statusText ? new groovy.json.JsonSlurper().parseText(statusText) : null } catch (Exception ignored) { }
-                if (parsed instanceof Map && parsed.backupInProgress == false && parsed.cloudBackupInProgress != true) {
-                    confirmed = true
-                    break
-                }
-                // Ground truth: a local backup entry newer than the pre-trigger snapshot means the
-                // backup file exists no matter what statusJson reports (an in-flight cloud upload
-                // must not un-confirm an already-written local backup). When the pre-trigger read
-                // failed, only an entry stamped since just before the trigger counts -- a stale
-                // list must not confirm.
+                boolean writing = parsed instanceof Map && parsed.backupInProgress == true && parsed.cloudBackupInProgress != true
+                // When the pre-trigger read failed, only an entry stamped since just before the
+                // trigger counts -- a stale list must not confirm.
                 Long newest = _latestLocalHubBackupEpoch("database")
-                if (newest != null && newest > (preEpoch != null ? preEpoch : confirmT0 - 60000L)) {
+                if (!writing && newest != null && newest > (preEpoch != null ? preEpoch : confirmT0 - 60000L)) {
                     confirmed = true
                     break
                 }
@@ -771,7 +762,7 @@ def toolCreateHubBackup(args) {
                     confirmed: false,
                     error: statusUnreadable
                         ? "Hub backup was triggered but completion could not be confirmed (/hub/backup/statusJson and the hub's backup list were both unreadable)."
-                        : "Hub backup was triggered but did not confirm complete within ~60s (no new entry in the hub's local backup list yet; it may still be running).",
+                        : "Hub backup was triggered but did not confirm complete within ~60s (no finished new entry in the hub's local backup list; it may still be running or have failed).",
                     note: "The 24h destructive-confirm gate was NOT satisfied -- do NOT run destructive ops yet. " +
                           "A large backup can still be completing; verify with hub_list_backups (scope=hub_local) or in the Hubitat UI (Settings -> Backup and Restore). " +
                           "Once the backup file exists, destructive tools accept it directly from the hub's backup list -- no re-run of hub_create_backup needed."
@@ -868,7 +859,7 @@ private Map _createCloudBackup() {
 def backupResponseSink(response, data) {
     // The async /hub/backupDB response is the one place a rejected backup request surfaces. It
     // arrives AFTER toolCreateHubBackup returns (so it can't gate that call -- the confirmation poll,
-    // statusJson or a newer backup-list entry, does), but a non-2xx must NOT be swallowed at debug:
+    // a finished new entry in the hub's backup list, does), but a non-2xx must NOT be swallowed at debug:
     // log it loudly so a rejected backup leaves a trace instead of silently looking fine.
     try {
         def st = response?.status
@@ -905,7 +896,7 @@ private _setHubBackupSchedule(Map schedule) {
     def cloudFreq = schedule.containsKey("cloudBackupFrequency") ? _scheduleInt(schedule.cloudBackupFrequency) : cur.cloudBackupFrequency
     // The save replaces the stored cloud password, so without a new one send back the one the hub returned,
     // as its own page does. Null means none is set, which the hub allows: the password is optional.
-    String password = schedule.cloudBackupPassword?.trim() ? schedule.cloudBackupPassword : (cur.backupPassword ?: "")
+    String password = schedule.cloudBackupPassword ?: (cur.backupPassword ?: "")
     def body = [
         localBackupFrequency: localFreq,
         cloudBackupFrequency: cloudFreq,
@@ -957,6 +948,9 @@ private void _validateScheduleArgs(spec) {
         }
     }
     if (spec.cloudBackupPassword != null && !(spec.cloudBackupPassword instanceof String)) throw new IllegalArgumentException("schedule.cloudBackupPassword must be a string.")
+    if (spec.cloudBackupPassword != null && !spec.cloudBackupPassword.trim()) {
+        throw new IllegalArgumentException("schedule.cloudBackupPassword is blank. Omit it to keep the stored password; remove a password in Settings > Backup and Restore.")
+    }
 }
 
 private void _validateCloudDownloadArgs(spec) {

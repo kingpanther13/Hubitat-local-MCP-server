@@ -1232,6 +1232,30 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'a hub refusal'    | { [success: false, message: 'denied'] }                 | null
     }
 
+    @Unroll
+    def "a network-share test that gets no answer never puts the settings in doubt: #label"() {
+        given:
+        backupStubs()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            if (path.endsWith('/test')) throw new SocketTimeoutException('Read timed out')
+            [success: true]
+        }
+
+        when:
+        def r = script.toolCreateHubBackup(args + [testNetworkBackup: true, scheduleOnly: true])
+
+        then:
+        r.success == false
+        !r.containsKey('outcome')
+        r.settingsSaved == saved
+        r.note.startsWith(note)
+
+        where:
+        label                      | args                                     | saved | note
+        'saved, then the test'     | [networkBackup: [networkPath: '//n/b']]  | true  | 'Saved: the network share settings.'
+        'the test alone'           | [:]                                      | false | 'Nothing was saved.'
+    }
+
     def "a database backup on the same call still reports the share settings and test"() {
         given:
         backupStubs()
@@ -2196,17 +2220,19 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         def uploads = []
         script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> uploads << path; [success: true] }
         String restorePath = [
-            'a local database backup': '/hub2/restoreLocalBackup', 'a database backup URL': '/hub2/restoreUploadedBackup', 'a full backup URL': '/hub2/restoreFullLocalBackup'
+            'a local database backup': '/hub2/restoreLocalBackup', 'a database backup URL': '/hub2/restoreUploadedBackup', 'a full backup URL': '/hub2/restoreFullLocalBackup',
+            'a cloud backup': '/hub2/restoreCloudBackup'
         ][route]
         hubGet.register(restorePath) { p -> reply.call() }
 
         when:
         def r = script.toolRestoreItemBackup(route == 'a local database backup' ? [scope: 'hub_local', fileName: 'db.lzf', confirm: true] :
+                route == 'a cloud backup' ? [scope: 'hub_cloud', path: 'cloud/abc', confirm: true] :
                 [scope: 'hub_uploaded', backupUrl: route == 'a full backup URL' ? 'https://h/x/full.tar.gz' : 'https://h/x/b.lzf', confirm: true])
 
         then:
         hubGet.calls.count { it.path == restorePath } == 1
-        uploads.size() == (route == 'a local database backup' ? 0 : 1)
+        uploads.size() == (route.endsWith('URL') ? 1 : 0)
         r.success == false
         r.outcome == outcome
         r.error.contains(error)
@@ -2219,6 +2245,8 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'a local database backup' | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
         'a local database backup' | 'no body'      | { '' }                                    | 'unknown' | 'not readable'
         'a local database backup' | 'an HTML page' | { '<html>login</html>' }                  | 'unknown' | 'not readable'
+        'a cloud backup'          | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a cloud backup'          | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
         'a database backup URL'   | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
         'a database backup URL'   | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
         'a database backup URL'   | 'no body'      | { '' }                                    | 'unknown' | 'not readable'

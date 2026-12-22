@@ -17,10 +17,24 @@ import groovy.json.JsonSlurper
 class ToolBackupSpec extends ToolSpecBase {
 
     private Map posted
+    // asynchttpGet is an AppExecutor API method: a script.metaClass override never fires, so the
+    // shared mock records the triggers. backupLands=false is a backup the hub never lists.
+    @spock.lang.Shared List triggers = []
+    @spock.lang.Shared boolean backupLands = true
+
+    def setupSpec() {
+        appExecutor.asynchttpGet(*_) >> { args -> triggers << args[1] }
+    }
 
     def setup() {
         posted = [:]
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00","size":1024}]' }
+        // As on the hub, a triggered backup is listed once it is written.
+        triggers.clear()
+        backupLands = true
+        hubGet.register('/hub2/localBackups') { params ->
+            '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00","size":1024}' +
+                (triggers && backupLands ? ',{"name":"local-2.lzf","createTimeOrig":"2026-06-02T00:00:00+0000","size":1024}' : '') + ']'
+        }
         hubGet.register('/hub2/cloudBackups') { params -> '{"backups":[{"path":"cloud/abc.lzf","createTime":"2026-06-02","hubVersion":"2.5.0","hubName":"CrameHub"}]}' }
         ['/hub2/restoreLocalBackup', '/hub2/restoreCloudBackup', '/hub2/restoreUploadedBackup',
          '/hub2/deleteLocalBackup', '/hub2/deleteCloudBackup'].each { p ->
@@ -33,8 +47,7 @@ class ToolBackupSpec extends ToolSpecBase {
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
             posted.path = path; posted.body = new JsonSlurper().parseText(body); return [success: true]
         }
-        // create-backup plumbing: no real async trigger, no real sleeps, no hub-security lookup
-        script.metaClass.asynchttpGet = { String handler, Map params -> null }
+        // create-backup plumbing: no real sleeps, no hub-security lookup
         script.metaClass.pauseExecution = { long ms -> null }
         script.metaClass.getHubSecurityCookie = { -> null }
     }
@@ -175,13 +188,6 @@ class ToolBackupSpec extends ToolSpecBase {
     }
 
     def "scheduleOnly without confirm succeeds through the MCP dispatch surface"() {
-        given:
-        def backupCalls = []
-        script.metaClass.asynchttpGet = { String handler, Map params ->
-            backupCalls << [handler: handler, params: params]
-            null
-        }
-
         when:
         def response = mcpDriver.callTool('hub_create_backup', [
             schedule: [hour: 1, minute: 0], scheduleOnly: true
@@ -196,7 +202,7 @@ class ToolBackupSpec extends ToolSpecBase {
         posted.path == '/hub2/updateBackupSchedule'
         posted.body.hour == 1
         posted.body.minute == 0
-        backupCalls.isEmpty()
+        triggers.isEmpty()
     }
 
     def "create with a schedule POSTs /hub2/updateBackupSchedule and reports scheduleUpdated"() {
@@ -355,8 +361,6 @@ class ToolBackupSpec extends ToolSpecBase {
     def "a failed schedule save says what is known: #label"() {
         given:
         enableWrite()
-        def triggers = []
-        script.metaClass.asynchttpGet = { String handler, Map params -> triggers << params; null }
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> reply.call() }
 
         when:
@@ -1213,7 +1217,6 @@ class ToolBackupSpec extends ToolSpecBase {
         label                                 | cloudNow | stored    | change                                                 || cloudSent | sent
         'cloud on, stored password kept'      | 7        | 's3cret'  | [hour: 4]                                              || 7         | 's3cret'
         'cloud off, stored password kept'     | 0        | 's3cret'  | [hour: 4]                                              || 0         | 's3cret'
-        'a blank one does not replace it'     | 7        | 's3cret'  | [hour: 4, cloudBackupPassword: ' ']                    || 7         | 's3cret'
         'a null one does not replace it'      | 7        | 's3cret'  | [hour: 4, cloudBackupPassword: null]                   || 7         | 's3cret'
         'turning cloud on with the stored one'| 0        | 's3cret'  | [cloudBackupFrequency: 7]                              || 7         | 's3cret'
         'turning cloud on with a new one'     | 0        | null      | [cloudBackupFrequency: 7, cloudBackupPassword: 'new']  || 7         | 'new'
@@ -1226,8 +1229,7 @@ class ToolBackupSpec extends ToolSpecBase {
         given:
         settingsMap.enableWrite = true            // Write master on, but NO prior backup stamp
         stateMap.remove('lastBackupTimestamp')
-        // statusJson never reports completion -> the backup is unverified (and the list fixture
-        // never gains a new entry, so the ground-truth signal stays silent too)
+        // The hub lists the new entry while it is still writing the file, so it is not proof yet.
         hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":true,"cloudBackupInProgress":false}' }
 
         when:
@@ -1238,6 +1240,34 @@ class ToolBackupSpec extends ToolSpecBase {
         r.confirmed == false
         stateMap.lastBackupTimestamp == null      // the 24h gate is NOT satisfied by an unverified backup
         r.note.toLowerCase().contains('not')
+        triggers.size() == 1
+    }
+
+    def "a backup the hub failed to write is not a success, although the hub reports no backup in progress"() {
+        given: 'an idle status and a list that gains nothing, as when the hub cannot write the file'
+        settingsMap.enableWrite = true
+        stateMap.remove('lastBackupTimestamp')
+        backupLands = false
+
+        when:
+        def r = script.toolCreateHubBackup([confirm: true])
+
+        then:
+        r.success == false
+        r.confirmed == false
+        r.error.contains('no finished new entry')
+        stateMap.lastBackupTimestamp == null
+    }
+
+    def "a blank cloud password is refused before any hub call"() {
+        when:
+        script.toolCreateHubBackup([schedule: [hour: 4, cloudBackupPassword: ' '], scheduleOnly: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('cloudBackupPassword is blank')
+        posted.isEmpty()
+        hubGet.calls.isEmpty()
     }
 
     // -------- issue #361: list-based completion + mockEpoch lever --------
@@ -1270,7 +1300,7 @@ class ToolBackupSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         stateMap.remove('lastBackupTimestamp')
         hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":true}' }
-        // the setup fixture list never changes -> no new entry appears
+        backupLands = false
 
         when:
         def r = script.toolCreateHubBackup([confirm: true])

@@ -4058,6 +4058,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._mrtrBackgroundWrite('hub_set_variable', [name: 'x', value: 1])
         script._mrtrBackgroundWrite('hub_call_device_command', [deviceId: '1', command: 'on'])
         script._mrtrBackgroundWrite('hub_delete_item', [type: 'library', itemId: '1'])
+        script._mrtrBackgroundWrite('hub_create_backup', [cloud: true, confirm: true])
         script._mrtrBackgroundWrite('hub_restore_backup', [backupKey: 'rm-rule_5_x'])
         script._mrtrBackgroundWrite('hub_restore_backup', [scope: 'source', backupKey: 'library_5'])
         !script._mrtrBackgroundWrite('hub_restore_backup', [backupKey: 'app_5'])
