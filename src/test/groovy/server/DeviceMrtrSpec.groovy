@@ -564,21 +564,23 @@ class DeviceMrtrSpec extends ToolSpecBase {
         runInMillisCalls.size() == 2
     }
 
-    def "device read scheduler failure is an error with no inline fallback"() {
+    def "a device read the hub refuses to schedule runs in its request"() {
         given:
         int reads = 0
         script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0, dependentsCursor ->
             reads++; [id: '88']
         }
-        RUN_IN_MILLIS_OVERRIDE.set({ List scheduled -> throw new IllegalStateException('scheduler unavailable') })
+        RUN_IN_MILLIS_OVERRIDE.set({ List scheduled -> throw new IllegalStateException('app 1 has 76 scheduled jobs already') })
 
         when:
-        def failed = call('hub_get_device', [deviceId: '88'])
+        def done = call('hub_get_device', [deviceId: '88'])
 
         then:
-        failed.error == null
-        failed.result.isError == true
-        reads == 0
+        done.error == null
+        done.result.resultType == 'complete'
+        done.result.isError != true
+        reads == 1
+        (scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map).isEmpty()
         script._activeWrites().isEmpty()
     }
 

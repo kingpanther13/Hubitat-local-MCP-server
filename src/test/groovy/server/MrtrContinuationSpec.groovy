@@ -31,6 +31,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
     def setup() {
         lifecycleApp.settingsStore.clear()
         stateMap.lastBackupTimestamp = script.now()
+        runBackgroundWorkersAtOnce()
     }
 
     // The compiled script is shared across specs, and a server-side resume sets the field.
@@ -57,6 +58,12 @@ class MrtrContinuationSpec extends ToolSpecBase {
         assert !threads.any { it.alive }
         assert failures.isEmpty()
         return results as List<Map>
+    }
+
+    /** Run these tools in their request, to exercise the in-request slice path the excepted tools take. */
+    private void inRequest(List tools) {
+        Set base = script._mrtrInRequestTools() as Set
+        script.metaClass._mrtrInRequestTools = { -> base + (tools as Set) }
     }
 
     private Map modernCall(String toolName, Map args, String requestState = null) {
@@ -165,6 +172,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "round zero dispatches #caseName to the canonical worker"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         settingsMap.useGateways = useGateways
         stateMap.lastBackupTimestamp = 1234567890000L
@@ -183,7 +191,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         requestState instanceof String
         mrtrRecords()[requestState].leafTool == leaf
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
+        runInMillisCalls[0][0..1] == [10, 'runMrtrSlice']
 
         where:
         caseName                  | useGateways | outer                     | leaf           | editShape
@@ -281,6 +289,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "a confirmed hub_set_native_app write through its gateway schedules its worker"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         settingsMap.enableMandatoryBPS = false
         settingsMap.useGateways = true
@@ -301,6 +310,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "valid #leaf document write schedules its worker"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
         stateMap.lastBackupTimestamp = 1234567890000L
@@ -326,6 +336,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "a multiple-change document remains one detached work item"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
         def args = documentArgs(780)
@@ -550,8 +561,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         !inner.containsKey('mrtr')
     }
 
-    def "a read on no list continues while its fetch is pending, as any new read tool would"() {
-        given: 'hub_get_logs, not a background tool, answers in_progress while its Logs page fetch runs'
+    def "a read that runs in its request continues while its fetch is pending"() {
+        given: 'with no transport budget hub_get_logs runs in its request and answers in_progress while its Logs page fetch runs'
         int calls = 0
         script.metaClass.toolGetHubLogs = { args ->
             calls++
@@ -565,7 +576,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def done = modernCall('hub_get_logs', [mode: 'hub'], first.result.requestState as String)
 
         then:
-        !script._mrtrBackgroundTools().contains('hub_get_logs')
+        !script._mrtrReadContinuationActive()
         first.result.resultType == 'input_required'
         mcpDriver.parseInner(done).logs*.message == ['L']
         mcpDriver.parseInner(done).mrtr.continued == true
@@ -772,7 +783,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         'gateways disabled'| false       | 'hub_manage_rule_machine'
     }
 
-    def "a gateway-routed continuation round runs on its own fresh budget clock"() {
+    def "a gateway-routed continuation round runs on its own fresh worker clock"() {
         given: 'a paused bulk call routed through the gateway, with real time passing between rounds'
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
@@ -780,7 +791,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         NOW_OVERRIDE.set({ -> virtualNow.get() })
         def ranWith = []
         script.metaClass.toolRunRmRule = { Map a ->
-            ranWith << new LinkedHashMap(a)
+            ranWith << (new LinkedHashMap(a) + [workerClock: script.mrtrWorkerSliceStartedAt])
             if (ranWith.size() == 1) {
                 return [success: false, partial: true, ruleIds: [31, 32],
                         rmAction: 'stopRule toggle x1',
@@ -804,11 +815,12 @@ class MrtrContinuationSpec extends ToolSpecBase {
         virtualNow.addAndGet(60_000L)
         def third = modernCall('hub_manage_rule_machine', wire, requestState)
 
-        then: 'the remainder executes against the NEW round\'s clock, not round 1\'s'
+        then: 'the remainder runs in a worker on the NEW round\'s clock, not round 1\'s, and sees no request clock'
         third.result.resultType == 'complete'
         ranWith.size() == 2
         ranWith[1].ruleId == [32]
-        ranWith[1].__reqT0 == 1234567890000L + 60_000L
+        ranWith[1].workerClock == 1234567890000L + 60_000L
+        !ranWith[1].containsKey('__reqT0')
 
         cleanup:
         NOW_OVERRIDE.set(null)
@@ -855,7 +867,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         observedWaitMs.get() ==
             (script._mrtrScheduleObserveWaitMs() as Long) - schedulerElapsedMs
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
+        runInMillisCalls[0][0..1] == [10, 'runMrtrSlice']
         runInMillisCalls[0][2].overwrite == false
         runInMillisCalls[0][2].data.stateId == stateId
         runInMillisCalls[0][2].data.claimId instanceof String
@@ -953,7 +965,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         mcpDriver.parseInner(replay).results == [[part: 'action', result: [success: true]]]
         leafCalls.get() == 1
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
+        runInMillisCalls[0][0..1] == [10, 'runMrtrSlice']
         runInMillisCalls[0][2].overwrite == false
         runInMillisCalls[0][2].data.keySet() == ['stateId', 'claimId', 'generation'] as Set
     }
@@ -1468,7 +1480,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         then:
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
+        runInMillisCalls[0][0..1] == [10, 'runMrtrSlice']
         seen == [documentArgs(654, 'gateway worker').args + [ruleId: 654, confirm: true]]
         complete.result.resultType == 'complete'
         complete.result.isError != true
@@ -1478,6 +1490,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "modern driver-code lifecycle leaf #leaf schedules its worker without dispatching inline"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
         def dispatched = []
@@ -1504,7 +1517,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         first.result.requestState instanceof String
         dispatched.isEmpty()
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
+        runInMillisCalls[0][0..1] == [10, 'runMrtrSlice']
 
         where:
         leaf                | leafArgs
@@ -1513,7 +1526,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         'hub_delete_item'   | [type: 'driver', itemId: '55', confirm: true]
     }
 
-    def "modern hub_delete_item keeps unproven #itemType deletion on the synchronous path"() {
+    def "modern hub_delete_item runs #itemType deletion #place"() {
         given:
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
@@ -1529,19 +1542,22 @@ class MrtrContinuationSpec extends ToolSpecBase {
         when:
         def response = modernCall('hub_manage_code', args)
 
-        then: 'app/library deletion remains outside the driver-only detached proof'
+        then: 'an app delete can target this server, so it stays in its request'
         response.error == null
         response.result.resultType == 'complete'
         mcpDriver.parseInner(response).success == true
         dispatched == [args.args]
-        runInMillisCalls.isEmpty()
+        runInMillisCalls*.getAt(1) == workers
 
         where:
-        itemType << ['app', 'library']
+        itemType  | place                | workers
+        'app'     | 'in its request'     | []
+        'library' | 'in the background'  | ['runMrtrSlice']
     }
 
     def "a rule restore from #source runs once in a detached worker and replays its terminal result"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
         def args = [tool: 'hub_restore_backup', args: [scope: 'source', confirm: true] + restoreSource]
@@ -1559,7 +1575,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         scheduled.result.resultType == 'input_required'
         dispatched.isEmpty()
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
+        runInMillisCalls[0][0..1] == [10, 'runMrtrSlice']
 
         when:
         script.runMrtrSlice(new LinkedHashMap(runInMillisCalls[0][2].data as Map))
@@ -1605,6 +1621,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "gateway driver update runs once in a detached worker and replays its terminal result"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
         settingsMap.maxConcurrentWrites = 1
@@ -1629,7 +1646,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         scheduled.result.requestState == stateId
         dispatched.isEmpty()
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
+        runInMillisCalls[0][0..1] == [10, 'runMrtrSlice']
 
         when: 'another slow code write arrives while the worker is queued'
         def capped = modernCall(gateway, [tool: 'hub_create_driver', args: [
@@ -1663,6 +1680,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "installed clears old request visibility and a late queued callback cannot execute"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         settingsMap.maxConcurrentWrites = 1
         def args = documentArgs(654, 'append action')
@@ -1701,6 +1719,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "after #boundary the terminal requestState #outcome, and the write never repeats"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         def args = documentArgs(654, 'append action')
         int calls = 0
@@ -1907,7 +1926,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         posts.size() == postsAfterCommit
     }
 
-    def "detached worker schedule failure becomes a retained terminal error without running the leaf"() {
+    def "a first slice the hub refuses to schedule runs in its request"() {
         given:
         settingsMap.enableWrite = true
         def args = documentArgs(777, 'no scheduler')
@@ -1916,25 +1935,104 @@ class MrtrContinuationSpec extends ToolSpecBase {
             leafCalls.incrementAndGet()
             documentResult(actual)
         }
-        RUN_IN_MILLIS_OVERRIDE.set({ List call -> throw new IllegalStateException('scheduler unavailable') })
+        RUN_IN_MILLIS_OVERRIDE.set({ List call -> throw new IllegalStateException('app 1 has 76 scheduled jobs already') })
 
         when:
-        def failed = modernCall('hub_set_rule', args)
-        def failedInner = mcpDriver.parseInner(failed)
-        String stateId = onlyStateId()
-        def replay = modernCall('hub_set_rule', args, stateId)
-        def replayInner = mcpDriver.parseInner(replay)
+        def done = modernCall('hub_set_rule', args)
 
-        then:
-        failed.result.resultType == 'complete'
-        failed.result.isError == true
-        failedInner.status == 'schedule_failed'
-        failedInner.error.contains('scheduler unavailable')
-        replay.result.resultType == 'complete'
-        replay.result.isError == true
-        replayInner.status == 'schedule_failed'
-        leafCalls.get() == 0
+        then: 'nothing had run, so the write ran once in the request instead of failing'
+        done.result.resultType == 'complete'
+        done.result.isError != true
+        mcpDriver.parseInner(done).success == true
+        leafCalls.get() == 1
         script._activeWrites().isEmpty()
+    }
+
+    def "a later slice the hub refuses to schedule runs in #where"() {
+        given: 'a rule batch whose first slice pauses, and a scheduler that then refuses'
+        settingsMap.enableWrite = true
+        script.metaClass.toolRunRmRule = pausingMultiRuleWrite()
+        def args = [ruleId: [91, 92], action: 'stop']
+        def first = modernCall('hub_call_rule', args)
+        String stateId = first.result.requestState
+        Map job = autoContinueJobs()[-1][2].data as Map
+        List ranWith = []
+        script.metaClass.toolRunRmRule = { Map a ->
+            ranWith << a.ruleId
+            [success: true, partial: false, ruleIds: a.ruleId, results: a.ruleId.collect { [success: true, ruleId: it] }]
+        }
+        RUN_IN_MILLIS_OVERRIDE.set({ List call -> throw new IllegalStateException('app 1 has 76 scheduled jobs already') })
+
+        when:
+        if (serverResumes) script.runMrtrAutoContinue(job)
+        def done = modernCall('hub_call_rule', args, stateId)
+        def inner = mcpDriver.parseInner(done)
+
+        then: 'only the rule left over ran, once'
+        ranWith == [[92]]
+        first.result.resultType == 'input_required'
+        done.result.resultType == 'complete'
+        done.result.isError != true
+        inner.success == true
+        inner.results*.ruleId == [91, 92]
+        !inner.containsKey('remainingRuleIds')
+        script._activeWrites().isEmpty()
+
+        where:
+        where                               | serverResumes
+        'its request'                       | false
+        "the server's own continuation"     | true
+    }
+
+    def "a queued clone slice re-checks access when its worker starts, so turning Write off stops it"() {
+        given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        hubGet.register('/installedapp/configure/json/100') { params ->
+            nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21, [origLabel: 'Source Rule'])
+        }
+        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
+        hubGet.register('/installedapp/configure/json/4242/main') { params ->
+            clonerPageState('importRule', 0)
+        }
+        int parentReads = 0
+        hubGet.register('/installedapp/configure/json/21') { params ->
+            parentReads++
+            parentReads == 1
+                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
+                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
+                                          [id: 250, label: 'Source Rule clone']])
+        }
+        int clonerOpens = 0
+        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
+            clonerOpens++
+            [status: 302, location: '/apps/api/4242/app/100', data: '']
+        }
+        def posts = []
+        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
+            posts << [path: path, body: new LinkedHashMap(body)]
+            [status: 200, location: null, data: '{"status":"success"}']
+        }
+        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
+            posts << [path: path, body: decodeForm(body)]
+            [status: 200, location: null, data: '{"status":"success"}']
+        }
+        def args = [sourceAppId: 100, confirm: true]
+
+        when: 'the first slice is queued, then Write is turned off before its worker starts'
+        def queued = modernCall('hub_clone_native_app', args)
+        settingsMap.enableWrite = false
+        script.runMrtrSlice(new LinkedHashMap(runInMillisCalls.find { it[1] == 'runMrtrSlice' }[2].data as Map))
+        def refused = modernCall('hub_clone_native_app', args, queued.result.requestState as String)
+
+        then: 'the worker ran nothing on the hub and the caller is told why'
+        queued.result.resultType == 'input_required'
+        posts.isEmpty()
+        clonerOpens == 0
+        mrtrRecords()[queued.result.requestState]?.checkpoint == null
+        refused.result.isError == true
+        mcpDriver.parseInner(refused).error.toString().contains('Write')
     }
 
     def "maxConcurrentWrites zero disables the write cap"() {
@@ -2999,7 +3097,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         !first.result.containsKey('content')
         fetches.get() == 0
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runLogsJsonFetch']
+        runInMillisCalls[0][0..1] == [10, 'runLogsJsonFetch']
         script._activeWrites().isEmpty()
 
         when: 'the client echoes its original arguments while the fetch remains queued'
@@ -3103,6 +3201,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "a hub_get_logs list whose tabs were fetched at different times bounds its replay by the older fetch"() {
         given:
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.useGateways = true
         settingsMap.relayBudgetMs = 6000
         script.metaClass._isCloudRequest = { -> true }
@@ -3165,7 +3264,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         stateId?.startsWith('mrtr-')
         fetches.get() == 0
         runInMillisCalls.size() == 1
-        runInMillisCalls[0][0..1] == [50, 'runLogsJsonFetch']
+        runInMillisCalls[0][0..1] == [10, 'runLogsJsonFetch']
         script._activeWrites()*.tool == ['hub_set_rule']
 
         when: 'the client continues while the worker is still queued'
@@ -3594,7 +3693,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def tools = script.getToolDefinitions() as List
         def byName = tools.collectEntries { [(it.name): it] }
 
-        Set writeLeaves = (script._mrtrBackgroundTools() as Set) - (script.getReadOnlyToolNames() as Set)
+        Set writeLeaves = (script.getAllToolDefinitions()*.name as Set) - (script.getReadOnlyToolNames() as Set) -
+            (script._mrtrInRequestTools() as Set)
         Map gatewayConfig = script.getGatewayConfig() as Map
         // Every advertised surface that IS a continuation write, or a gateway that exposes one.
         List expectedHinted = gateways
@@ -3617,7 +3717,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         where:
         mode      | gateways | unhinted
-        'gateway' | true     | ['hub_read_devices', 'hub_read_rules', 'hub_get_info', 'hub_manage_mode']
+        'gateway' | true     | ['hub_read_devices', 'hub_read_rules', 'hub_get_info', 'hub_update_firmware']
         'flat'    | false    | ['hub_manage_virtual_device', 'hub_update_device', 'hub_set_rule',
                                'hub_get_info', 'hub_list_devices', 'hub_call_device_command']
     }
@@ -3854,7 +3954,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         when: 'a terminal device-validation result carrying the marker is re-rendered'
         def device = mcpDriver.decodeToolCallResponse(script._renderToolResult(
             42, 'hub_manage_virtual_device', 'hub_manage_virtual_device', [confirm: true],
-            [__deviceValidation: 'Device not found: 999', rejoined: true], true) as Map)
+            [__workerValidation: 'Device not found: 999', rejoined: true], true) as Map)
 
         then: 'the recursive render preserves it too'
         device.error == null
@@ -3940,11 +4040,25 @@ class MrtrContinuationSpec extends ToolSpecBase {
         runInMillisCalls.count { it[1] == 'runLogsJsonFetch' } == 1
     }
 
-    def "every background read is a canonical read-only, budget-aware tool"() {
-        expect:
-        Set reads = (script._mrtrBackgroundTools() as Set).intersect(script.getReadOnlyToolNames() as Set)
-        !reads.isEmpty()
-        reads.every { (script._budgetAwareTools() as Set).contains(it) }
+    def "every call runs in the background but the tools that fetch in their own worker, a waitFor read and the self, reboot and radio exceptions"() {
+        expect: 'reads, any tool'
+        script._deviceSnapshotRead('hub_list_libraries', [:])
+        !script._deviceSnapshotRead('hub_get_logs', [mode: 'past'])
+        !script._deviceSnapshotRead('hub_get_info', [:])
+        !script._deviceSnapshotRead('hub_report_issue', [:])
+        !script._deviceSnapshotRead('hub_get_device', [deviceId: '1', waitFor: [attribute: 'switch', value: 'on']])
+
+        and: 'writes, any tool, except those that can reboot the hub, restart a radio or recompile this server'
+        script._mrtrBackgroundWrite('hub_set_variable', [name: 'x', value: 1])
+        script._mrtrBackgroundWrite('hub_call_device_command', [deviceId: '1', command: 'on'])
+        script._mrtrBackgroundWrite('hub_delete_item', [type: 'library', itemId: '1'])
+        script._mrtrBackgroundWrite('hub_restore_backup', [backupKey: 'rm-rule_5_x'])
+        !script._mrtrBackgroundWrite('hub_delete_item', [type: 'app', itemId: '1'])
+        !script._mrtrBackgroundWrite('hub_restore_backup', [scope: 'hub_local'])
+        ['hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_update_package', 'hub_update_app',
+         'hub_set_zwave', 'hub_set_zigbee', 'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter'].every {
+            !script._mrtrBackgroundWrite(it, [confirm: true])
+        }
     }
 
 
@@ -3962,6 +4076,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "a first slice whose record vanishes before commit reports its real result, not a failure"() {
         given: 'a multi-rule write whose leaf sweeps the durable record while it runs'
+        inRequest(['hub_call_rule', 'hub_clone_native_app'])
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = { Map a ->
             Map seededMrtr = [:]
@@ -3991,6 +4106,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "a final slice that fails and loses its record before the terminal store is still sent as isError"() {
         given: 'a write with no remainder whose leaf sweeps the durable record and reports failure'
+        inRequest(['hub_call_rule', 'hub_clone_native_app'])
         settingsMap.useGateways = useGateways
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = { Map a ->
@@ -4020,6 +4136,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "a validation refusal on a later slice hands back the committed ledger"() {
         given:
+        inRequest(['hub_call_rule'])
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = pauseThenThrow(new IllegalArgumentException('Rule 72 is locked by another editor'))
         def args = [ruleId: [71, 72], action: 'stop']
@@ -4137,7 +4254,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
-        Set writeLeaves = (script._mrtrBackgroundTools() as Set) - (script.getReadOnlyToolNames() as Set)
+        Set writeLeaves = (script.getAllToolDefinitions()*.name as Set) - (script.getReadOnlyToolNames() as Set)
         List gatewayWrites = ((script.getGatewayConfig() as Map)['hub_manage_devices'].tools as List)
             .findAll { writeLeaves.contains(it) }
         script.metaClass.getHiddenToolNames = { -> gatewayWrites as Set }
@@ -4180,6 +4297,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "a clone whose record vanishes at its first checkpoint returns a clean error, never the checkpoint"() {
         given:
+        inRequest(['hub_call_rule', 'hub_clone_native_app'])
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
         hubGet.register('/installedapp/configure/json/100') { params ->
@@ -4238,6 +4356,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "a state-only reply and an unresumed expiry are visible in the MCP log without debug logging"() {
         given: 'the default operator level, not debug'
+        inRequest(['hub_call_rule'])
         settingsMap.enableWrite = true
         settingsMap.mcpLogLevel = 'info'
         script.metaClass.toolRunRmRule = pausingMultiRuleWrite()
@@ -4447,11 +4566,17 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap['clientWrite_1'] = false
         script.metaClass._requestAccessToken = { -> 'client-a' }
         List seenByLeaf = []
-        script.metaClass.toolUpdateRuleDocument = { Map actual -> seenByLeaf << script.callerClient?.id; documentResult(actual) }
+        List workerClocks = []
+        // .@ reads the fields themselves: script.callerClient would read the script binding first.
+        script.metaClass.toolUpdateRuleDocument = { Map actual ->
+            seenByLeaf << script.@callerClient?.id
+            workerClocks << script.@mrtrWorkerSliceStartedAt
+            documentResult(actual)
+        }
         RUN_IN_MILLIS_OVERRIDE.set({ List call ->
             runInMillisCalls << call
             // A scheduled worker is a fresh execution: nothing carries over from the request.
-            script.callerClient = null
+            script.@callerClient = null
             script.runMrtrSlice(new LinkedHashMap(call[2].data as Map))
         })
         def args = documentArgs(331, 'client write')
@@ -4470,10 +4595,12 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap['clientWrite_1'] = true
         def done = modernCall('hub_set_rule', args)
 
-        then: 'the detached worker ran the leaf as Alpha'
+        then: 'the detached worker ran the leaf as Alpha, on its own worker clock'
         done.error == null
         runInMillisCalls.size() == 1
         seenByLeaf == ['1']
+        workerClocks.size() == 1 && workerClocks[0] != null
+        script.@mrtrWorkerSliceStartedAt == null
     }
 
 

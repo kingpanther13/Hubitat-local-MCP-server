@@ -640,6 +640,7 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
 
     def "MCP log history uses requestState, and a clear finishes at once and fences the pending recovery"() {
         given:
+        runBackgroundWorkersAtOnce()
         script.mcpLog('error', 'server', 'retained error')
         def nativeLine = script.log.messages.last()
         def rows = ["2026-09-06 12:00:00.000\tERROR\tapp|402|MCP|${nativeLine.substring(nativeLine.indexOf(':') + 1)}".toString()]
