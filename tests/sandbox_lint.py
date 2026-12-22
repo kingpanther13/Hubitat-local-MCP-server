@@ -701,7 +701,7 @@ _HANDWRITTEN_SITES = (
     ("value list", re.compile(r"(?P<text>\S+\s+(?P<op>in)\s+\[\s*" + _HW_STRING + r"(?:\s*,\s*" + _HW_STRING + r")+\s*\])")),
     ("pattern", re.compile(r"(?P<op>==~|=~)\s*(?P<text>" + _HW_REGEX + ")")),
     ("pattern", re.compile(r"(?P<op>\.matches)\(\s*(?P<text>" + _HW_REGEX + ")")),
-    ("date format", re.compile(r"""(?P<text>(?P<op>Date\.parse|SimpleDateFormat)\(\s*['"][^'"\n]+['"])""")),
+    ("date format", re.compile(r"""(?P<text>(?P<op>Date\.parse|SimpleDateFormat)\(\s*(?P<q>['"])(?:\\.|(?!(?P=q))[^\n])*(?P=q))""")),
 )
 _GROOVY_METHOD = re.compile(r"^(?!return\b|else\b|new\b)(?:[A-Za-z][\w.]*(?:<[^>]*>|\[\])?\s+)+(\w+)\s*\(")
 
@@ -715,10 +715,19 @@ def _blank_strings_and_comments(source: str) -> str:
     out = list(source)
     i, n, prev = 0, len(source), ""
 
-    def blank(start, stop):
-        for k in range(start, min(stop, n)):
+    def blank(start, stop, gstring=False):
+        k, stop = start, min(stop, n)
+        while k < stop:
+            if gstring and source[k:k + 2] == "${":
+                # a GString's ${...} is code: leave it as it is
+                depth, k = 1, k + 2
+                while k < stop and depth:
+                    depth += {"{": 1, "}": -1}.get(source[k], 0)
+                    k += 1
+                continue
             if out[k] != "\n":
                 out[k] = " "
+            k += 1
 
     while i < n:
         ch, two, three = source[i], source[i:i + 2], source[i:i + 3]
@@ -735,13 +744,13 @@ def _blank_strings_and_comments(source: str) -> str:
         elif three in ("\'\'\'", '"""'):
             j = source.find(three, i + 3)
             j = n if j < 0 else j
-            blank(i + 3, j)
+            blank(i + 3, j, gstring=three == '"""')
             i, prev = j + 3, '"'
         elif ch in "'\"":
             j = i + 1
             while j < n and source[j] not in (ch, "\n"):
                 j += 2 if source[j] == "\\" else 1
-            blank(i + 1, j)
+            blank(i + 1, j, gstring=ch == '"')
             i, prev = j + 1, '"'
         elif ch == "/" and prev in ("", "~", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", ";"):
             j = i + 1

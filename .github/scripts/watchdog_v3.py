@@ -693,13 +693,22 @@ def wait_for_firmware(transport, v3, mcp, target):
     wait_for_hub(transport, mcp, f"on firmware {target}", check)
 
 
+def wait_for_reboot(transport, v3, mcp, requested):
+    """Wait until the hub has restarted: its uptime is shorter than the time since `requested`."""
+    def check():
+        uptime = (transport.call(v3, "hub_get_metrics", {}).get("current") or {}).get("uptimeSeconds")
+        restarted = isinstance(uptime, (int, float)) and uptime < time.monotonic() - requested
+        return restarted, f"reports an uptime of {uptime}s"
+
+    wait_for_hub(transport, mcp, "from its reboot", check, wait_s=REBOOT_WAIT_S)
+
+
 def reboot(transport, v3, mcp):
     """Reboot the hub once and wait until it has restarted. Only for a hub with no update pending.
 
     The watchdog refuses a reboot for 25 minutes after any update check, in case an install started;
     force overrides that. A hub that accepts the reboot can go down before it answers, so an
-    unanswered request is followed, never resent. The hub has restarted once its uptime is shorter
-    than the time since the request.
+    unanswered request is followed, never resent.
     """
     requested = time.monotonic()
     try:
@@ -711,13 +720,7 @@ def reboot(transport, v3, mcp):
     if reply.get("success") is not True and reply.get("ambiguous") is not True:
         raise HubError(f"The hub refused the reboot: {reply.get('error')}")
     log("Reboot requested; the hub goes dark until it restarts")
-
-    def check():
-        uptime = (transport.call(v3, "hub_get_metrics", {}).get("current") or {}).get("uptimeSeconds")
-        restarted = isinstance(uptime, (int, float)) and uptime < time.monotonic() - requested
-        return restarted, f"reports an uptime of {uptime}s"
-
-    wait_for_hub(transport, mcp, "from its reboot", check, wait_s=REBOOT_WAIT_S)
+    wait_for_reboot(transport, v3, mcp, requested)
 
 
 def command_firmware_update(args):
@@ -748,7 +751,11 @@ def command_firmware_update(args):
     if status == "NO_UPDATE_AVAILABLE":
         log(f"Hub firmware {before} is current.")
         if args.reboot and reply.get("refused") is True:
+            # Someone else's reboot is under way: follow it, so the lease is not released over a hub going down.
             log(f"Not rebooting: {reply.get('error')}")
+            down_until = reply.get("expectedDownUntil")
+            under_way_s = time.time() - (down_until / 1000 - 600) if isinstance(down_until, (int, float)) else 0
+            wait_for_reboot(transport, v3, mcp, time.monotonic() - max(0, under_way_s))
         elif args.reboot:
             reboot(transport, v3, mcp)
         return

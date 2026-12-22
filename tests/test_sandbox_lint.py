@@ -2526,3 +2526,15 @@ def test_an_example_inside_a_string_or_a_comment_is_not_a_handwritten_check():
     source = "def guide() {\n    return \"Example: field.type in ['number', 'decimal']\"\n    // v ==~ /x/\n}"
     assert sl.handwritten_sites(source) == []
 
+
+def test_a_handwritten_check_inside_a_gstring_interpolation_is_code():
+    source = 'def label(String v) {\n    return "kind: ${v ==~ /[a-z]+/ ? 1 : 2} of [a in [\'x\', \'y\']]"\n}'
+    assert [key for _line, _kind, key, _src in sl.handwritten_sites(source)] == ["label | /[a-z]+/"]
+
+
+def test_a_date_format_key_holds_the_whole_format():
+    source = "def at(String v) {\n    Date.parse(\"yyyy-MM-dd'T'HH:mm:ssZ\", v)\n    Date.parse(\"yyyy-MM-dd'T'HH:mm\", v)\n}"
+    assert [key for _line, _kind, key, _src in sl.handwritten_sites(source)] == [
+        "at | Date.parse(\"yyyy-MM-dd'T'HH:mm:ssZ\"", "at | Date.parse(\"yyyy-MM-dd'T'HH:mm\"",
+    ]
+
