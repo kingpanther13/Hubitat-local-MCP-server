@@ -718,29 +718,34 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a rule that names itself names its copy after the restore, and a miss is never success (#scenario)"() {
+    def "a rule that names itself names its copy after the restore, and a miss stops before the original goes (#scenario)"() {
         given:
-        nativeStubs()
+        def rec = nativeStubs()
+        if (gone) appGone()
         def order = []
         def live = pauserRows()
         script.metaClass._nrHandle = { Long id -> [updateSetting: { String n, Map v -> order << [id, n, v]; if (lands) live.find { it.name == n }.value = v.value }] }
         hubGet.register('/installedapp/settings/200') { params -> groovy.json.JsonOutput.toJson([settings: live]) }
         script.metaClass.toolSetAppDisabled = { Map a -> order << "enabled"; [success: true] }
+        script.metaClass.toolDeleteNativeApp = { Map a -> order << "deleted ${a.appId}".toString(); [success: true] }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(statusJson: [appSettings: pauserRows()]), false)
 
         then: "the copy is changed while it is still disabled"
-        order == [[200L, "pauseRule.1", [type: "enum", value: ["200", "55"]]], [200L, "stopAct.2", [type: "enum", value: "200"]], "enabled"]
+        order == [[200L, "pauseRule.1", [type: "enum", value: ["200", "55"]]], [200L, "stopAct.2", [type: "enum", value: "200"]]] + after
         out.success == lands
-        out.ruleId == 200
+        out.ruleId == (lands ? 200 : 100)
+        rec.recorded*.getAt(1) == (lands ? [200] : [])
         out.ownReferencesUpdated == (lands ? ["pauseRule.1", "stopAct.2"] : null)
-        lands || (out.partial && out.error.contains("the hub kept the old id in pauseRule.1, stopAct.2") && out.note.contains("with hub_set_rule"))
+        lands || (out.partial && out.importedAppId == 200 && out.error.contains("the hub kept the old id in pauseRule.1, stopAct.2") && out.note.contains("App 200 is left DISABLED"))
+        lands || out.note.contains("rule 100 was not changed") == !gone
 
         where:
-        scenario       | lands
-        'landed'       | true
-        'did not land' | false
+        scenario                      | lands | gone  | after
+        'landed'                      | true  | false | ["deleted 100", "enabled"]
+        'did not land'                | false | false | []
+        'did not land, original gone' | false | true  | []
     }
 
     // The page of an app that shows the hub's own name and mode fields; it names no page when its preferences hold only sections.

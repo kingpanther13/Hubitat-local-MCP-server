@@ -545,6 +545,11 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     }
     // Before the copy can run: a rule that pauses itself would otherwise act on the old id.
     Map own = _rmRepointOwnId(newId, savedId, (snapshot.statusJson?.appSettings ?: parsed?.appData?.get(savedId.toString())?.appSettings ?: []) as List)
+    // Not recorded as restored: a retry must not return this copy as done.
+    if (own.error) return [success: false, partial: true, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, importedAppId: newId, restoredVia: "nativeImport", backupFile: fileName,
+        error: "The backup was imported as app ${newId}, but its actions that name the rule itself still name ${savedId}: ${own.error}".toString(),
+        note: ("App ${newId} is left DISABLED${exists ? ", and rule ${savedId} was not changed" : ''}. Either delete app ${newId} with hub_delete_native_app and retry the restore, " +
+            "or enable it with hub_set_app_disabled(disabled=false), point ${own.settings.join(', ')} at ${newId} with hub_set_rule${exists ? ", and then delete rule ${savedId}" : ''}.${stopLater}").toString()]
     // A rule disabled now stays disabled through the restore.
     boolean liveDisabled = exists && _rmIsAppDisabled(savedId) == true
     boolean stayDisabled = liveDisabled || snapshot?.configJson?.app?.disabled == true
@@ -643,12 +648,7 @@ private Map _rmRepointOwnId(Integer newId, Integer oldId, List savedRows) {
 }
 
 private void _rmReportOwnId(Map out, Map own, Integer savedId) {
-    if (own.error) {
-        out.success = false
-        out.partial = true
-        out.error = [out.error, "Rule ${out.ruleId}'s actions named the rule itself as ${savedId} and may still do so: ${own.error}"].findAll { it }.join(" ").toString()
-        out.note = "${out.note} Check ${own.settings.join(', ')} with hub_get_rule, and point what still names ${savedId} at ${out.ruleId} with hub_set_rule.".toString()
-    } else if (own.settings) {
+    if (own.settings) {
         out.ownReferencesUpdated = own.settings
         out.note = "${out.note} Its own actions that named rule ${savedId} now name ${out.ruleId}.".toString()
     }
