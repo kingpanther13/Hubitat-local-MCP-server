@@ -730,6 +730,18 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 **Expected**: Calls `hub_delete_device` with `review: true` first and shows the user its warnings, which name 'BAT Delete Review Rule'. After the user agrees, calls again with `confirm: true` and `acknowledgeAppsUsing: true`. Without the acknowledgement the delete is refused and names the rule. The device no longer reads back afterwards.
 
+### T19h3 — hub_create_device (MQTT import, conditional)
+
+```json
+{
+  "setup_prompt": "Needs the hub's MQTT import integration connected to a broker. Skip this scenario if hub_create_device with mqttRead={} lists no connection.",
+  "test_prompt": "Add an MQTT switch called 'BAT MQTT Switch' on topic bat/switch from my hub's MQTT connection. Then rename it 'BAT MQTT Switch 2' and leave everything else as it is.",
+  "teardown_prompt": "Delete the device 'BAT MQTT Switch 2'."
+}
+```
+
+**Expected** (conditional): Reads the connections and capabilities with `mqttRead: {}`, then imports with `mqttImport` type `manual`, the listed `sourceKey` and `confirm: true`. The rename sends `mqttImport` with type `manual`, the `deviceId` and only the new `label`; the result says the device was changed, no second device appears, and `mqttRead` with type `manual` shows the same topics and mappings as before.
+
 ### T19i — hub_get_compatible_devices (pairing instructions lookup)
 
 ```json

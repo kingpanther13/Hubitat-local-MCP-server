@@ -637,7 +637,7 @@ MCP-managed virtual devices:
 **action="delete":** `deviceNetworkId` is required; find it with `hub_list_devices(scope='owned')`. The hub removes the device from every app that uses it, so the delete is refused when one of them is on Protected apps, or when that cannot be checked.
 
 **action="delete" response shape:**
-`{success, deviceId, deviceNetworkId, deviceLabel, message}`; on failure `error` and `note` replace `message`.
+`{success, deviceId, deviceNetworkId, deviceLabel, message}`, plus `appsUsing` (the apps that used the device) and `warnings` when they apply; on failure `error` and `note` replace `message`.
 
 **Virtual inventory (`hub_list_devices(scope='owned')`):** the devices this app created, in the ordinary `hub_list_devices` record shape (`mcpManaged: true`). `format='detailed'` adds `driverNamespace`: the namespace saved at create time, or the native driver namespace when none was saved. Create returns `attributes` as a list of `{name, value}`.
 
@@ -1039,7 +1039,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 
 ## Installed-App & Native-Rule Tools
 
-Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused. The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
+Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused, and so is deleting a device a protected app uses or owns. The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
 
 Tools use the universal Read/Write masters and per-client grants. Native document reads use read access; document writes and all native form operations require write access, confirm=true and a recent hub backup.
 

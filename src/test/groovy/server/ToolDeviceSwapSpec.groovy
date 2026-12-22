@@ -746,6 +746,7 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('Device replace failed')
+        result.note.contains('reply was lost or was an error')
         result.note.contains('hub_get_device')   // tells the caller how to verify whether it committed
         result.outcomeUnknown == true
     }

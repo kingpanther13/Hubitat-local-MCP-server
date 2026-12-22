@@ -626,16 +626,17 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error == error
+        inner.error.startsWith(error)
+        inner.error.endsWith('no device create request sent.')
         inner.note.contains("hub_list_drivers(include='all'")
         !hubGet.calls.any { it.path.startsWith('/device/createVirtual') || it.path.startsWith('/device/sysDriverByIdJson') }
 
         where:
         scenario               | catalog                                  | typeId      || error
         'lacks the id'         | '{"drivers":[{"id":500,"type":"sys"}]}'  | '999999999' || 'Could not resolve one supported native driver type for 999999999; no device create request sent.'
-        'is unreadable'        | '<html>login</html>'                     | '500'       || 'Hub call failed reading the driver catalog; no device create request sent.'
+        'is unreadable'        | '<html>login</html>'                     | '500'       || 'Hub call failed reading the driver catalog ('
         'has no drivers list'  | '{"drivers":null}'                       | '500'       || 'The native driver catalog is unavailable or invalid; no device create request sent.'
-        'read fails'           | null                                     | '500'       || 'Hub call failed reading the driver catalog; no device create request sent.'
+        'read fails'           | null                                     | '500'       || 'Hub call failed reading the driver catalog ('
     }
 
     @spock.lang.Unroll
@@ -930,6 +931,74 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         result.message == 'Changed device 77.'
         posts == [[path: '/device/mqttImport/manual/saveDevice', body: MANUAL + [stateMappings: ['t/new': 'switch']]]]
         !appStub.settingsStore.containsKey('selectedDevices')
+    }
+
+    def "a manual MQTT edit keeps a field sent as null and clears one sent as an empty object"() {
+        given:
+        def posts = stubManual([success: true, deviceId: 77, error: null])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '77', stateMappings: null, commandPayloads: [:]], confirm: true])
+
+        then:
+        result.success == true
+        posts == [[path: '/device/mqttImport/manual/saveDevice', body: MANUAL + [commandPayloads: [:]]]]
+    }
+
+    def "a manual MQTT edit carrying a masked value is refused before the hub is read or written"() {
+        given:
+        def posts = stubManual([success: true, deviceId: 77, error: null])
+
+        when:
+        script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '77', commandPayloads: [on: '***redacted (access token)***']], confirm: true])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('mqttImport contains a redaction marker')
+        posts.isEmpty()
+        !hubGet.calls.any { it.path == '/device/mqttImport/manual/manualDeviceJson' }
+    }
+
+    @spock.lang.Unroll
+    def "a manual MQTT edit answered with #reply is a failure"() {
+        given:
+        stubManual(reply)
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '77', label: 'New'], confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains(error)
+        result.outcomeUnknown == unknown
+        !unknown || (result.error.contains('was changed is unknown') && result.note.contains("mqttRead={type:'manual', deviceId}"))
+        !appStub.settingsStore.containsKey('selectedDevices')
+
+        where:
+        reply                                      || error          | unknown
+        new RuntimeException('timed out')          || 'timed out'    | true
+        [success: false, error: 'Topic in use']    || 'Topic in use' | null
+        [success: true, deviceId: 0]               || 'did not change the device' | null
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: mqttImport creates the device and adds it to the selection (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.selectedDevices = [new TestDevice(id: 5)]
+        def posts = stubMqtt([success: true, deviceId: 42, error: null])
+
+        when:
+        def response = mcpDriver.callTool('hub_create_device', [mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch']], confirm: true])
+
+        then:
+        !response.result.isError
+        mcpDriver.parseInner(response).deviceId == '42'
+        posts*.path == ['/device/mqttImport/zigbee/saveDevice']
+        appStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['5', '42']]
+
+        where:
+        useGateways << [true, false]
     }
 
     @spock.lang.Unroll
@@ -1321,6 +1390,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         result.isError == null
         result.error.contains('linking the shared device')
         result.note.contains('MAY have applied')
+        result.outcomeUnknown == true
         result.note.contains('hub_get_hub_mesh')
     }
 

@@ -120,7 +120,7 @@ private Map _listDevicesOptions(Map args) {
     for (argName in ["labelFilter", "capabilityFilter", "roomFilter"]) {
         if (args.get(argName) != null && !(args.get(argName) instanceof String)) throw new IllegalArgumentException("${argName} must be a string")
     }
-    // One tag or a list. A blank entry would match every tagged device, so it is refused.
+    // One tag or a list; '' or [] is no filter. A blank entry would match every tagged device, so it is refused.
     List tagFilter = args.tagFilter instanceof List ? args.tagFilter : (args.tagFilter in [null, ''] ? [] : [args.tagFilter])
     if (tagFilter.any { !(it instanceof String) || !it.trim() }) throw new IllegalArgumentException("tagFilter must be a tag or an array of tags")
     if (args.disabled != null && !(args.disabled instanceof Boolean)) throw new IllegalArgumentException("disabled must be a boolean")
@@ -246,7 +246,7 @@ def toolListDevices(Map args) {
     try {
         population = _readDevicesPage()
     } catch (IllegalStateException e) {
-        return [success: false, isError: true, error: "The hub's device list (/hub2/devicesList) could not be read: ${e.message}".toString(),
+        return [success: false, error: "The hub's device list (/hub2/devicesList) could not be read: ${e.message}".toString(),
                 note: "Retry; if it persists check the hub's Devices page."]
     }
     if (scopeIds != null) population = population.findAll { scopeIds.contains(it.id) }
@@ -614,6 +614,7 @@ private String _truncateContextText(String text, int totalDevices) {
 def _buildContextJson() {
     List allDevices
     try { allDevices = _contextResourceDevices() }
+    // A resource read does not pass the tool result renderer, so it carries isError itself.
     catch (IllegalStateException e) { return [success: false, isError: true, error: "The hub's device list (/hub2/devicesList) could not be read: ${e.message}".toString()] }
     Map caps = allDevices ? _capabilityFeedFor(allDevices) : null
     boolean redact = _redactsCredentials()
@@ -1734,7 +1735,7 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
     if (cursor) return _deviceReadContinuation(cursor, selection)
     def full = _fetchDeviceFullJson(deviceId)
     if (!(full?.device instanceof Map)) {
-        return [success: false, isError: true, error: "Device metadata fetch failed (/device/fullJson/${deviceId})",
+        return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})",
                 note: 'Check the native Devices page and retry.']
     }
     if (selectedMode == 'summary') {
@@ -1744,7 +1745,7 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
         try {
             result = _getDeviceFromFullJson(deviceId, wait?.last ?: full)
         } catch (IllegalStateException e) {
-            result = [success: false, isError: true, error: e.message, note: 'Check the native Devices page and retry.']
+            result = [success: false, error: e.message, note: 'Check the native Devices page and retry.']
         }
         if (wait) result.waitFor = _waitForBlock(waitSpec, wait, false)
         return result
@@ -1801,7 +1802,7 @@ def toolSendCommand(deviceId, command, parameters, waitFor = null, commands = nu
     _requireDeviceToolAccess(deviceId)
     def fullJson = _fetchDeviceFullJson(deviceId)
     if (!(fullJson?.device instanceof Map) || _unavailableNativeDeviceCollections(fullJson, ['commands'])) {
-        return [success: false, isError: true, deviceId: deviceId,
+        return [success: false, deviceId: deviceId,
                 error: "Device command metadata fetch failed (/device/fullJson/${deviceId})".toString(),
                 note: "The native device metadata could not be read; no command was sent. Verify the device exists and retry."]
     }
@@ -2110,11 +2111,6 @@ private BigDecimal _parseBigDecimalOrNull(v) {
     return null
 }
 
-// Compact native current-state snapshot for a command response: values and timestamps only.
-// NOTE: this is an IMMEDIATE read taken in the same request that fired the command, so without
-// waitFor it may show the prior or the resulting value. The timestamp is the freshness signal;
-// waitFor (block-poll) is what makes this snapshot reflect the converged state.
-
 // Fire an access-permitted device command via the hub's id-keyed native endpoint.
 // POST /device/runmethod with
 // {id, method, args:[{type, value}, ...]}; empty args for a no-parameter command. Each arg's
@@ -2199,9 +2195,8 @@ private String _inferRunMethodArgType(v) {
     return "STRING"
 }
 
-// Compact native current-state snapshot for a device command response, preserving
-// _snapshotDeviceState's {attr: {value, timestamp}} shape but sourced from /device/fullJson
-// currentStates. Returns null (the read-back FAILURE sentinel) when fullJson is unavailable.
+// {attr: {value, timestamp}} from /device/fullJson currentStates for a command response; null when
+// fullJson is unavailable. Without waitFor it may still show the value from before the command.
 private Map _snapshotBypassDeviceState(deviceId, deviceLabel, errOut = null) {
     try {
         def fj = _fetchDeviceFullJson(deviceId)
@@ -2317,10 +2312,10 @@ def toolGetDeviceEvents(deviceId, limit) {
     if (limit == null || limit < 1) limit = 10
     _requireDeviceToolAccess(deviceId)
     def full = _fetchDeviceFullJson(deviceId)
-    if (!(full?.device instanceof Map)) return [success: false, isError: true, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
+    if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
     def label = _bypassDeviceLabel(full, deviceId)
     def rows = _fetchBypassDeviceEvents(deviceId)
-    if (rows == null) return [success: false, isError: true, error: "Device event history fetch failed (/device/eventsJson/${deviceId})", device: label, note: 'Check the native device Events page and retry.']
+    if (rows == null) return [success: false, error: "Device event history fetch failed (/device/eventsJson/${deviceId})", device: label, note: 'Check the native device Events page and retry.']
     def events = rows.take(limit as Integer).collect { _mapBypassEventRow(it) }
     return [device: label, events: events, count: events.size()]
 }
@@ -2815,7 +2810,7 @@ def toolGetDeviceHistory(args) {
     args = args + [deviceId: deviceId]
     _requireDeviceToolAccess(deviceId)
     def full = _fetchDeviceFullJson(deviceId)
-    if (!(full?.device instanceof Map)) return [success: false, isError: true, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
+    if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
     return _deviceHistoryBypass(args, full, sinceDate, sinceMode, effectiveHoursBack, sinceEcho, attributeFilter, limit, untilDate)
 
 }
@@ -2824,7 +2819,7 @@ private Map _deviceHistoryBypass(args, Map fj, sinceDate, sinceMode, effectiveHo
     def deviceLabel = _bypassDeviceLabel(fj, args.deviceId)
     def rows = _fetchBypassDeviceEvents(args.deviceId)
     if (rows == null) {
-        return [success: false, isError: true, error: "Device event history fetch failed (/device/eventsJson/${args.deviceId})", source: "device", device: deviceLabel, deviceId: args.deviceId,
+        return [success: false, error: "Device event history fetch failed (/device/eventsJson/${args.deviceId})", source: "device", device: deviceLabel, deviceId: args.deviceId,
                 note: "The native device event store could not be read. Check the device Events page and retry."]
     }
     def results = []
@@ -3134,7 +3129,7 @@ def toolUpdateDevice(args) {
     _requireDeviceToolAccess(deviceId)
     def fj = _fetchDeviceFullJson(deviceId)
     if (!(fj?.device instanceof Map)) {
-        return [success: false, isError: true, error: "Unable to read /device/fullJson before updating device ${deviceId}; no update sent.",
+        return [success: false, error: "Unable to read /device/fullJson before updating device ${deviceId}; no update sent.",
                 note: "Read hub_get_device(mode='configuration') and retry when native device details are available."]
     }
     if (fields.dataValues && fields.enabled != true && _deviceFlag(fj.device.disabled)) {
@@ -3255,7 +3250,6 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
     if (unchanged) result.unchanged = unchanged
     if (errors) {
         result.errors = errors
-        result.isError = true
         result.message = "Updated ${changes.size()} of ${changes.size() + unchanged.size() + errors.size()}; inspect errors and the device before retrying."
     }
     return result
@@ -3522,8 +3516,9 @@ def toolCreateDevice(args) {
         }
         driverType = matches[0].type.toString()
     } catch (Exception e) {
-        return [success: false, error: 'Hub call failed reading the driver catalog; no device create request sent.',
-                note: "Verify the deviceTypeId via hub_list_drivers(include='all', nameFilter='<driver name>')."]
+        mcpLogError("device", "hub_create_device: driver catalog read failed", e)
+        return [success: false, error: "Hub call failed reading the driver catalog (${e.message}); no device create request sent.",
+                note: "Retry. hub_list_drivers(include='all') reads the same catalog; if that fails too, check the hub."]
     }
 
     // The user-driver create takes the label; a built-in driver's create is labelled afterwards.
@@ -3539,6 +3534,7 @@ def toolCreateDevice(args) {
         resp = respText ? new groovy.json.JsonSlurper().parseText(respText) : null
         if (!(resp instanceof Map)) throw new IllegalStateException('empty reply')
     } catch (Exception e) {
+        mcpLogError("device", "hub_create_device: no readable reply for driver-type ${typeId}", e)
         return [success: false, error: "The hub's reply to creating a device from driver-type ${typeId} was lost or unreadable (${e.message}); whether a device was created is unknown.",
                 outcomeUnknown: true, note: "Check with hub_list_devices(scope='all') before retrying, so a second device is not created."]
     }
@@ -3736,6 +3732,7 @@ private Map _createDeviceMqtt(Map args) {
 
         if (!(args.mqttImport instanceof Map)) throw new IllegalArgumentException("mqttImport must be an object: {type, sourceKey, ...}.")
         Map m = args.mqttImport as Map
+        _refuseMaskedParameters(m, "mqttImport")
         String type = m.type?.toString()
         List allowed = ['type', 'sourceKey'] + ((_mqttImportFields()[type] ?: []) as List)
         def unknown = (m.keySet().collect { it.toString() } - allowed).sort()
@@ -3746,7 +3743,7 @@ private Map _createDeviceMqtt(Map args) {
         if (!(type in types)) throw new IllegalArgumentException("mqttImport.type must be one of ${types.join(', ')}.")
         def notText = ['sourceKey', 'label', 'rootTopic', 'commandPrefix'].findAll { m.get(it) != null && !(m.get(it) instanceof String) }
         if (notText) throw new IllegalArgumentException("mqttImport ${notText.join(', ')} must be text.")
-        // Editing a manual device keeps what the call leaves out: the hub replaces the whole definition.
+        // Editing a manual device keeps what the call leaves out or sends as null: the hub replaces the whole definition.
         Map current = null
         if (m.deviceId != null) {
             if (args.confirm != true) throw new IllegalArgumentException("confirm=true is required to change an MQTT device.")
@@ -3757,7 +3754,7 @@ private Map _createDeviceMqtt(Map args) {
             } catch (Exception e) {
                 return [success: false, error: "${e.message}; nothing was changed.", note: "Retry, or check the device on the hub's Devices page."]
             }
-            m = allowed.findAll { current.get(it) != null }.collectEntries { [(it): current.get(it)] } + m
+            m = allowed.findAll { current.get(it) != null }.collectEntries { [(it): current.get(it)] } + m.findAll { k, v -> v != null }
         }
         String key = m.sourceKey?.toString()?.trim()
         if (!key) throw new IllegalArgumentException("mqttImport.sourceKey is required: the connection's sourceKey from mqttRead={}.")
@@ -4002,7 +3999,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     // failure (the timeout may have fired after the hub applied it). Fail, but say it MAY have applied.
     if (linked == null && linkThrew != null) {
         return [success: false,
-                error: "Hub call errored linking the shared device (hub ${meshHubId}, device ${meshDeviceId}): ${linkThrew}",
+                error: "Hub call errored linking the shared device (hub ${meshHubId}, device ${meshDeviceId}): ${linkThrew}", outcomeUnknown: true,
                 note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
                       "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
                       "time to re-establish a peer connection after that peer reboots or updates. If it persists, confirm " +
@@ -4594,7 +4591,7 @@ def toolCallDeviceReplace(args) {
     } catch (Exception e) {
         mcpLogError("device-replace", "replace ${oldId} -> ${newId} failed", e)
         return [success: false, error: "Device replace failed: ${e.message}", outcomeUnknown: true,
-                note: "The hub did not answer, so the replace may or may not have committed: check hub_get_device(deviceId=${oldId}) before retrying."]
+                note: "The hub's reply was lost or was an error, so the replace may or may not have committed: check hub_get_device(deviceId=${oldId}) before retrying."]
     }
 }
 

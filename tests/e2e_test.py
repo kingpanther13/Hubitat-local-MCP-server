@@ -5192,6 +5192,53 @@ class TestRunner:
                 except Exception as exc:
                     print(f"    [WARN] create-from-driver cleanup failed (delete {new_id}): {exc}")
 
+    CHILD_OWNER_APP: ClassVar[str] = """definition(name: "Deadman Test Target Child Owner", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code that owns one child device and uses one switch", category: "Utility",
+    iconUrl: "", iconX2Url: "")
+
+preferences {
+    page(name: "mainPage", title: "Owner", install: true, uninstall: true) {
+        section { input "sw", "capability.switch", title: "Switch", multiple: true, required: false }
+    }
+}
+
+def installed() { addChildDevice("hubitat", "Virtual Switch", "BAT_E2E_child_${app.id}", [name: "BAT_E2E_Owned_Child_${app.id}"]) }
+def updated() {}
+"""
+
+    @test("devices")
+    def test_delete_devices_an_app_owns_or_uses(self) -> None:
+        # Another app's child goes through the hub's parent-app route, and deleting one of this server's
+        # virtual devices names the app it was in.
+        made: dict = {}
+        dni = ""
+        try:
+            app_id = self._create_throwaway_app(self.CHILD_OWNER_APP, made)
+            child_name = f"BAT_E2E_Owned_Child_{app_id}"
+            listed = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": child_name})
+            assert len(listed.get("devices") or []) == 1, f"the throwaway app made no child device: {listed}"
+            child_id = str(listed["devices"][0]["id"])
+
+            switch_id = self._create_virtual_switch_device(f"{PREFIX}Used_Switch")
+            dni = self._last_created_dni
+            assert switch_id and dni, "creating the virtual switch failed"
+            self.created_device_dnis.append(dni)
+            used = self._native_app("update", {"fields": {"sw": [switch_id]}}, app_id)
+            assert used.get("success") is True, f"giving the throwaway app its switch failed: {used}"
+            deleted = self.client.call_tool("hub_manage_virtual_device", {
+                "action": "delete", "deviceNetworkId": dni, "confirm": True})
+            assert deleted.get("success") is True, deleted
+            self.created_device_dnis.remove(dni)
+            assert str(app_id) in [row.get("id") for row in deleted.get("appsUsing") or []], deleted
+            assert any("removed the device from" in str(w) for w in deleted.get("warnings") or []), deleted
+
+            gone = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": child_id, "confirm": True, "acknowledgeAppsUsing": True}})
+            assert gone.get("success") is True and gone.get("deletedVia") == "parentApp" \
+                and gone.get("deleteStatus") == "success", gone
+        finally:
+            self._delete_throwaway_app(made)
+
     @test("devices")
     def test_create_device_mqtt_read_and_refusals(self) -> None:
         # The hub answers a detected-devices read for any sourceKey, so the tool checks the key against
@@ -5213,6 +5260,9 @@ class TestRunner:
             ({"mqttRead": {"type": "manual", "deviceId": self.get_test_switch_id()}}, "is not a manually imported MQTT device"),
             ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(), "label": "x"}, "confirm": True},
              "is not a manually imported MQTT device"),
+            ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(),
+                             "commandPayloads": {"on": "***redacted (access token)***"}}, "confirm": True},
+             "mqttImport contains a redaction marker"),
             ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "label": "x"}, "confirm": True},
              "needs rootTopic, capabilities"),
             ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": "c",
@@ -5265,6 +5315,7 @@ class TestRunner:
         except McpToolError as exc:
             # A hub without cloud access has an empty catalog, and the tool must say that.
             assert "needs cloud access" in str(exc), exc
+            assert not self.client.is_cloud, f"the hub is reached through the cloud, yet its catalog is empty: {exc}"
             raise SkipTest("the compatible-device catalog needs cloud access") from exc
         assert result.get("success") is True, f"compatible-devices lookup failed: {result}"
         assert isinstance(result.get("devices"), list), f"no devices list: {result}"

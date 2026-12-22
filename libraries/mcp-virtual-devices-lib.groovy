@@ -218,48 +218,58 @@ def toolDeleteVirtualDevice(args) {
         throw new IllegalArgumentException("No MCP-managed virtual device found with network ID '${dni}'. Use hub_list_devices(scope='owned') to see available devices.")
     }
 
-    def deviceId = childDevice.id.toString()
-    // The registry proves ownership; native identity only supplies the display label.
-    def fullJson = _fetchDeviceFullJson(deviceId)
-    def deviceLabel = fullJson?.device?.label ?: fullJson?.device?.name ?: "MCP-managed virtual device"
+    // In a closure for the server class's constant pool; see executeTool.
+    return { wrapped ->
+        def deviceId = childDevice.id.toString()
+        // The registry proves ownership; native identity only supplies the display label.
+        def fullJson = _fetchDeviceFullJson(deviceId)
+        def deviceLabel = fullJson?.device?.label ?: fullJson?.device?.name ?: "MCP-managed virtual device"
 
-    // The hub takes a deleted device out of every app that uses it, so a protected app refuses the delete.
-    def protectedIds = _protectedAppIds().findAll { it != app?.id?.toString() }
-    if (protectedIds) {
+        // The hub takes a deleted device out of every app that uses it, so a protected app refuses the delete.
+        def protectedIds = _protectedAppIds().findAll { it != app?.id?.toString() }
         def dependents = _deviceDependents(deviceId, fullJson, null)
-        def users = dependents.appsUsing.findAll { it.id?.toString() in protectedIds }
         boolean unchecked = !fullJson || dependents.platformLookup || dependents.appsUsingError
-        if (users || unchecked) {
-            return [success: false, deviceId: deviceId, deviceNetworkId: dni, deviceLabel: deviceLabel,
-                error: users ? "Device ${deviceId} is used by ${users.collect { "${stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)} (app ${it.id})" }.join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted."
-                    : "Could not check whether an app on Protected apps uses device ${deviceId}; nothing was deleted.",
-                note: users ? "Remove the device from those apps, or remove them from Protected apps on the MCP app's Advanced page."
-                    : "Retry; if it keeps failing, delete the device on the hub's Devices page."]
+        if (protectedIds) {
+            def users = dependents.appsUsing.findAll { it.id?.toString() in protectedIds }
+            if (users || unchecked) {
+                return [success: false, deviceId: deviceId, deviceNetworkId: dni, deviceLabel: deviceLabel,
+                    error: users ? "Device ${deviceId} is used by ${users.collect { "${stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)} (app ${it.id})" }.join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted."
+                        : "Could not check whether an app on Protected apps uses device ${deviceId}; nothing was deleted.",
+                    note: users ? "Remove the device from those apps, or remove them from Protected apps on the MCP app's Advanced page."
+                        : "Retry; if it keeps failing, delete the device on the hub's Devices page."]
+            }
         }
-    }
 
-    mcpLog("warn", "device", "DELETE VIRTUAL DEVICE: Deleting '${deviceLabel}' (ID: ${deviceId}, DNI: ${dni})")
+        // What the delete takes the device out of; dashboards the hub made itself are not the user's.
+        def appsUsing = dependents.appsUsing.findAll { it.id?.toString() != app?.id?.toString() && !it.notAddedByUser }
+            .collect { [id: it.id?.toString(), label: stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)] }
+        def warnings = appsUsing ? ["The hub removed the device from ${appsUsing.size()} app(s) that used it; check appsUsing."] : []
+        if (unchecked) warnings << "Could not check every app that used this device; one may have lost it."
 
-    try {
-        deleteChildDevice(dni)
-    } catch (Exception e) {
-        mcpLogError("device", "Failed to delete virtual device '${deviceLabel}' (DNI: ${dni})", e)
-        return [success: false, deviceId: deviceId, deviceNetworkId: dni, deviceLabel: deviceLabel, error: "Failed to delete virtual device: ${e.message}", note: "Check hub_list_devices(scope='owned') before retrying."]
-    }
+        mcpLog("warn", "device", "DELETE VIRTUAL DEVICE: Deleting '${deviceLabel}' (ID: ${deviceId}, DNI: ${dni})")
 
-    // Verify deletion
-    def stillExists = getChildDevices()?.find { it.deviceNetworkId == dni }
-    def verified = !stillExists
+        try {
+            deleteChildDevice(dni)
+        } catch (Exception e) {
+            mcpLogError("device", "Failed to delete virtual device '${deviceLabel}' (DNI: ${dni})", e)
+            return [success: false, deviceId: deviceId, deviceNetworkId: dni, deviceLabel: deviceLabel, error: "Failed to delete virtual device: ${e.message}", note: "Check hub_list_devices(scope='owned') before retrying."]
+        }
 
-    mcpLog(verified ? "info" : "warn", "device", "Virtual device delete ${verified ? 'VERIFIED' : 'UNVERIFIED'}: '${deviceLabel}' (DNI: ${dni})")
+        // Verify deletion
+        def stillExists = getChildDevices()?.find { it.deviceNetworkId == dni }
+        def verified = !stillExists
 
-    return [
-        success: verified,
-        deviceId: deviceId,
-        deviceNetworkId: dni,
-        deviceLabel: deviceLabel
-    ] + (verified ? [message: "Virtual device '${deviceLabel}' (DNI: ${dni}) has been permanently deleted."]
-        : [error: "The delete was sent, but virtual device '${deviceLabel}' still exists.", note: "Check hub_list_devices(scope='owned') before retrying."])
+        mcpLog(verified ? "info" : "warn", "device", "Virtual device delete ${verified ? 'VERIFIED' : 'UNVERIFIED'}: '${deviceLabel}' (DNI: ${dni})")
+
+        return [
+            success: verified,
+            deviceId: deviceId,
+            deviceNetworkId: dni,
+            deviceLabel: deviceLabel
+        ] + (verified ? [message: "Virtual device '${deviceLabel}' (DNI: ${dni}) has been permanently deleted."] +
+                (appsUsing ? [appsUsing: appsUsing] : [:]) + (warnings ? [warnings: warnings] : [:])
+            : [error: "The delete was sent, but virtual device '${deviceLabel}' still exists.", note: "Check hub_list_devices(scope='owned') before retrying."])
+    }.call(null)
 }
 
 def _getAllToolDefinitions_partVirtualDevices() {

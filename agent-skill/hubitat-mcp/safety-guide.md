@@ -86,7 +86,7 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 
 #### hub_delete_device (via hub_manage_destructive_ops)
 - **THE MOST DESTRUCTIVE TOOL - NO UNDO**
-- **Intended for**: Ghost/orphaned Z-Wave nodes, stale database records, stuck virtual devices
+- **Intended for**: Ghost/orphaned Z-Wave nodes, stale database records, virtual devices this server did not create
 - **Pre-flight**:
   1. Call it with `review=true` (deletes nothing): verify the name, and show the user the warnings, the apps using the device and any `blocked` reason
   2. When apps use the device, pass `acknowledgeAppsUsing=true` only after the user agrees to removing it from them

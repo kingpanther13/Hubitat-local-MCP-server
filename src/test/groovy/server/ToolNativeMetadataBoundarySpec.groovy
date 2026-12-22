@@ -273,7 +273,6 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.errors.any { it.property == 'room' && it.error }
         !result.changes.any { it.property == 'room' }
         writes.size() == 1
@@ -308,7 +307,6 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.toString().contains('10')
         !result.containsKey('waitFor')
         pauses.empty

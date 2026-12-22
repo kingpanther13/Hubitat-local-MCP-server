@@ -1043,7 +1043,6 @@ class ToolListDevicesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.startsWith("The hub's device list (/hub2/devicesList) could not be read: ")
         result.note.contains("Devices page")
 

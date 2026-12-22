@@ -20,8 +20,8 @@ import support.ToolSpecBase
  * Mocking strategy (see docs/testing.md "Which interception point to use"):
  *   - hubInternalGet       — routed by HarnessSpec via hubGet.register(path) closures.
  *   - hubInternalPost      — script-defined helper, stubbed per-test on script.metaClass.
- *                            (reboot + shutdown don't go through a wrapper; they call
- *                            hubInternalPost directly.)
+ *                            (Shutdown calls it directly; reboot goes through _hubReboot,
+ *                            stubbed by stubReboots().)
  *   - Delete audit identity and activity/events use native HTTP fixtures; SDK lookup is trapped.
  *     A deleted device reads back as a 404 (DeleteHttpException), as the hub answers.
  */
@@ -906,12 +906,13 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.error.contains(errorText)
         (result.outcomeUnknown == true) == scenario.contains('re-read failed')
         (result.partial == true) == (scenario == 'partial')
-        result.note.contains('do not retry the delete') == (scenario == 'partial')
+        result.note.contains('do not retry the delete') == (scenario in ['partial', 'failed, yet gone'])
 
         where:
         scenario               | reply                   | stillThere || status    | errorText
         'partial'              | '{"status":"partial"}'  | false      || 'partial' | "reported 'partial'"
         'failed'               | '{"status":"failed"}'   | true       || 'failed'  | 'still exists'
+        'failed, yet gone'     | '{"status":"failed"}'   | false      || 'failed'  | "reported 'failed'"
         'success, still there' | '{"status":"success"}'  | true       || 'success' | 'still exists'
         'no answer'            | null                    | true       || 'unknown' | 'Hub API returned 500'
         're-read failed'       | '{"status":"success"}'  | false      || 'success' | 'could not be read back'

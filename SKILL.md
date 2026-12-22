@@ -324,7 +324,7 @@ Exception: `toolCreateHubBackup` checks `confirm` directly without requiring a p
 - If no exact match: AI must suggest similar devices and **ask user to confirm** before using any of them
 - When a tool fails (e.g., `hub_manage_virtual_device`), AI must report the failure — not silently use existing devices as a workaround
 - This prevents accidentally controlling critical systems (HVAC, locks) when user meant a different device
-- The `hub_delete_device` tool has its own extensive safety checklist (requires recent backup, explicit confirmation, audit logging)
+- The `hub_delete_device` tool has its own extensive safety checklist (recent backup, explicit confirmation, `review`, acknowledging the apps that use the device, Protected apps, audit logging)
 
 **Optimized Tool Descriptions** (v0.7.2+):
 - Tool descriptions reduced by ~387 lines for better token efficiency
