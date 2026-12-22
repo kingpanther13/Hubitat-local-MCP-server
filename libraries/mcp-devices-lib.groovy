@@ -4074,9 +4074,9 @@ def toolCallDeviceSwap(args) {
     boolean reviewOnly = args?.review == true
     if (!reviewOnly) {
         try {
-            requireDestructiveConfirm(args?.confirm as Boolean)
+            requireDestructiveConfirm(args?.confirm)
         } catch (IllegalArgumentException e) {
-            if (args?.confirm as Boolean) throw e
+            if (args?.confirm != null && args.confirm != false) throw e
             throw new IllegalArgumentException("${e.message} Or pass review: true to preview the swap without changing anything.".toString())
         }
     }

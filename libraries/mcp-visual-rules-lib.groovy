@@ -1245,7 +1245,7 @@ def toolSetVisualRule(args) {
 }
 
 private Map _toolSetVisualRuleImpl(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     def name = args?.name?.toString()?.trim()
     def hasDefinition = args?.definition != null
     def hasPaused = args?.paused != null
@@ -1627,7 +1627,7 @@ private boolean _vrbDefinitionCountsMatch(String format, Map submitted, Map read
 }
 
 def toolDeleteVisualRule(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     if (args?.appId == null) throw new IllegalArgumentException("appId is required (find it with hub_get_visual_rule).")
     def appId = normalizeRuleId(args.appId)
     _requireUnprotectedAppDeletion(appId)

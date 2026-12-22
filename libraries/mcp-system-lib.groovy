@@ -1713,9 +1713,6 @@ def toolUpdateFirmware(args) {
     args = args ?: [:]
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
-        if (args.confirm != null && !(args.confirm instanceof Boolean)) {
-            throw new IllegalArgumentException("confirm must be true or false (got '${args.confirm}')")
-        }
         if (args.containsKey("version") && !(args.version instanceof String && args.version.trim())) {
             throw new IllegalArgumentException("version must be a firmware version string, e.g. '2.5.3.150' (hub_get_info platformUpdate.availableVersion), got: ${args.version}")
         }

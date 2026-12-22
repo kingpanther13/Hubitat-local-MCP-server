@@ -889,7 +889,7 @@ def toolCreateConnector(args) {
 }
 
 def toolRemoveConnector(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     def name = args?.name?.toString()?.trim()
     if (!name) throw new IllegalArgumentException("Variable name is required")
     boolean force = args?.force == true
@@ -1450,7 +1450,7 @@ private List _meshSharedHubVarNames() {
 }
 
 def toolDeleteHubVariable(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     def varName = args?.name?.toString()?.trim()
     if (!varName) throw new IllegalArgumentException("name is required")
     def force = args?.force == true

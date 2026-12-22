@@ -815,6 +815,37 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    // A confirm that is not a real boolean is refused before anything is sent: Groovy truth would take
+    // the text "false" as true and pass the gate.
+    @spock.lang.Unroll
+    def "#tool refuses confirm=#confirm before any hub call (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        def posted = []
+        script.metaClass.hubInternalPost = { String path, Map body = null -> posted << path; 'x' }
+        script.metaClass._hubReboot = { boolean r, boolean p -> posted << 'reboot'; 'ok' }
+
+        when:
+        def response = useGateways && gateway ?
+            mcpDriver.callTool(gateway, [tool: tool, args: extra + [confirm: confirm]]) :
+            mcpDriver.callTool(tool, extra + [confirm: confirm])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("confirm must be true or false (got '${confirm}')")
+        posted.isEmpty()
+
+        where:
+        [tool, gateway, extra, confirm, useGateways] << [
+            ['hub_shutdown', 'hub_manage_destructive_ops', [:]],
+            ['hub_reboot', 'hub_manage_destructive_ops', [:]],
+            ['hub_delete_variable', 'hub_manage_variables', [name: 'zz_nope']],
+            ['hub_delete_native_app', 'hub_manage_native_rules_and_apps', [appId: '999999']]
+        ].collectMany { t -> ['false', 'yes', 1].collectMany { c -> [true, false].collect { g -> t + [c, g] } } }
+    }
+
     // -------- toolDeleteDevice --------
 
     def "hub_delete_device throws when confirm is not provided"() {
