@@ -58,7 +58,7 @@ private void _attachRadioIncludes(result, args, String radio) {
     if (nodeId) {
         if (radio == "matter") {
             result.matterPairStatus = _radioGetSafe("/hub/matterPairDeviceStatus", [nodeId: nodeId])
-        } else if (zwData?.nodes instanceof List && !zwData.nodes.any { it instanceof Map && it.nodeId?.toString() == (nodeId as Integer).toString() }) {
+        } else if (zwData?.nodes instanceof List && !_zwNodeListed(zwData.nodes as List, nodeId)) {
             // The hub answers "Done" for any node number, so its own node list decides.
             result.nodeError = "Z-Wave node ${nodeId} is not on this hub: zwaveData.nodes does not list it."
             nodeId = null
@@ -2501,13 +2501,6 @@ def toolCallZwave(args) {
             throw new IllegalArgumentException("nodeId is required for action '${action}'.")
         }
         if (nodeId && (needsNode || action in ["antenna_test_start", "reinterview", "link_test_start", "link_test_stop", "cc_command"])) _zwNodeNumber(nodeId)
-        // Z-Wave JS only: refused on the legacy stack before anything is sent; an unreadable stack still sends.
-        def legacy = { String act ->
-            def stack = _radioGetSafe("/hub/zwaveDetails/json")
-            !(stack instanceof Map && stack.zwaveJS == false) ? null :
-                [success: false, action: act, error: "${act} needs the Z-Wave JS stack; this hub runs the legacy stack.",
-                 note: "Nothing was sent. ${act == 'reinterview' ? "On the legacy stack action='node_rediscover' re-reads a node; " : ''}hub_set_zwave(zwaveJs=true) switches the hub to Z-Wave JS (it reboots)."]
-        }
 
         try {
             def resp
@@ -2596,7 +2589,7 @@ def toolCallZwave(args) {
                     return _radioChecked([success: true, action: action, message: "Z-Wave antenna test continue requested.", response: resp], "zwave")
                 case "reinterview":
                     if (!nodeId) throw new IllegalArgumentException("reinterview requires nodeId.")
-                    resp = legacy(action)
+                    resp = _zwJsOnlyRefusal(action)
                     if (resp) return resp
                     resp = _radioGet("/hub/zwave2/reinterview", [node: nodeId])
                     // The UI checks only the HTTP status here, so only an explicit refusal counts.
@@ -2612,7 +2605,7 @@ def toolCallZwave(args) {
                     Integer ltNode = _zwNodeNumber(nodeId)
                     // The test switches the device on and off, outside the device allowlist.
                     requireDestructiveConfirm(_confirmFlag(args.confirm))
-                    resp = legacy(action)
+                    resp = _zwJsOnlyRefusal(action)
                     if (resp) return resp
                     resp = _radioPost("/hub/zwave2/linkReliability/start", groovy.json.JsonOutput.toJson([nodeId: ltNode, rounds: rounds, intervalMs: intervalMs]))
                     if (_radioRefused(resp)) {
@@ -2624,7 +2617,7 @@ def toolCallZwave(args) {
                             note: "Read results with hub_get_radio_details(radio='zwave', nodeId=${nodeId}) (linkReliability). Z-Wave JS only.", response: resp]
                 case "link_test_stop":
                     if (!nodeId) throw new IllegalArgumentException("link_test_stop requires nodeId.")
-                    resp = legacy(action)
+                    resp = _zwJsOnlyRefusal(action)
                     if (resp) return resp
                     resp = _radioPost("/hub/zwave2/linkReliability/abort", groovy.json.JsonOutput.toJson([nodeId: _zwNodeNumber(nodeId)]))
                     if (_radioRefused(resp)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not stop the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
@@ -2637,7 +2630,7 @@ def toolCallZwave(args) {
                     def ccBody = [nodeId: _zwNodeNumber(nodeId), endpoint: (cc.endpoint != null ? _zwIntArg(cc.endpoint, "cc.endpoint") : 0),
                                   commandClass: _zwIntArg(cc.commandClass, "cc.commandClass"), methodName: cc.methodName.toString(), args: (cc.args ?: [])]
                     requireDestructiveConfirm(_confirmFlag(args.confirm))
-                    resp = legacy(action)
+                    resp = _zwJsOnlyRefusal(action)
                     if (resp) return resp
                     resp = _radioPost("/hub/zwave2/ccCommand", groovy.json.JsonOutput.toJson(ccBody))
                     if (_radioRefused(resp)) {
@@ -2645,7 +2638,7 @@ def toolCallZwave(args) {
                     }
                     return [success: true, action: action, nodeId: nodeId, message: "Command ${cc.methodName} sent to node ${nodeId}.", response: resp]
                 case "local_backup_create":
-                    resp = legacy(action)
+                    resp = _zwJsOnlyRefusal(action)
                     if (resp) return resp
                     resp = _radioPost("/hub/zwave/localBackup/create")
                     if (!(resp instanceof Map) || resp.success != true) {
@@ -2657,11 +2650,11 @@ def toolCallZwave(args) {
                 case "local_backup_download":
                     if (!args.jobId) throw new IllegalArgumentException("local_backup_download requires jobId (the jobId from local_backup_create).")
                     if (_confirmFlag(args.confirm) != true) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
-                    return legacy(action) ?: _zwaveBackupDownload(args.jobId.toString())
+                    return _zwJsOnlyRefusal(action) ?: _zwaveBackupDownload(args.jobId.toString())
                 case "local_backup_import":
                     if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
                     if (_confirmFlag(args.confirm) != true) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
-                    return legacy(action) ?: _zwaveBackupImport(args.backupUrl.toString())
+                    return _zwJsOnlyRefusal(action) ?: _zwaveBackupImport(args.backupUrl.toString())
                 case "local_backup_keys":
                     if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")
                     if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("local_backup_keys requires securityKeys: {S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl} as 32-hex-digit strings, plus optional longRange: {S2_Authenticated, S2_AccessControl}.")
@@ -2673,7 +2666,7 @@ def toolCallZwave(args) {
                     _zwValidateNetworkKeys(mainKeys, ["S0_Legacy", "S2_Unauthenticated", "S2_Authenticated", "S2_AccessControl"], "securityKeys", ["longRange"])
                     _zwValidateNetworkKeys(lrKeys, ["S2_Authenticated", "S2_AccessControl"], "securityKeys.longRange")
                     def keyBody = [securityKeys: _zwNormalizeKeys(mainKeys), securityKeysLongRange: _zwNormalizeKeys(lrKeys)]
-                    resp = legacy(action)
+                    resp = _zwJsOnlyRefusal(action)
                     if (resp) return resp
                     resp = _radioPost("/hub/zwave/localBackup/securityKeys/${URLEncoder.encode(args.importId.toString(), 'UTF-8')}", groovy.json.JsonOutput.toJson(keyBody))
                     if (!(resp instanceof Map) || resp.success != true) {
@@ -2805,6 +2798,24 @@ private Map _radioChecked(Map ok, String radio) {
                note: "Read hub_get_radio_details(radio='${radio}'${radio == 'matter' ? '' : ', includeStatus=true'}) before repeating it.", response: r]
     if (ok.nodeId != null) out.nodeId = ok.nodeId
     return out
+}
+
+// Whether the hub's Z-Wave node list carries this node number (a loop: the hub ran the closure form wrong).
+private boolean _zwNodeListed(List nodes, String nodeId) {
+    String want = (nodeId as Integer).toString()
+    for (n in nodes) {
+        if (n instanceof Map && n.nodeId?.toString() == want) return true
+    }
+    return false
+}
+
+// Refuses a Z-Wave JS-only action on the legacy stack; an unreadable stack returns null and the call is sent.
+private Map _zwJsOnlyRefusal(String act) {
+    def stack = _radioGetSafe("/hub/zwaveDetails/json")
+    if (!(stack instanceof Map && stack.zwaveJS == false)) return null
+    String hint = act == "reinterview" ? "On the legacy stack action='node_rediscover' re-reads a node; " : ""
+    return [success: false, action: act, error: "${act} needs the Z-Wave JS stack; this hub runs the legacy stack.",
+            note: "Nothing was sent. ${hint}hub_set_zwave(zwaveJs=true) switches the hub to Z-Wave JS (it reboots)."]
 }
 
 // An argument echoed in an error: cut to 40 characters, and text quoted so 'true' reads as text.
