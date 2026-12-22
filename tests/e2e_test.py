@@ -8630,11 +8630,19 @@ def updated() {}
     def test_set_rule_native_lifecycle(self) -> None:
         clock = native_change("trigger", capability="Certain Time (and optional date)", fields=[
             native_field("time#", "enum", "A specific time"),
-            native_field("atTime#", "time", "2026-01-01T17:00:00.000-0500")])
+            native_field("atTime#", "time", "17:00")])
         # A label that already ends in RM's own " (Paused)" decoration must not read as paused.
         app_id, created = self._rm_rule("Lifecycle", [clock, native_log("native lifecycle")], name_suffix=" (Paused)")
         deleted_inline = False
         try:
+            # The time went in as the HH:mm a page's time input sends, and is stored and scheduled as that.
+            stored = [row.get("value") for name, row in self._rm_settings(app_id).items() if name.startswith("atTime")]
+            assert stored == ["17:00"], stored
+            assert self._rm_health(app_id).get("scheduledJobCount", 0) >= 1, self._rm_health(app_id)
+            for not_a_time in ("24:00", "2026-01-01"):
+                refused = self._rm_refuse(app_id, [native_change("trigger", capability="Certain Time (and optional date)", fields=[
+                    native_field("time#", "enum", "A specific time"), native_field("atTime#", "time", not_a_time)])])
+                assert "Time required as HH:mm in hub time" in refused, refused
             listed = self._rm_listed(app_id)
             assert listed.get("status") == "active" and listed.get("paused") is False, listed
             label = listed.get("name") or listed.get("label")
@@ -11653,9 +11661,9 @@ def updated() {}
             # Give the time a value, so the restore has to write the empty setting back.
             timed = self._rm_open(app_id, "selectConditions")
             timed = self._rm_submit(app_id, timed, control=self._rm_control(timed, title="Edit Condition"))
-            timed = self._rm_submit(app_id, timed, fields={time_field: "2026-01-01T09:15:00.000+0000"})
+            timed = self._rm_submit(app_id, timed, fields={time_field: "09:15"})  # as the page posts it
             self._rm_submit(app_id, timed, control=self._rm_control(timed, name="hasAll"))
-            assert self._rm_settings(app_id)[time_field].get("value") not in (None, ""), "the time was not set"
+            assert "09:15" in str(self._rm_settings(app_id)[time_field].get("value")), "the time was not set"
             assert self._rm_restore(key).get("success") is True
             assert blank_times <= {name for name, row in self._rm_settings(app_id).items()
                                    if row["type"] == "time" and row.get("value") == ""}
@@ -12301,16 +12309,15 @@ def updated() {}
 
     @test("visual_rules")
     def test_visual_rule_classic_lifecycle(self) -> None:
-        # Full VRB round-trip: create from a classic definition (a 1.0 rule, or a translated
-        # 2.0 rule on a hub that only builds 2.0 children), read back via the pure-read
+        # Full VRB round-trip: create from a classic definition, which the tool translates into a
+        # 2.0 rule (the hub keeps 1.0 rules read-only), read back via the pure-read
         # gateway, list, rename+pause, resume, wholesale replace, delete-with-verify.
         switch_id = int(self.get_test_switch_id())
         name = f"{PREFIX}VisualRule"
 
         def _create() -> Any:
-            # A classic definition creates a 1.0 rule where the hub offers that builder; on a
-            # 2.0-only hub the tool translates it up (format 'graph', translatedFrom 'classic')
-            # rather than refusing, so there is no retry branch -- every outcome is a rule.
+            # A classic definition is translated up (format 'graph', translatedFrom 'classic')
+            # rather than refused, so there is no retry branch.
             return self.client.call_tool("hub_manage_rule_machine", {
                 "tool": "hub_set_visual_rule",
                 "args": {"name": name, "confirm": True,
@@ -12329,7 +12336,7 @@ def updated() {}
             # read-back so the rest of the lifecycle still runs deterministically.
             rb = self._get_visual_rule(app_id)
             fmt = rb.get("format")
-            assert fmt in ("classic", "graph"), f"read-back of dropped-create rule has unknown format {fmt!r}: {rb}"
+            assert fmt == "graph", f"read-back of dropped-create rule must be a 2.0 rule, got format {fmt!r}: {rb}"
             print(f"    hub_set_visual_rule create: created/format assertions skipped (relay 504); "
                   f"adopted appId {app_id}, format {fmt!r} via read-back")
         else:
@@ -12340,7 +12347,8 @@ def updated() {}
             assert created.get("success") is True, f"hub_set_visual_rule create did not verify: {created}"
             assert created.get("created") is True, f"create response missing created=true: {created}"
             fmt = created.get("format")
-            assert fmt in ("classic", "graph"), f"create returned an unknown format {fmt!r}: {created}"
+            assert fmt == "graph", f"create must return a 2.0 rule, got format {fmt!r}: {created}"
+            assert created.get("translatedFrom") == "classic", f"a classic definition must be translated: {created}"
 
         try:
             # READ back through the pure-read gateway: name/format/definition round-trip.
@@ -12349,53 +12357,6 @@ def updated() {}
             assert got.get("name") == name, f"read-back name mismatch: {got.get('name')!r} != {name!r}"
             assert got.get("format") == fmt, f"read-back format {got.get('format')!r} != create format {fmt!r}"
             self._assert_trigger_device(got, fmt, switch_id)
-
-            if fmt == "classic":
-                # FORMAT MISMATCH on EDIT: a 2.0 editor definition aimed at this 1.0 rule is
-                # refused per-rule (no `hubNativeFormat` -- the hub's builders were not measured).
-                mismatch = self.client.call_tool_failure("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"appId": app_id, "confirm": True, "definition": {
-                        "triggers": [{"type": "switch", "config": {"switches": [switch_id], "switchEvent": "Turns off"}}],
-                        "thenActions": [{"type": "turnOff", "config": {"switches": [switch_id]}}]}}})
-                assert mismatch.get("format") == "classic", \
-                    f"an editor definition on a 1.0 rule must be refused as a format mismatch: {mismatch}"
-                assert str(mismatch.get("error", "")).startswith(f"Rule {app_id} is a Visual Rule Builder 1.0 rule"), \
-                    f"the edit-path refusal must name the rule, not the hub: {mismatch}"
-                assert "hubNativeFormat" not in mismatch, \
-                    f"an edit did not measure the hub's builders, so it must not claim hubNativeFormat: {mismatch}"
-                unchanged = self._get_visual_rule(app_id)
-                assert unchanged.get("format") == "classic" and unchanged.get("whenNodes"), \
-                    f"the refused edit must have left the 1.0 rule untouched: {unchanged}"
-                # The refusal's own advice -- fetch the current shape and send it back -- must
-                # work verbatim: the read's envelope keys (success/appId/format/name/rawName/
-                # rulePaused) are ignored, not refused as unknown classic keys.
-                fb = self._soft_write(
-                    lambda: self.client.call_tool("hub_manage_rule_machine", {
-                        "tool": "hub_set_visual_rule",
-                        "args": {"appId": app_id, "confirm": True, "definition": unchanged}}),
-                    lambda: True,
-                    "hub_set_visual_rule edit (classic read fed back)",
-                )
-                if not fb["relayDropped"]:
-                    assert fb["response"].get("success") is True, \
-                        f"a classic read fed straight back must be accepted: {fb['response']}"
-                # A misspelled classic key is refused before any write (-32602), not read as "none".
-                typo = {"whenNodes": unchanged.get("whenNodes"), "thenNodez": unchanged.get("thenNodes"), "elseNodes": []}
-                try:
-                    refused = self.client.call_tool("hub_manage_rule_machine", {
-                        "tool": "hub_set_visual_rule",
-                        "args": {"appId": app_id, "confirm": True, "definition": typo}})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    detail = str(exc)
-                    if "504" in detail:
-                        raise SkipTest("classic-key refusal lost to relay 504") from exc
-                    assert "thenNodez" in detail, f"the -32602 must name the unknown classic key: {detail}"
-                else:
-                    raise AssertionError(f"a misspelled classic key must be refused with -32602, got: {refused}")
-                still_classic = self._get_visual_rule(app_id)
-                assert still_classic.get("thenNodes"), \
-                    f"the refused classic edit must have left the actions in place: {still_classic}"
 
             # HEALTH on a Visual Rule (issue #254): hub_get_rule must NOT reject a VRB
             # rule -- it reports the engine-native verdict. ruleFormat identifies which engine
@@ -12429,22 +12390,13 @@ def updated() {}
                 assert self._get_visual_rule(app_id).get("rulePaused") is paused, f"hub_call_rule {action} did not land"
             # A Visual Rule Builder 2.0 rule's actions run through the builder's run endpoint. Its action turns the
             # switch off, so the switch is turned on first: a run that did nothing would leave it on.
-            if fmt == "graph":
-                self.client.call_tool("hub_call_device_command", {"deviceId": str(switch_id), "command": "on"})
-                lit = self._wait_attribute(switch_id, "switch", "on", timeoutMs=4000)
-                assert lit.get("converged") is True, f"the test switch did not turn on before the run: {lit}"
-                ran = self.client.call_tool_result("hub_call_rule", {"ruleId": int(app_id), "action": "actions"})
-                assert ran.get("success") is True and ran.get("rmAction") == "ruleBuilderRun", ran
-                dark = self._wait_attribute(switch_id, "switch", "off", timeoutMs=8000)
-                assert dark.get("converged") is True, f"the Visual Rule's actions did not turn the switch off: {dark}"
-            else:
-                # The classic builder has no run button, so the run is refused before anything is sent.
-                try:
-                    ran = self.client.call_tool("hub_call_rule", {"ruleId": int(app_id), "action": "actions"})
-                except McpToolError as exc:
-                    ran = _tool_error_payload(exc)
-                assert "Visual Rule Builder 1.0 rules have no run button" in str(ran.get("error")) \
-                    and "Nothing was dispatched" in str(ran.get("error")), ran
+            self.client.call_tool("hub_call_device_command", {"deviceId": str(switch_id), "command": "on"})
+            lit = self._wait_attribute(switch_id, "switch", "on", timeoutMs=4000)
+            assert lit.get("converged") is True, f"the test switch did not turn on before the run: {lit}"
+            ran = self.client.call_tool_result("hub_call_rule", {"ruleId": int(app_id), "action": "actions"})
+            assert ran.get("success") is True and ran.get("rmAction") == "ruleBuilderRun", ran
+            dark = self._wait_attribute(switch_id, "switch", "off", timeoutMs=8000)
+            assert dark.get("converged") is True, f"the Visual Rule's actions did not turn the switch off: {dark}"
 
             # LIST: no-args mode must include the new rule.
             listed = self._get_visual_rule()
@@ -12524,7 +12476,7 @@ def updated() {}
                 assert rr["response"].get("success") is True and rr["response"].get("verified") is True, \
                     f"definition replacement not verified: {rr['response']}"
             got = self._get_visual_rule(app_id)
-            replaced_blob = json.dumps(got.get("whenNodes") if fmt == "classic" else got.get("definition"))
+            replaced_blob = json.dumps(got.get("definition"))
             assert "Turns on" in replaced_blob, \
                 f"replaced definition did not round-trip 'Turns on': {replaced_blob[:300]}"
             self._check_visual_literal_pause_name(app_id, f"{PREFIX}VisualRuleLiteral (Paused)")
@@ -12566,11 +12518,11 @@ def updated() {}
         name = f"{PREFIX}VrbRestore"
 
         def _create() -> Any:
-            # Same contract as the lifecycle test: classic -> 1.0 rule, or translated to 2.0 on a
-            # hub that can only build 2.0 children. No retry branch exists.
+            # Same contract as the lifecycle test: a classic definition is translated to a 2.0 rule.
+            # Created paused: the rule is paused before its definition is saved, and the snapshot keeps that.
             return self.client.call_tool("hub_manage_rule_machine", {
                 "tool": "hub_set_visual_rule",
-                "args": {"name": name, "confirm": True,
+                "args": {"name": name, "confirm": True, "paused": True,
                          "definition": self._vrb_definition("classic", switch_id, "Turns off")}})
 
         cw = self._soft_write(
@@ -12584,7 +12536,7 @@ def updated() {}
             self.created_native_app_ids.append(str(app_id))
             rb = self._get_visual_rule(app_id)
             fmt = rb.get("format")
-            assert fmt in ("classic", "graph"), f"read-back of dropped-create rule has unknown format {fmt!r}: {rb}"
+            assert fmt == "graph", f"read-back of dropped-create rule must be a 2.0 rule, got format {fmt!r}: {rb}"
             print(f"    VRB create: success/format assertions skipped (relay 504); adopted appId {app_id}, format {fmt!r}")
         else:
             created = cw["response"]
@@ -12593,7 +12545,9 @@ def updated() {}
             self.created_native_app_ids.append(str(app_id))
             assert created.get("success") is True, f"hub_set_visual_rule create did not verify: {created}"
             fmt = created.get("format")
-            assert fmt in ("classic", "graph"), f"create returned an unknown format {fmt!r}: {created}"
+            assert fmt == "graph", f"create must return a 2.0 rule, got format {fmt!r}: {created}"
+            assert created.get("rulePaused") is True and created.get("activated") is False, \
+                f"a rule created with paused=true must come back paused and not running: {created}"
 
         # DELETE through hub_delete_native_app -- THIS path takes the VRB-aware
         # snapshot (the feature's entry point); hub_delete_visual_rule does not.
@@ -12658,6 +12612,7 @@ def updated() {}
             assert restored.get("recreated") is True, \
                 f"restoring a DELETED rule must recreate, not patch in place: {restored}"
             assert restored.get("verified") is True, f"restore read-back did not verify: {restored}"
+            assert restored.get("rulePaused") is True, f"a rule deleted while paused must be restored paused: {restored}"
             assert restored.get("format") == fmt, \
                 f"restored format {restored.get('format')!r} != created format {fmt!r}: {restored}"
             assert new_id and str(new_id) != str(app_id), \
@@ -12893,12 +12848,6 @@ def updated() {}
                   f"assertions skipped (relay 504); adopted appId {app_id}")
         else:
             created = cw["response"]
-            if created.get("hubNativeFormat") == "classic":
-                # A hub too old for Visual Rules Builder 2.0 cannot host a composed graph at
-                # all (it answers with the format-mismatch envelope, its shell already
-                # force-deleted). A hub-vintage fact, not a regression.
-                raise SkipTest("this hub's Visual Rules Builder cannot create 2.0 (graph) "
-                               "rules -- the editor form does not apply")
             app_id = created.get("appId")
             assert app_id, f"editor-form create did not return an appId: {created}"
             self.created_native_app_ids.append(str(app_id))
@@ -12909,10 +12858,8 @@ def updated() {}
                 f"a valid editor definition must ACTIVATE, not land as an inactive draft: {created}"
             assert not created.get("validationErrors"), \
                 f"a valid editor definition must come back with no validationErrors: {created}"
-            # The versioned child-create route is what a supported hub (platform 2.5.1+) answers;
-            # the legacy builder page is only reached when the parent REFUSES that route.
             assert created.get("createRoute") == "createchild", \
-                f"a supported hub creates the child through the versioned route: {created}"
+                f"a new rule comes from the Visual Rules Builder app's own create route: {created}"
             # The hub's own storage verdict rides the response when the firmware sends it, and a
             # clean create must not carry a false one.
             if "storedSuccessfully" in created:

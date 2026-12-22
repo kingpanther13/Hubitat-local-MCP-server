@@ -8,6 +8,7 @@ on:
       - '*.groovy'
       - 'packageManifest.json'
       - 'tests/sandbox_lint.py'
+      - 'tests/handwritten_checks.json'
       - 'libraries/**'
       - 'tools/build-release-app.py'
       - 'tools/strip_source.py'
