@@ -688,7 +688,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         label                      | args                                                                              | expected
         'snake_case linkTest key'  | [action: 'link_test_start', linkTest: [interval_ms: 5000]]                       | 'Unknown linkTest field(s): interval_ms. Valid: rounds, intervalMs.'
         'snake_case cc key'        | [action: 'cc_command', cc: [command_class: 37, methodName: 'get']]               | 'Unknown cc field(s): command_class. Valid: commandClass, methodName, endpoint, args.'
-        'negative endpoint'        | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', endpoint: -1]]  | "cc.endpoint must be a whole number of 0 or more (decimal or 0x hex), got '-1'."
+        'negative endpoint'        | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', endpoint: -1]]  | "cc.endpoint must be a whole number of 0 or more (decimal or 0x hex), got -1."
         'oversized command class'  | [action: 'cc_command', cc: [commandClass: '99999999999', methodName: 'get']]     | "cc.commandClass must be a whole number of 0 or more (decimal or 0x hex), got '99999999999'."
         'unknown cc key'           | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', cmd: 'x']]      | 'Unknown cc field(s): cmd. Valid: commandClass, methodName, endpoint, args.'
     }

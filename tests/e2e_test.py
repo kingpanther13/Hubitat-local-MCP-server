@@ -3838,7 +3838,7 @@ class TestRunner:
         # stop at the confirm gate. enabled=False with region is safe for the same reason: the enabled branch
         # runs first and returns, so a regression reaches the confirm gate, never the region write.
         refusal = self._expect_tool_refusal("hub_set_zwave", {"enabled": "true"},
-                                            "enabled must be a boolean (true or false), got: true")
+                                            "enabled must be a boolean (true or false), got: 'true'")
         assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
         self._expect_tool_refusal("hub_set_zwave", {"enabled": False, "region": "US"}, "One operation per call; got [")
         self._expect_tool_refusal("hub_call_zwave", {"action": "cc_command", "nodeId": "abc",
@@ -3857,6 +3857,19 @@ class TestRunner:
                               ("local_backup_import", {"backupUrl": "https://example.invalid/z.tar.gz"})):
             self._expect_tool_refusal("hub_call_zwave", {"action": action, "confirm": "false", **extra},
                                       "confirm must be true or false (got 'false'): send the JSON boolean, not text or a number.")
+        # Read flags must be JSON booleans: the text "false" used to switch the extra on.
+        self._expect_tool_refusal("hub_get_radio_details", {"radio": "zwave", "includeTopology": "false"},
+                                  "includeTopology must be a boolean (true or false), got: 'false'")
+        # The hub answers "Done" for any node number, so a node its list lacks gets nodeError instead.
+        nodes = (details.get("zwaveData") or {}).get("nodes") if isinstance(details.get("zwaveData"), dict) else None
+        if isinstance(nodes, list) and not any(isinstance(n, dict) and str(n.get("nodeId")) == "3999" for n in nodes):
+            unlisted = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": "3999"})
+            assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
+                f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
+        # Z-Wave JS-only actions are refused on the legacy stack before anything is sent.
+        if isinstance(details.get("zwaveData"), dict) and details["zwaveData"].get("zwaveJS") is False:
+            self._expect_tool_refusal("hub_call_zwave", {"action": "reinterview", "nodeId": "3999"},
+                                      "reinterview needs the Z-Wave JS stack; this hub runs the legacy stack.")
 
     @test("diagnostics")
     def test_set_zigbee_enabled_idempotent(self) -> None:
@@ -3883,6 +3896,15 @@ class TestRunner:
             expected_channels = ("unavailable",) if zb_channel == 0 else (zb_channel, "unavailable")
             assert info.get("zigbeeChannel") in expected_channels, \
                 f"hub_get_info must report the same Zigbee channel as the radio details ({zb_channel}): {info.get('zigbeeChannel')}"
+        # Channel and power are whole numbers the hub offers; both refusals send nothing.
+        self._expect_tool_refusal("hub_set_zigbee", {"channel": "abc", "powerLevel": 8},
+                                  "channel must be a whole number, got: 'abc'")
+        zdata = details.get("zigbeeData") if isinstance(details.get("zigbeeData"), dict) else {}
+        channels, powers = zdata.get("channels"), zdata.get("powerLevels")
+        # Only when the hub lists both and lacks 27: an unreadable list would send the write.
+        if isinstance(channels, list) and channels and 27 not in channels and isinstance(powers, list) and powers:
+            self._expect_tool_refusal("hub_set_zigbee", {"channel": 27, "powerLevel": powers[0]},
+                                      "The hub does not offer channel 27")
 
     @test("diagnostics")
     def test_call_zwave_repair_start_then_cancel(self) -> None:
@@ -4051,9 +4073,9 @@ class TestRunner:
             # before any hub read, and such a hub has no settings to change.
             for name in current:
                 self._expect_tool_refusal("hub_set_zigbee", {name: "true"},
-                                          f"{name} must be a boolean (true or false), got: true")
+                                          f"{name} must be a boolean (true or false), got: 'true'")
         refusal = self._expect_tool_refusal("hub_set_zigbee", {"enabled": "true"},
-                                            "enabled must be a boolean (true or false), got: true")
+                                            "enabled must be a boolean (true or false), got: 'true'")
         assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
         args = {"pingDevice": {"deviceId": "0", "enabled": False}}
         try:
