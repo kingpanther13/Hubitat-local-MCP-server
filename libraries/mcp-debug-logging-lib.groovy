@@ -906,7 +906,7 @@ private String _bugReportScrubSecrets(String text) {
             [start, end]
         }
         // A list or object ends at its matching bracket, brackets in strings aside, or at the end of the text when it was cut off.
-        def bracket = src =~ /(?<!\\)(\\*+)(")|(?<=[\[{:, ])'[^'\r\n]*+'(?=\s*+[,:\]}])|[\[\]{}]/
+        def bracket = src =~ /(?<!\\)(\\*+)(")|(?<=[\[{:, ])'[^'\r\n]*+'(?=\s*+[,:\]}])|([\[{])|[\]}]/
         def structureEnd = { int from ->
             int depth = 0
             int at = from
@@ -915,9 +915,9 @@ private String _bugReportScrubSecrets(String text) {
                 if (bracket.group(2) != null) {
                     if (quoteEnd(at, bracket.group(1).length(), '"') < 0) break
                     at = quoteOrLine.end()
-                } else if (bracket.group() in ["{", "["]) {
+                } else if (bracket.group(3) != null) {
                     depth++
-                } else if (bracket.group() in ["}", "]"] && --depth == 0) {
+                } else if (bracket.group().length() == 1 && --depth == 0) {
                     return at
                 }
             }
@@ -933,17 +933,20 @@ private String _bugReportScrubSecrets(String text) {
         def field = src =~ /\G(?:[^\s"',;]|[,;](?!${nextField}))++/
         // The [start, end] to hide in the value at `from`, or null to keep it. `json`: the name was quoted.
         def valueSpan = { String name, int from, String sep, boolean json ->
-            boolean header = name ==~ /(?i).*(?:authorization|cookies?)/
+            def ending = name =~ /(?i)(?:(authorization)|(cookies?)|codes?|pins?)\z/
+            boolean ends = ending.find()
+            boolean cookies = ends && ending.group(2) != null
+            boolean header = cookies || (ends && ending.group(1) != null)
+            boolean codes = ends && !header
             boolean password = name =~ /(?i)pass|pwd|psw/
-            boolean codes = name ==~ /(?i).*(?:codes?|pins?)/
             if (!header && flag.find(from)) return null
             def span = quoted(from, json)
             if (span != null) return span
-            if (from < src.length() && src.charAt(from).toString() in ["{", "["] && (json || codes || name ==~ /.*[sS]/)) return [from, structureEnd(from)]
+            if ((src.startsWith("{", from) || src.startsWith("[", from)) && (json || codes || name.toLowerCase().endsWith("s"))) return [from, structureEnd(from)]
             int listed = codes && codeList.find(from) ? codeList.end() : -1
             // Past a line break, an unquoted value counts only as a list of codes, unless the name is JSON.
-            if (!json && sep =~ /[\r\n]/) return listed < 0 ? null : [from, listed]
-            if (name ==~ /(?i).*cookies?/) return cookie.find(from) ? [from, cookie.end()] : null
+            if (!json && (sep.contains("\n") || sep.contains("\r"))) return listed < 0 ? null : [from, listed]
+            if (cookies) return cookie.find(from) ? [from, cookie.end()] : null
             // After a scheme word (Bearer), which stays, any value goes. A password may itself be such a word, so there both go.
             int start = scheme.find(from) ? scheme.end() : from
             boolean any = header || start > from
@@ -970,7 +973,6 @@ private String _bugReportScrubSecrets(String text) {
         List spans = []
         // key=, sig= and auth= are ordinary words elsewhere, so they count only right before the value. A plain key=status stays.
         def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
-        def equalSigns = src =~ /\G=++/
         // A device attribute is a {name, dataType, value} row, so the name to judge is a value itself, before or after the one to hide.
         String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
         def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
@@ -987,8 +989,8 @@ private String _bugReportScrubSecrets(String text) {
             // An escaped line break before a name (\npin: 1234) reads as its first letter.
             if (!secret(name) && key.start() > 0 && src.substring(key.start() - 1, key.start()) == "\\" && name.length() > 1) name = name.substring(1)
             // pin == 1234 compares; password==abc, written tight, may still be a value that starts with an =.
-            if (sep.endsWith("=") && equalSigns.find(pos)) {
-                pos = equalSigns.end()
+            if (sep.endsWith("=") && src.startsWith("=", pos)) {
+                while (src.startsWith("=", pos)) pos++
                 if (sep != "=" || flag.find(pos)) continue
             }
             def span = null
@@ -1001,9 +1003,12 @@ private String _bugReportScrubSecrets(String text) {
                 if (span == null || !rowName.find(span[1]) || !secret(rowName.group(1))) span = null
             } else if (secret(name)) {
                 span = valueSpan(name, pos, sep, json)
-            } else if (sep == "=" && name ==~ /(?i)(?:.*[._ -])?(?:sig|auth|key)/) {
-                boolean quotedValue = quoteOpen.find(pos)
-                if (quotedValue ? name ==~ /(?i)(?:.*\s)?(?:sig|auth|key)/ : !(name ==~ /(?i)(?:.*\s)?key/ && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+            } else if (sep == "=") {
+                def ordinary = name =~ /(?i)(?:.*([._ -]))?(?:sig|auth|(key))/
+                if (ordinary.matches()) {
+                    boolean bare = ordinary.group(1) == null || ordinary.group(1) == " "
+                    if (quoteOpen.find(pos) ? bare : !(bare && ordinary.group(2) != null && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+                }
             }
             if (span != null) {
                 spans << span
