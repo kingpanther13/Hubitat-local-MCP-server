@@ -4064,7 +4064,7 @@ class TestRunner:
         # reset wipes a network and a firmware flash can brick hardware; the network target
         # (disconnect_wifi/disconnect_ethernet) and the cloud target (disable) would sever the test
         # hub's own connectivity / cloud MCP endpoint -- so NONE of those live actions are exercised
-        # here (they are manual-only; see tests/BAT-v2.md). Assert only the safety gate: calling the
+        # here (they are manual-only; see tests/BAT-v2.md). Assert only refusals made before any hub call, first the
         # radio reset WITHOUT confirm is refused. confirm is a REQUIRED schema param, so the refusal
         # surfaces as an isError result ("Missing required parameter: confirm") that call_tool raises,
         # OR a raised McpError/-32602 -- accept either. Nothing is ever actually reset.
@@ -4082,9 +4082,30 @@ class TestRunner:
                           for s in ("confirm", "safety check", "required parameter"))
         assert refused, \
             f"hub_call_destructive_ops reset without confirm must be refused by the safety gate, got: {detail}"
+        # Argument refusals come before the confirm gate, so every leg below sends confirm=False: should an
+        # argument check ever let a call through, the gate still refuses it and nothing runs.
         # A batch firmware run without its target nodes is refused before anything is flashed.
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_batch_start",
-                                                               "nodeId": "4", "confirm": True}, "batch.nodeIds")
+                                                               "nodeId": "4", "fileName": "fw.otz", "confirm": False},
+                                  "zwave device_firmware_batch_start requires batch.nodeIds.")
+        # An argument in the schema that the chosen action does not take is named, with the action's valid ones.
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "cloud", "action": "disable", "fileName": "fw.otz",
+                                                               "confirm": False},
+                                  "fileName does not apply to target 'cloud' action 'disable'. Nothing was changed. "
+                                  "Valid: target, action, confirm.")
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "reset", "batch": {"nodeIds": [5]},
+                                                               "confirm": False},
+                                  "batch does not apply to target 'zwave' action 'reset'.")
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_batch_start_available",
+                                                               "nodeId": "4", "updateId": "u-1",
+                                                               "batch": {"nodeIds": [5], "timeout": 60}, "confirm": False},
+                                  "Unknown batch field(s): timeout. Valid: nodeIds, inactivityTimeoutSeconds.")
+        # An action the target does not have is refused with that target's actions.
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "thread", "action": "zigbee_firmware", "confirm": False},
+                                  "Unknown action 'zigbee_firmware' for target 'thread'. Valid: reset.")
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_abort",
+                                                               "nodeId": "kitchen", "confirm": False},
+                                  "nodeId must be a decimal Z-Wave node number, got 'kitchen'.")
         # The Thread network reset is refused by the same gate before anything is erased.
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "thread", "action": "reset", "confirm": False},
                                   "SAFETY CHECK FAILED")

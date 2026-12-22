@@ -96,7 +96,9 @@ private void _attachRadioIncludes(result, args, String radio) {
             // ({available, entitled, firmwareVersion, zwaveJSVersion}) and a batch firmware run.
             zwaveJs: _radioGetSafe("/hub/zwave2/updateStatus"),
             zwaveLocalBackup: _radioGetSafe("/hub/zwave/localBackup/status"),
-            zwaveFirmwareBatch: _radioGetSafe("/hub/zwave/deviceFirmware/batchProgress")
+            zwaveFirmwareBatch: _radioGetSafe("/hub/zwave/deviceFirmware/batchProgress"),
+            // The hub radio's own firmware update ({stage, status, message}), started by hub_call_destructive_ops.
+            zwaveChipFirmware: _radioGetSafe("/hub/zwave/updateHubFirmwareStatus")
         ]
         // Legacy-stack only: Z-Wave JS answers these routes with a 500.
         if (zwData != null && !zwaveJs) {
@@ -2582,19 +2584,6 @@ def toolCallZwave(args) {
     }.call(null)
 }
 
-// Shared result for the firmware-service and batch flashes: the hub answers {success, message}.
-private Map _zwFirmwareStartResult(String action, resp, nodeId) {
-    if (_radioRefused(resp, true)) {
-        return [success: false, target: "zwave", action: action, error: "The hub did not start the firmware update: ${_radioReason(resp)}",
-                note: "Firmware 2.5.2 refuses device firmware updates over Remote Admin, and batch updates need Z-Wave JS.", response: resp]
-    }
-    return [success: true, target: "zwave", action: action, nodeId: nodeId?.toString(),
-            message: "Z-Wave device firmware update started.",
-            warning: "Do NOT power-cycle the devices or the hub during the flash; interruption can brick a device.",
-            note: "Poll hub_get_radio_details(includeFirmware=true, nodeId=${nodeId}) (firmware.node.progress) or includeStatus=true (status.zwaveFirmwareBatch) for a batch.",
-            response: resp]
-}
-
 private Integer _zwNodeNumber(String nodeId) {
     if (!(nodeId ==~ /\d+/)) throw new IllegalArgumentException("nodeId must be a decimal Z-Wave node number, got '${nodeId}'.")
     return nodeId as Integer
@@ -2990,191 +2979,204 @@ private Map _threadRefusal(String action, resp, String subject = action) {
             note: "Read the Thread state with hub_get_radio_details(radio='thread') before repeating it; see hub_get_tool_guide(section='hub_admin_write_radios')."]
 }
 
-// hub_call_destructive_ops: the single confirm-gated destructive-operations tool. Covers radio
-// network/fabric wipes + firmware flashes (target=zwave|zigbee|matter; thread has reset only), network disconnects
-// (target=network), and cloud-controller disable/enable (target=cloud). Misfire-proof: explicit target
-// + explicit action, no defaults, confirm=true required for every path.
+// A pre-check read before a destructive call: a fault reads as null ("could not be read, nothing
+// was changed"), not as the destructive call's unknown outcome.
+private _preRead(String path) {
+    try { return _radioGet(path) } catch (IllegalStateException guardErr) { throw guardErr } catch (Exception e) { return null }
+}
+
+// hub_call_destructive_ops: the confirm-gated destructive tool. Each action calls its endpoint as the
+// hub's own page does and reads the answer the way that page does. Arguments are checked first (no
+// hub call), then confirm and the backup, then the hub.
 def toolCallDestructiveOps(args) {
-    requireDestructiveConfirm(args.confirm)
-    def target = args.target?.toString()
-    def action = args.action?.toString()
-    if (!target) throw new IllegalArgumentException("target is required: zwave, zigbee, matter, thread, network, or cloud.")
-    if (!action) throw new IllegalArgumentException("action is required (depends on target): radio reset/firmware actions, network disconnect_wifi/disconnect_ethernet, or cloud disable/enable.")
+    // A closure carries its constants in its own class, off the server class's constant pool.
+    return { wrapped ->
+        // action: [targets, required arguments, optional arguments]
+        Map actions = [
+            reset: [["zwave", "zigbee", "matter", "thread"]],
+            device_firmware_start: [["zwave"], ["nodeId", "fileName"], ["targetIndex"]],
+            device_firmware_start_available: [["zwave"], ["nodeId", "updateId"]],
+            device_firmware_batch_start: [["zwave"], ["nodeId", "batch", "fileName"], ["targetIndex"]],
+            device_firmware_batch_start_available: [["zwave"], ["nodeId", "batch", "updateId"]],
+            device_firmware_batch_abort: [["zwave"]],
+            device_firmware_abort: [["zwave"], ["nodeId"]],
+            local_backup_restore: [["zwave"], ["importId"]],
+            zwave_chip_firmware: [["zwave"]],
+            zigbee_firmware: [["zigbee"]],
+            disconnect_wifi: [["network"]],
+            disconnect_ethernet: [["network"]],
+            disable: [["cloud"]],
+            enable: [["cloud"]]
+        ]
+        List targets = ["zwave", "zigbee", "matter", "thread", "network", "cloud"]
+        String target = args.target?.toString()
+        String action = args.action?.toString()
+        if (!(target in targets)) throw new IllegalArgumentException("${target ? "Unknown target '${target}'" : 'target is required'}. Valid: ${targets.join(', ')}.")
+        def forTarget = actions.findAll { k, v -> target in v[0] }.keySet()
+        if (!(action in forTarget)) throw new IllegalArgumentException("${action ? "Unknown action '${action}'" : 'action is required'} for target '${target}'. Valid: ${forTarget.join(', ')}.")
+        List spec = actions[action]
+        List req = spec.size() > 1 ? spec[1] : []
+        List valid = ["target", "action", "confirm"] + req + (spec.size() > 2 ? spec[2] : [])
+        def extra = args.keySet().collect { it.toString() }.findAll { !(it in valid) && it != "bestPracticeKey" && !it.startsWith("__") }
+        if (extra) throw new IllegalArgumentException("${extra.sort().join(', ')} ${extra.size() == 1 ? 'does' : 'do'} not apply to target '${target}' action '${action}'. Nothing was changed. Valid: ${valid.join(', ')}.")
+        def batch = ("batch" in req) ? _zwArgObject(args.batch, "batch", ["nodeIds", "inactivityTimeoutSeconds"]) : [:]
+        def missing = req.findAll { it != "batch" && (args[it] == null || args[it].toString().trim() == "") }
+        if ("batch" in req && !(batch.nodeIds instanceof List && batch.nodeIds)) missing << "batch.nodeIds"
+        if (missing) throw new IllegalArgumentException("${target} ${action} requires ${missing.join(' and ')}. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_destructive').")
+        Integer node = args.nodeId != null ? _zwNodeNumber(args.nodeId.toString()) : null
+        Integer fwTarget = args.targetIndex != null ? _zwIntArg(args.targetIndex, "targetIndex") : 0
+        List batchNodes = batch.nodeIds ? batch.nodeIds.collect { _zwNodeNumber(it.toString()) } : null
+        Integer inactivity = batch.inactivityTimeoutSeconds != null ? _zwIntArg(batch.inactivityTimeoutSeconds, "batch.inactivityTimeoutSeconds") : 600
+        requireDestructiveConfirm(args.confirm)
 
-    // Network + cloud targets are not radio ops -- route them to their own handlers (still confirm-gated above).
-    if (target == "network") return _destructiveNetworkOp(action)
-    if (target == "cloud") return _destructiveCloudOp(action)
-
-    // --- Radio targets (zwave | zigbee | matter | thread) ---
-    def radio = target
-    try {
+        String guide = "See hub_get_tool_guide(section='hub_admin_write_destructive')."
+        Closure refused = { String what, r, String note ->
+            [success: false, target: target, action: action, error: "The hub did not ${what}: ${r != null && !(r instanceof Map) ? "it answered ${r.toString().take(200)}" : _radioReason(r)}",
+             note: note, response: r instanceof Map ? r : null]
+        }
+        String zigbeeStopped = null
         def resp
-        // --- Network/fabric wipe (unpairs all devices) ---
-        if (action == "reset" && radio == "thread") {
-            resp = _radioPost("/hub/thread/network/reset", "{}")
-            if (_threadRefused(resp)) return [target: radio] + _threadRefusal(action, resp, "the Thread network reset")
-            mcpLog("warn", "hub-admin", "DESTRUCTIVE: thread network reset via MCP")
-            return [success: true, target: radio, action: action,
-                    message: "Thread network reset accepted by the hub.",
-                    note: "Confirm it in hub_get_radio_details(radio='thread').",
-                    warning: "This is irreversible. Thread devices that used this network must be re-paired.",
-                    lastBackup: formatTimestamp(state.lastBackupTimestamp), response: resp]
-        }
-        if (action == "reset") {
-            def path
-            switch (radio) {
-                case "zwave": path = "/hub/zwave/resetJson"; break
-                case "zigbee": path = "/hub/zigbee/reset"; break
-                case "matter": path = "/hub/matter/reset"; break
-                default: throw new IllegalArgumentException("target must be zwave, zigbee, matter, or thread for reset.")
+        try {
+            switch (action) {
+                case "reset":
+                    if (target == "thread") {
+                        resp = _radioPost("/hub/thread/network/reset", "{}")
+                        if (_threadRefused(resp)) return [target: target] + _threadRefusal(action, resp, "the Thread network reset")
+                    } else {
+                        resp = _radioGet("/hub/${target}/${target == 'zwave' ? 'resetJson' : 'reset'}")
+                        // The Z-Wave and Matter pages need a JSON answer and ignore what it says; the Zigbee page ignores the answer.
+                        if (target == "zigbee" ? _radioRefused(resp instanceof Map ? resp : null) : _threadRefused(resp)) {
+                            return refused("accept the ${target} reset", resp, "Read hub_get_radio_details(radio='${target}') before repeating it. ${guide}")
+                        }
+                    }
+                    mcpLog("warn", "hub-admin", "DESTRUCTIVE: ${target} reset via MCP")
+                    String radioName = [zwave: "Z-Wave", zigbee: "Zigbee", matter: "Matter", thread: "Thread network"][target]
+                    return [success: true, target: target, action: action, message: "${radioName} reset accepted by the hub.",
+                            warning: "This is irreversible. Every ${radioName - ' network'} device on it must be re-paired.",
+                            note: "Confirm it in hub_get_radio_details(radio='${target}').",
+                            lastBackup: formatTimestamp(state.lastBackupTimestamp), response: resp]
+                case "device_firmware_start":
+                case "device_firmware_start_available":
+                case "device_firmware_batch_start":
+                case "device_firmware_batch_start_available":
+                    boolean isBatch = action.contains("batch")
+                    Map body = isBatch ? [sourceNodeId: node, nodeIds: batchNodes, inactivityTimeoutSeconds: inactivity] : [nodeId: node]
+                    if (args.updateId != null) body.updateId = args.updateId
+                    else body += [target: fwTarget, fileName: args.fileName.toString()]
+                    String path = "/hub/zwave/deviceFirmware/" + (args.updateId != null ? "startAvailable" : "start") + (isBatch ? "Batch" : "")
+                    resp = _radioPost(path, groovy.json.JsonOutput.toJson(body))
+                    if (_radioRefused(resp, true)) return refused("start the firmware update", resp, guide)
+                    return [success: true, target: target, action: action, nodeId: node.toString(),
+                            message: "Z-Wave device firmware update started.",
+                            warning: "Do NOT power-cycle the devices or the hub during the flash; interruption can brick a device.",
+                            note: isBatch ? "Follow the run in hub_get_radio_details(includeStatus=true) status.zwaveFirmwareBatch." :
+                                "Poll hub_get_radio_details(includeFirmware=true, nodeId=${node}) firmware.node.progress.",
+                            response: resp]
+                case "device_firmware_abort":
+                case "device_firmware_batch_abort":
+                    boolean one = action == "device_firmware_abort"
+                    resp = _radioPost("/hub/zwave/deviceFirmware/" + (one ? "abort" : "abortBatch"), one ? groovy.json.JsonOutput.toJson([nodeId: node]) : "{}")
+                    if (_radioRefused(resp, true)) return refused("abort the firmware update", resp, guide)
+                    def st = one ? resp.progress : resp.batch
+                    return [success: true, target: target, action: action,
+                            message: (st instanceof Map && st.status) ? st.status.toString() : (one ? "Firmware update aborted for node ${node}." : "Stopping the batch firmware update."),
+                            response: resp]
+                case "local_backup_restore":
+                    resp = _radioPost("/hub/zwave/localBackup/restore/${URLEncoder.encode(args.importId.toString(), 'UTF-8')}", groovy.json.JsonOutput.toJson([confirmation: "RESTORE"]))
+                    if (_radioRefused(resp, true)) {
+                        return refused("start the restore", resp, "The import must be READY with every security key supplied (hub_get_radio_details(backupJobId=...)).")
+                    }
+                    mcpLog("warn", "hub-admin", "DESTRUCTIVE: Z-Wave network restore from import ${args.importId} via MCP")
+                    return [success: true, target: target, action: action, jobId: resp.jobId,
+                            message: "Z-Wave network restore started. It replaces the hub's Z-Wave network with the imported one.",
+                            warning: "Do not power off or reboot the hub during the restore. Z-Wave devices are unavailable while Z-Wave JS restarts.",
+                            note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE.", response: resp]
+                case "zwave_chip_firmware":
+                    // The hub's page ignores this reply and follows the update status instead.
+                    resp = _radioGet("/hub/zwave/startUpdateHubFirmware")
+                    pauseExecution(1000)
+                    def chip = _radioGetSafe("/hub/zwave/updateHubFirmwareStatus")
+                    if (chip instanceof Map && chip.status?.toString()?.contains("ERROR")) {
+                        return [success: false, target: target, action: action, error: "The hub reported the Z-Wave chip update failed: ${chip.status}",
+                                firmwareStatus: chip, note: guide]
+                    }
+                    return [success: true, target: target, action: action, firmwareStatus: chip,
+                            message: "Z-Wave chip (hub radio) firmware update started.",
+                            warning: "Do NOT power-cycle the hub during the flash; interruption can brick the radio.",
+                            note: "Poll hub_get_radio_details(includeStatus=true) status.zwaveChipFirmware. At stage REBOOT the flash needs a hub reboot (hub_reboot), which the hub's own page does itself; a status containing ERROR means it failed. ${guide}"]
+                case "zigbee_firmware":
+                    def zd = _preRead("/hub/zigbeeDetails/json")
+                    if (!(zd instanceof Map) || zd.enabled != true || zd.firmwareUpdateAvailable != true || zd.firmwareUpdateInProgress == true) {
+                        String why = !(zd instanceof Map) ? "the Zigbee details could not be read" : zd.enabled != true ? "Zigbee is disabled" :
+                            zd.firmwareUpdateInProgress == true ? "a Zigbee firmware update is already running" : "the hub offers no Zigbee firmware update"
+                        return [success: false, target: target, action: action, error: "Not started: ${why}. Nothing was changed.",
+                                note: "The hub's Zigbee page offers the update only while Zigbee is enabled and firmwareUpdateAvailable is true in hub_get_radio_details(radio='zigbee')."]
+                    }
+                    // As the hub's page does: stop Zigbee, flash, start Zigbee, each answering {success}.
+                    String restart = "Turn it back on with hub_set_zigbee(enabled=true) once hub_get_radio_details(radio='zigbee') shows no update running."
+                    resp = _radioGet("/hub/zigbee/enable/false")
+                    if (_radioRefused(resp, true)) return refused("stop Zigbee for the update", resp, "Nothing was flashed. ${guide}")
+                    zigbeeStopped = "Zigbee was stopped for the update. ${restart}"
+                    pauseExecution(1000)
+                    resp = _radioGet("/hub/zigbee/updateFirmware/latest", null, 300)
+                    if (_radioRefused(resp, true)) return refused("update the Zigbee firmware", resp, zigbeeStopped)
+                    pauseExecution(1000)
+                    def started = _radioGet("/hub/zigbee/enable/true")
+                    if (_radioRefused(started, true)) return refused("start Zigbee after the update", started, "The firmware was updated. ${restart}")
+                    return [success: true, target: target, action: action, message: "Zigbee firmware updated and Zigbee restarted.", response: resp]
+                case "disconnect_wifi":
+                case "disconnect_ethernet":
+                    boolean wifi = action == "disconnect_wifi"
+                    def net = _preRead("/hub2/networkConfiguration")
+                    boolean wifiUp = net instanceof Map && net.hasWiFi && net.wlanAddr
+                    boolean lanUp = net instanceof Map && net.hasEthernet && net.lanAddr
+                    // The hub's Network page offers the Wi-Fi disconnect while Wi-Fi is connected, and the Ethernet
+                    // shutdown only while both links are, so the hub stays reachable over Wi-Fi.
+                    if (!(wifi ? wifiUp : wifiUp && lanUp)) {
+                        String why = !(net instanceof Map) ? "the network configuration could not be read" : wifi ? "the hub has no Wi-Fi connection" :
+                            lanUp ? "Wi-Fi is not connected, so the hub would be unreachable" : "the hub has no Ethernet connection"
+                        return [success: false, target: target, action: action, error: "Not sent: ${why}. Nothing was changed.",
+                                note: "Check the hub's links with hub_get_info(includeNetwork=true)."]
+                    }
+                    resp = _radioGet("/hub/advanced/" + (wifi ? "disconnectWiFi" : "disconnectEthernet"), null, 15)
+                    // The page reads any text from the Wi-Fi disconnect as its error; it ignores the Ethernet reply.
+                    if (wifi ? resp != null : _radioRefused(resp instanceof Map ? resp : null)) return refused("disconnect", resp, "Check the hub's links with hub_get_info(includeNetwork=true).")
+                    mcpLog("warn", "hub-admin", "DESTRUCTIVE: hub ${action} via MCP")
+                    return [success: true, target: target, action: action,
+                            message: "The hub accepted the ${wifi ? 'Wi-Fi disconnect' : 'Ethernet shutdown'}.",
+                            warning: wifi ? (lanUp ? "The hub stays reachable over Ethernet at ${net.lanAddr}." : "The hub has no Ethernet link and may be unreachable until Wi-Fi is joined again.") :
+                                "The hub stays reachable over Wi-Fi at ${net.wlanAddr}.",
+                            response: resp]
+                case "disable":
+                case "enable":
+                    boolean disabling = action == "disable"
+                    resp = _radioGet("/hub/advanced/${action}CloudController")
+                    if (_radioRefused(resp instanceof Map ? resp : null)) return refused("${action} the cloud controller", resp, guide)
+                    mcpLog("warn", "hub-admin", "DESTRUCTIVE: cloud controller ${action} via MCP")
+                    def flag = _getHub2HubData()?.disableCloudController?.toString()
+                    def out = [success: true, target: target, action: action, message: "Hubitat cloud ${disabling ? 'disabled' : 'enabled'}.",
+                               warning: disabling ? "Alexa/Google voice integrations, cloud dashboards, cloud firmware updates, and Hub Protect/subscription features stay off until action='enable'." :
+                                   "Allow a short time for cloud services to reconnect.", response: resp]
+                    if (flag in ["true", "false"]) {
+                        out.cloudDisabled = flag == "true"
+                        if (out.cloudDisabled != disabling) {
+                            return [success: false, target: target, action: action, cloudDisabled: out.cloudDisabled, response: resp,
+                                    error: "The hub accepted the request but the cloud still reads ${out.cloudDisabled ? 'disabled' : 'enabled'}.",
+                                    note: "Repeating the call is safe. ${guide}"]
+                        }
+                    } else {
+                        out.note = "The hub accepted the request, but its cloud setting could not be read back."
+                    }
+                    return out
             }
-            resp = _radioGet(path)
-            mcpLog("warn", "hub-admin", "DESTRUCTIVE: ${radio} radio reset via MCP")
-            return [success: true, target: radio, action: action,
-                    message: "${radio} radio/fabric reset. ALL ${radio} devices have been unpaired.",
-                    warning: "This is irreversible. Every ${radio} device must be re-paired.",
-                    lastBackup: formatTimestamp(state.lastBackupTimestamp), response: resp]
+        } catch (IllegalArgumentException iae) {
+            throw iae
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "hub_call_destructive_ops ${target}/${action} failed", e)
+            return [success: false, target: target, action: action, error: "${target} ${action} failed: ${e.message}",
+                    note: "The outcome is unknown: read the state (hub_get_radio_details, or hub_get_info(includeNetwork=true) for the network) before repeating it. Check Hub Security credentials.${zigbeeStopped ? ' ' + zigbeeStopped : ''}"]
         }
-
-        // --- Firmware flash (can brick hardware) ---
-        switch (action) {
-            case "device_firmware_start":
-                if (radio != "zwave") throw new IllegalArgumentException("device_firmware_start is Z-Wave only.")
-                if (args.nodeId == null || !args.fileName) throw new IllegalArgumentException("device_firmware_start requires nodeId and fileName (from hub_get_radio_details(includeFirmware=true)).")
-                def startBody = [nodeId: args.nodeId, target: (args.targetIndex != null ? args.targetIndex : 0), fileName: args.fileName.toString()]
-                resp = _radioPost("/hub/zwave/deviceFirmware/start", groovy.json.JsonOutput.toJson(startBody))
-                return _zwFirmwareStartResult(action, resp, args.nodeId)
-            case "device_firmware_abort":
-                if (radio != "zwave") throw new IllegalArgumentException("device_firmware_abort is Z-Wave only.")
-                if (args.nodeId == null) throw new IllegalArgumentException("device_firmware_abort requires nodeId.")
-                resp = _radioPost("/hub/zwave/deviceFirmware/abort", groovy.json.JsonOutput.toJson([nodeId: args.nodeId]))
-                return [success: true, target: radio, action: action, message: "Z-Wave device firmware update aborted for node ${args.nodeId}.", response: resp]
-            case "device_firmware_start_available":
-                if (radio != "zwave") throw new IllegalArgumentException("device_firmware_start_available is Z-Wave only.")
-                if (args.nodeId == null || args.updateId == null) throw new IllegalArgumentException("device_firmware_start_available requires nodeId and updateId (from hub_get_radio_details(includeFirmware=true, nodeId=N) firmware.node.available).")
-                resp = _radioPost("/hub/zwave/deviceFirmware/startAvailable",
-                    groovy.json.JsonOutput.toJson([nodeId: _zwNodeNumber(args.nodeId.toString()), updateId: args.updateId]))
-                return _zwFirmwareStartResult(action, resp, args.nodeId)
-            case "device_firmware_batch_start":
-            case "device_firmware_batch_start_available":
-                if (radio != "zwave") throw new IllegalArgumentException("${action} is Z-Wave only.")
-                def batch = _zwArgObject(args.batch, "batch", ["nodeIds", "inactivityTimeoutSeconds"])
-                if (args.nodeId == null || !(batch.nodeIds instanceof List) || batch.nodeIds.isEmpty()) {
-                    throw new IllegalArgumentException("${action} requires nodeId (the source node) and batch.nodeIds (the nodes to update, from firmware.node.batchCandidates in hub_get_radio_details).")
-                }
-                boolean fromService = (action == "device_firmware_batch_start_available")
-                if (fromService && args.updateId == null) throw new IllegalArgumentException("device_firmware_batch_start_available requires updateId.")
-                if (!fromService && !args.fileName) throw new IllegalArgumentException("device_firmware_batch_start requires fileName (a firmware file from hub_get_radio_details(includeFirmware=true)).")
-                def batchBody = [sourceNodeId: _zwNodeNumber(args.nodeId.toString()),
-                                 nodeIds: batch.nodeIds.collect { _zwNodeNumber(it.toString()) },
-                                 inactivityTimeoutSeconds: (batch.inactivityTimeoutSeconds != null ? _zwIntArg(batch.inactivityTimeoutSeconds, "batch.inactivityTimeoutSeconds") : 600)]
-                String batchPath
-                if (fromService) {
-                    batchBody.updateId = args.updateId
-                    batchPath = "/hub/zwave/deviceFirmware/startAvailableBatch"
-                } else {
-                    batchBody.target = (args.targetIndex != null ? args.targetIndex : 0)
-                    batchBody.fileName = args.fileName.toString()
-                    batchPath = "/hub/zwave/deviceFirmware/startBatch"
-                }
-                resp = _radioPost(batchPath, groovy.json.JsonOutput.toJson(batchBody))
-                return _zwFirmwareStartResult(action, resp, args.nodeId)
-            case "device_firmware_batch_abort":
-                if (radio != "zwave") throw new IllegalArgumentException("device_firmware_batch_abort is Z-Wave only.")
-                resp = _radioPost("/hub/zwave/deviceFirmware/abortBatch", "{}")
-                if (_radioRefused(resp, true)) {
-                    return [success: false, target: radio, action: action, error: "Abort failed: ${_radioReason(resp)}", response: resp]
-                }
-                return [success: true, target: radio, action: action, message: "Batch Z-Wave firmware update abort requested.", response: resp]
-            case "local_backup_restore":
-                if (radio != "zwave") throw new IllegalArgumentException("local_backup_restore is Z-Wave only.")
-                if (!args.importId) throw new IllegalArgumentException("local_backup_restore requires importId (from hub_call_zwave(action='local_backup_import')).")
-                resp = _radioPost("/hub/zwave/localBackup/restore/${URLEncoder.encode(args.importId.toString(), 'UTF-8')}", groovy.json.JsonOutput.toJson([confirmation: "RESTORE"]))
-                if (!(resp instanceof Map) || resp.success != true) {
-                    return [success: false, target: radio, action: action, error: "The hub did not start the restore: ${_radioReason(resp)}",
-                            note: "The import must be READY with every security key supplied (hub_get_radio_details(backupJobId=...))."]
-                }
-                mcpLog("warn", "hub-admin", "DESTRUCTIVE: Z-Wave network restore from import ${args.importId} via MCP")
-                return [success: true, target: radio, action: action, jobId: resp.jobId,
-                        message: "Z-Wave network restore started. It replaces the hub's Z-Wave network with the imported one.",
-                        warning: "Do not power off or reboot the hub during the restore. Z-Wave devices are unavailable while Z-Wave JS restarts.",
-                        note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE.", response: resp]
-            case "zwave_chip_firmware":
-                if (radio != "zwave") throw new IllegalArgumentException("zwave_chip_firmware is Z-Wave only.")
-                resp = _radioGet("/hub/zwave/startUpdateHubFirmware")
-                return [success: true, target: radio, action: action,
-                        message: "Z-Wave chip (hub radio) firmware update started.",
-                        warning: "Do NOT power-cycle the hub during the flash; interruption can brick the radio.", response: resp]
-            case "zigbee_firmware":
-                if (radio != "zigbee") throw new IllegalArgumentException("zigbee_firmware is Zigbee only.")
-                resp = _radioGet("/hub/zigbee/updateFirmware/latest")
-                return [success: true, target: radio, action: action,
-                        message: "Zigbee radio firmware update to latest started.",
-                        warning: "Do NOT power-cycle the hub during the flash; interruption can brick the radio.", response: resp]
-            default:
-                throw new IllegalArgumentException("Unknown action '${action}' for target '${radio}'. Valid: reset, device_firmware_start, device_firmware_start_available, device_firmware_batch_start, device_firmware_batch_start_available, device_firmware_batch_abort, device_firmware_abort, local_backup_restore, zwave_chip_firmware, zigbee_firmware.")
-        }
-    } catch (IllegalArgumentException iae) {
-        throw iae
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "hub_call_destructive_ops ${radio}/${action} failed", e)
-        return [success: false, target: radio, action: action, error: "Destructive radio op '${action}' on ${radio} failed: ${e.message}", note: "Check Hub Security credentials."]
-    }
-}
-
-// target=network: disconnect the hub's WiFi or Ethernet link. GET endpoints RE'd from
-// resources/hub2-source/vue-hub2.min.js. Confirm-gated by the caller; a structured error on failure.
-private _destructiveNetworkOp(String action) {
-    def path
-    switch (action) {
-        case "disconnect_wifi": path = "/hub/advanced/disconnectWiFi"; break
-        case "disconnect_ethernet": path = "/hub/advanced/disconnectEthernet"; break
-        default: throw new IllegalArgumentException("Unknown action '${action}' for target 'network'. Valid: disconnect_wifi, disconnect_ethernet.")
-    }
-    try {
-        // Fire-and-return GET: success == the GET returned 2xx. There is NO response-body inspection
-        // or state read-back to confirm the link actually dropped, so the result reports the command
-        // was accepted, not a verified disconnected state.
-        def resp = _radioGet(path)
-        mcpLog("warn", "hub-admin", "DESTRUCTIVE: hub ${action} via MCP")
-        return [success: true, target: "network", action: action,
-                message: "Hub ${action == 'disconnect_wifi' ? 'WiFi' : 'Ethernet'} disconnect command accepted.",
-                warning: "The hub may become unreachable over the disconnected interface until it is reconnected.",
-                note: "Command accepted (HTTP 2xx); there is no read-back to confirm the link dropped.",
-                response: resp]
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "hub_call_destructive_ops network/${action} failed", e)
-        return [success: false, target: "network", action: action, error: "Network op '${action}' failed: ${e.message}", note: "The hub may already be unreachable over this interface. Check Hub Security credentials."]
-    }
-}
-
-// target=cloud: disable or enable the hub's cloud controller. Disabling severs Alexa/Google, cloud
-// dashboards, firmware updates, and subscription features. GET endpoints RE'd from vue-hub2.min.js.
-private _destructiveCloudOp(String action) {
-    def path
-    switch (action) {
-        case "disable": path = "/hub/advanced/disableCloudController"; break
-        case "enable": path = "/hub/advanced/enableCloudController"; break
-        default: throw new IllegalArgumentException("Unknown action '${action}' for target 'cloud'. Valid: disable, enable.")
-    }
-    try {
-        // Fire-and-return GET: success == the GET returned 2xx. There is NO response-body inspection
-        // or state read-back to confirm the controller actually flipped, so the result reports the
-        // command was accepted, not a verified enabled/disabled state.
-        def resp = _radioGet(path)
-        mcpLog("warn", "hub-admin", "DESTRUCTIVE: cloud controller ${action} via MCP")
-        def disabling = (action == "disable")
-        return [success: true, target: "cloud", action: action,
-                message: "Hub cloud controller ${disabling ? 'disable' : 'enable'} command accepted.",
-                warning: disabling
-                    ? "Cloud features are expected to go OFF: Alexa/Google voice integrations, cloud dashboards, cloud firmware updates, and Hub Protect/subscription features will not work until re-enabled."
-                    : "Cloud features are being re-enabled; allow a short time for cloud services to reconnect.",
-                note: "Command accepted (HTTP 2xx); there is no read-back to confirm the controller's new state.",
-                response: resp]
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "hub_call_destructive_ops cloud/${action} failed", e)
-        return [success: false, target: "cloud", action: action, error: "Cloud op '${action}' failed: ${e.message}", note: "Check Hub Security credentials."]
-    }
+    }.call(null)
 }
 
 // Get the user-configured max captured states limit (default: 20, minimum: 1)

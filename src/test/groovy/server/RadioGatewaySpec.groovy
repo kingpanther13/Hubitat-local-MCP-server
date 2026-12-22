@@ -11,7 +11,8 @@ import spock.lang.Shared
  * Issue #257 hub_manage_radio gateway — full Z-Wave/Zigbee/Matter/Thread radio surface.
  *
  * Structural guards (gateway wiring, tool presence, annotation classification) and per-tool
- * behaviour (endpoint paths, confirm gating, argument refusals). The channel-scan continuation
+ * behaviour (endpoint paths, confirm gating, argument refusals), plus hub_call_destructive_ops
+ * (hub_manage_destructive_ops: radio resets and firmware, network and cloud). The channel-scan continuation
  * lives in HealthMrtrSpec. Radio dispatch reads location.hub, so wire a non-null TestLocation.
  */
 class RadioGatewaySpec extends ToolSpecBase {
@@ -40,6 +41,8 @@ class RadioGatewaySpec extends ToolSpecBase {
     // GET /hub/threadDetails/json on 2.5.3.149, a C-7 without a Thread chip and Thread disabled.
     static final String THREAD_DETAILS = '{"enabled":false,"threadRcpDetected":false,"threadRcpVersion":null,"zigbeeEzspDetected":false,"runtimeInstalled":false,"ready":false,"matterEnabled":false,"matterOnline":false,"running":false,"otbrRunning":false,"threadInterfacePresent":false,"otbrLeader":false,"otbrAttached":false,"threadState":"unknown","threadChannel":null,"defaultThreadChannel":25,"threadChannelChangeDelayMs":300000,"threadChannelChangeInProgress":false,"threadChannelChangeRemainingMs":0,"requestedThreadChannel":null,"borderRouterDataset":null,"borderRouterDatasetConfigured":false,"threadMatterDevicesPresent":false,"threadNetworkResetWarningRequired":false,"backboneInterface":"eth0","status":"Disabled","lastStateUpdated":0,"borderRouterDiscoveryRunning":false,"borderRouters":[],"borderRouterDiscovery":{"running":false,"lastScanCompletedAt":0,"lastScanServiceCount":0,"lastScanError":"","borderRouterCount":0},"extraBreadcrumb":"Thread details"}'
     static final String THREAD_PATH = '/hub/threadDetails/json'
+    // /hub2/networkConfiguration with both links up: the keys the hub's Network page reads to offer the disconnects.
+    static final String NET_BOTH = '{"hasEthernet":true,"lanAddr":"192.168.1.20","hasWiFi":true,"wlanAddr":"192.168.1.21","wifiNetwork":"Home"}'
 
     private Map gw() { script.getGatewayConfig() }
     private List allNames() { script.getAllToolDefinitions()*.name }
@@ -226,17 +229,20 @@ class RadioGatewaySpec extends ToolSpecBase {
         e.message.contains('SAFETY CHECK FAILED')
     }
 
-    def "hub_call_destructive_ops requires confirm before anything else"() {
+    def "hub_call_destructive_ops requires confirm before any hub call"() {
         when: script.toolCallDestructiveOps([target: 'zwave', action: 'reset'])
         then:
         def e = thrown(IllegalArgumentException)
         e.message.contains('SAFETY CHECK FAILED')
     }
 
-    def "hub_call_destructive_ops rejects a firmware action on the wrong radio"() {
+    def "hub_call_destructive_ops rejects a firmware action on the wrong radio, listing that radio's actions"() {
         given: enableWrite()   // sets Write master + a recent backup so requireDestructiveConfirm passes
         when: script.toolCallDestructiveOps([target: 'zigbee', action: 'device_firmware_start', confirm: true, nodeId: '5', fileName: 'fw.bin'])
-        then: thrown(IllegalArgumentException)   // device_firmware_start is Z-Wave only
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "Unknown action 'device_firmware_start' for target 'zigbee'. Valid: reset, zigbee_firmware."
+        hubGet.calls.isEmpty()
     }
 
     // ---- Endpoint smokes (no-query paths, robust to query-match nuances) ----
@@ -275,7 +281,8 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "hub_call_destructive_ops reset zwave hits /hub/zwave/resetJson with an irreversible warning"() {
         given:
         enableWrite()   // recent backup so requireDestructiveConfirm passes
-        hubGet.register('/hub/zwave/resetJson') { p -> 'reset done' }
+        // The Z-Wave page needs a JSON answer and ignores its content; the real body is not captured.
+        hubGet.register('/hub/zwave/resetJson') { p -> '{"success":true}' }
         when:
         def r = script.toolCallDestructiveOps([target: 'zwave', action: 'reset', confirm: true])
         then:
@@ -289,52 +296,60 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "hub_call_destructive_ops network disconnect_wifi hits /hub/advanced/disconnectWiFi"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/disconnectWiFi') { p -> 'ok' }
+        hubGet.register('/hub2/networkConfiguration') { p -> NET_BOTH }
+        hubGet.register('/hub/advanced/disconnectWiFi') { p -> '' }   // the Network page reads an empty answer as done
         when:
         def r = script.toolCallDestructiveOps([target: 'network', action: 'disconnect_wifi', confirm: true])
         then:
         r.success == true
         r.target == 'network'
         r.action == 'disconnect_wifi'
-        hubGet.calls.any { it.path == '/hub/advanced/disconnectWiFi' }
+        r.warning == 'The hub stays reachable over Ethernet at 192.168.1.20.'
+        hubGet.calls*.path == ['/hub2/networkConfiguration', '/hub/advanced/disconnectWiFi']
     }
 
     def "hub_call_destructive_ops network disconnect_ethernet hits /hub/advanced/disconnectEthernet"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/disconnectEthernet') { p -> 'ok' }
+        hubGet.register('/hub2/networkConfiguration') { p -> NET_BOTH }
+        hubGet.register('/hub/advanced/disconnectEthernet') { p -> '' }
         when:
         def r = script.toolCallDestructiveOps([target: 'network', action: 'disconnect_ethernet', confirm: true])
         then:
         r.success == true
         r.target == 'network'
-        hubGet.calls.any { it.path == '/hub/advanced/disconnectEthernet' }
+        r.warning == 'The hub stays reachable over Wi-Fi at 192.168.1.21.'
+        hubGet.calls*.path == ['/hub2/networkConfiguration', '/hub/advanced/disconnectEthernet']
     }
 
     def "hub_call_destructive_ops cloud disable hits /hub/advanced/disableCloudController and warns about cloud features"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/disableCloudController') { p -> 'ok' }
+        hubGet.register('/hub/advanced/disableCloudController') { p -> 'disabled' }
+        hubGet.register('/hub2/hubData') { p -> '{"disableCloudController":true}' }
         when:
         def r = script.toolCallDestructiveOps([target: 'cloud', action: 'disable', confirm: true])
         then:
         r.success == true
         r.target == 'cloud'
         r.action == 'disable'
-        hubGet.calls.any { it.path == '/hub/advanced/disableCloudController' }
+        r.cloudDisabled == true
+        hubGet.calls*.path == ['/hub/advanced/disableCloudController', '/hub2/hubData']
         r.warning?.toLowerCase()?.contains('alexa')
     }
 
     def "hub_call_destructive_ops cloud enable hits /hub/advanced/enableCloudController"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/enableCloudController') { p -> 'ok' }
+        hubGet.register('/hub/advanced/enableCloudController') { p -> 'enabled' }
+        hubGet.register('/hub2/hubData') { p -> '{"disableCloudController":false}' }
         when:
         def r = script.toolCallDestructiveOps([target: 'cloud', action: 'enable', confirm: true])
         then:
         r.success == true
         r.target == 'cloud'
         r.action == 'enable'
+        r.cloudDisabled == false
         hubGet.calls.any { it.path == '/hub/advanced/enableCloudController' }
     }
 
@@ -353,21 +368,281 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "hub_call_destructive_ops rejects an unknown action for network/cloud targets"() {
         given: enableWrite()
         when: script.toolCallDestructiveOps([target: 'network', action: 'bogus', confirm: true])
-        then: thrown(IllegalArgumentException)
+        then:
+        def e1 = thrown(IllegalArgumentException)
+        e1.message == "Unknown action 'bogus' for target 'network'. Valid: disconnect_wifi, disconnect_ethernet."
 
         when: script.toolCallDestructiveOps([target: 'cloud', action: 'bogus', confirm: true])
-        then: thrown(IllegalArgumentException)
+        then:
+        def e2 = thrown(IllegalArgumentException)
+        e2.message == "Unknown action 'bogus' for target 'cloud'. Valid: disable, enable."
+        hubGet.calls.isEmpty()
     }
 
     def "dispatch: hub_call_destructive_ops cloud disable routes through executeTool"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/disableCloudController') { p -> 'ok' }
+        hubGet.register('/hub/advanced/disableCloudController') { p -> 'disabled' }
+        hubGet.register('/hub2/hubData') { p -> '{"disableCloudController":true}' }
         when:
         def r = script.executeTool('hub_call_destructive_ops', [target: 'cloud', action: 'disable', confirm: true])
         then:
         r.success == true
         r.action == 'disable'
+    }
+
+    // ---- Per-action arguments: refused before the confirm check and before any hub call ----
+
+    @spock.lang.Unroll
+    def "hub_call_destructive_ops refuses #label before the confirm check or any hub call"() {
+        given:
+        def posted = stubThreadPost([success: true])
+
+        when: 'no confirm: an argument error must still come first'
+        script.toolCallDestructiveOps(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == expected
+        posted.isEmpty()
+        hubGet.calls.isEmpty()
+
+        where:
+        label                              | args                                                                              | expected
+        'a missing target'                 | [action: 'reset']                                                                 | 'target is required. Valid: zwave, zigbee, matter, thread, network, cloud.'
+        'an unknown target'                | [target: 'wifi', action: 'reset']                                                 | "Unknown target 'wifi'. Valid: zwave, zigbee, matter, thread, network, cloud."
+        'a missing action'                 | [target: 'matter']                                                                | "action is required for target 'matter'. Valid: reset."
+        'fileName with the cloud'          | [target: 'cloud', action: 'disable', fileName: 'fw.bin']                          | "fileName does not apply to target 'cloud' action 'disable'. Nothing was changed. Valid: target, action, confirm."
+        'batch with a reset'               | [target: 'zwave', action: 'reset', batch: [nodeIds: [5]]]                         | "batch does not apply to target 'zwave' action 'reset'. Nothing was changed. Valid: target, action, confirm."
+        'two keys, named in order'         | [target: 'zigbee', action: 'zigbee_firmware', nodeId: 4, importId: 'i']          | "importId, nodeId do not apply to target 'zigbee' action 'zigbee_firmware'. Nothing was changed. Valid: target, action, confirm."
+        'targetIndex with a service flash' | [target: 'zwave', action: 'device_firmware_start_available', nodeId: 4, updateId: 'u', targetIndex: 1] | "targetIndex does not apply to target 'zwave' action 'device_firmware_start_available'. Nothing was changed. Valid: target, action, confirm, nodeId, updateId."
+        'a typo before a missing field'    | [target: 'zwave', action: 'device_firmware_start', nodeid: 4]                     | "nodeid does not apply to target 'zwave' action 'device_firmware_start'. Nothing was changed. Valid: target, action, confirm, nodeId, fileName, targetIndex."
+        'an unknown batch key'             | [target: 'zwave', action: 'device_firmware_batch_start_available', nodeId: 4, updateId: 'u', batch: [nodeIds: [5], timeout: 60]] | 'Unknown batch field(s): timeout. Valid: nodeIds, inactivityTimeoutSeconds.'
+        'a missing batch'                  | [target: 'zwave', action: 'device_firmware_batch_start', nodeId: 4, fileName: 'f']  | "zwave device_firmware_batch_start requires batch.nodeIds. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_destructive')."
+        'a missing nodeId on abort'        | [target: 'zwave', action: 'device_firmware_abort']                                | "zwave device_firmware_abort requires nodeId. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_destructive')."
+        'a blank importId'                 | [target: 'zwave', action: 'local_backup_restore', importId: ' ']                  | "zwave local_backup_restore requires importId. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_destructive')."
+        'a node that is not a number'      | [target: 'zwave', action: 'device_firmware_abort', nodeId: 'kitchen']             | "nodeId must be a decimal Z-Wave node number, got 'kitchen'."
+    }
+
+    def "hub_call_destructive_ops accepts the guide key beside an action's own arguments"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/matter/reset') { p -> '{"success":true}' }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'matter', action: 'reset', confirm: true, bestPracticeKey: 'k'])
+
+        then:
+        r.success == true
+        r.message == 'Matter reset accepted by the hub.'
+    }
+
+    def "dispatch: an argument that does not apply to the action is refused through #outer (useGateways=#useGateways)"() {
+        given:
+        enableWrite()
+        settingsMap.useGateways = useGateways
+        Map leafArgs = [target: 'cloud', action: 'disable', confirm: false, nodeId: 4]
+
+        when:
+        def response = useGateways ?
+            mcpDriver.callTool('hub_manage_destructive_ops', [tool: 'hub_call_destructive_ops', args: leafArgs]) :
+            mcpDriver.callTool('hub_call_destructive_ops', leafArgs)
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        inner.error.startsWith("nodeId does not apply to target 'cloud' action 'disable'.")
+        hubGet.calls.isEmpty()
+
+        where:
+        outer                        | useGateways
+        'hub_manage_destructive_ops' | true
+        'the flat tool'              | false
+    }
+
+    // ---- Each reply is read the way the hub's own page reads it ----
+
+    @spock.lang.Unroll
+    def "hub_call_destructive_ops #target reset with #label is success:#ok"() {
+        given:
+        enableWrite()
+        hubGet.register(path) { p -> reply }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: target, action: 'reset', confirm: true])
+
+        then:
+        r.success == ok
+        ok || r.error.startsWith("The hub did not accept the ${target} reset: ${reason}")
+
+        where: 'the Z-Wave and Matter pages need JSON; the Zigbee page ignores the answer (reply bodies not captured live)'
+        target   | path                  | label                 | reply                                        | ok    | reason
+        'zwave'  | '/hub/zwave/resetJson' | 'a text answer'      | 'Internal error'                             | false | 'it answered Internal error'
+        'zwave'  | '/hub/zwave/resetJson' | 'no answer'          | ''                                           | false | 'the hub returned nothing'
+        'matter' | '/hub/matter/reset'    | 'a JSON refusal'     | '{"success":false,"error":"Matter is off"}' | false | 'Matter is off'
+        'zigbee' | '/hub/zigbee/reset'    | 'a text answer'      | 'ok'                                         | true  | null
+        'zigbee' | '/hub/zigbee/reset'    | 'a JSON refusal'     | '{"success":false,"message":"busy"}'        | false | 'busy'
+    }
+
+    def "device_firmware_abort reads {success} as the Z-Wave page does: #label"() {
+        given:
+        enableWrite()
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            posts << [path: path, body: new JsonSlurper().parseText(body)]; reply
+        }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'zwave', action: 'device_firmware_abort', nodeId: '12', confirm: true])
+
+        then:
+        posts == [[path: '/hub/zwave/deviceFirmware/abort', body: [nodeId: 12]]]
+        r.success == ok
+        (ok ? r.message : r.error) == text
+
+        where:
+        label            | reply                                                   | ok    | text
+        'a refusal'      | [success: false, message: 'No update in progress']      | false | 'The hub did not abort the firmware update: No update in progress'
+        'a success'      | [success: true, progress: [status: 'Aborted']]         | true  | 'Aborted'
+        'no status'      | [success: true]                                        | true  | 'Firmware update aborted for node 12.'
+    }
+
+    def "zwave_chip_firmware reads the update status the way the Z-Wave page does: #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zwave/startUpdateHubFirmware') { p -> '' }
+        hubGet.register('/hub/zwave/updateHubFirmwareStatus') { p -> JsonOutput.toJson(status) }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'zwave', action: 'zwave_chip_firmware', confirm: true])
+
+        then: 'status shape {stage, status, message} as the page reads it, not captured live'
+        hubGet.calls*.path == ['/hub/zwave/startUpdateHubFirmware', '/hub/zwave/updateHubFirmwareStatus']
+        r.success == ok
+        r.firmwareStatus == status
+        ok ? r.note.contains('hub_reboot') : r.error == 'The hub reported the Z-Wave chip update failed: ERROR: no firmware file'
+
+        where:
+        label         | status                                                              | ok
+        'an error'    | [stage: 'UPDATING', status: 'ERROR: no firmware file', message: 'x'] | false
+        'a reboot'    | [stage: 'REBOOT', status: 'Ready', message: 'Rebooting']            | true
+    }
+
+    def "zigbee_firmware is refused without a write when #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson(details) }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'zigbee', action: 'zigbee_firmware', confirm: true])
+
+        then:
+        r.success == false
+        r.error == "Not started: ${why}. Nothing was changed."
+        hubGet.calls*.path == ['/hub/zigbeeDetails/json']
+
+        where:
+        label                     | details                                                                  | why
+        'Zigbee is disabled'      | [enabled: false, firmwareUpdateAvailable: true]                          | 'Zigbee is disabled'
+        'no update is offered'    | [enabled: true, firmwareUpdateAvailable: false]                          | 'the hub offers no Zigbee firmware update'
+        'an update is running'    | [enabled: true, firmwareUpdateAvailable: true, firmwareUpdateInProgress: true] | 'a Zigbee firmware update is already running'
+    }
+
+    def "zigbee_firmware stops Zigbee, flashes and starts it again, as the Zigbee page does: #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zigbeeDetails/json') { p -> '{"enabled":true,"firmwareUpdateAvailable":true,"firmwareUpdateInProgress":false}' }
+        hubGet.register('/hub/zigbee/enable/false') { p -> '{"success":true}' }
+        hubGet.register('/hub/zigbee/updateFirmware/latest') { p -> flash }
+        hubGet.register('/hub/zigbee/enable/true') { p -> restart }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'zigbee', action: 'zigbee_firmware', confirm: true])
+
+        then:
+        hubGet.calls*.path == calls
+        r.success == ok
+        ok ? r.message == 'Zigbee firmware updated and Zigbee restarted.' : (r.error == error && r.note.contains('hub_set_zigbee(enabled=true)'))
+
+        where:
+        label               | flash                                           | restart              | ok    | error
+        'all steps succeed' | '{"success":true}'                              | '{"success":true}'   | true  | null
+        'the flash fails'   | '{"success":false,"message":"No firmware file"}' | '{"success":true}'  | false | 'The hub did not update the Zigbee firmware: No firmware file'
+        'the restart fails' | '{"success":true}'                              | '{"success":false}'  | false | 'The hub did not start Zigbee after the update: no reason given'
+        calls = ['/hub/zigbeeDetails/json', '/hub/zigbee/enable/false', '/hub/zigbee/updateFirmware/latest'] + (label == 'the flash fails' ? [] : ['/hub/zigbee/enable/true'])
+    }
+
+    def "a network disconnect the Network page would not offer is refused without a write: #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/networkConfiguration') { p -> JsonOutput.toJson(net) }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'network', action: action, confirm: true])
+
+        then:
+        r.success == false
+        r.error == "Not sent: ${why}. Nothing was changed."
+        hubGet.calls*.path == ['/hub2/networkConfiguration']
+
+        where:
+        label                       | action                | net                                                                        | why
+        'Wi-Fi is not connected'    | 'disconnect_wifi'     | [hasEthernet: true, lanAddr: '192.168.1.20', hasWiFi: true, wlanAddr: null] | 'the hub has no Wi-Fi connection'
+        'Ethernet without Wi-Fi'    | 'disconnect_ethernet' | [hasEthernet: true, lanAddr: '192.168.1.20', hasWiFi: false]                | 'Wi-Fi is not connected, so the hub would be unreachable'
+        'no Ethernet to shut down'  | 'disconnect_ethernet' | [hasEthernet: false, hasWiFi: true, wlanAddr: '192.168.1.21']               | 'the hub has no Ethernet connection'
+    }
+
+    def "a pre-check read that fails says nothing was changed, not that the outcome is unknown: #action"() {
+        given:
+        enableWrite()
+        hubGet.register(path) { p -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: target, action: action, confirm: true])
+
+        then:
+        r.success == false
+        r.error == "${verb}: ${why}. Nothing was changed."
+        hubGet.calls*.path == [path]
+
+        where:
+        target    | action            | path                         | verb          | why
+        'zigbee'  | 'zigbee_firmware' | '/hub/zigbeeDetails/json'    | 'Not started' | 'the Zigbee details could not be read'
+        'network' | 'disconnect_wifi' | '/hub2/networkConfiguration' | 'Not sent'    | 'the network configuration could not be read'
+    }
+
+    def "a Wi-Fi disconnect that the hub answers with text is its refusal"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/networkConfiguration') { p -> NET_BOTH }
+        hubGet.register('/hub/advanced/disconnectWiFi') { p -> 'Failed to disconnect' }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'network', action: 'disconnect_wifi', confirm: true])
+
+        then: 'the reply text is not captured live; the Network page shows any text as the error'
+        r.success == false
+        r.error == 'The hub did not disconnect: it answered Failed to disconnect'
+    }
+
+    def "a cloud change whose setting does not read back is #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/advanced/disableCloudController') { p -> 'disabled' }
+        hubGet.register('/hub2/hubData') { p -> hubData }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'cloud', action: 'disable', confirm: true])
+
+        then:
+        r.success == ok
+        ok ? r.note == 'The hub accepted the request, but its cloud setting could not be read back.' :
+             (r.error == 'The hub accepted the request but the cloud still reads enabled.' && r.cloudDisabled == false)
+
+        where:
+        label                        | hubData                             | ok
+        'success:false when unchanged' | '{"disableCloudController":false}' | false
+        'success with a note when unreadable' | '{"name":"hub"}'            | true
     }
 
     def "dispatch: hub_call_matter pair routes through executeTool and commissions by setup code"() {
@@ -548,7 +823,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         posted.path == '/hub/zwave/deviceFirmware/start'
         posted.body.target == 7        // the firmware target index, NOT the radio selector
-        posted.body.nodeId == '5'
+        posted.body.nodeId == 5         // a number, as the hub's Z-Wave page sends it
         posted.body.fileName == 'fw.gbl'
         res.success == true
     }
@@ -1370,7 +1645,8 @@ class RadioGatewaySpec extends ToolSpecBase {
         ['/hub/zwaveRepair2Status', '/hub/checkZwaveRepairRunning', '/hub/zwaveExclude/status',
          '/hub/searchZwaveDevices', '/hub/zwave2/antennaTestProgress', '/hub/zwave/nodeReplace/status',
          '/hub/zwave/nodeReplace/info', '/hub/zigbeeInfo/status', '/hub/zwave2/updateStatus',
-         '/hub/zwave/localBackup/status', '/hub/zwave/deviceFirmware/batchProgress'].each { ep ->
+         '/hub/zwave/localBackup/status', '/hub/zwave/deviceFirmware/batchProgress',
+         '/hub/zwave/updateHubFirmwareStatus'].each { ep ->
             hubGet.register(ep) { p -> JsonOutput.toJson([from: ep]) }
         }
 
@@ -1388,7 +1664,8 @@ class RadioGatewaySpec extends ToolSpecBase {
             zigbee: [from: '/hub/zigbeeInfo/status'],
             zwaveJs: [from: '/hub/zwave2/updateStatus'],
             zwaveLocalBackup: [from: '/hub/zwave/localBackup/status'],
-            zwaveFirmwareBatch: [from: '/hub/zwave/deviceFirmware/batchProgress']
+            zwaveFirmwareBatch: [from: '/hub/zwave/deviceFirmware/batchProgress'],
+            zwaveChipFirmware: [from: '/hub/zwave/updateHubFirmwareStatus']
         ]
     }
 
@@ -2258,7 +2535,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         where:
         label                | args                                                               | needle
         'a missing confirm'  | [target: 'thread', action: 'reset']                                | 'SAFETY CHECK FAILED'
-        'a firmware action'  | [target: 'thread', action: 'zigbee_firmware', confirm: true]       | 'zigbee_firmware is Zigbee only'
+        'a firmware action'  | [target: 'thread', action: 'zigbee_firmware', confirm: true]       | "Unknown action 'zigbee_firmware' for target 'thread'. Valid: reset."
     }
 
     @spock.lang.Unroll
