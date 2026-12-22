@@ -173,6 +173,15 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         script.toolGetToolGuide('HUB_ADMIN_WRITE_RADIOS').section == 'hub_admin_write_radios'
     }
 
+    def "a non-string section is refused as a bad argument"() {
+        when:
+        script.toolGetToolGuide(5)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('section must be a string')
+    }
+
     def "an unknown section is refused, naming it and listing the sections and sub-sections"() {
         when:
         script.toolGetToolGuide('hub_admin_write_nope')

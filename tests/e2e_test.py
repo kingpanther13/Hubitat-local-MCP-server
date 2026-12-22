@@ -20499,6 +20499,11 @@ def updated() {}
         except McpToolError as e:
             assert "Unknown section: no_such_section" in str(e) and "builtin_app_tools_rules" in str(e), \
                 f"the refusal did not name the key and list the sub-sections: {e}"
+        try:
+            self.client.call_tool("hub_get_tool_guide", {"section": 5})
+            raise AssertionError("a non-string guide section should be refused")
+        except McpToolError as e:
+            assert "section must be a string" in str(e), f"wrong refusal for a non-string section: {e}"
 
         cursor = first.get("nextCursor")
         assert cursor, f"guide is larger than one page but no nextCursor was returned: {first.keys()}"

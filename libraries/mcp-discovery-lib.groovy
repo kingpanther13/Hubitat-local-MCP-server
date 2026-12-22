@@ -310,7 +310,8 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
     def subSections = getToolGuideSubSections()
 
     if (section) {
-        def key = section.toLowerCase().replaceAll(/[^a-z_]/, "_")
+        if (!(section instanceof CharSequence)) throw new IllegalArgumentException("section must be a string, e.g. 'hub_admin_write_system'.")
+        def key = section.toString().toLowerCase().replaceAll(/[^a-z_]/, "_")
         if (sections.containsKey(key)) {
             def result = [success: true, section: key]
             // Sub-keys of an oversized parent (issue #392): advertise them on the parent's own

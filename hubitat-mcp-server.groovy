@@ -11976,7 +11976,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
         tool_access: '''## Gateways, Permissions & Catalog Shape
 
-**Gateways.** With the default "Consolidate tools behind category gateways" setting ON, most tools sit behind domain gateways. Call a gateway with no arguments to get the schemas of its visible sub-tools, then call it with `tool='<name>'` and `args={...}` to run one. `hub_read_*` gateways contain only read-only tools; `hub_manage_*` gateways contain at least one write, and a read tool may appear in both kinds. `hub_manage_virtual_device` and `hub_manage_mode` are direct tools, not gateways. `hub_search_tools` finds any tool by natural-language query. A gateway call is permission-checked per sub-tool, exactly like a direct call.
+**Gateways.** With the default "Consolidate tools behind category gateways" setting ON, most tools sit behind domain gateways. Call a gateway with no arguments to get the schemas of its visible sub-tools, then call it with `tool='<name>'` and `args={...}` to run one. `hub_read_*` gateways contain only read-only tools; `hub_manage_*` gateways contain at least one write, and a read tool may appear in both kinds. `hub_manage_virtual_device` and `hub_manage_mode` are direct tools, not gateways. `hub_search_tools` finds any tool by keywords. A gateway call is permission-checked per sub-tool, exactly like a direct call.
 
 **Flat mode.** With that setting OFF, `tools/list` lists every tool individually and `hub_search_tools` is hidden. A cached call to a gateway name then returns an error naming the sub-tools to call directly. The Read/Write masters, the legacy Custom Rule Engine toggle, Developer Mode and the Advanced per-tool overrides also add or remove `tools/list` entries, so the visible catalog differs per install. After any of these change, the client may need to reconnect.
 
@@ -12313,7 +12313,7 @@ If the hub's Devices page cannot be read while validating a `replace` or `add`, 
 - `disabled_tools` / `disabled_gateways` -- could self-disable this tool.
 - `protectedAppIds`, `additionalAllowedOrigins` -- protections an agent must not weaken.
 
-A key that is not a setting on those pages is refused with the list of settings, and a bad value with the type, range or options the page accepts; each setting's title on the page says what it does. A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on. The backup settings (`backupBeforeRuleEdits`, `backupEveryRuleWrite`, `backupBudgetMb`) are described in `hub_get_tool_guide(section='backup')`.
+A key that is not a setting on those pages is refused with the list of settings, and a bad value with the type, range or options the page accepts. `maxConcurrentWrites` 0 removes the cap on concurrent writes. A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on. The backup settings (`backupBeforeRuleEdits`, `backupEveryRuleWrite`, `backupBudgetMb`) are described in `hub_get_tool_guide(section='backup')`.
 
 **Schema refresh / reconnect.** Changing `enableRead`, `enableCustomRuleEngine`, `useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
 
