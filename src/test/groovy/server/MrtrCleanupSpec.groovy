@@ -168,43 +168,35 @@ class MrtrCleanupSpec extends ToolSpecBase {
         paths == ['/installedapp/forcedelete/77/quiet']
     }
 
-    def 'detached worker finally rearms parked cleanup after an uncaught Error'() {
+    def 'a detached worker that dies on an Error settles its record at once and removes its cloner app'() {
         given:
+        settingsMap.enableWrite = true
         long at = script.now()
         Map seededMrtr = [active: [status: 'active', leafTool: 'hub_set_rule',
             outerTool: 'hub_set_rule', expiresAt: at + 1000L, claimId: 'worker', generation: 1, claimedGeneration: 1,
             checkpoint: [clonerAppId: 77]]]
         seedMrtrRecords(seededMrtr)
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).put('worker',
-            [stateId: 'active', generation: 1, started: false, arguments: [ruleId: 77, confirm: true, changes: [[part: 'order', value: [ids: []]]]]])
+            [stateId: 'active', generation: 1, started: false, arguments: [operation: 'update', ruleId: 77, confirm: true, args: [changes: [[part: 'order', value: [ids: []]]]]]])
         List paths = []
         script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
             paths << path
             [status: 302, data: '']
         }
         script.metaClass.executeTool = { String tool, Map args, boolean bpsChecked = false ->
-            NOW_OVERRIDE.set({ at + 2000L })
-            script.runMrtrCleanup()
-            assert jobs().isEmpty()
             throw new AssertionError('injected worker failure' as Object)
         }
 
-        when:
+        when: 'no request is left to settle it, so the worker does'
         script.runMrtrSlice([stateId: 'active', claimId: 'worker', generation: 1])
 
         then:
         thrown(AssertionError)
         !(scriptStaticField('LIVE_WRITE_EXECUTIONS') as Set).contains('worker')
-        jobs().last()[0] == 1
-        paths.isEmpty()
-
-        when:
-        NOW_OVERRIDE.set({ at + 3000L })
-        script.runMrtrCleanup()
-
-        then:
-        mrtrRecords().isEmpty()
+        !(scriptStaticField('MRTR_WORK_ITEMS') as Map).containsKey('worker')
         paths == ['/installedapp/forcedelete/77/quiet']
+        mrtrRecords().active.status == 'terminal'
+        mrtrRecords().active.terminalResult.outcomeUnknown == true
     }
 
     def 'scheduler failure is visible at the default log level and backs off without failing publication'() {
