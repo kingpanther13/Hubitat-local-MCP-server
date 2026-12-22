@@ -2357,16 +2357,6 @@ private Map _vrbSaveGraphMeta(def resp, Map out) {
     if (resp.storageError != null) out.storageError = resp.storageError
     return out
 }
-private void _vrbSaveClassic(Integer appId, String name, Boolean rulePaused, Map definition) {
-    def body = groovy.json.JsonOutput.toJson([
-        name: name,
-        rulePaused: rulePaused == true,
-        whenNodes: definition.whenNodes ?: [],
-        thenNodes: definition.thenNodes ?: [],
-        elseNodes: definition.elseNodes ?: []
-    ])
-    hubInternalPostJson("/app/ruleBuilderJson/${appId}", body)
-}
 private Map _vrbSetPaused(Integer appId, boolean paused) {
     def text = hubInternalGet("/app/ruleBuilderPause/${appId}/${paused}")
     try {
@@ -3046,18 +3036,13 @@ private Map _toolSetVisualRuleImpl(args) {
         if (!name) throw new IllegalArgumentException("name is required when creating a Visual Rule (appId omitted).")
         if (!hasDefinition) throw new IllegalArgumentException("definition is required when creating a Visual Rule. See hub_get_tool_guide(section='visual_rule_reference') for the schema.")
         def normalized = _vrbNormalizeDefinition(args.definition)
-        def preflight = null
-        if (normalized.format == "classic") {
-            _vrbValidateClassicShape(normalized.map)
-        } else {
-            preflight = _vrbResolveTargetDefinition("graph", normalized.format, normalized.map)
-            if (preflight.ok == false && preflight.validationErrors != null) {
-                throw new IllegalArgumentException(_vrbPreflightMessage(preflight.validationErrors))
-            }
+        def preflight = _vrbResolveTargetDefinition("graph", normalized.format, normalized.map)
+        if (preflight.ok == false && preflight.validationErrors != null) {
+            throw new IllegalArgumentException(_vrbPreflightMessage(preflight.validationErrors))
         }
         def created
         try {
-            created = _vrbCreateChild(normalized.format == "classic" ? "1.0" : "2.0")
+            created = _vrbCreateChild("2.0")
         } catch (Exception e) {
             mcpLog("error", "vrb", "hub_set_visual_rule create failed: ${e.message}")
             return [success: false, error: "Creating the Visual Rule child app failed: ${e.message}"]
@@ -3098,9 +3083,13 @@ private Map _toolSetVisualRuleImpl(args) {
                 note: "Likely a transient hub error -- retry, or list rules with hub_get_visual_rule (no appId)."]
     }
     if (detected == null) return _vrbNotVisualRuleError(appId)
+    if (detected.format == "classic" && (hasDefinition || name)) {
+        return [success: false, appId: appId, format: "classic",
+                error: "Visual Rule ${appId} is a Visual Rule Builder 1.0 rule, which the hub keeps read-only.".toString(),
+                note: "Use the hub's migration tool to move it to 2.0, then edit it."]
+    }
     if (hasDefinition) {
         def normalized = _vrbNormalizeDefinition(args.definition)
-        if (normalized.format == "classic") _vrbValidateClassicShape(normalized.map)
         def resolved = _vrbResolveTargetDefinition(detected.format, normalized.format, normalized.map)
         if (resolved.ok == false) {
             if (resolved.validationErrors != null) {
@@ -3231,7 +3220,7 @@ private Map _vrbApplySave(Integer appId, String format, String name, Map definit
             pauseResult = _vrbSetPaused(appId, pausedRequested)
         }
     } else {
-        _vrbSaveClassic(appId, name, pausedRequested != null ? pausedRequested : (currentPaused == true), definition)
+        throw new IllegalStateException("Visual Rule Builder 1.0 rules are read-only on the hub")
     }
     def after = _vrbDetect(appId)
     if (format == "graph" && !validationErrors && after?.data?.validationErrors instanceof List && after.data.validationErrors) {
@@ -3410,6 +3399,11 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         String createdRouteNote = null
         def translatable = { String target -> target == "graph" && vrbFormat == "classic" }
         if (existing != null) {
+            if (existing.format == "classic") {
+                return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
+                        error: "App ${savedId} still exists as a Visual Rule Builder 1.0 rule, which the hub keeps read-only.".toString(),
+                        note: "Delete the rule first (hub_delete_visual_rule) and re-run the restore: it is recreated as a 2.0 rule."]
+            }
             if (existing.format != vrbFormat && !translatable(existing.format)) {
                 return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                         error: "App ${savedId} still exists but is ${existing.format}-format; the snapshot is ${vrbFormat}-format.",
@@ -3419,7 +3413,7 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
             recreated = false
             targetFormat = existing.format
         } else {
-            def created = _vrbCreateChild(vrbFormat == "classic" ? "1.0" : "2.0")
+            def created = _vrbCreateChild("2.0")
             if (created.format != vrbFormat && !translatable(created.format)) {
                 def cleanupNote = _vrbTryCleanupShell(created.appId)
                 return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName, hubNativeFormat: created.format,
@@ -3483,19 +3477,13 @@ Visual Rules Builder (VRB) is the PRIMARY rule engine for new automations; each 
 
 One installed VRB app holds exactly ONE connected rule; independent workflows go in separate rules.
 
-### `format` and `version` — the definition picks the builder
+### `format` and `version`
 
-| | VRB 2.0 (`format: 'graph'`) | VRB 1.0 (`format: 'classic'`) |
-|---|---|---|
-| Hub platform | 2.5.1.138 and newer | every firmware |
-| Definition | `{version: 1, nodes: [...], edges: [...]}` | `{whenNodes, thenNodes, elseNodes}` |
-| Created by | an **editor form** (recommended) or graph definition | a classic definition |
+Every rule this tool writes is a Visual Rule Builder 2.0 rule (`format: 'graph'`, `{version: 1, nodes: [...], edges: [...]}`), created from an **editor form** (recommended) or a graph definition.
 
-A 2.5.1 hub offers both builders, so on CREATE the shape of `definition` decides which one the new rule runs: a classic node-list creates a Visual Rule Builder 1.0 rule, an editor or graph document creates a 2.0 one. Nothing is translated — you get the version you asked for, and the response echoes it as `version`. Prefer 2.0 for anything new; 1.0 exists for parity with rules already built in that editor.
+The hub keeps Visual Rule Builder 1.0 rules (`format: 'classic'`, `{whenNodes, thenNodes, elseNodes}`) read-only, so a rename or a new definition for one is refused: use the hub's migration tool to move it to 2.0 first. Every single-rule read returns `format`, and list mode returns `version` (`'2.0'` / `'1.0'`, from the hub's own child app type, omitted when unparseable).
 
-On EDIT the rule's builder is already fixed. Every single-rule read returns `format`, and list mode returns `version` (`'2.0'` / `'1.0'`, from the hub's own child app type, omitted when unparseable). Send the matching shape. The one convenience: a classic definition sent to a 2.0 rule is translated up rather than rejected, and the response says so with `translatedFrom: 'classic'`; the 1.0 builder's unfinished "click to edit" rows (`sampleTrigger` / `sampleCondition` placeholders, which the 2.0 validator refuses) are dropped from the translation and reported in `preflightWarnings`. A classic definition's key set is closed to `whenNodes`/`thenNodes`/`elseNodes` (a misspelled key is refused, not read as "none"), except that the flat body a `hub_get_visual_rule` read returns can be fed straight back: its `success`/`appId`/`format`/`name`/`rawName`/`rulePaused`/`promptHistory` keys are ignored and the top-level `name`/`paused` arguments govern. A 2.0 document aimed at a 1.0 rule is always refused.
-
-Translation is otherwise reserved for older firmware that offers only ONE builder. There the create falls back to whatever that hub makes: a classic definition landing on a 2.0-only hub is translated, while an editor or graph document on a 1.0-only hub is refused rather than downgraded.
+A classic node-list is still accepted as a `definition`: it is translated into a 2.0 rule, and the response says so with `translatedFrom: 'classic'`. The 1.0 builder's unfinished "click to edit" rows (`sampleTrigger` / `sampleCondition` placeholders, which the 2.0 validator refuses) are dropped from the translation and reported in `preflightWarnings`. A classic definition's key set is closed to `whenNodes`/`thenNodes`/`elseNodes` (a misspelled key is refused, not read as "none"), except that the flat body a `hub_get_visual_rule` read returns can be fed straight back: its `success`/`appId`/`format`/`name`/`rawName`/`rulePaused`/`promptHistory` keys are ignored and the top-level `name`/`paused` arguments govern.
 
 ### List mode (`hub_get_visual_rule` with no appId)
 
@@ -3666,11 +3654,11 @@ VRB2 separates STORAGE from ACTIVATION. A document that fails the hub's own vali
 
 The serialized document is capped at 100,000 UTF-8 bytes; an oversized one is not stored at all. On the wire the graph travels as a JSON STRING inside `{name, ruleJson}` — the tool handles the double-encoding; always pass `definition` as a normal JSON object.
 
-### Classic 1.0 (legacy hubs)
+### Classic node-list (translated to 2.0)
 
 `{whenNodes: [...], thenNodes: [...], elseNodes: [...]}`. Every node is flat: `triggerType` (or `actionType`), the per-type field keys, `deviceIds` mirroring the device array, `index` (0-based per list), `type` ("when"/"then"/"else"), optional `description`. The 1.0 field keys match the 2.0 tables with two differences: 1.0 `controlThermostat` uses `setMode`/`mode`, `setFanMode`/`fanMode`, `setHeatingSetpoint`/`heatingSetpoint`, `setCoolingSetpoint`/`coolingSetpoint` (2.0 accepts these legacy names too), and 1.0 has none of the 2.0-only types — the `alarm` trigger, `thermostatModeCondition`, `turnOnAlarm`/`turnOffAlarm`, `setLightEffect`, `setFanSpeed`, `runRule`, and `pushButton`'s `buttonAction`. Example: `{"triggerType": "switch", "switches": [59], "deviceIds": [59], "switchEvent": "Turns off", "index": 0, "type": "when"}` / `{"actionType": "turnOff", "switches": [122], "deviceIds": [122], "index": 0, "type": "then"}`. At least one whenNode must be a REAL trigger — a rule whose only whenNodes are `timeIsBetween`/`daysOfWeek` is refused.
 
-Sending a classic definition to CREATE a rule on a hub that offers both builders makes a 1.0 rule; it is not translated. Translation happens in exactly two places: EDITING an existing 2.0 rule with a classic definition, and the create fallback on firmware whose Visual Rules Builder can make nothing but 2.0 children. The conversion is the same either way — whenNodes whose `triggerType` is in the condition catalog become nested conditions, the rest become triggers, thenNodes/elseNodes become the two branches, the decision is `all` — and the response carries `translatedFrom: 'classic'`. The reverse never happens: 2.0-only structure (an OR decision, a common tail) has no 1.0 expression, so an editor or graph document aimed at 1.0 is refused, not downgraded.
+A classic definition is always translated to a 2.0 rule, on create and on edit: whenNodes whose `triggerType` is in the condition catalog become nested conditions, the rest become triggers, thenNodes/elseNodes become the two branches, the decision is `all`, and the response carries `translatedFrom: 'classic'`.
 
 ### Delete and recovery
 
@@ -3695,13 +3683,13 @@ def _getAllToolDefinitions_partVisualRules() {
         ],
         [
             name: "hub_set_visual_rule",
-            description: "Create or update a Visual Rules Builder rule.[[FLAT_TRIM]] VRB is the PRIMARY rule engine for new automations; VRB 2.0 adds AND/OR condition gates, then/else branches and a shared action tail. Most automations fit it; use hub_set_rule for Rule Machine structures and native editor controls. On create the definition's shape picks the builder version (editor/graph -> 2.0, classic -> 1.0). Editor and graph definitions are structurally pre-flight validated before anything is created or saved, so a malformed 2.0 rule never strands an empty shell; a classic definition is saved as-is and validated by the hub.[[/FLAT_TRIM]] Omit appId to create (name + definition required). On EDIT two refusals (isError validation results, nothing written): a 2.0 type name this build does not know unless the rule already uses it, and a classic key outside whenNodes/thenNodes/elseNodes. Pre-flight: backup within 24h + confirm=true. Schemas + worked example: hub_get_tool_guide(section='visual_rule_reference').",
+            description: "Create or update a Visual Rules Builder rule.[[FLAT_TRIM]] VRB is the PRIMARY rule engine for new automations; VRB 2.0 adds AND/OR condition gates, then/else branches and a shared action tail. Most automations fit it; use hub_set_rule for Rule Machine structures and native editor controls. Every rule it writes is a 2.0 rule; the hub keeps a 1.0 rule read-only, so a rename or a new definition for one is refused. Editor and graph definitions are structurally pre-flight validated before anything is created or saved, so a malformed 2.0 rule never strands an empty shell; a classic node-list is translated to 2.0 first.[[/FLAT_TRIM]] Omit appId to create (name + definition required). On EDIT two refusals (isError validation results, nothing written): a 2.0 type name this build does not know unless the rule already uses it, and a classic key outside whenNodes/thenNodes/elseNodes. Pre-flight: backup within 24h + confirm=true. Schemas + worked example: hub_get_tool_guide(section='visual_rule_reference').",
             inputSchema: [
                 type: "object",
                 properties: [
                     appId: [type: "integer", description: "Existing Visual Rule app id to edit. Omit to create."],
                     name: [type: "string", description: "Rule name. Required on create; renames on edit."],
-                    definition: [type: "object", description: "Full rule definition (wholesale replacement). RECOMMENDED shape: the editor form {triggers, conditions, decisionType, thenActions, elseActions, commonActions}.[[FLAT_TRIM]] A raw 2.0 graph ({version, nodes, edges}) and a classic 1.0 node-list ({whenNodes, thenNodes, elseNodes}) are also accepted. On CREATE the shape picks the builder version: classic makes a Visual Rule Builder 1.0 rule, editor/graph a 2.0 one. On EDIT a 2.0 rule takes any of the three (a classic node-list is translated and the response says translatedFrom); a 1.0 rule takes classic only.[[/FLAT_TRIM]] Field schemas: hub_get_tool_guide(section='visual_rule_reference')."],
+                    definition: [type: "object", description: "Full rule definition (wholesale replacement). RECOMMENDED shape: the editor form {triggers, conditions, decisionType, thenActions, elseActions, commonActions}.[[FLAT_TRIM]] A raw 2.0 graph ({version, nodes, edges}) and a classic node-list ({whenNodes, thenNodes, elseNodes}) are also accepted; a classic node-list is translated to 2.0 and the response says translatedFrom. A 1.0 rule is read-only on the hub and takes no definition.[[/FLAT_TRIM]] Field schemas: hub_get_tool_guide(section='visual_rule_reference')."],
                     paused: [type: "boolean", description: "true=pause, false=resume. May be sent alone with appId."],
                     confirm: [type: "boolean", description: "REQUIRED: must be true (recent backup + user approval)."]
                 ],
@@ -26518,6 +26506,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
     int stage = 0
     try {
         def beforeHealth = _ndRuleHealth(id)
+        if (beforeHealth instanceof Map && !(beforeHealth.broken instanceof Boolean)) { _nrHandle(id).broken(); beforeHealth = _ndRuleHealth(id) }
         if (!(beforeHealth instanceof Map) || !(beforeHealth.broken instanceof Boolean)) throw new IllegalStateException('Native rule health is unavailable before changes')
         if (_ndNativeFlag(beforeHealth, 'stopped') == null || _ndNativeFlag(beforeHealth, 'paused') == null) throw new IllegalStateException('Native rule lifecycle state is malformed')
         boolean wasStopped = _ndNativeFlag(beforeHealth, 'stopped')
