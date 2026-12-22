@@ -1050,7 +1050,8 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         result.error.contains('pause state')
     }
 
-    def "a recreated rule whose restore the hub does not store is deleted again"() {
+    @Unroll
+    def "a recreated rule whose restore save #label is deleted again"() {
         given:
         def snapshot = vrbSnapshot(680, [appLabel: 'Graph rule', vrbFormat: 'graph', vrbRulePaused: false, vrbRuleJson: json(graphDefinition())])
         stubDownload(json(snapshot).getBytes('UTF-8'))
@@ -1059,7 +1060,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         hubGet.register('/installedapp/json/681') { params -> throw new HubHttpException(404) }
         registerVrbParent()
         stubCreateChild(681)
-        stubPostJson { path, body -> [success: false, storedSuccessfully: false, storageError: 'too large'] }
+        stubPostJson { path, body -> answer() }
 
         when:
         def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-680-t.json'])
@@ -1068,10 +1069,15 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         result.success == false
         result.recreated == false
         !result.containsKey('ruleId')
-        result.error.contains('too large')
+        result.error.contains(fragment)
         result.note.contains('app 681) was deleted again')
         result.note.contains('Check hub_list_rules before retrying')
         rawPaths == [CREATE_2_0, '/installedapp/forcedelete/681/quiet']
+
+        where:
+        label        | fragment                                                  | answer
+        'is refused' | 'did not store the restored document: too large'          | { [success: false, storedSuccessfully: false, storageError: 'too large'] }
+        'is lost'    | 'Whether the hub stored the restored document is unknown' | { throw new RuntimeException('Read timed out') }
     }
 
     def "a recreated rule whose restore throws is deleted again and named"() {
