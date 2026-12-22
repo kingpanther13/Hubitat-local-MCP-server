@@ -16,6 +16,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         script.initDebugLogs().entries.clear()
         script.log.messages.clear()
+        runBackgroundWorkersAtOnce()
     }
 
     private List<Map> writeRecords() {
@@ -147,14 +148,18 @@ class WriteAuditLogSpec extends ToolSpecBase {
         settingsMap.maxConcurrentWrites = 1
         script.metaClass.toolSetVariable = { Map a -> throw new StackOverflowError() }
         script.metaClass.toolCreateVariable = { Map a -> [success: true] }
+        RUN_IN_MILLIS_OVERRIDE.set(null) // the worker runs as its own execution, after the request returns
 
         when:
-        modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
+        def scheduled = modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
+        script.runMrtrSlice(new LinkedHashMap(runInMillisCalls.find { it[1] == 'runMrtrSlice' }[2].data as Map))
 
         then:
+        scheduled.result.resultType == 'input_required'
         thrown(StackOverflowError)
 
         when:
+        runBackgroundWorkersAtOnce()
         def records = writeRecords()
         def next = modernCall('hub_create_variable', [name: 'AfterError', type: 'string', value: 'v'])
 

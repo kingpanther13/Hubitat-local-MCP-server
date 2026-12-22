@@ -47,7 +47,7 @@ jobs:
           # toolchain block in build.gradle, which Gradle locates from
           # the runner's pre-installed temurin-11.
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v6.4.1
+      - uses: gradle/actions/setup-gradle@v6.5.0
       # Maven Central sometimes answers 429 to the version listings the build's ranged
       # transitive dependencies need. Resolve and compile first, retrying only a resolution
       # failure; the test step then runs from the Gradle cache and is never retried.

@@ -1028,6 +1028,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.0.2** - chore(deps): update dependency renovate to v45.47.3 ([#674](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/674), @app/renovate); build(deps): bump gradle/actions from 6.4.1 to 6.5.0 in the github-actions group ([#672](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/672), @app/dependabot); fix: run every tool call in the background so a slow hub step can't outlive the cloud relay. PRs: [#674](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/674), [#672](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/672), [#675](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/675)
 - **v6.0.1** - fix: report the real outcome of End Point rules, rule exports, empty source reads and unknown variables. PRs: [#647](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/647)
 - **v6.0.0** - feat: universal MRTR for modern clients, protocol compliance and frozen legacy continuation. PRs: [#668](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/668)
 - **v5.4.8** - ci: stop a cancelled run's tests before its cleanup purges; fix: credential masking no longer hides on/off values or Rule Machine token positions. PRs: [#662](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/662), [#644](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/644)
