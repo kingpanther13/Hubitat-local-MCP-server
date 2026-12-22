@@ -1268,6 +1268,16 @@ def test_the_nightly_reboot_is_sent_once_and_followed_until_the_uptime_restarts(
     assert hub.calls[-1] == ("main", "probe")
 
 
+def test_a_reboot_already_under_way_is_not_followed_by_a_second_one(cli, capsys):
+    module, hub, seen, _dist = cli
+    under_way = {**CURRENT, "success": False, "refused": True, "error": "a hub reboot was initiated 30s ago"}
+    firmware(hub, seen, [under_way], ["2.5.3.149"])
+    rebooting(hub, seen, {"success": True}, [])
+    module.main(["firmware-update", "--reboot"])
+    assert seen["order"] == ["clear_hold", "apply"]
+    assert "Not rebooting: a hub reboot was initiated 30s ago" in capsys.readouterr().out
+
+
 def test_a_night_that_installs_firmware_does_not_reboot_again(cli):
     module, hub, seen, _dist = cli
     firmware(hub, seen, [PENDING], ["2.5.3.123", "2.5.3.149"])

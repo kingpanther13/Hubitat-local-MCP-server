@@ -660,15 +660,27 @@ def _block_comment_mask(source_lines):
     inside = False
     mask = []
     for line in source_lines:
-        # A `/*` inside a `//` comment or a quoted path ("/hub2/*") opens nothing.
-        line = re.sub(r"'[^'\n]*'|\"[^\"\n]*\"", "", _strip_line_comment(line))
-        opens = "/*" in line
-        closes = "*/" in line
-        mask.append(inside or opens)
-        if opens and not closes:
-            inside = True
-        elif closes:
-            inside = False
+        masked, quote, i = inside, None, 0
+        while i < len(line):
+            two = line[i:i + 2]
+            if inside:
+                if two == "*/":
+                    inside = False
+                    i += 1
+            elif quote:
+                if line[i] == "\\":
+                    i += 1
+                elif line[i] == quote:
+                    quote = None
+            elif two == "//":
+                break
+            elif two == "/*":
+                inside = masked = True
+                i += 1
+            elif line[i] in "'\"":
+                quote = line[i]
+            i += 1
+        mask.append(masked)
     return mask
 
 
@@ -683,32 +695,89 @@ def _block_comment_mask(source_lines):
 # copies-hub entries are not accepted in review; the existing ones print as warnings to work through.
 HANDWRITTEN_FILE = Path(__file__).resolve().parent / "handwritten_checks.json"
 HANDWRITTEN_CLASSES = ("arg", "reads-hub", "copies-hub", "frozen")
+_HW_STRING = r"""(?:'[^'\n]*'|"[^"\n]*")"""
+_HW_REGEX = r"""(?:/(?:[^/\\\n]|\\.)+/|'[^'\n]+'|"[^"\n]+")"""
 _HANDWRITTEN_SITES = (
-    ("value list", re.compile(r"""(\S+\s+in\s+\[\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))+\s*\])""")),
-    ("pattern", re.compile(r"""(?:==~|=~)\s*(/(?:[^/\\\n]|\\.)+/)""")),
-    ("date format", re.compile(r"""((?:Date\.parse|SimpleDateFormat)\(\s*['"][^'"]+['"])""")),
+    ("value list", re.compile(r"(?P<text>\S+\s+(?P<op>in)\s+\[\s*" + _HW_STRING + r"(?:\s*,\s*" + _HW_STRING + r")+\s*\])")),
+    ("pattern", re.compile(r"(?P<op>==~|=~)\s*(?P<text>" + _HW_REGEX + ")")),
+    ("pattern", re.compile(r"(?P<op>\.matches)\(\s*(?P<text>" + _HW_REGEX + ")")),
+    ("date format", re.compile(r"""(?P<text>(?P<op>Date\.parse|SimpleDateFormat)\(\s*['"][^'"\n]+['"])""")),
 )
 _GROOVY_METHOD = re.compile(r"^(?!return\b|else\b|new\b)(?:[A-Za-z][\w.]*(?:<[^>]*>|\[\])?\s+)+(\w+)\s*\(")
 
 
+def _blank_strings_and_comments(source: str) -> str:
+    """The source with every comment and string body replaced by spaces, position for position.
+
+    strip_comments_and_strings changes line lengths, so its output cannot say whether a match found
+    in the original text sits in code. A slashy regex is left as it is.
+    """
+    out = list(source)
+    i, n, prev = 0, len(source), ""
+
+    def blank(start, stop):
+        for k in range(start, min(stop, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        ch, two, three = source[i], source[i:i + 2], source[i:i + 3]
+        if two == "//":
+            j = source.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+        elif two == "/*":
+            j = source.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            blank(i, j)
+            i = j
+        elif three in ("\'\'\'", '"""'):
+            j = source.find(three, i + 3)
+            j = n if j < 0 else j
+            blank(i + 3, j)
+            i, prev = j + 3, '"'
+        elif ch in "'\"":
+            j = i + 1
+            while j < n and source[j] not in (ch, "\n"):
+                j += 2 if source[j] == "\\" else 1
+            blank(i + 1, j)
+            i, prev = j + 1, '"'
+        elif ch == "/" and prev in ("", "~", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", ";"):
+            j = i + 1
+            while j < n and source[j] not in ("/", "\n"):
+                j += 2 if source[j] == "\\" else 1
+            i, prev = j + 1, "/"
+        else:
+            if not ch.isspace():
+                prev = ch
+            i += 1
+    return "".join(out)
+
+
 def handwritten_sites(source: str) -> list[tuple[int, str, str, str]]:
-    """Every hand-written check in a source: (line, kind, key, source line). The key is `method | text`."""
+    """Every hand-written check in a source: (line, kind, key, source line). The key is `method | text`.
+
+    A site counts only where its operator is code: the same text inside a string or a comment (a
+    guide's example) is not a check. Lists are matched across lines.
+    """
     lines = source.split("\n")
-    masked = _block_comment_mask(lines)
-    sites, method = [], ""
-    for line_num, original in enumerate(lines, start=1):
-        if masked[line_num - 1]:
-            continue
+    code = _blank_strings_and_comments(source)
+    methods, method = [], ""
+    for original in lines:
         declared = _GROOVY_METHOD.match(original)
         if declared:
             method = declared.group(1)
-        line = _strip_line_comment(original)
-        if "description:" in line:
-            continue
-        for kind, pattern in _HANDWRITTEN_SITES:
-            for text in pattern.findall(line):
-                sites.append((line_num, kind, f"{method} | {' '.join(text.split())}", original.strip()))
-    return sites
+        methods.append(method)
+    sites = []
+    for kind, pattern in _HANDWRITTEN_SITES:
+        for match in pattern.finditer(source):
+            if not code[match.start("op"):match.end("op")].strip():
+                continue
+            line_num = source.count("\n", 0, match.start("op")) + 1
+            key = f"{methods[line_num - 1]} | {' '.join(match.group('text').split())}"
+            sites.append((line_num, kind, key, lines[line_num - 1].strip()))
+    return sorted(sites)
 
 
 def _scan_handwritten_checks(display_path: str, source: str, inventory: dict | None = None) -> list[dict]:

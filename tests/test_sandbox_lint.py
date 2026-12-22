@@ -2504,3 +2504,25 @@ def test_every_listed_handwritten_check_has_a_known_class():
 def test_a_slash_star_inside_a_line_comment_or_a_quoted_path_opens_no_block_comment():
     lines = ["// reads /hub2/* pages", "def path = '/hub/advanced/*'", "x = 1", "/* real", "block */", "y = 2"]
     assert sl._block_comment_mask(lines) == [False, False, False, True, True, False]
+    assert sl._block_comment_mask(["/* why // is accepted */", "x = 1"]) == [True, False]
+
+
+def test_a_handwritten_check_is_found_in_every_form_and_across_lines():
+    source = "\n".join([
+        "def check(String v) {",
+        "    if (v ==~ '[a-f0-9]+') return",
+        "    if (v.matches(/[0-9]+/)) return",
+        "    if (v in [",
+        "        'a',",
+        "        'b']) return",
+        "}",
+    ])
+    assert [(line, key) for line, _kind, key, _src in sl.handwritten_sites(source)] == [
+        (2, "check | '[a-f0-9]+'"), (3, "check | /[0-9]+/"), (4, "check | (v in [ 'a', 'b']"),
+    ]
+
+
+def test_an_example_inside_a_string_or_a_comment_is_not_a_handwritten_check():
+    source = "def guide() {\n    return \"Example: field.type in ['number', 'decimal']\"\n    // v ==~ /x/\n}"
+    assert sl.handwritten_sites(source) == []
+

@@ -747,7 +747,9 @@ def command_firmware_update(args):
     status, target = update_check(reply)
     if status == "NO_UPDATE_AVAILABLE":
         log(f"Hub firmware {before} is current.")
-        if args.reboot:
+        if args.reboot and reply.get("refused") is True:
+            log(f"Not rebooting: {reply.get('error')}")
+        elif args.reboot:
             reboot(transport, v3, mcp)
         return
     if reply.get("success") is not True and reply.get("updateMayHaveStarted") is not True:
