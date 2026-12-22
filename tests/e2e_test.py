@@ -15398,9 +15398,15 @@ def updated() {}
 
         var_name = self._ensure_perm_variables("mesh_share")["mesh_share"]
         # Linking to another source needs a variable linked from a peer, which this hub lacks: only the refusals run.
+        print("    [E2E-GAP] a relink that lands, one refused because its new name is taken or a protected or other app uses the "
+              "variable, and the note on a write whose source is gone need a peer hub; NativeHubVariablesSpec covers them.")
         for relink_args, needle in (({"meshSourceHubId": "e2e-no-such-hub"}, "needs BOTH meshSourceHubId and meshSourceName"),
                                     ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x"}, "is not a linked Hub Mesh variable"),
-                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "value": "y"}, "run on their own")):
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "value": "y"}, "run on their own"),
+                                    # force goes with a new source as it does with newName, but overrides none of these checks.
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "force": True}, "is not a linked Hub Mesh variable"),
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "force": "yes"}, "force must be a boolean"),
+                                    ({"value": "y", "force": True}, "or a new mesh source (meshSourceHubId + meshSourceName)")):
             self._expect_tool_refusal("hub_set_variable", {"name": var_name, **relink_args}, needle)
         unshared_ok = False
         try:

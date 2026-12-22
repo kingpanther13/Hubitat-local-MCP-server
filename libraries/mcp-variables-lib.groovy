@@ -432,6 +432,22 @@ private Map _hubVarsGoneFailure(String name) {
 // and puts the source's value back when that hub returns.
 private boolean _hubVarSourceGone(Map row) { return row.linked == true && !row.sourceIp }
 
+// What a result adds after a write to a linked variable. The hub takes the write even when the source was deleted. A
+// source that is only unshared leaves the peer's list too, but still receives the write, so an unlisted one gets a note.
+private Map _hubVarLinkedResult(String name, Map row) {
+    return { wrapped ->
+        if (row.linked != true) return [:]
+        Map mesh = _meshJson()
+        def link = mesh?.localLinkedHubVariables?.find { it.name?.toString() == name }
+        def listed = mesh?.hubList?.find { link != null && it.hubId?.toString() == link.sourceHubId?.toString() }?.hubVarNames
+        if (listed instanceof List && listed.any { it?.toString() == link.sourceVarName?.toString() }) return [linked: true]
+        String source = link == null ? "its source" : "its source '${link.sourceVarName}' on ${link.sourceHubName}"
+        return [linked: true, note: (listed instanceof List ?
+            "This is a linked variable, and the peer hub no longer lists ${source}. If the source was deleted, the value went nowhere: only this hub's copy changed. If it was only unshared, the value still reaches it." :
+            "This is a linked variable, and whether the peer hub still has ${source} could not be checked with hub_get_hub_mesh.").toString()]
+    }.call(null)
+}
+
 private Map _hubVarsSourceGoneFailure(String name) {
     Map failure = _hubVarsFailureWithNote("hub_set_variable", "'${name}' is a linked variable and this hub cannot reach its source hub, so nothing was written: the source's value would replace it.",
         "Nothing was changed. Retry when hub_get_hub_mesh localLinkedHubVariables[] shows hubAvailable true for it.")
@@ -631,7 +647,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
 }
 
 // Points an existing linked variable at another variable a peer shares, as the pencil on the hub's Hub Mesh page does.
-private Map _relinkMeshVariable(String name, String hubId, String source) {
+private Map _relinkMeshVariable(String name, String hubId, String source, boolean force) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
         if (!hubId || !source) throw new IllegalArgumentException("Linking '${name}' to another source needs BOTH meshSourceHubId and meshSourceName (the hubId + name of one hub_get_hub_mesh availableLinkedHubVariables[] row).")
@@ -648,9 +664,23 @@ private Map _relinkMeshVariable(String name, String hubId, String source) {
                 "Linked: ${mesh.localLinkedHubVariables.collect { it.name }.join(', ') ?: 'none'}. To make a new link, use hub_create_variable.")
         }
         if (isSource(current)) throw new IllegalArgumentException("'${name}' is already linked to '${source}' on that hub; nothing to change.")
-        if (!mesh.availableLinkedHubVariables.any { it.hubId?.toString() == hubId && it.name?.toString() == source }) {
+        def offer = mesh.availableLinkedHubVariables.find { it.hubId?.toString() == hubId && it.name?.toString() == source }
+        if (offer == null) {
             throw new IllegalArgumentException("No shared variable with hubId ${hubId} + name '${source}' is offered in hub_get_hub_mesh availableLinkedHubVariables[]. Nothing was changed.")
         }
+        // The hub renames the variable to "<source> on <peer>" and first deletes whatever has that name, this variable included.
+        if (!offer.hubName) return _hubVarsNativeFailure("hub_set_variable", "the Hub Mesh lists do not name the hub that offers '${source}', so the variable's new name is unknown", true)
+        String target = "${source} on ${offer.hubName}".toString()
+        List rows
+        try { rows = _hubVarsNativeModel().variables }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+        Map row = rows.find { it instanceof Map && it.name?.toString() == name }
+        if (row == null) return _hubVarsGoneFailure(name)
+        if (rows.any { it instanceof Map && it.name?.toString() == target }) {
+            throw new IllegalArgumentException("Linking '${name}' to '${source}' would name it '${target}', which ${target == name ? 'is its name now' : 'another variable has'}, and the hub deletes the variable that has that name. Nothing was changed. " +
+                "Rename '${target}' with newName first, then link ${target == name ? 'it under its new name' : 'again'}.")
+        }
+        Map users = _hubVarsRenameUsers(name, row, force)
         // Another local variable may already be linked to the new source; that row proves nothing.
         List others = mesh.localLinkedHubVariables.findAll(isSource).collect { it.name }
         String threw = null
@@ -669,14 +699,16 @@ private Map _relinkMeshVariable(String name, String hubId, String source) {
             linked = after?.localLinkedHubVariables?.find { isSource(it) && !(it.name in others) }
         }
         if (linked == null) {
+            List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
             return [success: false, name: name,
                     error: ((threw ? "The call to link '${name}' to '${source}' failed (${threw})" : "The hub answered the call to link '${name}' to '${source}'") +
                         (after == null ? ", and the Hub Mesh lists could not be read back." : ", but the hub does not show the new source.")).toString(),
-                    note: "Read localLinkedHubVariables[] with hub_get_hub_mesh before retrying: the change may still land."]
+                    note: ("Read localLinkedHubVariables[] with hub_get_hub_mesh before retrying: the change may still land." +
+                        (pending ? " If it did, open each rule in rulesPendingDone and press Done so it listens on the variable's new name." : "")).toString()] + (pending ? [rulesPendingDone: pending] : [:])
         }
         mcpLog("info", "hub-vars", "Linked hub variable '${name}' to '${source}' on hub ${hubId}")
-        Map result = [success: true, name: linked.name, sourceName: source, sourceHubId: hubId, linked: true, previousSourceName: current.sourceVarName, previousSourceHubId: current.sourceHubId]
-        return linked.name == name ? result : result + [previousName: name, note: "The hub also renamed the variable: check the apps that used it under its old name."]
+        Map result = [sourceName: source, sourceHubId: hubId, linked: true, previousSourceName: current.sourceVarName, previousSourceHubId: current.sourceHubId]
+        return _hubVarsRenamed(name, linked.name.toString(), users, result)
     }.call(null)
 }
 
@@ -1089,7 +1121,7 @@ private Map _incrementHubVariable(String name, increment) {
         }
         mcpLog("info", "hub-vars", "Incremented hub variable '${name}' by ${amount}: ${before} -> ${text}")
         return [success: true, name: name, source: "hub", type: hv.type, increment: amount,
-                previousValue: _hubVarTypedValue(type, before), value: _hubVarTypedValue(type, text)]
+                previousValue: _hubVarTypedValue(type, before), value: _hubVarTypedValue(type, text)] + _hubVarLinkedResult(name, row)
     }
 }
 
@@ -1129,26 +1161,34 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
     _nfForgetAllApps(name)
-    List updated = [], notUpdated = []
-    users.rules.findAll { !it.stopped }.each { rule ->
-        String reason = _hubVarsRenameDone(rule, name, target)
-        if (reason == null) updated << [id: rule.id, label: rule.label]
-        else notUpdated << [id: rule.id, label: rule.label, reason: reason]
-    }
-    List stopped = users.rules.findAll { it.stopped }.collect { [id: it.id, label: it.label] }
-    Map lists = [rulesUpdated: updated, rulesStopped: stopped, appsNotUpdated: users.others.collect { [id: it.id, label: it.label] }].findAll { k, v -> v }
-    String events = "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}."
-    String stoppedText = stopped ? " Stopped rules in rulesStopped were left stopped; they listen on the new name once started." : ""
-    String forcedText = users.others ? " The apps in appsNotUpdated were renamed past with force; check that each still works." : ""
-    if (users.unknown) forcedText += " Which apps use the variable could not be read, so none was updated; check its rules with hub_get_variable(includeDependents=true)."
-    if (notUpdated) {
-        String text = "hub_set_variable: renamed '${name}' to '${target}', but ${notUpdated.size() == 1 ? 'this rule may still listen' : 'these rules may still listen'} on the old name: " +
-            notUpdated.collect { "${it.label} (id=${it.id}): ${it.reason}" }.join("; ")
-        mcpLog("warn", "hub-vars", text)
-        return [success: false, isError: true, renamed: true, name: target, previousName: name, source: "hub"] + lists + [rulesNotUpdated: notUpdated, error: text,
-                note: "The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on '${target}'.${stoppedText}${forcedText} ${events} See hub_get_tool_guide(section='variables').".toString()]
-    }
-    return [success: true, name: target, previousName: name, source: "hub"] + lists + [note: "${events}${stoppedText}${forcedText}".toString()]
+    return _hubVarsRenamed(name, target, users, [source: "hub"])
+}
+
+// After a rename landed: one Done for each running or paused rule that uses the variable, then the result with `extra` in it.
+private Map _hubVarsRenamed(String name, String target, Map users, Map extra) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        List updated = [], notUpdated = []
+        users.rules.findAll { !it.stopped }.each { rule ->
+            String reason = _hubVarsRenameDone(rule, name, target)
+            if (reason == null) updated << [id: rule.id, label: rule.label]
+            else notUpdated << [id: rule.id, label: rule.label, reason: reason]
+        }
+        List stopped = users.rules.findAll { it.stopped }.collect { [id: it.id, label: it.label] }
+        Map lists = [rulesUpdated: updated, rulesStopped: stopped, appsNotUpdated: users.others.collect { [id: it.id, label: it.label] }].findAll { k, v -> v }
+        String events = "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}."
+        String stoppedText = stopped ? " Stopped rules in rulesStopped were left stopped; they listen on the new name once started." : ""
+        String forcedText = users.others ? " The apps in appsNotUpdated were renamed past with force; check that each still works." : ""
+        if (users.unknown) forcedText += " Which apps use the variable could not be read, so none was updated; check its rules with hub_get_variable(includeDependents=true)."
+        if (notUpdated) {
+            String text = "hub_set_variable: renamed '${name}' to '${target}', but ${notUpdated.size() == 1 ? 'this rule may still listen' : 'these rules may still listen'} on the old name: " +
+                notUpdated.collect { "${it.label} (id=${it.id}): ${it.reason}" }.join("; ")
+            mcpLog("warn", "hub-vars", text)
+            return [success: false, isError: true, renamed: true, name: target, previousName: name] + extra + lists + [rulesNotUpdated: notUpdated, error: text,
+                    note: "The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on '${target}'.${stoppedText}${forcedText} ${events} See hub_get_tool_guide(section='variables').".toString()]
+        }
+        return [success: true, name: target, previousName: name] + extra + lists + [note: "${events}${stoppedText}${forcedText}".toString()]
+    }.call(null)
 }
 
 // The apps that use the variable directly (usedBy), each classified from its App Status page. Apps using it through
@@ -1259,11 +1299,11 @@ def toolSetVariable(Map args) {
 
         // VALIDATION FIRST -- everything below throws before any hub call / state write, so a rejected
         // call can be corrected and retried without a half-applied change.
+        boolean hasMeshSource = args.containsKey("meshSourceHubId") || args.containsKey("meshSourceName")
         if (args.containsKey("force")) {
-            if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
+            if (!args.containsKey("newName") && !hasMeshSource) throw new IllegalArgumentException("force applies only to a rename (newName) or a new mesh source (meshSourceHubId + meshSourceName); drop it from this call.")
             if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
         }
-        boolean hasMeshSource = args.containsKey("meshSourceHubId") || args.containsKey("meshSourceName")
         if (args.containsKey("newName")) {
             if (hasValue || hasMeshShared || args.containsKey("increment") || hasMeshSource) {
                 throw new IllegalArgumentException("newName runs on its own; send value, increment, meshShared or a new mesh source on a separate call.")
@@ -1278,7 +1318,7 @@ def toolSetVariable(Map args) {
         }
         if (hasMeshSource) {
             if (hasValue || hasMeshShared) throw new IllegalArgumentException("meshSourceHubId and meshSourceName run on their own; send value or meshShared on a separate call.")
-            return _relinkMeshVariable(name.toString(), args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim())
+            return _relinkMeshVariable(name.toString(), args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim(), args.force == true)
         }
         if (!hasValue && !hasMeshShared) {
             throw new IllegalArgumentException("Provide value, meshShared, or both (or increment, newName or meshSourceHubId + meshSourceName on its own).")
@@ -1315,6 +1355,7 @@ def toolSetVariable(Map args) {
         if (result.success != true) return result
 
         if (hasMeshShared) {
+            String valueNote = result.note
             boolean share = (args.meshShared == true)
             // A throw is an UNKNOWN outcome (a read timeout can fire after the hub applied it), not proof the
             // change did not happen -- capture it and let the sharedHubVariables read-back classify.
@@ -1373,6 +1414,7 @@ def toolSetVariable(Map args) {
                     "teardown, unlink the copy on those hubs first (hub_delete_variable there), then unshare here.").toString()
                 result.note = result.note ? "${result.note} ${caution}".toString() : caution
             }
+            if (valueNote && !result.note.contains(valueNote)) result.note = "${valueNote} ${result.note}".toString()
         }
         return result
     }.call(null)
@@ -1509,7 +1551,7 @@ private Map _setHubVariableValue(String name, hubVar, value) {
         return _hubVarsPostFailure("hub_set_variable", _hubVarsWithTypeHint(e, name, type))
     }
     mcpLog("info", "hub-vars", "Set hub variable '${name}' to ${text}")
-    return [success: true, name: name, value: (type == "datetime") ? text : _hubVarTypedValue(type, text), source: "hub"]
+    return [success: true, name: name, value: (type == "datetime") ? text : _hubVarTypedValue(type, text), source: "hub"] + _hubVarLinkedResult(name, row)
 }
 
 // Returns the NAMES of hub variables shared INTO the mesh (sharedHubVariables[].name), off the single
@@ -1757,10 +1799,10 @@ def _getAllToolDefinitions_partVariables() {
                     value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
                     newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name. A rename that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').[[/FLAT_TRIM]]"],
-                    force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "With newName or a new mesh source: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"],
-                    meshSourceHubId: [type: "string", description: "Hub Mesh: relink to this peer hubId.[[FLAT_TRIM]] Goes with meshSourceName. Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone. Drops kept form pages, as newName does.[[/FLAT_TRIM]]"],
-                    meshSourceName: [type: "string", description: "Hub Mesh: that peer's variable name."]
+                    meshSourceHubId: [type: "string", description: "Hub Mesh: relink to this peer hubId. The hub renames the variable to '<source> on <peer>'.[[FLAT_TRIM]] Goes with meshSourceName. Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone (force may go with them). Refused when a variable, this one included, already has that name. Rules, other apps, Protected apps and kept form pages are handled as for newName.[[/FLAT_TRIM]]"],
+                    meshSourceName: [type: "string", description: "Hub Mesh: that peer's variable name.[[FLAT_TRIM]] The hub renames this variable after it (see meshSourceHubId).[[/FLAT_TRIM]]"]
                 ],
                 required: ["name"]
             ]
@@ -1798,7 +1840,7 @@ def _getAllToolDefinitions_partVariables() {
                 properties: [
                     name: [type: "string", description: "Variable name to delete"],
                     confirm: [type: "boolean", description: "REQUIRED: true, with a backup <24h"],
-                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]] or that cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]], or when its use cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
                 ],
                 required: ["name", "confirm"]
             ]

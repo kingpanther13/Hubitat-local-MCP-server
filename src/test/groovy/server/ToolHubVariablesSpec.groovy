@@ -1875,15 +1875,18 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     }
 
     // `slow`: the first read after the call still shows the old source.
-    // Unverified: whether the hub renames the local variable; both outcomes are stubbed.
+    // As measured on 2.5.3: a relink renames the local variable to "<source> on <peer>". Rules and taken names are in NativeHubVariablesSpec.
     // One linked variable (temp from HUB-A) and what HUB_B offers; the relink endpoint moves the link unless told not to.
     private Map stubRelink(Map opts = [:]) {
         Map mesh = [localLinkedHubVariables: [[name: 'temp on Attic', sourceVarName: 'temp', sourceHubId: 'HUB-A', type: 'number']] + (opts.alsoLinked ?: []),
                     availableLinkedHubVariables: [[hubId: HUB_B, name: 'Q? /x', hubName: 'Barn', linkedLocally: opts.alsoLinked != null]]]
         hubGet.register('/hub2/hubMeshJson') { params ->
             String now = mesh.unreadable ? '' : groovy.json.JsonOutput.toJson(mesh)
-            if (mesh.remove('slow')) mesh.localLinkedHubVariables[0] = [name: 'temp on Attic', sourceVarName: 'Q? /x', sourceHubId: HUB_B, type: 'number']
+            if (mesh.remove('slow')) mesh.localLinkedHubVariables[0] = [name: 'Q? /x on Barn', sourceVarName: 'Q? /x', sourceHubId: HUB_B, type: 'number']
             return now
+        }
+        hubGet.register('/hub2/variables') { params ->
+            groovy.json.JsonOutput.toJson([variables: [[name: 'temp on Attic', type: 'integer', value: '5', linked: true, sourceIp: '10.0.0.2', usedBy: [], connectorUsedBy: []]]])
         }
         hubGet.register("/hub2/updateLinkedHubVar/temp%20on%20Attic/${HUB_B}/Q%3F%20%2Fx".toString()) { params ->
             if (opts.refused) throw new HubRefusal()
@@ -1910,7 +1913,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         relinkCalls().size() == 1
         result == [success: true, name: 'Q? /x on Barn', sourceName: 'Q? /x', sourceHubId: HUB_B, linked: true,
                    previousSourceName: 'temp', previousSourceHubId: 'HUB-A', previousName: 'temp on Attic',
-                   note: 'The hub also renamed the variable: check the apps that used it under its old name.']
+                   note: 'Change events from before the rename stay under variable:temp on Attic; later ones are under variable:Q? /x on Barn.']
     }
 
     @spock.lang.Unroll
@@ -1937,15 +1940,18 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'only another variable has that source'      | [noop: true, alsoLinked: [[name: 'other on Barn', sourceVarName: 'Q? /x', sourceHubId: 'a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d']]] | 'does not show the new source'
     }
 
-    def "hub_set_variable relink waits for a link that shows late, and a kept name carries no rename note"() {
+    def "hub_set_variable relink waits for a link that shows late"() {
         given:
         enableWrite()
         stubRelink(slow: true)
 
-        expect:
-        script.toolSetVariable([name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x']) ==
-            [success: true, name: 'temp on Attic', sourceName: 'Q? /x', sourceHubId: HUB_B, linked: true,
-             previousSourceName: 'temp', previousSourceHubId: 'HUB-A']
+        when:
+        def result = script.toolSetVariable([name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x'])
+
+        then:
+        result.success == true
+        result.name == 'Q? /x on Barn'
+        result.previousName == 'temp on Attic'
     }
 
     def "hub_set_variable relink refused by the hub says nothing changed, with the hub's reason"() {

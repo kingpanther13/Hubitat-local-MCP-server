@@ -1602,18 +1602,9 @@ class NativeHubVariablesSpec extends ToolSpecBase {
     def 'linking a variable to another source drops every caller\'s kept form page of every app unless the hub refused: #label'() {
         given:
         keepFormPages()
-        boolean moved = false
-        script.metaClass.hubInternalGetEncoded = { String path, int timeout = 30 ->
-            requests << [method: 'GET', path: path]
-            if (failure) throw failure
-            moved = lands
-            ''
-        }
-        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30 ->
-            assert path == '/hub2/hubMeshJson'
-            JsonOutput.toJson([localLinkedHubVariables: [[name: 'temp on Peer', sourceVarName: moved ? 'new' : 'temp', sourceHubId: 'HUB-A']],
-                               availableLinkedHubVariables: [[hubId: 'HUB-A', name: 'new', linkedLocally: false]]])
-        }
+        seedLinked()
+        relinkFailure = failure
+        relinkLands = lands
         when:
         def result = script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: 'HUB-A', meshSourceName: 'new'])
         then:
@@ -1627,6 +1618,216 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'it was not shown' | false | null                                            | []
         'no reply came'    | false | new RuntimeException('Read timed out')          | []
         'it was refused'   | false | new HttpFailure(400, '{"message":"Unknown"}')   | ['a|50', 'b|50', 'a|77']
+    }
+
+    // 'temp on Peer' is linked to temp on HUB-A, whose peer hub is named Peer, as is HUB-B: a replacement hub with the old one's name.
+    private void seedLinked(List usedBy = []) {
+        seed('temp on Peer', 'Number', 5, usedBy)
+        variables['temp on Peer'].nativeRow += [linked: true, sourceIp: '10.0.0.2']
+        meshJson = [localLinkedHubVariables: [[name: 'temp on Peer', sourceVarName: 'temp', sourceHubId: 'HUB-A', sourceHubName: 'Peer']],
+                    availableLinkedHubVariables: [[hubId: 'HUB-A', name: 'new', hubName: 'Peer', linkedLocally: false], [hubId: 'HUB-B', name: 'temp', hubName: 'Peer', linkedLocally: false],
+                                                  [hubId: 'HUB-C', name: 'temp', hubName: null, linkedLocally: false]],
+                    hubList: [[hubId: 'HUB-A', name: 'Peer', hubVarNames: ['temp', 'new']]]]
+        script.metaClass.hubInternalGetEncoded = { String path, int timeout = 30 ->
+            requests << [method: 'GET', path: path]
+            if (relinkLands) hubRelink(path.split('/')[3..5].collect { URLDecoder.decode(it, 'UTF-8') })
+            if (relinkFailure) throw relinkFailure
+            ''
+        }
+    }
+    private Exception relinkFailure = null
+    private boolean relinkLands = true
+
+    // As measured on firmware 2.5.3: the hub deletes whatever has "<source> on <peer>", then renames the variable to it. The link
+    // is gone when that was the variable itself.
+    private void hubRelink(List parts) {
+        def (String name, String hubId, String source) = parts
+        String target = "${source} on ${meshJson.availableLinkedHubVariables.find { it.hubId == hubId }.hubName}"
+        variables.remove(target)
+        def row = variables[name]
+        meshJson.localLinkedHubVariables.removeAll { it.name in [name, target] }
+        if (row == null) return
+        hubRename([name: name, newName: target])
+        meshJson.localLinkedHubVariables << [name: target, sourceVarName: source, sourceHubId: hubId, sourceHubName: 'Peer']
+    }
+
+    private List relinks() { requests.findAll { it.path.startsWith('/hub2/updateLinkedHubVar/') } }
+
+    @spock.lang.Unroll
+    def 'linking to another source is refused before the call when the new name is taken: #label'() {
+        given:
+        seedLinked()
+        if (other) seed(other, 'Number', 9)
+        when:
+        script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: hubId, meshSourceName: source, force: true])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(needle)
+        ex.message.contains('Nothing was changed')
+        relinks().isEmpty()
+        variables.containsKey('temp on Peer')
+        where:
+        label                            | other         | hubId   | source | needle
+        'a peer with the same hub name'  | null          | 'HUB-B' | 'temp' | "would name it 'temp on Peer', which is its name now"
+        'another variable has the name'  | 'new on Peer' | 'HUB-A' | 'new'  | "would name it 'new on Peer', which another variable has"
+    }
+
+    def 'a linked variable renamed first can then be linked to a peer with the same hub name'() {
+        given:
+        seedLinked()
+        hubRename([name: 'temp on Peer', newName: 'spare'])
+        meshJson.localLinkedHubVariables[0].name = 'spare'
+        when:
+        def result = script.toolSetVariable([name: 'spare', meshSourceHubId: 'HUB-B', meshSourceName: 'temp'])
+        then:
+        result.success == true
+        result.name == 'temp on Peer'
+        result.sourceHubId == 'HUB-B'
+    }
+
+    @spock.lang.Unroll
+    def 'linking to another source sends nothing when #label'() {
+        given:
+        seedLinked()
+        change.call(this)
+        when:
+        def result = script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: hubId, meshSourceName: 'temp'])
+        then:
+        result.success == false
+        result.error.contains(needle)
+        result.note.contains('Nothing was changed')
+        relinks().isEmpty()
+        where:
+        label                                 | hubId   | needle                             | change
+        'the lists do not name the peer hub'  | 'HUB-C' | "do not name the hub that offers"  | { s -> }
+        'the Hub Variables page is unreadable' | 'HUB-B' | 'Could not read the Hub Variables' | { s -> s.endpointFailure = new RuntimeException('timeout') }
+        'the variable is gone'                | 'HUB-B' | 'no longer exists on the hub'      | { s -> s.hiddenFromModel << 'temp on Peer' }
+    }
+
+    def 'linking to another source presses Done on the rules that use the variable, and reports the lists of a rename'() {
+        given:
+        seedLinked([[id: 50, label: 'Porch'], [id: 51, label: 'Stopped']])
+        app('50', 'Porch', [subscriptions: ['variable:temp on Peer']])
+        app('51', 'Stopped', [appState: [[name: 'stopped', value: true]]])
+        when:
+        def result = script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: 'HUB-A', meshSourceName: 'new'])
+        then:
+        donePosts()*.body*.id == ['50']
+        apps['50'].subscriptions == ['variable:new on Peer']
+        result.success == true
+        result.name == 'new on Peer'
+        result.previousName == 'temp on Peer'
+        result.sourceName == 'new'
+        result.linked == true
+        result.rulesUpdated == [[id: '50', label: 'Porch']]
+        result.rulesStopped == [[id: '51', label: 'Stopped']]
+    }
+
+    def 'a rule left on the old name after a link to another source is a failure that keeps the link facts'() {
+        given:
+        seedLinked([[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: ['variable:temp on Peer'], subscriptionsMove: false])
+        when:
+        def result = script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: 'HUB-A', meshSourceName: 'new'])
+        then:
+        donePosts().size() == 1
+        result.success == false
+        result.renamed == true
+        result.name == 'new on Peer'
+        result.sourceHubId == 'HUB-A'
+        result.rulesNotUpdated*.id == ['50']
+    }
+
+    @spock.lang.Unroll
+    def 'linking to another source is refused before the call for #label'() {
+        given:
+        seedLinked([[id: 50, label: 'Porch']])
+        app('50', 'Porch', opts + [subscriptions: ['variable:temp on Peer']])
+        atomicStateMap.protectedAppsPolicy = [ids: protectedIds]
+        when:
+        script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: 'HUB-A', meshSourceName: 'new', force: force])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(needle)
+        relinks().isEmpty()
+        where:
+        label                                | opts                          | protectedIds | force | needle
+        'a protected rule'                   | [:]                           | ['50']       | false | 'App 50 is protected'
+        'a protected rule, even with force'  | [:]                           | ['50']       | true  | 'App 50 is protected'
+        'an app that is not a rule'          | [typeName: 'Button Rule-5.1'] | []           | false | 'Pass force=true to rename anyway'
+    }
+
+    def 'force links past an app that is not a rule and names it'() {
+        given:
+        seedLinked([[id: 60, label: 'Button']])
+        app('60', 'Button', [typeName: 'Button Rule-5.1'])
+        when:
+        def result = script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: 'HUB-A', meshSourceName: 'new', force: true])
+        then:
+        result.success == true
+        result.appsNotUpdated == [[id: '60', label: 'Button']]
+    }
+
+    def 'a link whose outcome is not shown lists the rules that would still need Done'() {
+        given:
+        seedLinked([[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: ['variable:temp on Peer']])
+        relinkLands = false
+        relinkFailure = new RuntimeException('Read timed out')
+        when:
+        def result = script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: 'HUB-A', meshSourceName: 'new'])
+        then:
+        result.success == false
+        result.rulesPendingDone == [[id: '50', label: 'Porch']]
+        result.note.contains('open each rule in rulesPendingDone and press Done')
+        donePosts().isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def 'a write to a linked variable says so, with a note when #label'() {
+        given:
+        seedLinked()
+        change.call(meshJson)
+        when:
+        def set = script.toolSetVariable([name: 'temp on Peer', value: 7])
+        def added = script.toolSetVariable([name: 'temp on Peer', increment: 1])
+        then:
+        [set, added].every { it.success == true && it.linked == true && (needle == null ? !it.containsKey('note') : it.note.contains(needle)) }
+        added.value == 8
+        where:
+        label                                 | needle                                                        | change
+        'never: the peer lists the source'    | null                                                          | { m -> }
+        'the peer no longer lists the source' | "no longer lists its source 'temp' on Peer"                   | { m -> m.hubList[0].hubVarNames = ['new'] }
+        'the peer row has no variable list'   | 'could not be checked'                                        | { m -> m.hubList[0].remove('hubVarNames') }
+        'the variable has no link row'        | 'whether the peer hub still has its source could not be checked' | { m -> m.localLinkedHubVariables = [] }
+        'the lists cannot be read'            | 'could not be checked'                                        | { m -> m.clear(); m.localLinkedHubVariables = null }
+    }
+
+    def 'a deleted source\'s note survives a share on the same call'() {
+        given:
+        seedLinked()
+        meshJson.hubList[0].hubVarNames = []
+        meshJson.sharedHubVariables = []
+        relinkLands = false
+        when:
+        def result = script.toolSetVariable([name: 'temp on Peer', value: 7, meshShared: false])
+        then:
+        result.success == true
+        result.note.contains('no longer lists its source')
+        result.note.contains('STALE local copy')
+    }
+
+    def 'via dispatch: linking to a taken name is an isError result (useGateways=#useGateways)'() {
+        given:
+        seedLinked()
+        settingsMap.useGateways = useGateways
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 'temp on Peer', meshSourceHubId: 'HUB-B', meshSourceName: 'temp'])
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('which is its name now')
+        where:
+        useGateways << [true, false]
     }
 
     def 'a Hub Mesh link that may have landed drops every caller\'s kept form page of every app: #label'() {
