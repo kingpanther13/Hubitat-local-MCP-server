@@ -1830,36 +1830,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
-        hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21, [origLabel: 'Source Rule'])
-        }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
-                                          [id: 250, label: 'Source Rule clone']])
-        }
-        int clonerOpens = 0
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            clonerOpens++
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        def args = [sourceAppId: 100, confirm: true]
+        def cloner = new FakeAppCloner(script, hubGet)
+        def args = [appId: 100, confirm: true]
 
         when: 'the first slice is queued, then Write is turned off before its worker starts'
         def queued = modernCall('hub_clone_native_app', args)
@@ -1869,8 +1841,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         then: 'the worker ran nothing on the hub and the caller is told why'
         queued.result.resultType == 'input_required'
-        posts.isEmpty()
-        clonerOpens == 0
+        cloner.posts.isEmpty()
+        cloner.opened.isEmpty()
         mrtrRecords()[queued.result.requestState]?.checkpoint == null
         refused.result.isError == true
         mcpDriver.parseInner(refused).error.toString().contains('Write')
