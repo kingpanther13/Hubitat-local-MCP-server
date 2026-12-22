@@ -3368,10 +3368,16 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         return out
     } catch (Exception e) {
         mcpLog("error", "vrb", "Visual Rule restore failed for snapshot of ${savedId}: ${e.message}")
+        String shellNote = ""
+        if (newShell != null) {
+            boolean empty = false
+            try { empty = _vrbIsFreshShell(newShell) } catch (Exception ignored) { empty = false }
+            shellNote = empty ? " ${_vrbTryCleanupShell(newShell)}" :
+                    " App ${newShell} was created by this restore and may hold the restored rule: read it with hub_get_visual_rule(appId=${newShell}) before retrying."
+        }
         return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                 error: "Visual Rule restore failed: ${e.message}",
-                note: "Likely a transient hub error -- retry, or recreate manually with hub_set_visual_rule." +
-                        (newShell != null ? " ${_vrbTryCleanupShell(newShell)}" : "")]
+                note: "Likely a transient hub error -- retry, or recreate manually with hub_set_visual_rule.${shellNote}".toString()]
     }
 }
 private String _vrbGuideSection() {
