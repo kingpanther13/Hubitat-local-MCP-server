@@ -17066,7 +17066,7 @@ def updated() {}
         except McpToolError as exc:
             text = str(exc)
             assert "SAFETY CHECK" not in text, f"the e2e hub has no recent backup, so the refusal was not reached: {text}"
-            assert any(s in text for s in ("already running", "No firmware update is pending", "gave no usable answer",
+            assert any(s in text for s in ("may already be running", "No firmware update is pending", "gave no usable answer",
                                            "not newer than the running firmware", "not the requested 0.0.0.0")), \
                 f"hub_update_firmware refused for an unexpected reason: {text}"
         else:
