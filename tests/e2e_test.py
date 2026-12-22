@@ -13219,7 +13219,9 @@ def updated() {}
             # version counter, and be readable back via hub_get_source.
             # The endpoint URL built from a GString is source code, never a token, so Hide access tokens leaves it alone.
             callback_line = 'def e2eCallbackUrl() { return "http://h/x?accessToken=${state.accessToken}&a=1" }'
-            source_v2 = source_v1.replace("UPDATE-LEG-MARKER-V1", "UPDATE-LEG-MARKER-V2") + "\n" + callback_line + "\n"
+            # A token between escaped quotes, as in JSON inside a string, is hidden like any other.
+            escaped_line = r'// {\"access_token\":\"E2E_ESCTOK1\"} /x?access_token=\"E2E_ESCTOK2\" end'
+            source_v2 = source_v1.replace("UPDATE-LEG-MARKER-V1", "UPDATE-LEG-MARKER-V2") + f"\n{callback_line}\n{escaped_line}\n"
             updated = self.client.call_tool("hub_manage_code", {
                 "tool": "hub_update_app",
                 "args": {"appId": code_app_id, "source": source_v2,
@@ -13242,6 +13244,9 @@ def updated() {}
                     "tool": "hub_get_source", "args": {"type": "app", "id": code_app_id}})
                 assert callback_line in (masked_read.get("source") or ""), \
                     f"Hide access tokens rewrote a GString in the source: {(masked_read.get('source') or '')[-200:]!r}"
+                masked_line = re.sub(r"E2E_ESCTOK\d", "***redacted (access token)***", escaped_line)
+                assert masked_line in (masked_read.get("source") or ""), \
+                    f"Hide access tokens missed an escaped token: {(masked_read.get('source') or '')[-200:]!r}"
             finally:
                 self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
                                                          "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})

@@ -5657,9 +5657,9 @@ private def _redactAccessTokens(value) {
         // masked whole to the access-token marker, a password marker in it or as all of it included, so a value that only
         // starts with marker text shows nothing after it. A value
         // starting with $ is a Groovy expression in source code (${state.accessToken}), never a token, and masking it
-        // would break the source if it were written back.
-        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
-                            .replaceAll(/(?i)("access_?token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2')
+        // would break the source if it were written back. The quotes may be escaped, as in JSON inside a log line.
+        String masked = text.replaceAll(/(?i)(access_?token=(?:\\++["'])?+)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#\\]|\\(?!\\*+["']))++/, '$1' + marker)
+                            .replaceAll(/(?i)("access_?token\\*+"\s*:\s*\\*+")[^"\\]*+(?:\\++[^"\\]++)*+(\\*+")/, '$1' + marker + '$2')
         // Once clientTokens appears, every "token" string value in the text is masked: a
         // serialized clientTokens map carries each token under that key, and over-masking is safe.
         return clientTokens ? masked.replaceAll(/("token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2') : masked
