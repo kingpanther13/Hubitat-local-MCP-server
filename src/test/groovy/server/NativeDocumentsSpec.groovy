@@ -3407,6 +3407,21 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.find { it instanceof Map }.body.contains('_action_update=Done')
     }
 
+    def 'a new rule with no stored broken flag gets it from its own check before the first change'() {
+        given: "the flag is stored only once the rule's own check has run, as when the rule's install stopped early"
+        int checks = 0
+        NativeDocumentChild.metaClass.broken = { -> checks++; false }
+        hubGet.register('/app/ruleBuilderJson/42') { q -> JsonOutput.toJson(nativeState + (checks ? [broken: false] : [:]) + lifecycle) }
+        when:
+        def result = script.executeTool('hub_set_rule', [operation: 'create', confirm: true, args: [parentId: 28, name: 'New document', changes: [logChange()]]])
+        then:
+        result.success
+        result.created
+        checks > 0
+        cleanup:
+        GroovySystem.metaClassRegistry.removeMetaClass(NativeDocumentChild)
+    }
+
     def 'empty create installs a native rule while empty update remains a prewrite refusal'() {
         given:
         nativeState = [actionList: [], actions: [:], capabsfalse: [:], capabstrue: [:],

@@ -176,6 +176,12 @@ Supporting files:
   `updateSetting(name, [type: 'time', value: ..])` checks the value itself: it
   keeps a clock, stores a full date and time as its `HH:mm` in hub time, and
   throws on anything else (observed 2026-12-22, platform 2.5.3.152).
+- **A new Rule Machine rule stores no `broken` flag on platform 2.5.3.158.** Its
+  `installed()` logs "Cannot invoke method acquire() on null object" and stops,
+  from the hub's own Create New Rule button too, so `/app/ruleBuilderJson/<id>`
+  has no `broken` key until the rule's own `broken()` check runs. The rule is
+  usable afterwards. On 2.5.3.152 the install stored the flag (observed
+  2026-12-22 on a C-7).
 
 ### On the "Rule Machine is a black box" note
 
