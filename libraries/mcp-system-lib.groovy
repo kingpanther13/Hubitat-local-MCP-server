@@ -173,6 +173,8 @@ private boolean _firmwareInstallIdle(status) {
 }
 
 def toolGetHubInfo(args = null) {
+    // A non-boolean option would be left out of the result without a word.
+    _requireBooleanOptions(args, ["identifyHub", "includeUpdateStatus", "includeHealthAlerts", "includeAppUpdate", "includeNetwork", "includeSubscriptions"])
     def hub = location.hub
     def details = _hubDetailsJson("hub_get_info")
     def info = [
@@ -355,23 +357,29 @@ def toolGetHubInfo(args = null) {
     // block only when asked (it is the diagnostics surface, lives in full on hub_get_metrics too).
     def hub2 = _getHub2HubData()
     info.platformUpdate = _platformUpdateFromHub2(hub2)
-    if (args?.includeUpdateStatus == true) {
+    // In a closure, whose class carries its constants: the server class sits at the JVM's constant-pool limit.
+    if (args?.includeUpdateStatus == true) ({ Map update ->
         def st = null
         try { st = _firmwareInstallStatus() } catch (Exception e) {
             mcpLog("warn", "hub-admin", "/hub/cloud/checkUpdateStatus read failed: ${e.message}")
         }
-        info.platformUpdate.installStatus = st ?: "unavailable"
+        update.installStatus = st ?: "unavailable"
         // The cloud check hub_update_firmware acts on. Like the Settings page, not asked while an install runs,
-        // nor when the status read failed.
+        // nor when the status read failed. Capped at 5 s: offline, the hub takes 10 s to answer, longer than the relay waits.
         if (_firmwareInstallIdle(st?.status)) {
             def check = null
-            try { check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 60)) } catch (Exception e) {
+            try { check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 5)) } catch (Exception e) {
                 check = [parseError: e.message]
             }
             if (check.parseError) mcpLog("warn", "hub-admin", "/hub/cloud/checkForUpdate read failed: ${check.parseError}")
-            info.platformUpdate.updateCheck = check.parseError ? "unavailable" : check
+            update.updateCheck = check.parseError ? "unavailable" : check
+            // The hub's alert and latest-version call can lag this live check, which is what an install acts on.
+            if (check.status == "UPDATE_AVAILABLE" && check.version) {
+                update.putAll([available: true, availableVersion: check.version.toString()])
+                update.remove("note")
+            }
         }
-    }
+    }).call(info.platformUpdate)
     if (hub2 instanceof Map) info.safeMode = (hub2.safeMode == true)
     if (args?.includeHealthAlerts == true) {
         def ha = _healthAlertsFromHub2(hub2)
@@ -1512,13 +1520,17 @@ def toolSetHsm(armCommand) {
 // (issue #259 item #1: the whole hub-DB backup domain — create/list/restore/delete/schedule/upload
 // — is consolidated there under the hub_manage_backup gateway).
 
-def toolRebootHub(args) {
-    // A non-boolean option would reboot without it, so it is refused before the reboot.
-    ["rebuildDatabase", "purgeLogs"].each { String opt ->
-        if (args[opt] != null && !(args[opt] instanceof Boolean)) {
-            throw new IllegalArgumentException("${opt} must be true or false (got '${args[opt]}')")
+private void _requireBooleanOptions(args, List options) {
+    options.each { String opt ->
+        if (args?.get(opt) != null && !(args.get(opt) instanceof Boolean)) {
+            throw new IllegalArgumentException("${opt} must be true or false (got '${args.get(opt)}')")
         }
     }
+}
+
+def toolRebootHub(args) {
+    // A non-boolean option would reboot without it, so it is refused before the reboot.
+    _requireBooleanOptions(args, ["rebuildDatabase", "purgeLogs"])
     requireDestructiveConfirm(args.confirm)
 
     boolean rebuildDatabase = args.rebuildDatabase == true
@@ -1842,7 +1854,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **`mcpLogEntries`** counts the MCP log history only once it is loaded (`hub_get_logs(mode='mcp')` loads it); before that it is null.
 
-**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While no install runs, and when the status read succeeds, it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable".
+**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While no install runs, and when the status read succeeds, it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails or takes over 5 seconds; call again then. When it finds an update, `available` and `availableVersion` report it even if the hub's alert does not yet.
 
 **`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
 

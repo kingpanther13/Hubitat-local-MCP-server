@@ -482,7 +482,7 @@ abstract class HarnessSpec extends Specification {
         // intercepts cleanly. The captured hubGetRef is the @Shared
         // HubInternalGetMock whose maps reset between tests.
         target.metaClass.hubInternalGet = { String p, Map pp = [:], Integer t = 30 ->
-            hubGetRef.call(p, pp)
+            hubGetRef.call(p, pp, t)
         }
         if (stubBackupIndexStore()) {
             def storeRef = backupIndexStore

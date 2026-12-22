@@ -391,6 +391,65 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         'DOWNLOAD_IN_PROGRESS' | '{"status":"NO_UPDATE_AVAILABLE"}'                                                                      | false | null
     }
 
+    def "getHubInfo keeps the install status when the update check times out, and caps that wait at 5 seconds"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> throw new java.net.SocketTimeoutException('Read timed out') }
+
+        when:
+        def result = script.toolGetHubInfo([includeUpdateStatus: true])
+
+        then:
+        hubGet.calls.find { it.path == '/hub/cloud/checkForUpdate' }.timeout == 5
+        result.platformUpdate.installStatus == [status: 'IDLE']
+        result.platformUpdate.updateCheck == 'unavailable'
+    }
+
+    def "getHubInfo reports the update its own live check finds when the hub data does not show it yet"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub2/hubData') { params -> hubData }
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> '{"status":"UPDATE_AVAILABLE","upgrade":true,"version":"2.5.3.158"}' }
+
+        when:
+        def update = script.toolGetHubInfo([includeUpdateStatus: true]).platformUpdate
+
+        then:
+        update.available == true
+        update.availableVersion == '2.5.3.158'
+        !update.containsKey('note')
+        update.installStatus == [status: 'IDLE']
+        update.updateCheck.version == '2.5.3.158'
+
+        where:
+        hubData << ['{"alerts":{"platformUpdateAvailable":false}}', '{"alerts":{"alertItems":[]}}']
+    }
+
+    @spock.lang.Unroll
+    def "getHubInfo refuses a non-boolean #option before it reads or blinks anything"() {
+        given:
+        sharedLocation.hub = new TestHub()
+
+        when:
+        script.toolGetHubInfo([(option): value])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "${option} must be true or false (got '${value}')".toString()
+        hubGet.calls.isEmpty()
+
+        where:
+        option                 | value
+        'identifyHub'          | 'true'
+        'includeUpdateStatus'  | 'true'
+        'includeHealthAlerts'  | 'false'
+        'includeAppUpdate'     | 1
+        'includeNetwork'       | 'true'
+        'includeSubscriptions' | 'yes'
+    }
+
     def "getHubInfo includeUpdateStatus reports unavailable when the status read fails"() {
         given:
         sharedLocation.hub = new TestHub()

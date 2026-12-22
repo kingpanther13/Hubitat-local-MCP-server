@@ -3540,9 +3540,9 @@ def _budgetAwareTools() {
 
 // Every other call runs in the background -- a read through the snapshot store, a write in a
 // detached worker -- while the request waits up to its budget, so no single hub step can outlive
-// the relay. These stay in their request: hub_get_info, hub_get_logs and hub_report_issue already
-// fetch their hub data in a worker of their own (and the first and last report the request's own
-// client and headers), and the others reboot the hub, restart a radio stack, or can recompile this server.
+// the relay. These stay in their request: hub_get_info and hub_report_issue report the request's own
+// client and headers, hub_get_logs and hub_report_issue already fetch their hub data in a worker of
+// their own, and the others reboot the hub, restart a radio stack, or can recompile this server.
 // The bodies below run in closures, whose classes carry their constants: the server class sits at the JVM's constant-pool limit.
 def _mrtrInRequestTools() {
     return { wrapped ->

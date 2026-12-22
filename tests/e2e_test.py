@@ -16311,6 +16311,15 @@ def updated() {}
             check = with_status["platformUpdate"].get("updateCheck")
             assert check == "unavailable" or (isinstance(check, dict) and check.get("status") and "accountEmails" not in check), \
                 "includeUpdateStatus must return the hub's update check without the account emails"
+            if check != "unavailable" and check["status"] == "UPDATE_AVAILABLE":
+                assert with_status["platformUpdate"].get("available") is True, \
+                    f"available must agree with the hub's own update check: {with_status['platformUpdate']}"
+        try:
+            answered = self.client.call_tool("hub_get_info", {"includeUpdateStatus": "true"})
+        except McpToolError as exc:
+            assert "includeUpdateStatus must be true or false" in str(exc), f"unexpected refusal: {exc}"
+        else:
+            raise AssertionError(f"a text option must be refused, not left out: {sorted(answered)}")
         # Firmware 2.5.2.129+ no longer reports a pending update in /hub2/hubData; available is then
         # null with a note, never a guessed false.
         assert isinstance(pu.get("available"), bool) or (pu.get("available") is None and pu.get("note")), \
