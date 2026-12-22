@@ -8,7 +8,7 @@ import support.TestLocation
 import support.ToolSpecBase
 
 /**
- * hub_set_native_app create and update run the native form engine the way the browser does
+ * hub_set_native_app create and update run the native form engine the way the browser does:
  * the parent's create_child control, the new app's first page and its Done; on an
  * existing app the page's Done, and on a sub-page the Done of the page it returns to. A refusal
  * fires before the page is posted; a create refused once its child exists removes the child and
@@ -2311,6 +2311,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         if (label == 'not listed') pages['/hub/advanced/setAppType/23/175'] = 'done'
         if (label == 'save refused') hubPosts(['/app/saveOrUpdateJson': [success: false, message: 'compile failed']])
         if (label == 'still old') hubPosts(['/app/saveOrUpdateJson': [success: true, id: 175]])
+        if (label == 'empty, stored') pages['/hub/advanced/setAppType/23/175'] = { -> hub.stored = 175L; '' }
         if (label == 'no answer') pages['/hub/advanced/setAppType/23/175'] = { -> throw new RuntimeException('Read timed out') }
 
         when:
@@ -2328,7 +2329,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'not listed'   || 'does not show the app under type 175'
         'save refused' || "saving the type's code again failed: compile failed"
         'still old'    || 'the hub still runs the app as NA561 A'
-        'no answer'    || 'The hub gave no answer to the type change: Read timed out'
+        'no answer'    || 'The hub gave no usable answer to the type change: Read timed out'
+        'empty, stored' || 'The hub gave no usable answer to the type change'
     }
 
     private static Map climateDocument() {
@@ -2538,7 +2540,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label                | opts                     | config                             || partial | lost                       | applied     | text
         'values dropped'     | [on: true]               | [targetLevel: 40, logging: true]   || true    | ['targetLevel']            | ['logging'] | 'The hub did not store targetLevel. The hub answered: status code: 500'
         'on, then dropped'   | [:]                      | [enabled: true, targetLevel: 40]   || true    | ['targetLevel']            | ['enabled'] | 'The hub did not store targetLevel.'
-        'unknown once on'    | [:]                      | [enabled: true, bogus: 1]          || true    | ['bogus']                  | ['enabled'] | 'Unknown config key: bogus. Valid: enabled, selectedLightIds,'
         'never turned on'    | [dead: true]             | [enabled: true, targetLevel: 40]   || null    | ['enabled', 'targetLevel'] | []          | 'The hub answered: success:false without a reason'
         'never turned off'   | [on: true, dead: true]   | [enabled: false]                   || true    | ['enabled']                | []          | 'The hub did not store enabled.'
     }
@@ -2553,6 +2554,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.config == [:]
+        result.previousConfig.appId == 25
         jsonPosts*.body == [[enabled: false]]
     }
 
@@ -2601,18 +2603,140 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'protected parent'    | false | 1      | ['24']  | [enabled: true]                  || 'App 24 is protected: cannot create a child app under'
     }
 
-    def 'a room whose settings cannot be read back after the write is partial'() {
+    @Unroll
+    def 'a room that cannot be read back says what was sent (before the save=#before)'() {
         given:
         roomHub(on: true)
         int reads = 0
         def page = pages['/app/roomOccupancyLighting/1/config']
-        pages['/app/roomOccupancyLighting/1/config'] = { -> if (reads++) throw new RuntimeException('Read timed out'); page.call() }
+        pages['/app/roomOccupancyLighting/1/config'] = { -> if (jsonPosts || (before && reads++)) throw new RuntimeException('Read timed out'); page.call() }
 
         when:
         Map result = run('config', [roomId: 1, config: [targetLevel: 40]])
 
         then:
-        !result.success && result.partial
-        result.error == 'The settings were sent, but reading them back failed: Read timed out'
+        !result.success
+        result.partial == (before ? null : true)
+        result.error == error
+        result.note.startsWith(before ? 'Nothing was changed.' : 'The change may be saved.')
+
+        where:
+        before || error
+        false  || 'The settings were sent, but reading the room back failed: Read timed out. The hub answered: status code: 500, reason phrase: java.lang.StackOverflowError'
+        true   || 'Nothing was sent, but reading the room back failed: Read timed out'
+    }
+
+    @Unroll
+    def 'a setting for a room already on is one save of its whole config, after its page was read (sent=#config)'() {
+        given:
+        Map hub = roomHub(on: true, stores: 'rendered')
+
+        when:
+        Map result = run('config', [roomId: 1, config: config])
+
+        then:
+        hub.rendered
+        result.success && !result.note
+        result.configApplied == config.keySet() as List
+        jsonPosts.size() == 1
+        jsonPosts[0].body.offDelayMinutes == 7
+        jsonPosts[0].body.dimLevelBeforeOff == 25
+
+        where:
+        config << [[offDelayMinutes: 7], [enabled: true, offDelayMinutes: 7]]
+    }
+
+    def 'an unknown key found only once the room is on turns it off again'() {
+        given:
+        Map hub = roomHub()
+
+        when:
+        run('config', [roomId: 1, config: [enabled: true, bogus: 1]])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.startsWith('Unknown config key: bogus. Valid: enabled, selectedLightIds,')
+        refused.message.endsWith('Room Occupancy Lighting was turned off again in room 1.')
+        jsonPosts*.body == [[enabled: true], [enabled: false]]
+        hub.config == [:]
+    }
+
+    def 'an unreadable app list stops turning a room on, since Protected apps cannot be checked'() {
+        given:
+        roomHub()
+        pages['/hub2/appsList'] = [oops: true]
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: true]])
+
+        then:
+        !result.success && !result.partial
+        result.error.contains('Protected apps could not be checked')
+        jsonPosts.isEmpty()
+    }
+
+    @Unroll
+    def 'turning a room off needs hub_delete_native_app: #label'() {
+        given:
+        roomHub(on: true)
+        if (label == 'override') settingsMap.disabled_tools = ['hub_delete_native_app']
+        else script.callerClient = [id: '2', label: 'phone']
+
+        when:
+        run('config', [roomId: 1, config: [enabled: false]])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.startsWith('Turning Room Occupancy Lighting off deletes its app, which needs hub_delete_native_app.')
+        refused.message.contains(text)
+        jsonPosts.isEmpty()
+
+        cleanup:
+        settingsMap.remove('disabled_tools')
+        script.callerClient = null
+
+        where:
+        label      || text
+        'override' || 'disabled in Advanced settings'
+        'client'   || "is not enabled for client 'phone'"
+    }
+
+    @Unroll
+    def 'a stored value counts as landed only when it says the same: #label'() {
+        given:
+        Map saved = climateDocument() + [areas: held]
+        pages['/app/climateSchedulerJson/19'] = [document: climateDocument(), revision: 4, status: [:]]
+        hubPosts(['/app/climateSchedulerJson/19': [success: true, document: saved, revision: 5]])
+
+        expect:
+        run('config', [config: [areas: sent]], 19).success == lands
+
+        where:
+        label             | sent                                       | held                                       || lands
+        'keys reordered'  | [[id: 'a', limits: [low: 1, high: 2]]]     | [[limits: [high: 2, low: 1], id: 'a']]     || true
+        'number as text'  | [[id: 'a', limits: [low: 1.0]]]            | [[id: 'a', limits: [low: 1]]]              || true
+        'ids reordered'   | [[id: 'a', devices: [9, 3]]]               | [[id: 'a', devices: ['3', '9']]]           || true
+        'null left out'   | [[id: 'a', note: null]]                    | [[id: 'a']]                                || true
+        'nested change'   | [[id: 'a', limits: [low: 1]]]              | [[id: 'a', limits: [low: 2]]]              || false
+        'areas reordered' | [[id: 'a'], [id: 'b']]                     | [[id: 'b'], [id: 'a']]                     || false
+    }
+
+    @Unroll
+    def 'a type change drops every cached form of the app (save fails=#fails)'() {
+        given:
+        typeHub()
+        if (fails) hubPosts(['/app/saveOrUpdateJson': [success: false, message: 'compile failed']])
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 23L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 71L, page: [name: 'mainPage']]
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success == !fails
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
+
+        where:
+        fails << [false, true]
     }
 }

@@ -49,7 +49,7 @@ Opening another app replaces only that caller's context; reopen the previous app
 
 ## Set Native App Reference
 
-hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and community apps included; Rule Machine rules use hub_set_rule and Visual Rules hub_set_visual_rule. With write access, call it without operation for help; a write operation without confirm returns its schema. Without write access the tool is hidden and this reference is its full description. Top-level appId names the app for every operation but create, and but config with args.roomId. Writes need confirm=true and a recent hub backup. When mandatory guide acknowledgment is enabled, pass this section's key as top-level bestPracticeKey.
+hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and community apps included; Rule Machine rules use hub_set_rule and Visual Rules hub_set_visual_rule. With write access, call it without operation for help; a write operation without confirm returns its schema. Without write access the tool is hidden and this reference is its full description. Top-level appId names the app, except for create and for config with args.roomId. Writes need confirm=true and a recent hub backup. When mandatory guide acknowledgment is enabled, pass this section's key as top-level bestPracticeKey.
 
 ### create
 
@@ -67,6 +67,8 @@ Each update first takes a recovery point, before it renders any page: an exact e
 
 operation:"form" with args:{steps:[...],optionsFor?,controlsFor?} runs the native form engine on any enabled classic app. Steps, control IDs, validation, limits and result keys are those of Native Rule Forms in set_rule_reference, with appId in place of ruleId. While pre-edit backups are on (the default), a workflow takes the same recovery point as update before its first render. Protected and disabled apps are refused. A create_child control works only for built-in child app types.
 
+update and form save a recovery point first; group, set_type and config do not. To be able to go back, keep childAppGroups or config from hub_get_app_config before the write, or previousGroups, previousTypeId or previousConfig from its result.
+
 ### group
 
 operation:"group" with appId (the parent) and args:{groups:[{id?,name,appIds}]} saves the parent's child-app groups, as the group editor on the hub's Apps page does. It replaces the whole list: a group left out is removed and its apps become ungrouped, and groups:[] removes every group. Take childAppGroups from hub_get_app_config(appId), which has exactly this shape, change it and send all of it back; leave id out for a new group. The hub checks the groups and its refusal is relayed: a child of another app, an app in two groups, a blank name, or a group id of another parent. The result gives groups as the hub now holds them and previousGroups.
@@ -79,9 +81,9 @@ operation:"set_type" with appId and args:{appTypeId} makes an installed user or 
 
 operation:"config" writes the settings of two built-in apps whose settings are not on a classic page. args.config holds only the settings to change, each replaced whole; the rest are kept.
 
-Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused, and the hub's own check of the values is relayed. configApplied lists what was saved. Add the scheduler itself on the hub's Apps page; create does not make one.
+Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused (ceilingFans is accepted even when absent), and the hub's own check of the values is relayed. configApplied lists what was saved. Add the scheduler itself with hub_create_app(codeAppId), the Climate scheduler id from hub_list_apps(scope='types').
 
-Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too.
+Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too.
 
 ### Room Lighting
 

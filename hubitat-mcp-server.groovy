@@ -8938,6 +8938,35 @@ private boolean _booleanArg(String name, value) {
     return value == true
 }
 
+// The JSON object one of the hub's own app pages answers: a GET without a body, a POST with one.
+Map _naJson(String path, Map body = null) {
+    def answer
+    if (body == null) {
+        String text = hubInternalGet(path)
+        if (!text) throw new IllegalStateException("the hub's answer from ${path} was empty".toString())
+        try { answer = new groovy.json.JsonSlurper().parseText(text) }
+        catch (Exception unparsed) { mcpLog('warn', 'rm-native', "${path} answered no JSON: ${text.take(200)}") }
+    } else answer = hubInternalPostJson(path, groovy.json.JsonOutput.toJson(body))
+    if (!(answer instanceof Map) || answer._unparseable) throw new IllegalStateException("the hub's answer from ${path} was not a JSON object".toString())
+    answer
+}
+
+// A parent's child-app groups in the shape operation 'group' takes them, from the hub's grouping answer.
+List _naChildGroups(Map answer) {
+    if (!(answer.grouping instanceof Map) || !(answer.grouping.groups instanceof List)) throw new IllegalStateException((answer.message ?: 'the hub returned no group list').toString())
+    answer.grouping.groups.collect { group -> [id: group.id, name: group.name, appIds: (group.apps ?: []).collect { it.id }] }
+}
+
+// Which of these device ids the hub's Devices page lists; null when it cannot be read.
+Set _deviceIdsOnHub(Collection ids) {
+    try {
+        return _readDevicesPage(ids.collect { it.toString() } as Set).collect { it.id } as Set
+    } catch (IllegalStateException e) {
+        mcpLog("warn", "device", "The hub's device list could not be read to check device ids: ${e.message}")
+        return null
+    }
+}
+
 private Map _requireRoom(roomId) {
     // getRooms() is the in-process room list, not a hub request. An unknown id must be refused before
     // any request: GET /room/delete/<id> answers 200 for one, and /room/save answers success without

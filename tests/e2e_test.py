@@ -4081,9 +4081,35 @@ def updated() {}
                     print(f"  [WARN] set_type cleanup: delete code {target} failed: {exc}")
 
     @test("native_apps")
+    def test_set_native_app_config_climate_scheduler(self) -> None:
+        """config on a throwaway Climate Scheduler, left with season off and no thermostat: a whole area and the hub's refusals."""
+        types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Climate scheduler"}).get("apps", [])
+        type_id = next((r["id"] for r in types if r.get("name") == "Climate scheduler"), None)
+        assert type_id, f"no Climate scheduler type listed: {types}"
+        made = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": int(type_id), "confirm": True}})
+        app_id = made.get("instanceAppId")
+        assert app_id, made
+        try:
+            before = self.client.call_tool("hub_get_app_config", {"appId": app_id})
+            assert before["config"]["season"] == "off" and isinstance(before.get("configStatus"), dict), before
+            areas = [{**before["config"]["areas"][0], "name": "BAT area"}]
+            saved = self._native_app("config", {"config": {"areas": areas}}, app_id)
+            assert saved.get("success") is True and saved.get("configApplied") == ["areas"], saved
+            after = self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"]
+            assert after == {**before["config"], "areas": areas}, after
+            for config, reason in (({"season": "bananas"}, "Invalid version, temperature unit, or season."),
+                                   ({"areas": [{**areas[0], "thermostats": [{"deviceId": "999999999", "heat": True, "cool": True}]}]}, "Thermostat 999999999 is missing")):
+                refused = self._native_app("config", {"config": config}, app_id, refused=True)
+                assert reason in refused["error"] and not refused.get("partial"), refused
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "appId": int(app_id), "args": {"config": {"bogus": 1}}, "confirm": True},
+                                      "Unknown config key: bogus")
+            assert self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"] == after, "a refused config changed the settings"
+        finally:
+            self._delete_native(app_id)
+
+    @test("native_apps")
     def test_set_native_app_config_room_occupancy(self) -> None:
-        """Room Occupancy Lighting on a throwaway room: on, one setting, the refusals, off. A hub may answer an error to a write
-        that landed and drop the other settings, so either outcome of the setting is accepted as long as the reply is truthful."""
+        """Room Occupancy Lighting on a throwaway room: a mistyped key that leaves it off, on, one setting, the refusals, off."""
         parent_type = "Room Occupancy Lighting Parent"
         name = f"{PREFIX}RoomOccupancy"
         for stale in self.client.call_tool("hub_list_rooms").get("rooms", []):
@@ -4103,9 +4129,15 @@ def updated() {}
             idle = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
             assert idle.get("success") is True and idle.get("changed") is False, idle
 
+            refusal({"enabled": True, "bogus": 1}, "was turned off again in room")
             on = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
             assert on.get("success") is True and on["config"].get("enabled") is True and on["config"].get("appId"), on
             app_id = on["config"]["appId"]
+            # Straight after the switch, before anything else renders the app's page: the hub drops a save until it has.
+            wanted = 7 if on["config"].get("offDelayMinutes") != 7 else 8
+            written = self._native_app("config", {"roomId": room_id, "config": {"offDelayMinutes": wanted}})
+            assert written.get("success") is True and written.get("configApplied") == ["offDelayMinutes"], written
+            assert written["config"].get("offDelayMinutes") == wanted, written
             read = self.client.call_tool("hub_get_app_config", {"appId": app_id})
             assert (read.get("config") or {}).get("appId") == app_id, f"the room app's read carries no config: {read}"
             refusal({"roomId": 1}, "Read-only config key: roomId")
@@ -4113,18 +4145,11 @@ def updated() {}
             refusal({"enabled": False, "logging": False}, "send it alone")
             refusal({"selectedLightIds": [999999999]}, "No device has id 999999999")
 
-            wanted = 7 if on["config"].get("offDelayMinutes") != 7 else 8
-            written = self._native_app("config", {"roomId": room_id, "config": {"offDelayMinutes": wanted}}, tolerant=True)
-            held = self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"].get("offDelayMinutes")
-            if written.get("success") is True:
-                assert written.get("configApplied") == ["offDelayMinutes"] and held == wanted, f"{written} but the room holds {held}"
-            else:
-                assert written.get("partial") is True and written.get("configNotLanded") == ["offDelayMinutes"] and held != wanted, \
-                    f"{written} but the room holds {held}"
-            print(f"    ROOM_OCCUPANCY setting stored={written.get('success')}")
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "confirm": True,
+                                      "args": {"roomId": room_id, "config": {"triggerDevice": {"999999999": True}}}}, "No device has id 999999999")
 
             off = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
-            assert off.get("success") is True and off.get("config") == {}, off
+            assert off.get("success") is True and off.get("config") == {} and off["previousConfig"].get("offDelayMinutes") == wanted, off
             assert not self._app_still_present(app_id), f"app {app_id} outlived turning the room off"
         finally:
             reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
@@ -18858,6 +18883,23 @@ def updated() {}
                 assert "operation" in reference and "create" in reference, f"the read-only guide lacks hub_set_native_app's reference: {reference[:300]}"
             finally:
                 manage({"action": "revoke", "clientId": readonly["clientId"]})
+            # set_type swaps the code an app runs, so a client granted the tool is still refused. Without confirm, so a
+            # broken refusal changes nothing.
+            writer = manage({"action": "create", "label": label + "_wr", "access": {"tools": ["hub_set_native_app"]}})
+            assert writer.get("success") is True, writer.get("error")
+            _ephemeral_literals.add(writer["token"])
+            try:
+                wr = HubitatMcpClient(self.client.hub_url, self.client.app_id, writer["token"])
+                wr.session.trust_env = False
+                try:
+                    allowed = wr.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app",
+                                                                                "args": {"operation": "set_type", "appId": 999999999, "args": {"appTypeId": 1}}})
+                except McpToolError as exc:
+                    assert "needs the main access token" in str(exc), str(exc)
+                else:
+                    raise AssertionError(f"set_type was not refused for a client token: {allowed}")
+            finally:
+                manage({"action": "revoke", "clientId": writer["clientId"]})
             # A client token always reads credentials and access tokens redacted, so includeStatus says so
             # instead of pointing it at the MCP app's settings.
             other = next((r for r in self._installed_app_rows() if str(r.get("id")) != str(self.client.app_id)), None)

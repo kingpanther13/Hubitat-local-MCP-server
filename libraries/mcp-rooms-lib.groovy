@@ -92,7 +92,7 @@ private void _requireRoomDevicesSelected(String mode, Collection added, Collecti
     List addOut = (added ?: []).collect { it.toString() }.unique().findAll { !authorized.contains(it) }
     List dropOut = (removed ?: []).collect { it.toString() }.unique().findAll { !authorized.contains(it) }
     if (!addOut && !dropOut) return
-    Set onHub = _roomIdsOnHub(addOut + dropOut)
+    Set onHub = _deviceIdsOnHub(addOut + dropOut)
     if (onHub != null) {
         List unknown = addOut.findAll { !onHub.contains(it) }
         if (unknown) {
@@ -113,16 +113,6 @@ private void _requireRoomDevicesSelected(String mode, Collection added, Collecti
 private String _roomOutsideSentence(List ids, String consequence) {
     boolean one = ids.size() == 1
     return "${one ? 'Device' : 'Devices'} ${ids.join(', ')} ${one ? 'is' : 'are'} outside the MCP device selection, so ${consequence} ${one ? 'it' : 'them'}.".toString()
-}
-
-private Set _roomIdsOnHub(Collection ids) {
-    // The ids the hub's Devices page lists; null when it cannot be read.
-    try {
-        return _readDevicesPage(ids.collect { it.toString() } as Set).collect { it.id } as Set
-    } catch (IllegalStateException e) {
-        mcpLog("warn", "room", "The hub's device list could not be read to check device ids: ${e.message}")
-        return null
-    }
 }
 
 private List _roomMovedDevices(List rooms, Collection ids, String exceptRoomId) {
@@ -174,7 +164,7 @@ private Map _saveRoom(roomId, String name, List deviceIds, String action, boolea
 
 private Map _roomSaveRefusal(String action, String reason, List deviceIds, boolean resentIds) {
     // The hub's refusal names no id, so the ones its inventory lacks are looked up (best effort).
-    Set onHub = deviceIds ? _roomIdsOnHub(deviceIds) : null
+    Set onHub = deviceIds ? _deviceIdsOnHub(deviceIds) : null
     List gone = onHub == null ? [] : deviceIds.collect { it.toString() }.findAll { !onHub.contains(it) }
     String error = "The hub refused to ${action}: ${reason}"
     if (!gone) {

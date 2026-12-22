@@ -19,6 +19,8 @@ import support.ToolSpecBase
  *  - includeSettings=true: settings key populated
  *  - includeStatus=true: appState, eventSubscriptions and scheduledJobs from the one App Status read,
  *    credential-named appState values masked; a failed status read leaves the page read standing
+ *  - childAppGroups, and config (with configStatus) of a Climate Scheduler or Room Occupancy Lighting app: a failed read
+ *    leaves a note, and past the response limit they are left out first
  *  - summary=true: identity-only fast path via /installedapp/json (pass-through + namespace + error paths)
  *  - Empty hub response: returns success=false
  *  - Unknown appId (hub returns {app:null}): 'missing app' fingerprint, success=false
@@ -4609,12 +4611,36 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         then:
         result.success == true
         result.config?.offDelayMinutes == delay
-        (result.configNote != null) == (delay == null)
+        note == null ? result.configNote == null : result.configNote.contains(note)
 
         where:
-        label                      | state                         | owner || delay
-        'named'                    | [[name: 'roomId', value: 1]]  | 25    || 5
-        'not in the state'         | []                            | 25    || null
-        'a room of another app'    | [[name: 'roomId', value: 1]]  | 26    || null
+        label                      | state                         | owner || delay | note
+        'named'                    | [[name: 'roomId', value: 1]]  | 25    || 5     | null
+        'not in the state'         | []                            | 25    || null  | "the app's state does not name its room"
+        'a room of another app'    | [[name: 'roomId', value: 1]]  | 26    || null  | 'room 1 is held by app 26'
+    }
+
+    @spock.lang.Unroll
+    def "an oversized #big of a Climate Scheduler is left out before anything the caller asked for"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/19') { params -> builtInAppJson(19, 'Climate scheduler') }
+        hubGet.register('/installedapp/statusJson/19') { params -> JsonOutput.toJson([installedApp: [id: 19], appSettings: [], appState: [[name: 'lastRun', value: 7]]]) }
+        hubGet.register('/app/climateSchedulerJson/19') { params ->
+            JsonOutput.toJson([document: [season: big == 'config' ? 'x' * 99000 : 'off'], revision: 0, status: [errors: [big == 'configStatus' ? 'x' * 99000 : '']]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '19', includeStatus: true])
+
+        then:
+        result.success == true
+        result.appState*.value == [7]
+        !result.containsKey(big)
+        result.containsKey('config') == (big != 'config')
+        result.responseLimitNote.contains(big)
+
+        where:
+        big << ['configStatus', 'config']
     }
 }
