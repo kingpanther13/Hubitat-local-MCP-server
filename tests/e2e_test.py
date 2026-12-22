@@ -3090,8 +3090,9 @@ class TestRunner:
         # Raise the ceiling if the real catalog ever grows past it.
         assert total <= 120, \
             f"totalToolsSearched={total} looks inflated by multi-gateway duplicate rows"
-        # A query with no searchable word and a maxResults below 1 are refused, not answered empty.
+        # A non-string query, a query with no searchable word and a maxResults below 1 are refused as bad arguments.
         for bad, expected in (({"query": ""}, "query must hold at least one word"),
+                              ({"query": 42}, "query must be a string"),
                               ({"query": "list rooms", "maxResults": 0}, "maxResults must be an integer from 1 to 1000")):
             try:
                 self.client.call_tool("hub_search_tools", bad)
@@ -18640,6 +18641,16 @@ def updated() {}
             raise AssertionError("an unknown clientToken key should be refused")
         except McpToolError as e:
             assert "Unknown clientToken keys: [clientID]" in str(e), f"wrong refusal for an unknown clientToken key: {e}"
+        # A key the action does not take is refused too, before the clientId lookup, so this writes nothing.
+        try:
+            self.client.call_tool("hub_manage_mcp", {
+                "tool": "hub_update_mcp_settings",
+                "args": {"clientToken": {"action": "update", "clientId": "999999", "access": {"read": True}, "label": "x"},
+                         "confirm": True},
+            })
+            raise AssertionError("a clientToken key the action does not take should be refused")
+        except McpToolError as e:
+            assert "clientToken action 'update' does not take: label" in str(e), f"wrong refusal for label on update: {e}"
 
         # A malformed value for a writable key names the expected type (the old message read
         # value.class.simpleName, which a Map value resolves as a missing key) and changes nothing.
@@ -19408,16 +19419,17 @@ def updated() {}
             msg = str(e)
             assert "999999999" in msg, f"error didn't name the offending id: {msg}"
             assert "Unknown device" in msg, f"error didn't say 'Unknown device': {msg}"
-        # A misspelled mode key would otherwise read as the default replace and narrow the scope to these ids.
-        some_id = sorted(before_auth)[0] if before_auth else "1"
-        try:
-            self.client.call_tool("hub_manage_mcp", {
-                "tool": "hub_update_mcp_settings",
-                "args": {"settings": {"selectedDevices": {"action": "add", "ids": [some_id]}}, "confirm": True},
-            })
-            assert False, "Expected an isError refusal for an unknown selectedDevices key"
-        except McpToolError as e:
-            assert "Unknown selectedDevices keys: [action]" in str(e), f"refusal didn't name the unknown key: {e}"
+        # A wrong key in place of mode would otherwise read as the default replace. The ids are the
+        # whole current scope, so a regression that ignores the key changes nothing.
+        if before_auth:
+            try:
+                self.client.call_tool("hub_manage_mcp", {
+                    "tool": "hub_update_mcp_settings",
+                    "args": {"settings": {"selectedDevices": {"action": "add", "ids": sorted(before_auth)}}, "confirm": True},
+                })
+                assert False, "Expected an isError refusal for an unknown selectedDevices key"
+            except McpToolError as e:
+                assert "Unknown selectedDevices keys: [action]" in str(e), f"refusal didn't name the unknown key: {e}"
         after = self._device_allowlist_inventory()
         after_auth = {str(d["id"]) for d in (after.get("devices") or []) if d.get("mcpAuthorized")}
         assert after_auth == before_auth, "scope changed despite a refused selectedDevices value"
@@ -20499,11 +20511,12 @@ def updated() {}
         except McpToolError as e:
             assert "Unknown section: no_such_section" in str(e) and "builtin_app_tools_rules" in str(e), \
                 f"the refusal did not name the key and list the sub-sections: {e}"
-        try:
-            self.client.call_tool("hub_get_tool_guide", {"section": 5})
-            raise AssertionError("a non-string guide section should be refused")
-        except McpToolError as e:
-            assert "section must be a string" in str(e), f"wrong refusal for a non-string section: {e}"
+        for bad_section in (5, 0):
+            try:
+                self.client.call_tool("hub_get_tool_guide", {"section": bad_section})
+                raise AssertionError(f"a non-string guide section ({bad_section!r}) should be refused")
+            except McpToolError as e:
+                assert "section must be a string" in str(e), f"wrong refusal for section {bad_section!r}: {e}"
 
         cursor = first.get("nextCursor")
         assert cursor, f"guide is larger than one page but no nextCursor was returned: {first.keys()}"

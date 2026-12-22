@@ -167,52 +167,61 @@ private Map _mcpClientTokenOperation(op) {
 
 private Map _mcpClientTokenResult(op) {
     if (!(op instanceof Map)) throw new IllegalArgumentException("clientToken must be an object: {action: list|create|update|rotate|revoke|revokeUntracked, clientId?, label?, access?}")
-    def unknownKeys = op.keySet().findAll { !(it in ["action", "clientId", "label", "access"]) }
-    if (unknownKeys) throw new IllegalArgumentException("Unknown clientToken keys: ${unknownKeys.sort()}. Allowed: action, clientId, label, access.")
-    String action = op.action?.toString()
-    String id = op.clientId?.toString()
-    if (action in ["update", "rotate", "revoke"]) {
-        if (!id) throw new IllegalArgumentException("clientToken.clientId is required for action '${action}' (see action 'list').")
-        if (!_clientTokens().containsKey(id)) throw new IllegalArgumentException("No client token with clientId ${id} (see action 'list').")
-    }
-    if (op.access != null && !(op.access instanceof Map)) throw new IllegalArgumentException("clientToken.access must be an object: {tools, read, write, local, cloud, toolNumber}.")
-    switch (action) {
-        case "revokeUntracked":
-            return _revokeUntrackedAccessTokens()
-        case "list":
-            def clients = _clientTokens().collect { cid, c ->
-                [clientId: cid.toString(), label: c?.label, token: c?.token, access: _clientAccessView(cid.toString())]
-            }
-            return [success: true, clients: clients.sort { it.clientId.isInteger() ? (it.clientId as Integer) : 0 },
-                    untrackedTokens: _untrackedAccessTokens().size()]
-        case "create":
-            // Validated before the token exists, so a bad access map creates nothing.
-            if (op.access) _clientAccessWrites("0", op.access as Map)
-            def created = _createClientToken(op.label?.toString())
-            if (!created.success) return created
-            String newId = created.clientId.toString()
-            if (op.access) _clientAccessWrites(newId, op.access as Map).each { name, value -> app.updateSetting(name, value) }
-            mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: created client '${created.label}' (id ${newId})")
-            return created + [access: _clientAccessView(newId),
-                              localUrl: "${getFullLocalApiServerUrl()}/mcp?access_token=${created.token}".toString(),
-                              cloudUrl: "${getFullApiServerUrl()}/mcp?access_token=${created.token}".toString()]
-        case "update":
-            if (!op.access) throw new IllegalArgumentException("clientToken.access is required for action 'update'.")
-            def writes = _clientAccessWrites(id, op.access as Map)
-            writes.each { name, value -> app.updateSetting(name, value) }
-            mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: updated access of client id ${id}: ${writes.keySet().sort()}")
-            return [success: true, clientId: id, label: _clientTokens().get(id)?.label, access: _clientAccessView(id)]
-        case "rotate":
-            def rotated = _rotateClientToken(id)
-            if (rotated.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: rotated client id ${id}")
-            return rotated
-        case "revoke":
-            def revoked = _revokeClientToken(id)
-            if (revoked.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: revoked client id ${id}")
-            return revoked
-        default:
-            throw new IllegalArgumentException("clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: ${action}).")
-    }
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def unknownKeys = op.keySet().findAll { !(it in ["action", "clientId", "label", "access"]) }
+        if (unknownKeys) throw new IllegalArgumentException("Unknown clientToken keys: ${unknownKeys.sort()}. Allowed: action, clientId, label, access. Nothing was changed.")
+        String action = op.action?.toString()
+        String id = op.clientId?.toString()
+        // A key the action does not use would be dropped while the call reports success.
+        def takes = [create: ["action", "label", "access"], update: ["action", "clientId", "access"],
+                     rotate: ["action", "clientId"], revoke: ["action", "clientId"],
+                     list: ["action"], revokeUntracked: ["action"]].get(action)
+        def unused = takes ? op.keySet().findAll { !(it in takes) } : null
+        if (unused) throw new IllegalArgumentException("clientToken action '${action}' does not take: ${unused.sort().join(', ')}. It takes: ${takes.join(', ')}. Nothing was changed.")
+        if (action in ["update", "rotate", "revoke"]) {
+            if (!id) throw new IllegalArgumentException("clientToken.clientId is required for action '${action}' (see action 'list').")
+            if (!_clientTokens().containsKey(id)) throw new IllegalArgumentException("No client token with clientId ${id} (see action 'list').")
+        }
+        if (op.access != null && !(op.access instanceof Map)) throw new IllegalArgumentException("clientToken.access must be an object: {tools, read, write, local, cloud, toolNumber}.")
+        switch (action) {
+            case "revokeUntracked":
+                return _revokeUntrackedAccessTokens()
+            case "list":
+                def clients = _clientTokens().collect { cid, c ->
+                    [clientId: cid.toString(), label: c?.label, token: c?.token, access: _clientAccessView(cid.toString())]
+                }
+                return [success: true, clients: clients.sort { it.clientId.isInteger() ? (it.clientId as Integer) : 0 },
+                        untrackedTokens: _untrackedAccessTokens().size()]
+            case "create":
+                // Validated before the token exists, so a bad access map creates nothing.
+                if (op.access) _clientAccessWrites("0", op.access as Map)
+                def created = _createClientToken(op.label?.toString())
+                if (!created.success) return created
+                String newId = created.clientId.toString()
+                if (op.access) _clientAccessWrites(newId, op.access as Map).each { name, value -> app.updateSetting(name, value) }
+                mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: created client '${created.label}' (id ${newId})")
+                return created + [access: _clientAccessView(newId),
+                                  localUrl: "${getFullLocalApiServerUrl()}/mcp?access_token=${created.token}".toString(),
+                                  cloudUrl: "${getFullApiServerUrl()}/mcp?access_token=${created.token}".toString()]
+            case "update":
+                if (!op.access) throw new IllegalArgumentException("clientToken.access is required for action 'update'.")
+                def writes = _clientAccessWrites(id, op.access as Map)
+                writes.each { name, value -> app.updateSetting(name, value) }
+                mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: updated access of client id ${id}: ${writes.keySet().sort()}")
+                return [success: true, clientId: id, label: _clientTokens().get(id)?.label, access: _clientAccessView(id)]
+            case "rotate":
+                def rotated = _rotateClientToken(id)
+                if (rotated.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: rotated client id ${id}")
+                return rotated
+            case "revoke":
+                def revoked = _revokeClientToken(id)
+                if (revoked.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: revoked client id ${id}")
+                return revoked
+            default:
+                throw new IllegalArgumentException("clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: ${action}).")
+        }
+    }.call(null)
 }
 
 // VALIDATE + COMPUTE a device-access scope change to selectedDevices (no write). Used by

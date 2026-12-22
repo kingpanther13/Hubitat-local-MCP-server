@@ -2,7 +2,11 @@ package server
 
 import support.ToolSpecBase
 
-/** Each parent block must belong to exactly one discoverable sub-section. */
+/**
+ * Each parent block must belong to exactly one discoverable sub-section. Also covers the section
+ * argument checks (non-string and unknown sections are refused, direct and through dispatch) and the
+ * order of the section enum.
+ */
 class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     private String headingOf(String block) {
@@ -173,13 +177,47 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         script.toolGetToolGuide('HUB_ADMIN_WRITE_RADIOS').section == 'hub_admin_write_radios'
     }
 
-    def "a non-string section is refused as a bad argument"() {
+    @spock.lang.Unroll
+    def "a non-string section #section is refused as a bad argument, never served as the whole guide"() {
         when:
-        script.toolGetToolGuide(5)
+        script.toolGetToolGuide(section)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "section must be a string, e.g. 'hub_admin_write_system'."
+
+        where:
+        section << [5, 0, false, [], [:]]
+    }
+
+    def "a falsy non-string section is refused before the separate-lookups check for platformApiSearch"() {
+        when:
+        script.toolGetToolGuide(false, null, [platformApiSearch: 'x', platformApiPage: null])
 
         then:
         def e = thrown(IllegalArgumentException)
         e.message.startsWith('section must be a string')
+    }
+
+    def "an empty section string still reads as omitted and serves the full guide"() {
+        expect:
+        script.toolGetToolGuide('').section == 'full'
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_tool_guide via dispatch maps section #section to an isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_get_tool_guide', [section: section])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('section must be a string')
+
+        where:
+        [useGateways, section] << [[true, false], [0, false, [], [:]]].combinations()
     }
 
     def "an unknown section is refused, naming it and listing the sections and sub-sections"() {

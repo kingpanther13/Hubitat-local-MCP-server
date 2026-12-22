@@ -375,11 +375,17 @@ class ClientTokensSpec extends ToolSpecBase {
         'a bad tool number'      | [action: 'update', clientId: '1', access: [toolNumber: '12']]        | 'toolNumber must be'
         'a non-boolean switch'   | [action: 'update', clientId: '1', access: [read: 'maybe']]           | 'access.read must be true or false'
         'an unknown access key'  | [action: 'update', clientId: '1', access: [devices: ['5']]]          | 'Unknown clientToken.access keys'
-        'an unknown key'         | [action: 'list', clientID: '1']                                       | 'Unknown clientToken keys: [clientID]. Allowed: action, clientId, label, access.'
-        'an unknown key first'   | [action: 'revoke', clientID: '1']                                     | 'Unknown clientToken keys: [clientID]'
+        'an unknown key'         | [action: 'list', clientID: '1']                                       | 'Unknown clientToken keys: [clientID]. Allowed: action, clientId, label, access. Nothing was changed.'
+        'an unknown key first'   | [action: 'revoke', clientID: '1', label: 'x']                         | 'Unknown clientToken keys: [clientID]'
+        'a label on update'      | [action: 'update', clientId: '1', access: [read: true], label: 'x']  | "clientToken action 'update' does not take: label. It takes: action, clientId, access. Nothing was changed."
+        'a label on list'        | [action: 'list', label: 'x']                                          | "clientToken action 'list' does not take: label. It takes: action. Nothing was changed."
+        'a clientId on create'   | [action: 'create', label: 'New', clientId: '1']                      | "clientToken action 'create' does not take: clientId. It takes: action, label, access. Nothing was changed."
+        'access on rotate'       | [action: 'rotate', clientId: '1', access: [read: true]]              | "clientToken action 'rotate' does not take: access. It takes: action, clientId. Nothing was changed."
+        'keys on revokeUntracked' | [action: 'revokeUntracked', label: 'x', clientId: '1']              | "clientToken action 'revokeUntracked' does not take: clientId, label. It takes: action. Nothing was changed."
+        'an unused key first'    | [action: 'update', clientId: '9', access: [read: true], label: 'x']  | "clientToken action 'update' does not take: label."
         'a missing clientId'     | [action: 'revoke']                                                    | 'clientId is required'
         'an unknown clientId'    | [action: 'rotate', clientId: '9']                                     | 'No client token with clientId 9'
-        'an unknown action'      | [action: 'delete', clientId: '1']                                     | 'must be one of list, create, update, rotate, revoke'
+        'an unknown action'      | [action: 'delete', clientId: '1']                                     | 'clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: delete).'
     }
 
     def "clientToken revokeUntracked revokes only the tokens that belong to no client, and redaction masks returned tokens"() {

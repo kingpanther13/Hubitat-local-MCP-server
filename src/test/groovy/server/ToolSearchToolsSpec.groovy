@@ -13,7 +13,9 @@ import spock.lang.Unroll
  * recomputed over the visible subset so ranking stays byte-identical. These pin: a stable
  * ranked shape, cache-hit (no rebuild), per-request visibility filtering over the shared
  * full-corpus token cache, updated() invalidation in lockstep with the gateway requiredParams
- * memo, and the shedding of the legacy atomicState keys an older build left behind.
+ * memo, and the shedding of the legacy atomicState keys an older build left behind. Also the
+ * argument checks: a non-string or wordless query and an out-of-range maxResults are refused
+ * before any search or state cleanup, direct and through dispatch.
  */
 class ToolSearchToolsSpec extends ToolSpecBase {
 
@@ -418,11 +420,50 @@ class ToolSearchToolsSpec extends ToolSpecBase {
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message.contains('query must hold at least one word of two or more letters or digits')
+        e.message == expected
 
         where:
-        args << [[:], [query: ''], [query: '   '], [query: '?!'], [query: 'a'], [query: 42]]
+        args              | expected
+        [:]               | NOT_A_STRING
+        [query: 42]       | NOT_A_STRING
+        [query: ['zigbee']] | NOT_A_STRING
+        [query: '']       | NO_WORD
+        [query: '   ']    | NO_WORD
+        [query: '?!']     | NO_WORD
+        [query: 'a']      | NO_WORD
+        [query: 'é ü']    | NO_WORD
         query = args.query
+    }
+
+    private static final String NOT_A_STRING = "query must be a string of keywords, e.g. 'zigbee radio'."
+    private static final String NO_WORD = "query must hold at least one word of two or more letters (a-z) or digits, e.g. 'zigbee radio' or 'delete app'."
+
+    @Unroll
+    def "a refused query #query leaves the search index and the retired-tool state untouched"() {
+        given: 'a warm index and the legacy keys a first search would shed'
+        searchEnabled()
+        (scriptStaticField('TOOL_SEARCH_INDEX') as Map).clear()
+        script.toolSearchTools([query: 'list rooms'])
+        def index = new LinkedHashMap(scriptStaticField('TOOL_SEARCH_INDEX') as Map)
+        (scriptStaticField('RETIRED_TOOL_STATE_CLEANED') as Set).clear()
+        atomicStateMap.toolSearchCorpus = [[name: 'hub_list_rooms']]
+        atomicStateMap.toolSearchCorpusFingerprint = 'stale'
+
+        when:
+        script.toolSearchTools([query: query])
+
+        then: 'the refusal comes before _cleanupRetiredToolState() and before the index is read'
+        thrown(IllegalArgumentException)
+        atomicStateMap.toolSearchCorpus == [[name: 'hub_list_rooms']]
+        atomicStateMap.toolSearchCorpusFingerprint == 'stale'
+        (scriptStaticField('RETIRED_TOOL_STATE_CLEANED') as Set).isEmpty()
+        def after = scriptStaticField('TOOL_SEARCH_INDEX') as Map
+        after.fingerprint == index.fingerprint
+        after.corpus.is(index.corpus)
+        after.tokens.is(index.tokens)
+
+        where:
+        query << [42, '?!']
     }
 
     @Unroll
@@ -438,6 +479,7 @@ class ToolSearchToolsSpec extends ToolSpecBase {
         value << [0, -3, 'abc', 2.5, 1001]
     }
 
+    @Unroll
     def "accepts maxResults #value and returns at most that many results"() {
         given:
         searchEnabled()
@@ -463,9 +505,12 @@ class ToolSearchToolsSpec extends ToolSpecBase {
         when:
         def result = script.toolSearchTools([query: 'list device room variable rule file', maxResults: 1000])
 
-        then:
+        then: 'raising the cap further changes nothing, so every match was returned'
         result.resultsCount > 5
         result.resultsCount <= result.totalToolsSearched
+        script.toolSearchTools([query: 'list device room variable rule file', maxResults: 999]).results == result.results
+        result.resultsCount == result.results.size()
+        result.resultsCount < 999
     }
 
     def "the inputSchema advertises the maxResults range the tool enforces"() {
@@ -492,6 +537,7 @@ class ToolSearchToolsSpec extends ToolSpecBase {
         where:
         [useGateways, args, expected] << [[true, false], [
             [[query: ''], 'query must hold at least one word'],
+            [[query: 42], "query must be a string of keywords, e.g. 'zigbee radio'."],
             [[query: 'list rooms', maxResults: 0], 'maxResults must be an integer from 1 to 1000'],
             [[query: 'list rooms', maxResults: 'abc'], 'maxResults must be an integer from 1 to 1000; got abc.']
         ]].combinations().collect { gw, c -> [gw, c[0], c[1]] }

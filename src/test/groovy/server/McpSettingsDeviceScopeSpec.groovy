@@ -584,7 +584,7 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def "refuses an unknown selectedDevices key #scope by name before the missing-ids check, and writes nothing"() {
-        given: 'a typo for mode would otherwise read as the default replace'
+        given: 'an unknown key would otherwise be ignored'
         enableDevModeAndWrite()
         settingsMap.selectedDevices = [dev(80)]
         registerHubDevices([80, 81])
@@ -595,8 +595,11 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains("Unknown selectedDevices keys: ${named}")
-        ex.message.contains('Allowed: mode, ids, allowEmpty')
+        ex.message.contains('Allowed: mode, ids, allowEmpty. Nothing was changed.')
         sharedAppStub.settingsStore.isEmpty()
+
+        and: "the hub's Devices page is never read"
+        !hubGet.calls.any { it.path == '/hub2/devicesList' }
 
         where:
         scope                                     | named
@@ -817,6 +820,7 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         response.result?.isError == true
         mcpDriver.parseInner(response).error.contains('Unknown selectedDevices keys: [action]')
         sharedAppStub.settingsStore.isEmpty()
+        !hubGet.calls.any { it.path == '/hub2/devicesList' }
 
         where:
         useGateways << [true, false]

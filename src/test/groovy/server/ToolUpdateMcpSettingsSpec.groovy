@@ -1028,6 +1028,29 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "hub_update_mcp_settings via dispatch maps clientToken #op to an isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_update_mcp_settings', [clientToken: op, confirm: true])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains(expected)
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        [useGateways, op, expected] << [[true, false], [
+            [[action: 'update', clientId: '999999', access: [read: true], label: 'x'], "clientToken action 'update' does not take: label. It takes: action, clientId, access. Nothing was changed."],
+            [[action: 'list', label: 'x'], "clientToken action 'list' does not take: label. It takes: action."],
+            [[action: 'create', label: 'New', clientId: '1'], "clientToken action 'create' does not take: clientId. It takes: action, label, access."],
+            [[action: 'rotate', clientId: '1', access: [read: true]], "clientToken action 'rotate' does not take: access. It takes: action, clientId."]
+        ]].combinations().collect { gw, c -> [gw, c[0], c[1]] }
+    }
+
+    @spock.lang.Unroll
     def "hub_update_mcp_settings via dispatch maps null-value to isError validation result (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways

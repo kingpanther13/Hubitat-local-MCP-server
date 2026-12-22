@@ -336,23 +336,18 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         pointers.every { it in validSections }
     }
 
-    def "hub_get_tool_guide section enum stays in lockstep with getToolGuideSections() (#296 reachability guard)"() {
-        given: 'the advertised section enum on hub_get_tool_guide, and the served section + sub-section maps'
-        def guideDef = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }
-        def enumKeys = (guideDef.inputSchema.properties.section.enum as List) as Set
-        def sectionKeys = script.getToolGuideSections().keySet() as Set
-        // Issue #392: the enum also advertises the sub-keys of the four oversized sections; both
-        // resolve through the same `section` parameter, so both belong in this lockstep check.
-        def subSectionKeys = script.getToolGuideSubSections().values().collectMany { it.keySet() } as Set
+    def "every hub_get_tool_guide section enum key resolves to served content (#296 reachability guard)"() {
+        given: 'the advertised section enum on hub_get_tool_guide'
+        // The enum is built from the served section and sub-section maps (issue #392 added the
+        // sub-keys of the three oversized sections), so the check is that each key is served.
+        def enumKeys = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }.inputSchema.properties.section.enum as List
 
-        expect: 'every advertised enum key resolves to a real served section or sub-section -- a schema-valid client is never pointed at a missing one'
-        (enumKeys - sectionKeys - subSectionKeys).isEmpty()
-
-        and: 'every served section is advertised in the enum -- a newly added section is discoverable, not orphaned. The #296 defect this guards: dashboards/bundles/rooms/variables were served by getToolGuideSections() but absent from the enum, so schema-validating clients (and LLMs reading the enum) could not request them.'
-        (sectionKeys - enumKeys).isEmpty()
-
-        and: 'every served sub-section is advertised too -- same orphaning failure, one level down'
-        (subSectionKeys - enumKeys).isEmpty()
+        expect: 'a schema-valid client is never pointed at a missing or empty section'
+        enumKeys.size() > 0
+        enumKeys.every { k ->
+            def served = script.toolGetToolGuide(k)
+            served.success == true && served.content
+        }
     }
 
     def "hub_get_tool_guide dispatcher serves new native guides with their actual contracts"() {

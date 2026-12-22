@@ -2,8 +2,10 @@ library(name: "McpDiscoveryLib", namespace: "mcp", author: "kingpanther13", desc
 
 def toolSearchTools(args) {
     def query = args.query
-    if (!(query instanceof CharSequence) || !bm25Tokenize(query.toString())) {
-        throw new IllegalArgumentException("query must hold at least one word of two or more letters or digits, e.g. 'zigbee radio' or 'delete app'.")
+    if (!(query instanceof CharSequence)) throw new IllegalArgumentException("query must be a string of keywords, e.g. 'zigbee radio'.")
+    def queryTokens = bm25Tokenize(query.toString())
+    if (!queryTokens) {
+        throw new IllegalArgumentException("query must hold at least one word of two or more letters (a-z) or digits, e.g. 'zigbee radio' or 'delete app'.")
     }
     int maxResults = _intArg(args, "maxResults", 5, 1, 1000)
     _cleanupRetiredToolState()
@@ -66,10 +68,7 @@ def toolSearchTools(args) {
             docTokens << docTokensAll[i]
         }
 
-        // Tokenize the query (docs already tokenized from the cache above)
-        def queryTokens = bm25Tokenize(query.toString())
-
-        // BM25 scoring
+        // BM25 scoring (the query was tokenized by the argument check; docs come from the cache above)
         def scores = bm25Score(docTokens, queryTokens)
 
         // Rank and return top results
@@ -298,6 +297,8 @@ private bm25Score(List<List<String>> docTokens, List<String> queryTokens) {
 
 def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
     // apiDocs: {platformApiSearch?, platformApiPage?} -- the hub's own API documentation.
+    // Checked before any truthiness test: 0, false, [] and {} would otherwise read as "omitted".
+    if (section != null && !(section instanceof CharSequence)) throw new IllegalArgumentException("section must be a string, e.g. 'hub_admin_write_system'.")
     if (apiDocs?.platformApiSearch != null || apiDocs?.platformApiPage != null) {
         if (section) throw new IllegalArgumentException("section and platformApiSearch / platformApiPage are separate lookups; send one.")
         if (apiDocs.platformApiSearch != null && apiDocs.platformApiPage != null) {
@@ -310,7 +311,6 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
     def subSections = getToolGuideSubSections()
 
     if (section) {
-        if (!(section instanceof CharSequence)) throw new IllegalArgumentException("section must be a string, e.g. 'hub_admin_write_system'.")
         def key = section.toString().toLowerCase().replaceAll(/[^a-z_]/, "_")
         if (sections.containsKey(key)) {
             def result = [success: true, section: key]
@@ -512,6 +512,6 @@ def _toolDisplayMeta_partDiscovery() {
     return [
         // Reference
         hub_get_tool_guide: [title: "Get Tool Guide", summary: "Deep-reference guide for MCP tool topics, plus search of the hub's own Groovy API documentation."],
-        hub_search_tools: [title: "Search Tools", summary: "Search all MCP tools by natural-language query."]
+        hub_search_tools: [title: "Search Tools", summary: "Search all MCP tools by keywords."]
     ]
 }
