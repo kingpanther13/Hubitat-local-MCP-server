@@ -25155,15 +25155,19 @@ private Object _nrComparableSetting(String type, Object value) {
     if (value == null) return null
     if (type == 'number' || type == 'decimal') return value.toString().isBigDecimal() ? new BigDecimal(value.toString()).stripTrailingZeros().toPlainString() : value.toString()
     if (type == 'bool') return value.toString().toLowerCase()
-    if (type == 'time') {
-        String clock = value.toString()
-        if (clock == '') return clock
-        Date time
-        try { time = toDateTime(clock) }
-        catch (Exception ignored) { time = timeToday(clock, location.timeZone) }
-        return time.format('HH:mm:ss.SSS', location.timeZone)
-    }
+    if (type == 'time') return _nrClock(value)
     value.toString()
+}
+private String _nrClock(Object value) {
+    Closure read = { String text ->
+        if (text == '') return text
+        try { return toDateTime(text).format('HH:mm', location.timeZone) }
+        catch (Exception ignored) {
+            TimeZone gmt = TimeZone.getTimeZone('GMT')
+            return timeToday(text, gmt).format('HH:mm', gmt)
+        }
+    }
+    read(value.toString())
 }
 boolean _nrIsDeviceType(String type) { type == 'capability' || type?.startsWith('capability.') == true || type?.startsWith('device.') == true }
 private void _nrCheckSettingRow(Object row) {
@@ -25197,7 +25201,7 @@ Map _nrWriteSettings(Long ruleId, List rows) {
     try {
         for (row in rows) {
             attempted << row.name
-            results << handle.updateSetting(row.name, [type: row.type, value: row.value])
+            results << handle.updateSetting(row.name, [type: row.type, value: row.type == 'time' ? _nrClock(row.value) : row.value])
         }
     } catch (Exception failure) {
         return [success: false, verificationNeeded: true, settingsVerified: false, partial: !attempted.empty, attempted: attempted,
@@ -25270,10 +25274,9 @@ private List _nrDeviceChoices(Map field) {
 private void _nrValidateScalar(Map field, Object value, boolean allowClear = false) {
     if (field.type == 'bool' && !(value instanceof Boolean)) throw new IllegalArgumentException("Boolean required for ${field.name}")
     if (field.type == 'time' && !(allowClear && value == '')) {
-        boolean valid = value instanceof String && (value.size() == 5 || value.contains('T'))
-        try { valid = valid && timeToday(value, location.timeZone) != null }
-        catch (Exception ignored) { valid = false }
-        if (!valid) throw new IllegalArgumentException("Time required as HH:mm in hub time for ${field.name}")
+        String clock = ''
+        try { clock = _nrClock(value) } catch (Exception ignored) { }
+        if (!clock) throw new IllegalArgumentException("Time required as HH:mm in hub time for ${field.name}")
     }
     if (field.type in ['number', 'decimal'] && !(allowClear && value.toString() == '') && !value.toString().isBigDecimal()) throw new IllegalArgumentException("Numeric value required for ${field.name}")
     if (field.type == 'date' && !(allowClear && value == '')) {
@@ -27303,6 +27306,7 @@ private String _nfValue(Map field, Object value) {
     List values = value instanceof List ? value : [value]
     if (field.device) return values.collect { it.toString() }.join(',')
     if (field.multiple) return groovy.json.JsonOutput.toJson(values.collect { it.toString() })
+    if (field.type == 'time') return _nrClock(value)
     if (!(field.type in ['bool', 'enum', 'mode', 'menu', 'file-text'])) {
         String text = value.toString(), prior = null
         while (text != prior) { prior = text; text = text.replaceAll(/(?is)<!--.*?-->|<script\b[^>]*>.*?<\/script\s*>|<style\b[^>]*>.*?<\/style\s*>|<\/?[a-z](?:[^"'>]|"[^"]*"|'[^']*')*>/, '') }
