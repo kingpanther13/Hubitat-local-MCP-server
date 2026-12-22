@@ -11653,9 +11653,9 @@ def updated() {}
             # Give the time a value, so the restore has to write the empty setting back.
             timed = self._rm_open(app_id, "selectConditions")
             timed = self._rm_submit(app_id, timed, control=self._rm_control(timed, title="Edit Condition"))
-            timed = self._rm_submit(app_id, timed, fields={time_field: "2026-01-01T09:15:00.000+0000"})
+            timed = self._rm_submit(app_id, timed, fields={time_field: "09:15"})  # as the page posts it
             self._rm_submit(app_id, timed, control=self._rm_control(timed, name="hasAll"))
-            assert self._rm_settings(app_id)[time_field].get("value") not in (None, ""), "the time was not set"
+            assert "09:15" in str(self._rm_settings(app_id)[time_field].get("value")), "the time was not set"
             assert self._rm_restore(key).get("success") is True
             assert blank_times <= {name for name, row in self._rm_settings(app_id).items()
                                    if row["type"] == "time" and row.get("value") == ""}

@@ -18,6 +18,7 @@ class NativeModelSpec extends ToolSpecBase {
         appExecutor.toDateTime(_ as String) >> { String value ->
             Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", value)
         }
+        appExecutor.timeToday(_ as String, _ as TimeZone) >> { String value, TimeZone zone -> hubTimeToday(value, zone) }
     }
 
     void setup() {

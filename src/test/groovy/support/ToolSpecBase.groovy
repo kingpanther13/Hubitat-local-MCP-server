@@ -10,6 +10,13 @@ package support
  */
 abstract class ToolSpecBase extends HarnessSpec {
 
+    /** The hub's timeToday: today at the clock of an HH:mm or a full date and time; it throws on anything else. */
+    protected static Date hubTimeToday(String value, TimeZone zone) {
+        def clock = value =~ /^(?:\d{4}-(?:0\d|1[0-2])-\d{2}T)?((?:[01]?\d|2[0-3]):[0-5]\d)(?::\d{2}\.\d{3}[+-]\d{4})?$/
+        if (!clock.matches()) throw new IllegalArgumentException("Unparseable time: ${value}")
+        Date.parse('yyyy-MM-dd HH:mm z', "${new Date().format('yyyy-MM-dd', zone)} ${clock.group(1)} ${zone.ID}")
+    }
+
     /**
      * Every MRTR continuation record the server holds. They live in the app class's memory only,
      * never in atomicState.

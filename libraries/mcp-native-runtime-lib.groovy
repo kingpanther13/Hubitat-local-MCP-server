@@ -86,8 +86,10 @@ private Object _nrComparableSetting(String type, Object value) {
     if (type == 'time') {
         String clock = value.toString()
         if (clock == '') return clock
-        if (clock ==~ /(?:[01][0-9]|2[0-3]):[0-5][0-9]/) return clock + ':00.000'
-        return toDateTime(clock).format('HH:mm:ss.SSS', location.timeZone)
+        Date time
+        try { time = toDateTime(clock) }
+        catch (Exception ignored) { time = timeToday(clock, location.timeZone) }  // a plain HH:mm
+        return time.format('HH:mm:ss.SSS', location.timeZone)
     }
     value.toString()
 }
@@ -209,9 +211,12 @@ private List _nrDeviceChoices(Map field) {
 private void _nrValidateScalar(Map field, Object value, boolean allowClear = false) {
     if (field.type == 'bool' && !(value instanceof Boolean)) throw new IllegalArgumentException("Boolean required for ${field.name}")
     if (field.type == 'time' && !(allowClear && value == '')) {
-        if (!(value instanceof String)) throw new IllegalArgumentException("Native time string required for ${field.name}")
-        try { if (toDateTime(value) == null) throw new IllegalArgumentException('Unparseable time') }
-        catch (Exception ignored) { throw new IllegalArgumentException("Invalid native time for ${field.name}") }
+        // timeToday reads what a page posts (HH:mm) and what the hub stores (a full date and time). It also
+        // reads 9:05 and a bare date, which the page then shows as an empty input.
+        boolean valid = value instanceof String && (value.size() == 5 || value.contains('T'))
+        try { valid = valid && timeToday(value, location.timeZone) != null }
+        catch (Exception ignored) { valid = false }
+        if (!valid) throw new IllegalArgumentException("Time required as HH:mm in hub time for ${field.name}")
     }
     if (field.type in ['number', 'decimal'] && !(allowClear && value.toString() == '') && !value.toString().isBigDecimal()) throw new IllegalArgumentException("Numeric value required for ${field.name}")
     // A date input yields only a calendar date as yyyy-MM-dd, or nothing.

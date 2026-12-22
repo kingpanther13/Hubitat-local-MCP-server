@@ -20,6 +20,7 @@ class NativeRuntimeSpec extends ToolSpecBase {
         appExecutor.toDateTime(_ as String) >> { String value ->
             Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", value)
         }
+        appExecutor.timeToday(_ as String, _ as TimeZone) >> { String value, TimeZone zone -> hubTimeToday(value, zone) }
     }
 
     void setup() {
@@ -157,17 +158,26 @@ class NativeRuntimeSpec extends ToolSpecBase {
                 script._nrComparableSetting('time', '2026-10-20T19:59:00.000-0400')
     }
 
-    def 'malformed native times refuse during descriptor validation'() {
-        expect:
-        script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false],
-                '2026-01-01T23:59:00.000+0000') == null
-
+    @Unroll
+    def 'a time input accepts #value'() {
         when:
-        script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false], '__invalid_time__')
+        script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false], value)
+        then:
+        noExceptionThrown()
+        where:
+        value << ['00:00', '09:05', '23:59', '2026-01-01T23:59:00.000+0000']
+    }
+
+    @Unroll
+    def 'a time input refuses #value before anything is written'() {
+        when:
+        script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false], value)
         then:
         def error = thrown(IllegalArgumentException)
-        error.message == 'Invalid native time for atTime1'
+        error.message == 'Time required as HH:mm in hub time for atTime1'
         calls.empty
+        where:
+        value << ['__invalid_time__', '24:00', '10:60', '9:05', '2026-01-01', '', 1000]
     }
 
     def 'native dates validate as calendar yyyy-MM-dd and may be cleared'() {
@@ -220,6 +230,7 @@ class NativeRuntimeSpec extends ToolSpecBase {
             script._nrComparableSetting('time', '2026-10-20T17:00:00.000-0400')
         script._nrComparableSetting('time', '00:00') == '00:00:00.000'
         script._nrComparableSetting('time', '23:59') == '23:59:00.000'
+        script._nrComparableSetting('time', '9:05') == script._nrComparableSetting('time', '09:05')
     }
 
     def 'native number inputs accept fractions while enforcing their range'() {
