@@ -485,7 +485,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | `hub_reboot` | Reboot the hub (1-3 min downtime) |
 | `hub_shutdown` | Power OFF the hub (requires physical restart) |
 | `hub_delete_device` | Permanently delete any device (**no undo**) |
-| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe + firmware (zwave/zigbee/matter; thread reset only), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
+| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe (zwave/zigbee/matter/thread) + firmware (zwave/zigbee), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
 
 All operations are disruptive. These tools are gated by the Write master (ON by default) and enforce a **three-layer safety gate**: Write master enabled + hub backup within 24 hours + explicit `confirm=true`.
 

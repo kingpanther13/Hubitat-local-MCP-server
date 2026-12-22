@@ -3491,7 +3491,7 @@ class TestRunner:
             f"includeStatus unexpected error shape: {result}"
         # 2.5.2: Z-Wave JS readiness, Z-Wave local backup and batch firmware pollers ride includeStatus.
         status = result.get("status") or {}
-        for key in ("zwaveJs", "zwaveLocalBackup", "zwaveFirmwareBatch"):
+        for key in ("zwaveJs", "zwaveLocalBackup", "zwaveFirmwareBatch", "zwaveChipFirmware"):
             assert key in status, f"includeStatus is missing the {key} poller: {sorted(status)}"
         # The legacy-stack reads (failedNodes, backgroundRssi) follow the stack the hub runs.
         zw_data = result.get("zwaveData")
@@ -4078,7 +4078,7 @@ class TestRunner:
         # reset wipes a network and a firmware flash can brick hardware; the network target
         # (disconnect_wifi/disconnect_ethernet) and the cloud target (disable) would sever the test
         # hub's own connectivity / cloud MCP endpoint -- so NONE of those live actions are exercised
-        # here (they are manual-only; see tests/BAT-v2.md). Assert only refusals made before any hub call, first the
+        # here (they are manual-only; see tests/BAT-v2.md). Assert only refusals made before any hub call. First, the
         # radio reset WITHOUT confirm is refused. confirm is a REQUIRED schema param, so the refusal
         # surfaces as an isError result ("Missing required parameter: confirm") that call_tool raises,
         # OR a raised McpError/-32602 -- accept either. Nothing is ever actually reset.

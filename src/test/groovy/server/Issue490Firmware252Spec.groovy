@@ -751,16 +751,26 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'true'
     }
 
-    def "local_backup_download and local_backup_import refuse confirm=false"() {
+    @Unroll
+    def "#action refuses confirm=false before touching the hub"() {
         given:
         enableWrite()
+        def calls = []
+        script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map f = null, int t = 300 -> calls << path; [status: 200, bytes: new byte[1]] }
+        script.metaClass._fetchCappedBackup = { String u, long cap -> calls << u; [bytes: new byte[1]] }
 
         when:
-        script.toolCallZwave([action: 'local_backup_download', jobId: 'job-9', confirm: false])
+        script.toolCallZwave([action: action, confirm: false] + extra)
 
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('pass confirm=true')
+        calls.isEmpty()
+
+        where:
+        action                  | extra
+        'local_backup_download' | [jobId: 'job-9']
+        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']
     }
 
     def "a single-device firmware start reports the hub's refusal and defaults the target to 0"() {
@@ -936,20 +946,21 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         posts.isEmpty()
     }
 
-    def "pair on firmware before 2.5.2 uses the setup-code request"() {
+    // Only current stable firmware is supported: no setup-code-only fallback for an older version string.
+    def "pair always sends the network-credentials request, whatever firmware the hub reports"() {
         given:
         enableWrite()
         sharedLocation.hub = hubOnFirmware('2.5.1.181')
         def posts = jsonPosts()
         hubGet.register('/hub/matter/pair') { p -> '7' }
+        hubGet.register('/hub/matter/wifiCredentials') { p -> JsonOutput.toJson([selectedSsid: '', storedSsid: '', hasStoredPassword: false]) }
 
         when:
-        def r = script.toolCallMatter([action: 'pair', setupCode: '123'])
+        script.toolCallMatter([action: 'pair', setupCode: '123'])
 
         then:
-        r.success == true
-        hubGet.calls.find { it.path == '/hub/matter/pair' }.params == [setupCode: '123']
-        posts.isEmpty()
+        posts*.path == ['/hub/matter/pairWithNetworkCredentials']
+        !hubGet.calls.any { it.path == '/hub/matter/pair' }
     }
 
     def "pair with an explicit network sends it and skips the stored credentials"() {
@@ -2065,8 +2076,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def "Matter pair reads the hub's node answer: #label"() {
         given:
         enableWrite()
-        sharedLocation.hub = hubOnFirmware(firmware)
-        hubGet.register('/hub/matter/pair') { p -> answer }
+        sharedLocation.hub = hubOnFirmware('2.5.3.152')
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> new JsonSlurper().parseText(answer) }
         hubGet.register('/hub/matter/wifiCredentials') { p -> JsonOutput.toJson([selectedSsid: '', storedSsid: '', hasStoredPassword: false]) }
 
@@ -2078,12 +2088,11 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.nodeId == (ok ? '7' : null)
 
         where:
-        label                      | firmware    | answer                        | ok
-        'old bare node id'         | '2.5.1.181' | '7'                           | true
-        'old refusal'              | '2.5.1.181' | '0'                           | false
-        '2.5.2 object'             | '2.5.2.129' | '{"nodeId":7,"error":""}'     | true
-        '2.5.2 bare node id'       | '2.5.2.129' | '7'                           | true
-        '2.5.2 refusal with error' | '2.5.2.129' | '{"nodeId":0,"error":"busy"}' | false
+        label                 | answer                        | ok
+        'an object'           | '{"nodeId":7,"error":""}'     | true
+        'a bare node id'      | '7'                           | true
+        'a bare refusal'      | '0'                           | false
+        'a refusal with error' | '{"nodeId":0,"error":"busy"}' | false
     }
 
     def "a backup URL's whole body from a range-ignoring host is restored without a second fetch"() {

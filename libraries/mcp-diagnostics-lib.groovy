@@ -121,12 +121,11 @@ private void _attachRadioIncludes(result, args, String radio) {
     if (args?.includeChannelScan && zigbee) {
         String path = "/hub/zigbeeChannelScanJson"
         def scan
-        boolean auth = false
+        boolean page = false
         try { scan = _radioGet(path, null, 90) }
         catch (IllegalStateException guardErr) { throw guardErr }
         catch (Exception e) {
-            auth = _radioAuthFailed(e)
-            scan = [error: "Failed to fetch ${path}: ${e.message}"]
+            scan = [error: "Failed to fetch ${path}: ${_radioFault(e)}"]
         }
         if (!(scan instanceof List)) {
             def error = scan instanceof Map ? scan.error : null
@@ -135,13 +134,13 @@ private void _attachRadioIncludes(result, args, String radio) {
                 String body = scan instanceof Map ? groovy.json.JsonOutput.toJson(scan) : scan ?: ""
                 text = body.take(200)
                 // The hub's own words help; a login or error page (any markup) does not.
-                auth = auth || (body =~ /<[^>]+>/)
-                error = text && !auth ? text : "${path} returned an unexpected shape"
+                page = (body =~ /<[^>]+>/) as boolean
+                error = text && !page ? text : "${path} returned an unexpected shape"
                 text = " (${scan instanceof Map ? "Map" : scan ? "String" : "empty body"}: ${text})"
             }
             String tool = "hub_get_radio_details"
             mcpLog("warn", "hub-admin", "${tool} failed: ${error}${text}")
-            scan = [error: error, note: auth ? "The hub refused the scan or answered with a web page: check Hub Security credentials, then retry." :
+            scan = [error: error, note: page ? "The hub answered with a web page, not the scan: check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee')), then retry." :
                 "A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled."]
         }
         result.channelScan = scan
@@ -291,11 +290,23 @@ def toolGetMatterDetails(args) {
     return result
 }
 
-// The hub's Thread page, separate from Matter. A hub without a Thread radio still answers (enabled:false).
-// A refused hub request, or the login step that getHubSecurityCookie runs first: its exception carries no HTTP status.
-private boolean _radioAuthFailed(Exception e) {
-    return _httpStatusOf(e) in [401, 403] || e.message?.startsWith("Hub Security authentication failed")
+// The hub's HTTP status leads a fault's text when its message does not already carry it.
+private String _radioFault(Exception e) {
+    Integer st = _httpStatusOf(e)
+    String msg = e.message ?: e.toString()
+    return st != null && !msg.contains(st.toString()) ? "HTTP ${st}: ${msg}" : msg
 }
+
+// A request that got no answer in time (no HTTP status): only such a request may still have landed.
+private boolean _radioTimedOut(Exception e) {
+    if (_httpStatusOf(e) != null) return false
+    for (Throwable t = e; t != null; t = t.cause == t ? null : t.cause) {
+        if (t.class.name in ["java.net.SocketTimeoutException", "java.net.SocketException"] || t.message?.contains("timed out")) return true
+    }
+    return false
+}
+
+// The hub's Thread page, separate from Matter. A hub without a Thread radio still answers (enabled:false).
 
 // The details already carry borderRouters and borderRouterDiscovery, so this read does not call
 // /hub/thread/borderRouters/json, whose GET starts a discovery (hub_call_thread discover_border_routers does).
@@ -303,7 +314,7 @@ def toolGetThreadDetails() {
     def endpoint = "/hub/threadDetails/json"
     def fault = "empty response"
     String detail = ""
-    boolean auth = false
+    boolean page = false
     try {
         def data = _radioGet(endpoint)
         if (data instanceof Map) return [source: "hub_api", endpoint: endpoint, threadData: data]
@@ -311,16 +322,17 @@ def toolGetThreadDetails() {
             // A login or error page is not echoed back to the caller; the log keeps its start.
             String text = data.toString()
             detail = ": ${text.take(200)}"
-            auth = (text =~ /<[^>]+>/) ? true : false
+            page = (text =~ /<[^>]+>/) as boolean
             fault = "the reply was not the Thread details"
         }
+    } catch (IllegalStateException g) {
+        throw g
     } catch (Exception e) {
-        fault = e.message ?: e.toString()
-        auth = _radioAuthFailed(e)
+        fault = _radioFault(e)
     }
     mcpLog("warn", "hub-admin", "Thread endpoint ${endpoint} failed: ${fault}${detail}")
     return [success: false, endpoint: endpoint, error: "Thread query failed: ${fault}",
-            note: auth ? "The hub refused the read or answered with a web page: check Hub Security credentials, then retry." :
+            note: page ? "The hub answered with a web page, not the Thread details: retry." :
                 "A hub without a Thread radio still answers this read (enabled:false), so this is a hub fault: retry."]
 }
 
@@ -686,7 +698,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
         String error = fetchError.message ?: fetchError.toString()
         if (work != null && !invalid) {
             // Only the class: the text can quote a stored secret the tool read (a page error quoting a password).
-            error = "${work.tool} read failed (${fetchError.class.simpleName}); ${work.tool == 'hub_get_radio_details' ? 'wait a minute before calling again (an overlapping channel scan returns partial rows)' : 'call it again'}.".toString()
+            error = "${work.tool} read failed (${fetchError.class.simpleName}); ${work.tool == 'hub_get_radio_details' && (work.args as Map)?.includeChannelScan == true ? 'wait a minute before calling again (an overlapping channel scan returns partial rows)' : 'call it again'}.".toString()
             mcpLog('error', 'hub-admin', "${work.tool} background read failed (${fetchError.class.name})")
         }
         result = [error: error, invalid: invalid]
@@ -2161,7 +2173,7 @@ def toolSetZwave(args) {
         if (refusal) throw new IllegalArgumentException(refusal)
 
         if (hasStack) {
-            requireDestructiveConfirm(args.confirm)
+            requireDestructiveConfirm(_confirmFlag(args.confirm))
             boolean toJs = (args.zwaveJs == true)
             // The running stack decides: the same stack is a no-op (so a repeat never reboots twice),
             // and an unreadable one is refused rather than guessed.
@@ -2187,7 +2199,7 @@ def toolSetZwave(args) {
             } catch (Exception e) {
                 mcpLogError("hub-admin", "Z-Wave stack switch request failed", e)
                 if (_httpStatusOf(e) != null) {
-                    return [success: false, radio: "zwave", error: "The hub refused the Z-Wave stack switch: ${e.message}", note: "Nothing changed."]
+                    return [success: false, radio: "zwave", error: "The hub refused the Z-Wave stack switch: ${_radioFault(e)}", note: "Nothing changed."]
                 }
                 return [success: false, radio: "zwave", outcome: "unknown", error: "The Z-Wave stack switch request got no answer: ${e.message}",
                         note: "The hub may already be rebooting into the new stack. Wait a few minutes, then read status.zwaveJs with hub_get_radio_details(radio='zwave', includeStatus=true); a repeated call does nothing once the stack has switched."]
@@ -2196,30 +2208,44 @@ def toolSetZwave(args) {
 
         if (hasEnabled) {
             enabled = (enabled == true)
-            if (!enabled) requireDestructiveConfirm(args.confirm)
+            if (!enabled) requireDestructiveConfirm(_confirmFlag(args.confirm))
+            String verify = "Disabling the radio may require a hub reboot to fully take effect. Verify with hub_get_radio_details(radio='zwave')."
             try {
                 def resp = _radioGet("/hub/zwave/enable/${enabled}")
                 mcpLog("info", "hub-admin", "Z-Wave radio ${enabled ? 'enabled' : 'disabled'} via MCP")
                 return [success: true, radio: "zwave", enabled: enabled,
                         message: "Z-Wave radio ${enabled ? 'enabled' : 'disabled'}.",
-                        note: "Disabling the radio may require a hub reboot to fully take effect. Verify with hub_get_radio_details(radio='zwave').",
+                        note: verify,
                         response: resp]
             } catch (Exception e) {
-                // Turning Z-Wave JS on can outlast the read timeout; the radio's own state says whether it landed.
-                def after = _httpStatusOf(e) == null ? _radioGetSafe("/hub/zwaveDetails/json") : null
+                if (!_radioTimedOut(e)) {
+                    mcpLogError("hub-admin", "Z-Wave enable/disable failed", e)
+                    return [success: false, radio: "zwave", error: "Z-Wave enable/disable failed: ${_radioFault(e)}",
+                            note: "Read hub_get_radio_details(radio='zwave') before repeating it."]
+                }
+                // Turning the radio on (Z-Wave JS especially) can outlast the read timeout; the radio's own state says whether it landed.
+                mcpLog("warn", "hub-admin", "Z-Wave ${enabled ? 'enable' : 'disable'} got no answer in time (${e.message}); reading the radio back")
+                def after = _radioGetSafe("/hub/zwaveDetails/json")
                 if (after instanceof Map && after.enabled == enabled) {
                     return [success: true, radio: "zwave", enabled: enabled, message: "Z-Wave radio ${enabled ? 'enabled' : 'disabled'}.",
-                            note: "The hub answered late and the radio may still be starting; zwaveJSReady in hub_get_radio_details(radio='zwave') turns true when it is ready."]
+                            note: !enabled ? verify : after.zwaveJS == true ?
+                                "The hub answered late and the radio may still be starting; zwaveJSReady in hub_get_radio_details(radio='zwave') turns true when it is ready." :
+                                "The hub answered late and the radio may still be starting: read hub_get_radio_details(radio='zwave') before using Z-Wave devices."]
                 }
-                mcpLogError("hub-admin", "Z-Wave enable/disable failed", e)
-                return [success: false, error: "Z-Wave enable/disable failed: ${e.message}", note: "Check Hub Security credentials."]
+                return [success: false, radio: "zwave", outcome: "unknown",
+                        error: "The Z-Wave ${enabled ? 'enable' : 'disable'} got no answer in time, and the radio does not read ${enabled ? 'enabled' : 'disabled'} yet.",
+                        note: "The outcome is unknown: the radio may still be changing. Read hub_get_radio_details(radio='zwave') before repeating it."]
             }
         }
 
         // Config update: merge requested changes over current radio settings.
         try {
-            def current = _radioGet("/hub/zwaveDetails/json")
-            def cur = (current instanceof Map) ? current : [:]
+            def cur = _radioGet("/hub/zwaveDetails/json")
+            // The update replaces every setting, so unknown current values are not guessed.
+            if (!(cur instanceof Map)) {
+                return [success: false, radio: "zwave", error: "Could not read the current Z-Wave settings to keep them; nothing was sent.",
+                        note: "Read hub_get_radio_details(radio='zwave'), then retry."]
+            }
             def params = [:]
             params.enabled = (cur.enabled != null) ? cur.enabled : true
             params.region = (args.region != null) ? args.region : cur.region
@@ -2237,7 +2263,7 @@ def toolSetZwave(args) {
                     message: "Z-Wave radio configuration updated.", response: resp]
         } catch (Exception e) {
             mcpLogError("hub-admin", "Z-Wave config update failed", e)
-            return [success: false, error: "Z-Wave config update failed: ${e.message}", note: "Check region/channel values and Hub Security credentials."]
+            return [success: false, error: "Z-Wave config update failed: ${_radioFault(e)}", note: "Check the region and longRangeChannel values against hub_get_radio_details(radio='zwave')."]
         }
     }.call(null)
 }
@@ -2276,8 +2302,8 @@ Configuration and lifecycle tools for the hub's radios. Radio reset, firmware fl
 
 ### hub_call_matter (Matter radio: enable/disable, pair, cancel_pair, open pairing window)
 
-- `action=pair` (the 11- or 21-digit Matter setup code, or the MT: QR payload) uses the pairing request firmware 2.5.2 introduced, which carries Wi-Fi credentials for Wi-Fi Matter devices. Without `wifiSsid` the hub's selected network is sent, as the web UI does; when that is the network the hub stores a password for, the hub's own password placeholder keeps the stored password. A network without a stored password needs `wifiPassword` (`""` for an open network), and the call is refused when the hub's network cannot be read. Firmware before 2.5.2 pairs with the setup code alone. Thread devices ignore the credentials. Read the stored network with hub_get_radio_details(radio='matter') `wifiCredentials` (the password is never returned).
-- A started pairing returns its `nodeId`; poll it with hub_get_radio_details(radio='matter', nodeId=<nodeId>) and stop it with `action=cancel_pair` (nodeId). A nodeId of 0 or an `error` means the pairing did not start. Firmware before 2.5.2 pairs with the setup code alone (any Wi-Fi arguments are ignored).
+- `action=pair` (the 11- or 21-digit Matter setup code, or the MT: QR payload) uses the pairing request firmware 2.5.2 introduced, which carries Wi-Fi credentials for Wi-Fi Matter devices. Without `wifiSsid` the hub's selected network is sent, as the web UI does; when that is the network the hub stores a password for, the hub's own password placeholder keeps the stored password. A network without a stored password needs `wifiPassword` (`""` for an open network), and the call is refused when the hub's network cannot be read. Thread devices ignore the credentials. Read the stored network with hub_get_radio_details(radio='matter') `wifiCredentials` (the password is never returned).
+- A started pairing returns its `nodeId`; poll it with hub_get_radio_details(radio='matter', nodeId=<nodeId>) and stop it with `action=cancel_pair` (nodeId). A nodeId of 0 or an `error` means the pairing did not start.
 - Matter requires a C-8 / C-8 Pro hub on supported firmware; the failure note repeats this.
 - `action=open_pairing_window` opens a share window for a commissioned nodeId; the response carries the setup code to add that device to another fabric.
 - `action=reinstall` and `action=unpair` each need confirm=true AND a hub backup less than 24 hours old (hub_create_backup makes one).
@@ -2294,7 +2320,7 @@ Configuration and lifecycle tools for the hub's radios. Radio reset, firmware fl
 - `set_channel` (channel 11 to 26): the network moves after a delay. `threadChannelChangeDelayMs` is returned only when the hub reports it; follow `threadChannelChangeInProgress` and `threadChannelChangeRemainingMs` in the Thread details.
 - `network_create` (optional channel) forms a new network with this hub as border router. `network_join` (ipAddress) imports the network of another border router: get its `ipAddress` from `discover_border_routers`. Both return `otbrAttached`; while it is false the border router is still attaching, so poll hub_get_radio_details(radio='thread').
 - `network_detach` (confirm=true plus a backup <24h) makes the hub leave its Thread network; Thread devices on it can no longer reach this hub. To erase the network instead use hub_call_destructive_ops(target='thread', action='reset').
-- `discover_border_routers` starts a discovery and returns `borderRouters` and `discovery` (whether a scan is running, its last result). Results arrive over time: call it again or read hub_get_radio_details(radio='thread'). `stop_discovery` ends a running discovery and returns `running`.
+- `discover_border_routers` starts a discovery and returns `borderRouters`, `discovery` (whether a scan is running, its last result) and the hub's whole answer under `response`. Results arrive over time: call it again or read hub_get_radio_details(radio='thread'). `stop_discovery` ends a running discovery and returns `running`.
 - `log_snapshot` asks the hub to save a Thread log snapshot.
 - hub_call_destructive_ops(target='thread', action='reset') erases the network (irreversible). Its success, too, means the hub accepted the reset: confirm it in hub_get_radio_details(radio='thread').
 
@@ -2342,7 +2368,7 @@ def toolSetZigbee(args) {
 
         if (hasEnabled) {
             boolean enabled = (args.enabled == true)
-            if (!enabled) requireDestructiveConfirm(args.confirm)
+            if (!enabled) requireDestructiveConfirm(_confirmFlag(args.confirm))
             try {
                 def resp = _radioGet("/hub/zigbee/enable/${enabled}")
                 mcpLog("info", "hub-admin", "Zigbee radio ${enabled ? 'enabled' : 'disabled'} via MCP")
@@ -2351,7 +2377,7 @@ def toolSetZigbee(args) {
                         response: resp]
             } catch (Exception e) {
                 mcpLogError("hub-admin", "Zigbee enable/disable failed", e)
-                return [success: false, error: "Zigbee enable/disable failed: ${e.message}", note: "Check Hub Security credentials."]
+                return [success: false, error: "Zigbee enable/disable failed: ${_radioFault(e)}", note: "Read hub_get_radio_details(radio='zigbee') before repeating it."]
             }
         }
 
@@ -2376,7 +2402,7 @@ def toolSetZigbee(args) {
                         message: "Zigbee keep-alive ping ${on ? 'enabled' : 'disabled'} for device ${pd.deviceId}.", response: resp]
             } catch (Exception e) {
                 mcpLogError("hub-admin", "Zigbee ping-device update failed", e)
-                return [success: false, error: "Zigbee ping-device update failed: ${e.message}", note: "Check the device id and Hub Security credentials."]
+                return [success: false, error: "Zigbee ping-device update failed: ${_radioFault(e)}", note: "Check the device id and that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee'))."]
             }
         }
 
@@ -2407,17 +2433,11 @@ def toolSetZigbee(args) {
                         message: "Zigbee radio settings updated.", response: resp]
             } catch (Exception e) {
                 mcpLogError("hub-admin", "Zigbee settings update failed", e)
-                // Duck-type the HTTP status (e.response.status names HttpResponseException NCDFEs at
-                // parse time on the test classpath). A 404 on this path most often means the hub has
-                // no Zigbee radio at all, not a credential failure -- steer the note accordingly.
-                def resp = null
-                try { resp = e.response } catch (Exception ignore) { resp = null }
-                Integer st = null
-                try { st = resp?.status as Integer } catch (Exception ignore) { st = null }
-                def note = (st == 404)
+                // A 404 on this path most often means the hub has no Zigbee radio at all.
+                def note = (_httpStatusOf(e) == 404)
                     ? "A 404 here usually means this hub has no active Zigbee radio (absent/disabled). Verify via hub_get_radio_details(radio='zigbee')."
-                    : "Check Hub Security credentials."
-                return [success: false, error: "Zigbee settings update failed: ${e.message}", note: note]
+                    : "Check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee'))."
+                return [success: false, error: "Zigbee settings update failed: ${_radioFault(e)}", note: note]
             }
         }
 
@@ -2434,7 +2454,7 @@ def toolSetZigbee(args) {
                     response: resp]
         } catch (Exception e) {
             mcpLogError("hub-admin", "Zigbee config update failed", e)
-            return [success: false, error: "Zigbee config update failed: ${e.message}", note: "Check channel/power values and Hub Security credentials."]
+            return [success: false, error: "Zigbee config update failed: ${_radioFault(e)}", note: "Check the channel and powerLevel values and that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee'))."]
         }
     }.call(null)
 }
@@ -2495,7 +2515,7 @@ def toolCallZwave(args) {
                     resp = _radioPost("/hub/zwave/securityCode", groovy.json.JsonOutput.toJson(args.securityCode))
                     return [success: true, action: action, message: "S2 DSK / security code submitted.", response: resp]
                 case "exclusion_start":
-                    requireDestructiveConfirm(args.confirm)
+                    requireDestructiveConfirm(_confirmFlag(args.confirm))
                     resp = _radioGet("/hub/zwaveExclude")
                     return [success: true, action: action,
                             message: "Z-Wave exclusion started. Activate the device to remove it from the mesh.",
@@ -2526,7 +2546,7 @@ def toolCallZwave(args) {
                     resp = _radioPost("/hub/zwave/nodeReplace/stop")   // bare POST (UI sends empty body)
                     return [success: true, action: action, message: "Z-Wave node replace stopped.", response: resp]
                 case "node_remove":
-                    requireDestructiveConfirm(args.confirm)
+                    requireDestructiveConfirm(_confirmFlag(args.confirm))
                     resp = _radioPost("/hub/zwave/nodeRemove", [zwaveNodeId: nodeId])
                     return [success: true, action: action, nodeId: nodeId,
                             message: "Failed-node removal requested for node ${nodeId}.",
@@ -2553,7 +2573,7 @@ def toolCallZwave(args) {
                     if (rounds < 1 || intervalMs < 0) throw new IllegalArgumentException("rounds must be at least 1 and intervalMs 0 or more.")
                     Integer ltNode = _zwNodeNumber(nodeId)
                     // The test switches the device on and off, outside the device allowlist.
-                    requireDestructiveConfirm(args.confirm)
+                    requireDestructiveConfirm(_confirmFlag(args.confirm))
                     resp = _radioPost("/hub/zwave2/linkReliability/start", groovy.json.JsonOutput.toJson([nodeId: ltNode, rounds: rounds, intervalMs: intervalMs]))
                     if (_radioRefused(resp)) {
                         return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
@@ -2574,7 +2594,7 @@ def toolCallZwave(args) {
                     if (cc.args != null && !(cc.args instanceof List)) throw new IllegalArgumentException("cc.args must be an array of the method's arguments, in order (or a one-element array holding an object for object-style methods).")
                     def ccBody = [nodeId: _zwNodeNumber(nodeId), endpoint: (cc.endpoint != null ? _zwIntArg(cc.endpoint, "cc.endpoint") : 0),
                                   commandClass: _zwIntArg(cc.commandClass, "cc.commandClass"), methodName: cc.methodName.toString(), args: (cc.args ?: [])]
-                    requireDestructiveConfirm(args.confirm)
+                    requireDestructiveConfirm(_confirmFlag(args.confirm))
                     resp = _radioPost("/hub/zwave2/ccCommand", groovy.json.JsonOutput.toJson(ccBody))
                     if (_radioRefused(resp)) {
                         return [success: false, action: action, nodeId: nodeId, error: "Command failed: ${_radioReason(resp)}", response: resp]
@@ -2620,6 +2640,7 @@ def toolCallZwave(args) {
                     return [success: true, action: action, message: "SmartStart entry deleted.", response: resp]
                 case "failed_node_check":
                 case "node_ping":
+                    Integer pingNode = action == "node_ping" ? _zwNodeNumber(nodeId) : null
                     // Legacy stack only (Z-Wave JS answers the check 500). An unreadable stack still sends the request.
                     def stack = _radioGetSafe("/hub/zwaveDetails/json")
                     if (stack instanceof Map && stack.zwaveJS == true) {
@@ -2627,13 +2648,13 @@ def toolCallZwave(args) {
                                 note: action == "node_ping" ? "On Z-Wave JS use action='node_refresh' with the same nodeId." : "On Z-Wave JS read each node's state with hub_get_radio_details(radio='zwave', nodeId=N) (nodeState)."]
                     }
                     if (action == "node_ping") {
-                        resp = _radioPost("/hub/zwave/pingNode", [zwaveNodeId: nodeId])
+                        resp = _radioPost("/hub/zwave/pingNode", [zwaveNodeId: pingNode.toString()])
                         // A web page is a login or error page, not the hub's answer; never hand it back.
                         boolean page = resp instanceof String && resp =~ /<[^>]+>/
                         if (page || (resp instanceof Map && (resp.success == false || resp.error))) {
                             return [success: false, action: action, nodeId: nodeId,
                                     error: "The hub did not accept the ping: ${page ? 'it answered with a web page' : _radioReason(resp)}",
-                                    note: "Check the nodeId, that the Z-Wave radio is enabled and that Hub Security credentials are set."]
+                                    note: "Check the nodeId and that the Z-Wave radio is enabled (hub_get_radio_details(radio='zwave'))."]
                         }
                         return [success: true, action: action, nodeId: nodeId, message: "Ping requested for node ${nodeId}.",
                                 note: "This does not say whether the node answered: read it again in hub_get_radio_details(radio='zwave').", response: resp]
@@ -2647,7 +2668,7 @@ def toolCallZwave(args) {
                     if (!redirect || !where?.contains("/hub/zwaveInfo")) {
                         return [success: false, action: action,
                                 error: redirect ? "The hub did not accept the failed node check (HTTP ${st}${where ? ' to ' + where : ''})." : "The hub did not confirm the failed node check started (HTTP ${st}).",
-                                note: "Check that the Z-Wave radio is enabled and Hub Security credentials are set, then read hub_get_radio_details(radio='zwave', includeStatus=true)."]
+                                note: "Check that the Z-Wave radio is enabled, then read hub_get_radio_details(radio='zwave', includeStatus=true)."]
                     }
                     return [success: true, action: action, message: "Failed node check started.",
                             note: "Read the result in hub_get_radio_details(radio='zwave', includeStatus=true) under status.failedNodes."]
@@ -2660,18 +2681,19 @@ def toolCallZwave(args) {
             mcpLogError("hub-admin", "hub_call_zwave action '${action}' failed", e)
             def zwJsOnly = action in ["reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys"]
             def note = action in ["failed_node_check", "node_ping"] ? "${action} needs the legacy Z-Wave stack with the radio enabled: check hub_get_radio_details(radio='zwave')." :
-                "Check Hub Security credentials and that the radio is enabled."
+                "Check that the Z-Wave radio is enabled (hub_get_radio_details(radio='zwave'))."
             if (zwJsOnly) {
                 def details = _radioGetSafe("/hub/zwaveDetails/json")
                 if (details instanceof Map && details.zwaveJS == false) note = "This action needs the Z-Wave JS stack, and this hub runs the legacy stack (hub_set_zwave(zwaveJs=true) switches it)."
             }
-            return [success: false, action: action, error: "Z-Wave action '${action}' failed: ${e.message}", note: note]
+            return [success: false, action: action, error: "Z-Wave action '${action}' failed: ${_radioFault(e)}", note: note]
         }
     }.call(null)
 }
 
 private Integer _zwNodeNumber(String nodeId) {
-    if (!(nodeId ==~ /\d+/)) throw new IllegalArgumentException("nodeId must be a decimal Z-Wave node number, got '${nodeId}'.")
+    // Nine digits at most: a longer number overflows Integer, and no node number is that long.
+    if (!(nodeId ==~ /\d{1,9}/)) throw new IllegalArgumentException("nodeId must be a decimal Z-Wave node number, got '${nodeId}'.")
     return nodeId as Integer
 }
 
@@ -2712,8 +2734,7 @@ private boolean _radioRefused(resp, boolean strict = false) {
     return resp != null
 }
 
-// The pair answer: {nodeId, error} on 2.5.2 or a bare node id (also the only shape before 2.5.2),
-// as the UI reads it; node "0" or none means the hub did not start pairing.
+// The pair answer: {nodeId, error} or a bare node id, as the UI reads it; node "0" or none means the hub did not start pairing.
 private Map _matterPairAnswer(resp, String action, String wifiSsid) {
     def node = (resp instanceof Map) ? resp.nodeId : resp
     String nodeId = node?.toString()?.trim()
@@ -2816,7 +2837,7 @@ def toolCallZigbee(args) {
                     return [success: true, action: action, message: "Zigbee network rebuild started.",
                             warning: "Rebuilding takes time; Zigbee devices may be briefly unresponsive.", response: resp]
                 case "clear_trust_center_keys":
-                    requireDestructiveConfirm(args.confirm)
+                    requireDestructiveConfirm(_confirmFlag(args.confirm))
                     // The hub's own web UI never calls this endpoint; it answers the plain text "done".
                     resp = _radioGet("/hub/clearZigbeeTrustCenterKeys")
                     if (resp?.toString()?.trim() != "done") {
@@ -2832,7 +2853,7 @@ def toolCallZigbee(args) {
             throw iae
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_call_zigbee action '${action}' failed", e)
-            return [success: false, action: action, error: "Zigbee action '${action}' failed: ${e.message}", note: "Check Hub Security credentials."]
+            return [success: false, action: action, error: "Zigbee action '${action}' failed: ${_radioFault(e)}", note: "Check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee'))."]
         }
     }.call(null)
 }
@@ -2851,7 +2872,7 @@ def toolCallMatter(args) {
                 case "enable":
                 case "disable":
                     boolean enable = (action == "enable")
-                    if (!enable) requireDestructiveConfirm(args.confirm)
+                    if (!enable) requireDestructiveConfirm(_confirmFlag(args.confirm))
                     resp = _radioGet("/hub/matter/enable/${enable}")
                     return [success: true, action: action,
                             message: "Matter ${enable ? 'enable' : 'disable'} requested.",
@@ -2859,13 +2880,6 @@ def toolCallMatter(args) {
                 case "pair":
                     if (!args.setupCode) throw new IllegalArgumentException("pair requires setupCode (the 11- or 21-digit Matter setup code, or the MT: QR payload).")
                     if (args.wifiPassword != null && args.wifiSsid == null) throw new IllegalArgumentException("wifiPassword needs wifiSsid.")
-                    if (_hubFirmwareBefore("2.5.2")) {
-                        // Older firmware has no network-credentials pairing: the setup code alone.
-                        resp = _radioGet("/hub/matter/pair", [setupCode: args.setupCode.toString().trim()])
-                        def legacy = _matterPairAnswer(resp, action, null)
-                        if (legacy.success && args.wifiSsid != null) legacy.note += " Firmware before 2.5.2 pairs with the setup code alone; wifiSsid and wifiPassword were not sent."
-                        return legacy
-                    }
                     // The 2.5.2 UI always sends Wi-Fi credentials; Thread devices ignore them. Like the UI,
                     // default to the hub's selected network, with the password placeholder (the hub reads
                     // it as "use the stored password") only when that network is the stored one.
@@ -2898,14 +2912,14 @@ def toolCallMatter(args) {
                             message: "Matter pairing/share window opened.",
                             note: "The response carries the setup code for sharing this device to another fabric.", response: resp]
                 case "reinstall":
-                    requireDestructiveConfirm(args.confirm)
+                    requireDestructiveConfirm(_confirmFlag(args.confirm))
                     resp = _radioGet("/hub/matter/reinstall")
                     if (_radioRefused(resp, true)) {
                         // A page (the login page) is not echoed back; a JSON refusal is.
                         boolean page = resp != null && !(resp instanceof Map)
                         def out = [success: false, action: action,
                                    error: page ? "The hub did not answer reinstall with JSON." : "The hub could not start the Matter installation.",
-                                   note: page ? "Check Hub Security credentials, then read hub_get_radio_details(radio='matter')." :
+                                   note: page ? "Read hub_get_radio_details(radio='matter'): installInProgress shows whether an installation started." :
                                        "Check hub_get_radio_details(radio='matter'): installInProgress shows an installation already running."]
                         if (resp instanceof Map) out.response = resp
                         return out
@@ -2915,13 +2929,13 @@ def toolCallMatter(args) {
                 case "unpair":
                     String deviceId = args.deviceId?.toString()?.trim()
                     if (!deviceId) throw new IllegalArgumentException("unpair requires deviceId (the Hubitat device id of the Matter device, from hub_get_radio_details(radio='matter')).")
-                    requireDestructiveConfirm(args.confirm)
+                    requireDestructiveConfirm(_confirmFlag(args.confirm))
                     _requireDeviceToolAccess(deviceId)
                     // The hub answers 200 with an empty body for any id, so the id is checked against its Matter device list first.
                     def fabric = _radioGetSafe("/hub/matterDetails/json")
                     if (!(fabric instanceof Map) || fabric.containsKey("error")) {
                         return [success: false, action: action, deviceId: deviceId, error: "The hub's Matter device list could not be read; nothing was unpaired.",
-                                note: "Check Hub Security credentials, then read hub_get_radio_details(radio='matter')."]
+                                note: "Check that Matter is enabled in hub_get_radio_details(radio='matter'), then retry."]
                     }
                     // With Matter off the details read enabled:false and carry no devices key at all.
                     if (fabric.enabled == false || (fabric.enabled != true && !fabric.containsKey("devices"))) {
@@ -2938,7 +2952,7 @@ def toolCallMatter(args) {
                         boolean json = resp instanceof Map
                         def out = [success: false, action: action, deviceId: deviceId,
                                    error: "The hub did not unpair device ${deviceId}: ${json ? _radioReason(resp) : 'its reply was not JSON'}",
-                                   note: "Check Hub Security credentials and hub_get_radio_details(radio='matter') before repeating it."]
+                                   note: "Check hub_get_radio_details(radio='matter') before repeating it."]
                         if (json) out.response = resp
                         return out
                     }
@@ -2951,7 +2965,7 @@ def toolCallMatter(args) {
             throw iae
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_call_matter action '${action}' failed", e)
-            return [success: false, action: action, error: "Matter action '${action}' failed: ${e.message}", note: "Matter requires a C-8/C-8 Pro on supported firmware."]
+            return [success: false, action: action, error: "Matter action '${action}' failed: ${_radioFault(e)}", note: "Matter requires a C-8/C-8 Pro on supported firmware."]
         }
     }.call(null)
 }
@@ -2978,7 +2992,7 @@ def toolCallThread(args) {
             ip = args.ipAddress?.toString()?.trim()
             if (!ip) throw new IllegalArgumentException("network_join requires ipAddress (a border router's ipAddress from action='discover_border_routers').")
         }
-        if (action in ["disable", "network_detach"]) requireDestructiveConfirm(args.confirm)
+        if (action in ["disable", "network_detach"]) requireDestructiveConfirm(_confirmFlag(args.confirm))
 
         try {
             def resp
@@ -3037,7 +3051,7 @@ def toolCallThread(args) {
                 case "discover_border_routers":
                     resp = _radioGet("/hub/thread/borderRouters/json")
                     if (_threadRefused(resp)) return _threadRefusal(action, resp)
-                    return [success: true, action: action, borderRouters: resp.borderRouters ?: [], discovery: resp.discovery,
+                    return [success: true, action: action, borderRouters: resp.borderRouters ?: [], discovery: resp.discovery, response: resp,
                             note: "Discovery keeps running after this call: call again, or read hub_get_radio_details(radio='thread'), for later results. Pass a router's ipAddress to action='network_join'."]
                 case "stop_discovery":
                     resp = _radioGet("/hub/thread/borderRouters/stop")
@@ -3050,7 +3064,7 @@ def toolCallThread(args) {
             throw iae
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_call_thread action '${action}' failed", e)
-            return [success: false, action: action, error: "Thread action '${action}' failed: ${e.message ?: e.toString()}",
+            return [success: false, action: action, error: "Thread action '${action}' failed: ${_radioFault(e)}",
                     note: "The outcome is unknown: read hub_get_radio_details(radio='thread') before repeating it. Thread needs a hub with a Thread radio on supported firmware."]
         }
     }.call(null)
@@ -3064,22 +3078,29 @@ private Map _threadRefusal(String action, resp, String subject = action) {
     if (resp != null && (!(resp instanceof Map) || resp._unparseable)) {
         mcpLog("warn", "hub-admin", "hub_call_thread ${action}: the hub answered ${(resp instanceof Map ? resp.message : resp).toString().take(200)}")
         return [success: false, action: action, error: "The hub did not answer ${subject} with JSON.",
-                note: "Check Hub Security credentials, then read the Thread state with hub_get_radio_details(radio='thread') before repeating it."]
+                note: "Read the Thread state with hub_get_radio_details(radio='thread') before repeating it."]
     }
     return [success: false, action: action, response: resp,
             error: resp == null ? "The hub returned no answer to ${subject}." : "The hub refused ${subject}: ${_radioReason(resp)}",
             note: "Read the Thread state with hub_get_radio_details(radio='thread') before repeating it; see hub_get_tool_guide(section='hub_admin_write_radios')."]
 }
 
-// A pre-check read before a destructive call: a fault reads as null ("could not be read, nothing
-// was changed"), not as the destructive call's unknown outcome.
-private _preRead(String path) {
-    try { return _radioGet(path) } catch (IllegalStateException guardErr) { throw guardErr } catch (Exception e) { return null }
+// A pre-check read before a destructive call: [data: answer], or [error: reason] on a fault, which reads
+// as "could not be read, nothing was changed", not as the destructive call's unknown outcome.
+// The path guard (IllegalStateException) is a coding bug, so it is rethrown, not reported as a hub fault.
+private Map _preRead(String path) {
+    try { return [data: _radioGet(path)] }
+    catch (IllegalStateException guardErr) { throw guardErr }
+    catch (Exception e) {
+        String why = _radioFault(e)
+        mcpLog("warn", "hub-admin", "Pre-check read of ${path} failed: ${why}")
+        return [error: why]
+    }
 }
 
 // hub_call_destructive_ops: the confirm-gated destructive tool. Each action calls its endpoint as the
-// hub's own page does and reads the answer the way that page does. Arguments are checked first (no
-// hub call), then confirm and the backup, then the hub.
+// hub's own page does and reads the answer at least as strictly as that page does. Arguments are
+// checked first (no hub call), then confirm and the backup, then the hub.
 def toolCallDestructiveOps(args) {
     // A closure carries its constants in its own class, off the server class's constant pool.
     return { wrapped ->
@@ -3115,16 +3136,26 @@ def toolCallDestructiveOps(args) {
         def missing = req.findAll { it != "batch" && (args[it] == null || args[it].toString().trim() == "") }
         if ("batch" in req && !(batch.nodeIds instanceof List && batch.nodeIds)) missing << "batch.nodeIds"
         if (missing) throw new IllegalArgumentException("${target} ${action} requires ${missing.join(' and ')}. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_destructive').")
+        // Sent as given in the JSON body, so a list or an object would reach the hub unchecked.
+        if (args.fileName != null && !(args.fileName instanceof String)) throw new IllegalArgumentException("fileName must be text (a file name from hub_get_radio_details(includeFirmware=true)), got: ${args.fileName}. Nothing was changed.")
+        if (args.updateId != null && !(args.updateId instanceof String || args.updateId instanceof Number)) {
+            throw new IllegalArgumentException("updateId must be text or a number (from hub_get_radio_details(includeFirmware=true, nodeId=N)), got: ${args.updateId}. Nothing was changed.")
+        }
         Integer node = args.nodeId != null ? _zwNodeNumber(args.nodeId.toString()) : null
         Integer fwTarget = args.targetIndex != null ? _zwIntArg(args.targetIndex, "targetIndex") : 0
         List batchNodes = batch.nodeIds ? batch.nodeIds.collect { _zwNodeNumber(it.toString()) } : null
         Integer inactivity = batch.inactivityTimeoutSeconds != null ? _zwIntArg(batch.inactivityTimeoutSeconds, "batch.inactivityTimeoutSeconds") : 600
-        requireDestructiveConfirm(args.confirm)
+        requireDestructiveConfirm(_confirmFlag(args.confirm))
 
         String guide = "See hub_get_tool_guide(section='hub_admin_write_destructive')."
         Closure refused = { String what, r, String note ->
-            [success: false, target: target, action: action, error: "The hub did not ${what}: ${r != null && !(r instanceof Map) ? "it answered ${r.toString().take(200)}" : _radioReason(r)}",
-             note: note, response: r instanceof Map ? r : null]
+            // A login or error page is neither echoed nor returned (the log keeps its start); short text is the hub's own words.
+            String text = r instanceof Map ? (r._unparseable ? r.message?.toString() : null) : r?.toString()
+            boolean page = text != null && (text =~ /<[^>]+>/)
+            if (page) mcpLog("warn", "hub-admin", "hub_call_destructive_ops ${target}/${action}: the hub answered ${text.take(200)}")
+            [success: false, target: target, action: action,
+             error: "The hub did not ${what}: ${page ? 'it answered with a web page' : r != null && !(r instanceof Map) ? "it answered ${text.take(200)}" : _radioReason(r)}",
+             note: note, response: r instanceof Map && !page ? r : null]
         }
         String zigbeeStopped = null
         def resp
@@ -3136,7 +3167,8 @@ def toolCallDestructiveOps(args) {
                         if (_threadRefused(resp)) return [target: target] + _threadRefusal(action, resp, "the Thread network reset")
                     } else {
                         resp = _radioGet("/hub/${target}/${target == 'zwave' ? 'resetJson' : 'reset'}")
-                        // The Z-Wave and Matter pages need a JSON answer and ignore what it says; the Zigbee page ignores the answer.
+                        // At least as strict as the hub's pages: Z-Wave and Matter need a JSON object that is not a refusal
+                        // (their pages only need JSON), and Zigbee refuses only an explicit refusal (its page ignores the answer).
                         if (target == "zigbee" ? _radioRefused(resp instanceof Map ? resp : null) : _threadRefused(resp)) {
                             return refused("accept the ${target} reset", resp, "Read hub_get_radio_details(radio='${target}') before repeating it. ${guide}")
                         }
@@ -3188,24 +3220,37 @@ def toolCallDestructiveOps(args) {
                     resp = _radioGet("/hub/zwave/startUpdateHubFirmware")
                     pauseExecution(1000)
                     def chip = _radioGetSafe("/hub/zwave/updateHubFirmwareStatus")
-                    if (chip instanceof Map && chip.status?.toString()?.contains("ERROR")) {
+                    String poll = "Poll hub_get_radio_details(includeStatus=true) status.zwaveChipFirmware"
+                    if (!(chip instanceof Map) || chip.error) {
+                        return [success: false, target: target, action: action, outcome: "unknown", firmwareStatus: chip,
+                                error: "The start was sent but the update status could not be read, so the outcome is unknown.",
+                                note: "${poll} before repeating it. ${guide}"]
+                    }
+                    if (chip.status?.toString()?.contains("ERROR")) {
                         return [success: false, target: target, action: action, error: "The hub reported the Z-Wave chip update failed: ${chip.status}",
                                 firmwareStatus: chip, note: guide]
+                    }
+                    if (chip.stage?.toString() == "IDLE") {
+                        return [success: true, target: target, action: action, firmwareStatus: chip,
+                                message: "Start sent; the hub shows no update running yet (stage IDLE). ${poll}.", note: guide]
                     }
                     return [success: true, target: target, action: action, firmwareStatus: chip,
                             message: "Z-Wave chip (hub radio) firmware update started.",
                             warning: "Do NOT power-cycle the hub during the flash; interruption can brick the radio.",
                             note: "Poll hub_get_radio_details(includeStatus=true) status.zwaveChipFirmware. At stage REBOOT the flash needs a hub reboot (hub_reboot), which the hub's own page does itself; a status containing ERROR means it failed. ${guide}"]
                 case "zigbee_firmware":
-                    def zd = _preRead("/hub/zigbeeDetails/json")
+                    Map pre = _preRead("/hub/zigbeeDetails/json")
+                    def zd = pre.data
                     if (!(zd instanceof Map) || zd.enabled != true || zd.firmwareUpdateAvailable != true || zd.firmwareUpdateInProgress == true) {
-                        String why = !(zd instanceof Map) ? "the Zigbee details could not be read" : zd.enabled != true ? "Zigbee is disabled" :
+                        String why = !(zd instanceof Map) ? "the Zigbee details could not be read${pre.error ? ' (' + pre.error + ')' : ''}" : zd.enabled != true ? "Zigbee is disabled" :
                             zd.firmwareUpdateInProgress == true ? "a Zigbee firmware update is already running" : "the hub offers no Zigbee firmware update"
                         return [success: false, target: target, action: action, error: "Not started: ${why}. Nothing was changed.",
                                 note: "The hub's Zigbee page offers the update only while Zigbee is enabled and firmwareUpdateAvailable is true in hub_get_radio_details(radio='zigbee')."]
                     }
                     // As the hub's page does: stop Zigbee, flash, start Zigbee, each answering {success}.
                     String restart = "Turn it back on with hub_set_zigbee(enabled=true) once hub_get_radio_details(radio='zigbee') shows no update running."
+                    // Set before the stop is sent: a stop that gets no answer may still have stopped Zigbee.
+                    zigbeeStopped = "Zigbee may be stopped. ${restart}"
                     resp = _radioGet("/hub/zigbee/enable/false")
                     if (_radioRefused(resp, true)) return refused("stop Zigbee for the update", resp, "Nothing was flashed. ${guide}")
                     zigbeeStopped = "Zigbee was stopped for the update. ${restart}"
@@ -3219,19 +3264,21 @@ def toolCallDestructiveOps(args) {
                 case "disconnect_wifi":
                 case "disconnect_ethernet":
                     boolean wifi = action == "disconnect_wifi"
-                    def net = _preRead("/hub2/networkConfiguration")
+                    Map netRead = _preRead("/hub2/networkConfiguration")
+                    def net = netRead.data
                     boolean wifiUp = net instanceof Map && net.hasWiFi && net.wlanAddr
                     boolean lanUp = net instanceof Map && net.hasEthernet && net.lanAddr
                     // The hub's Network page offers the Wi-Fi disconnect while Wi-Fi is connected, and the Ethernet
                     // shutdown only while both links are, so the hub stays reachable over Wi-Fi.
                     if (!(wifi ? wifiUp : wifiUp && lanUp)) {
-                        String why = !(net instanceof Map) ? "the network configuration could not be read" : wifi ? "the hub has no Wi-Fi connection" :
+                        String why = !(net instanceof Map) ? "the network configuration could not be read${netRead.error ? ' (' + netRead.error + ')' : ''}" : wifi ? "the hub has no Wi-Fi connection" :
                             lanUp ? "Wi-Fi is not connected, so the hub would be unreachable" : "the hub has no Ethernet connection"
                         return [success: false, target: target, action: action, error: "Not sent: ${why}. Nothing was changed.",
                                 note: "Check the hub's links with hub_get_info(includeNetwork=true)."]
                     }
                     resp = _radioGet("/hub/advanced/" + (wifi ? "disconnectWiFi" : "disconnectEthernet"), null, 15)
-                    // The page reads any text from the Wi-Fi disconnect as its error; it ignores the Ethernet reply.
+                    // The page reads any answer to the Wi-Fi disconnect as its error. It ignores the Ethernet reply; an explicit
+                    // {success:false} or error map is still a refusal here.
                     if (wifi ? resp != null : _radioRefused(resp instanceof Map ? resp : null)) return refused("disconnect", resp, "Check the hub's links with hub_get_info(includeNetwork=true).")
                     mcpLog("warn", "hub-admin", "DESTRUCTIVE: hub ${action} via MCP")
                     return [success: true, target: target, action: action,
@@ -3265,8 +3312,8 @@ def toolCallDestructiveOps(args) {
             throw iae
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_call_destructive_ops ${target}/${action} failed", e)
-            return [success: false, target: target, action: action, error: "${target} ${action} failed: ${e.message}",
-                    note: "The outcome is unknown: read the state (hub_get_radio_details, or hub_get_info(includeNetwork=true) for the network) before repeating it. Check Hub Security credentials.${zigbeeStopped ? ' ' + zigbeeStopped : ''}"]
+            return [success: false, target: target, action: action, error: "${target} ${action} failed: ${_radioFault(e)}",
+                    note: "The outcome is unknown: read the state (hub_get_radio_details, or hub_get_info(includeNetwork=true) for the network) before repeating it.${zigbeeStopped ? ' ' + zigbeeStopped : ''}"]
         }
     }.call(null)
 }

@@ -32,8 +32,8 @@ class RadioGatewaySpec extends ToolSpecBase {
     /** Carries an HTTP status the way HttpResponseException does (duck-typed e.response.status). */
     private static class FakeHttpException extends RuntimeException {
         final def response
-        FakeHttpException(int status) {
-            super("HTTP ${status}")
+        FakeHttpException(int status, String message = null) {
+            super(message ?: "HTTP ${status}")
             this.response = [status: status]
         }
     }
@@ -422,6 +422,9 @@ class RadioGatewaySpec extends ToolSpecBase {
         'a missing nodeId on abort'        | [target: 'zwave', action: 'device_firmware_abort']                                | "zwave device_firmware_abort requires nodeId. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_destructive')."
         'a blank importId'                 | [target: 'zwave', action: 'local_backup_restore', importId: ' ']                  | "zwave local_backup_restore requires importId. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_destructive')."
         'a node that is not a number'      | [target: 'zwave', action: 'device_firmware_abort', nodeId: 'kitchen']             | "nodeId must be a decimal Z-Wave node number, got 'kitchen'."
+        'a node number that overflows'     | [target: 'zwave', action: 'device_firmware_abort', nodeId: '99999999999']         | "nodeId must be a decimal Z-Wave node number, got '99999999999'."
+        'a fileName that is a list'        | [target: 'zwave', action: 'device_firmware_start', nodeId: 4, fileName: ['fw.bin']] | 'fileName must be text (a file name from hub_get_radio_details(includeFirmware=true)), got: [fw.bin]. Nothing was changed.'
+        'an updateId that is an object'    | [target: 'zwave', action: 'device_firmware_start_available', nodeId: 4, updateId: [id: 1]] | 'updateId must be text or a number (from hub_get_radio_details(includeFirmware=true, nodeId=N)), got: [id:1]. Nothing was changed.'
     }
 
     def "hub_call_destructive_ops accepts the guide key beside an action's own arguments"() {
@@ -607,8 +610,8 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         where:
         target    | action            | path                         | verb          | why
-        'zigbee'  | 'zigbee_firmware' | '/hub/zigbeeDetails/json'    | 'Not started' | 'the Zigbee details could not be read'
-        'network' | 'disconnect_wifi' | '/hub2/networkConfiguration' | 'Not sent'    | 'the network configuration could not be read'
+        'zigbee'  | 'zigbee_firmware' | '/hub/zigbeeDetails/json'    | 'Not started' | 'the Zigbee details could not be read (Read timed out)'
+        'network' | 'disconnect_wifi' | '/hub2/networkConfiguration' | 'Not sent'    | 'the network configuration could not be read (Read timed out)'
     }
 
     def "a Wi-Fi disconnect that the hub answers with text is its refusal"() {
@@ -645,6 +648,136 @@ class RadioGatewaySpec extends ToolSpecBase {
         'success with a note when unreadable' | '{"name":"hub"}'            | true
     }
 
+    // requireDestructiveConfirm takes a Boolean: text reached it as a MissingMethodException that the
+    // tools' catch blocks reported as a hub failure.
+    @spock.lang.Unroll
+    def "#tool refuses confirm sent as text ('#confirm') as an argument error, before any hub call"() {
+        given:
+        enableWrite()
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> posts << path; [success: true] }
+
+        when:
+        script."${method}"(args + [confirm: confirm])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "confirm must be true or false (got '${confirm}'): send the JSON boolean, not text or a number.".toString()
+        hubGet.calls.isEmpty()
+        posts.isEmpty()
+
+        where:
+        [row, confirm] << [[
+            ['hub_call_matter unpair', 'toolCallMatter', [action: 'unpair', deviceId: '5']],
+            ['hub_call_zigbee clear_trust_center_keys', 'toolCallZigbee', [action: 'clear_trust_center_keys']],
+            ['hub_set_zwave disable', 'toolSetZwave', [enabled: false]],
+            ['hub_set_zwave zwaveJs', 'toolSetZwave', [zwaveJs: true]],
+            ['hub_set_zigbee disable', 'toolSetZigbee', [enabled: false]],
+            ['hub_call_zwave exclusion_start', 'toolCallZwave', [action: 'exclusion_start']],
+            ['hub_call_thread disable', 'toolCallThread', [action: 'disable']],
+            ['hub_call_destructive_ops cloud disable', 'toolCallDestructiveOps', [target: 'cloud', action: 'disable']]
+        ], ['true', 'false']].combinations()
+        tool = row[0]
+        method = row[1]
+        args = row[2]
+    }
+
+    def "zwave_chip_firmware does not claim a start the status does not show: #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zwave/startUpdateHubFirmware') { p -> '' }
+        hubGet.register('/hub/zwave/updateHubFirmwareStatus') { p -> if (status == null) throw new RuntimeException('Read timed out'); JsonOutput.toJson(status) }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'zwave', action: 'zwave_chip_firmware', confirm: true])
+
+        then:
+        r.success == ok
+        (ok ? r.message : r.error) == text
+        ok || (r.outcome == 'unknown' && r.note.startsWith('Poll hub_get_radio_details(includeStatus=true) status.zwaveChipFirmware before repeating it.'))
+
+        where:
+        label               | status                            | ok    | text
+        'an unreadable status' | null                           | false | 'The start was sent but the update status could not be read, so the outcome is unknown.'
+        'stage IDLE'        | [stage: 'IDLE', status: '']       | true  | 'Start sent; the hub shows no update running yet (stage IDLE). Poll hub_get_radio_details(includeStatus=true) status.zwaveChipFirmware.'
+        'an update running' | [stage: 'UPDATING', status: '40%'] | true | 'Z-Wave chip (hub radio) firmware update started.'
+    }
+
+    def "zigbee_firmware tells the caller Zigbee may be stopped when a step fails: #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zigbeeDetails/json') { p -> '{"enabled":true,"firmwareUpdateAvailable":true,"firmwareUpdateInProgress":false}' }
+        hubGet.register('/hub/zigbee/enable/false') { p -> stop.call() }
+        hubGet.register('/hub/zigbee/updateFirmware/latest') { p -> flash.call() }
+        hubGet.register('/hub/zigbee/enable/true') { p -> '{"success":true}' }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'zigbee', action: 'zigbee_firmware', confirm: true])
+
+        then:
+        r.success == false
+        r.error == error
+        r.note.contains(note)
+        hubGet.calls*.path.contains('/hub/zigbee/updateFirmware/latest') == flashed
+
+        where:
+        label                 | stop                                     | flash                                           | flashed | error                                                              | note
+        'the stop times out'  | { throw new RuntimeException('Read timed out') } | { '{"success":true}' }                 | false   | 'zigbee zigbee_firmware failed: Read timed out'                    | 'Zigbee may be stopped. Turn it back on with hub_set_zigbee(enabled=true)'
+        'the stop is refused' | { '{"success":false,"message":"busy"}' } | { '{"success":true}' }                          | false   | 'The hub did not stop Zigbee for the update: busy'                 | 'Nothing was flashed.'
+        'the flash throws'    | { '{"success":true}' }                   | { throw new RuntimeException('Read timed out') } | true   | 'zigbee zigbee_firmware failed: Read timed out'                    | 'The outcome is unknown'
+    }
+
+    def "zigbee_firmware whose flash throws still says how to restart Zigbee"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zigbeeDetails/json') { p -> '{"enabled":true,"firmwareUpdateAvailable":true,"firmwareUpdateInProgress":false}' }
+        hubGet.register('/hub/zigbee/enable/false') { p -> '{"success":true}' }
+        hubGet.register('/hub/zigbee/updateFirmware/latest') { p -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'zigbee', action: 'zigbee_firmware', confirm: true])
+
+        then:
+        r.note.contains('Zigbee was stopped for the update. Turn it back on with hub_set_zigbee(enabled=true)')
+        !hubGet.calls.any { it.path == '/hub/zigbee/enable/true' }
+    }
+
+    def "a destructive refusal answered with a web page is neither echoed nor returned: #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zwave/resetJson') { p -> '<html><body>Login</body></html>' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            [_unparseable: true, message: 'hub returned a non-JSON body from /hub/zwave/deviceFirmware/abort: <html><body>Login</body></html>']
+        }
+
+        when:
+        def r = script.toolCallDestructiveOps(args + [confirm: true])
+
+        then:
+        r.success == false
+        r.error == error
+        r.response == null
+        !r.toString().contains('Login')
+
+        where:
+        label            | args                                                          | error
+        'a GET reset'    | [target: 'zwave', action: 'reset']                            | 'The hub did not accept the zwave reset: it answered with a web page'
+        'a POST abort'   | [target: 'zwave', action: 'device_firmware_abort', nodeId: '5'] | 'The hub did not abort the firmware update: it answered with a web page'
+    }
+
+    def "hub_call_zwave node_ping refuses a nodeId that is not a decimal node number before any hub call: #nodeId"() {
+        when:
+        script.toolCallZwave([action: 'node_ping', nodeId: nodeId])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "nodeId must be a decimal Z-Wave node number, got '${nodeId}'.".toString()
+        hubGet.calls.isEmpty()
+
+        where:
+        nodeId << ['0x0A', 'seven', '99999999999']
+    }
+
     def "dispatch: hub_call_matter pair routes through executeTool and commissions by setup code"() {
         given:
         settingsMap.enableWrite = true
@@ -679,27 +812,41 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.error
     }
 
-    def "a Z-Wave enable whose answer times out reports the radio's state read back"() {
+    @spock.lang.Unroll
+    def "a Z-Wave #verb whose answer times out reports the radio's state read back: #label"() {
         given:
-        hubGet.register('/hub/zwave/enable/true') { p -> throw new RuntimeException('Read timed out') }
-        hubGet.register('/hub/zwaveDetails/json') { p -> "{\"enabled\":${radioOn}}" }
+        enableWrite()
+        hubGet.register("/hub/zwave/enable/${on}".toString()) { p -> throw new RuntimeException('Read timed out') }
+        hubGet.register('/hub/zwaveDetails/json') { p -> if (details == null) throw new RuntimeException('Connection reset'); JsonOutput.toJson(details) }
+        List warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null ->
+            if (level == 'warn') warnings << message
+        }
 
         when:
-        def r = script.toolSetZwave([enabled: true])
+        def r = script.toolSetZwave([enabled: on, confirm: true])
 
         then:
+        hubGet.calls*.path == ["/hub/zwave/enable/${on}".toString(), '/hub/zwaveDetails/json']
+        warnings.any { it.contains('Read timed out') }
         r.success == landed
-        landed ? (r.enabled == true && r.note.contains('zwaveJSReady')) : r.error.contains('Read timed out')
+        landed ? (r.enabled == on && r.note.contains(note)) :
+            (r.outcome == 'unknown' && r.error == "The Z-Wave ${verb} got no answer in time, and the radio does not read ${on ? 'enabled' : 'disabled'} yet.".toString() &&
+             r.note == "The outcome is unknown: the radio may still be changing. Read hub_get_radio_details(radio='zwave') before repeating it.")
 
         where:
-        radioOn | landed
-        true    | true
-        false   | false
+        label                  | on    | details                          | landed | note
+        'Z-Wave JS starting'   | true  | [enabled: true, zwaveJS: true]   | true   | 'zwaveJSReady'
+        'legacy stack'         | true  | [enabled: true, zwaveJS: false]  | true   | 'the radio may still be starting'
+        'disabled'             | false | [enabled: false, zwaveJS: true]  | true   | 'may require a hub reboot'
+        'not landed yet'       | true  | [enabled: false]                 | false  | null
+        'read-back fails'      | true  | null                             | false  | null
+        verb = on ? 'enable' : 'disable'
     }
 
-    def "a Z-Wave enable the hub refuses with an HTTP status is a failure without a state read"() {
+    def "a Z-Wave enable that fails without timing out is a failure without a state read"() {
         given:
-        hubGet.register('/hub/zwave/enable/true') { p -> throw new FakeHttpException(500) }
+        hubGet.register('/hub/zwave/enable/true') { p -> throw new RuntimeException('Connection refused') }
         hubGet.register('/hub/zwaveDetails/json') { p -> '{"enabled":true}' }
 
         when:
@@ -707,6 +854,35 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         then:
         r.success == false
+        r.error == 'Z-Wave enable/disable failed: Connection refused'
+        r.note == "Read hub_get_radio_details(radio='zwave') before repeating it."
+        !hubGet.calls.any { it.path == '/hub/zwaveDetails/json' }
+    }
+
+    def "a Z-Wave region change whose current settings are not an object is refused without an update"() {
+        given:
+        hubGet.register('/hub/zwaveDetails/json') { p -> 'Z-Wave is starting' }
+
+        when:
+        def r = script.toolSetZwave([region: 'EU'])
+
+        then:
+        r.success == false
+        r.error == 'Could not read the current Z-Wave settings to keep them; nothing was sent.'
+        hubGet.calls*.path == ['/hub/zwaveDetails/json']
+    }
+
+    def "a Z-Wave enable the hub refuses with an HTTP status is a failure without a state read"() {
+        given:
+        hubGet.register('/hub/zwave/enable/true') { p -> throw new FakeHttpException(500, 'Read timed out') }
+        hubGet.register('/hub/zwaveDetails/json') { p -> '{"enabled":true}' }
+
+        when:
+        def r = script.toolSetZwave([enabled: true])
+
+        then: 'a status means the hub answered, even when the message reads like a timeout'
+        r.success == false
+        r.error == 'Z-Wave enable/disable failed: HTTP 500: Read timed out'
         !hubGet.calls.any { it.path == '/hub/zwaveDetails/json' }
     }
 
@@ -1294,20 +1470,23 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.success == false
         r.error == error
         r.note.contains('retry')
-        r.note.contains('Hub Security credentials') == credentials
-        r.note.contains('hub fault') == !credentials
+        r.note.contains('answered with a web page') == page
+        r.note.contains('hub fault') == !page
+        !r.note.contains('Hub Security')
         !r.containsKey('threadData')
         !r.toString().contains('Login')
         // One warn line, carrying the start of a non-JSON reply.
         warnings == ["Thread endpoint ${THREAD_PATH} failed: ${error - 'Thread query failed: '}${logged}".toString()]
 
         where:
-        label         | reply                      | error                                                       | credentials | logged
-        'a page'      | '<html>Login</html>'       | 'Thread query failed: the reply was not the Thread details' | true        | ': <html>Login</html>'
-        'a JSON list' | '[]'                       | 'Thread query failed: the reply was not the Thread details' | false       | ': []'
-        'HTTP 403'    | new FakeHttpException(403) | 'Thread query failed: HTTP 403'                             | true        | ''
-        'HTTP 401'    | new FakeHttpException(401) | 'Thread query failed: HTTP 401'                             | true        | ''
-        'HTTP 500'    | new FakeHttpException(500) | 'Thread query failed: HTTP 500'                             | false       | ''
+        label         | reply                      | error                                                       | page  | logged
+        'a page'      | '<html>Login</html>'       | 'Thread query failed: the reply was not the Thread details' | true  | ': <html>Login</html>'
+        'a JSON list' | '[]'                       | 'Thread query failed: the reply was not the Thread details' | false | ': []'
+        'HTTP 403'    | new FakeHttpException(403) | 'Thread query failed: HTTP 403'                             | false | ''
+        'HTTP 401'    | new FakeHttpException(401) | 'Thread query failed: HTTP 401'                             | false | ''
+        'HTTP 500'    | new FakeHttpException(500) | 'Thread query failed: HTTP 500'                             | false | ''
+        // A status the message does not carry leads the error text.
+        'bare 502'    | new FakeHttpException(502, 'Bad Gateway') | 'Thread query failed: HTTP 502: Bad Gateway'  | false | ''
     }
 
     def "radio='thread' with nodeId is refused before any hub call"() {
@@ -1400,7 +1579,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     }
 
     static final String SCAN_FAILED_NOTE = 'A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled.'
-    static final String SCAN_AUTH_NOTE = 'The hub refused the scan or answered with a web page: check Hub Security credentials, then retry.'
+    static final String SCAN_PAGE_NOTE = "The hub answered with a web page, not the scan: check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee')), then retry."
     static final String SCAN_GENERIC_ERROR = '/hub/zigbeeChannelScanJson returned an unexpected shape'
 
     @spock.lang.Unroll
@@ -1421,7 +1600,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.channelScan instanceof Map
         r.channelScan.keySet() == ['error', 'note'] as Set
         r.channelScan.error == error
-        r.channelScan.note == (label in ['HTML body', 'DOCTYPE body', 'late markup'] ? SCAN_AUTH_NOTE : SCAN_FAILED_NOTE)
+        r.channelScan.note == (label in ['HTML body', 'DOCTYPE body', 'late markup'] ? SCAN_PAGE_NOTE : SCAN_FAILED_NOTE)
         !r.channelScan.error.toString().toLowerCase().contains('<html')
         !r.channelScan.error.toString().toLowerCase().contains('<!doctype')
         warnings == ["hub_get_radio_details failed: ${error}${detail}".toString()]
@@ -1440,42 +1619,25 @@ class RadioGatewaySpec extends ToolSpecBase {
         'JSON with error'   | { p -> JsonOutput.toJson([error: 'Radio offline']) }              | 'Radio offline'                                                | ''
     }
 
-    def "a failed Hub Security login points the scan and the Thread read at the credentials"() {
-        given:
-        String login = 'Hub Security authentication failed. Check your username and password in MCP Rule Server settings.'
-        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
-        hubGet.register('/hub/zigbeeChannelScanJson') { p -> throw new RuntimeException(login) }
-        hubGet.register(THREAD_PATH) { p -> throw new RuntimeException(login) }
-
-        when:
-        def scan = script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: true]).channelScan
-        def thread = script.toolGetRadioDetails([radio: 'thread'])
-
-        then:
-        scan.error == "Failed to fetch /hub/zigbeeChannelScanJson: ${login}".toString()
-        scan.note == SCAN_AUTH_NOTE
-        thread.error == "Thread query failed: ${login}".toString()
-        thread.note.contains('check Hub Security credentials')
-    }
-
-    def "a channel scan the hub refuses for credentials points at Hub Security, not a running scan: HTTP #status"() {
+    // Firmware 2.5.0+ sends no Hub Security credentials, so a refused scan is a hub fault like any other.
+    def "a channel scan the hub refuses with HTTP #status is a failed scan, with the status in the error"() {
         given:
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
-        hubGet.register('/hub/zigbeeChannelScanJson') { p -> throw new FakeHttpException(status) }
+        hubGet.register('/hub/zigbeeChannelScanJson') { p -> throw new FakeHttpException(status, message) }
 
         when:
         def r = script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: true])
 
         then:
         r.zigbeeData.channel == 20
-        r.channelScan.error == "Failed to fetch /hub/zigbeeChannelScanJson: HTTP ${status}".toString()
-        r.channelScan.note == (credentials ? SCAN_AUTH_NOTE : SCAN_FAILED_NOTE)
+        r.channelScan.error == "Failed to fetch /hub/zigbeeChannelScanJson: ${error}".toString()
+        r.channelScan.note == SCAN_FAILED_NOTE
 
         where:
-        status | credentials
-        401    | true
-        403    | true
-        500    | false
+        status | message                 | error
+        401    | null                    | 'HTTP 401'
+        403    | 'Forbidden'             | 'HTTP 403: Forbidden'
+        500    | 'Internal Server Error' | 'HTTP 500: Internal Server Error'
     }
 
     // A hub with Zigbee off answers the scan endpoint with HTTP 500 (the error map); an empty list is not a failure.
@@ -1706,20 +1868,20 @@ class RadioGatewaySpec extends ToolSpecBase {
         !r.note?.toLowerCase()?.contains('credential')
     }
 
-    def "hub_set_zigbee settings non-404 fault keeps the Hub Security credential hint"() {
+    def "hub_set_zigbee settings non-404 fault names the radio state and the HTTP status"() {
         given:
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([rebuildNetworkOnReboot: false, inactiveDevicePingEnabled: false]) }
         hubGet.register('/hub/zigbee/updateSettings?rebuildNetworkOnReboot=true&inactiveDevicePingEnabled=false') { p ->
-            throw new FakeHttpException(403)   // auth-class fault -> credential hint stays
+            throw new FakeHttpException(403)
         }
 
         when:
         def r = script.toolSetZigbee([rebuildOnReboot: true])
 
-        then:
+        then: 'firmware 2.5.0+ sends no Hub Security credentials, so the note no longer points at them'
         r.success == false
-        r.note?.toLowerCase()?.contains('credential')
-        !r.note?.contains('Zigbee radio')
+        r.error == 'Zigbee settings update failed: HTTP 403'
+        r.note == "Check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee'))."
     }
 
     def "hub_set_zigbee pingDevice toggles per-device keep-alive ping"() {
@@ -2174,6 +2336,33 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.borderRouters == []
         r.discovery.running == true
         r.note.contains("action='network_join'")
+        r.response.running == false
+    }
+
+    // An answer without borderRouters is not "none found": the caller sees what the hub said.
+    def "hub_call_thread discover_border_routers returns the hub's answer when it has no borderRouters"() {
+        given:
+        hubGet.register('/hub/thread/borderRouters/json') { p -> '{"running":true}' }
+
+        when:
+        def r = script.toolCallThread([action: 'discover_border_routers'])
+
+        then:
+        r.success == true
+        r.borderRouters == []
+        r.response == [running: true]
+    }
+
+    def "radio='thread' rethrows the path guard instead of reporting a hub fault"() {
+        given:
+        hubGet.register(THREAD_PATH) { p -> throw new IllegalStateException('path guard') }
+
+        when:
+        script.toolGetRadioDetails([radio: 'thread'])
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message == 'path guard'
     }
 
     def "hub_call_thread stop_discovery GETs the stop route and returns running"() {
@@ -2225,10 +2414,10 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.error == expected
         r.note.contains("hub_get_radio_details(radio='thread')")
         posted.size() == (getKey ? 0 : 1)
-        // A non-JSON reply is logged, never echoed, and points at the credentials.
+        // A non-JSON reply is logged, never echoed.
         boolean nonJson = expected.endsWith('with JSON.')
         r.containsKey('response') == !nonJson
-        r.note.contains('Hub Security credentials') == nonJson
+        !r.note.contains('Hub Security')
         !r.toString().contains('<html')
         warnings.size() == (nonJson ? 1 : 0)
         !nonJson || warnings[0].startsWith("hub_call_thread ${action}: the hub answered ")
@@ -2339,7 +2528,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         r.success == false
         r.error == 'The hub did not answer reinstall with JSON.'
-        r.note.contains('Hub Security credentials')
+        r.note == "Read hub_get_radio_details(radio='matter'): installInProgress shows whether an installation started."
         !r.containsKey('response')
         !r.toString().contains('Login')
     }
@@ -2731,7 +2920,8 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         r.success == false
         r.error == "The hub did not confirm the failed node check started (HTTP ${status}).".toString()
-        r.note.contains('Hub Security credentials')
+        r.note.startsWith('Check that the Z-Wave radio is enabled')
+        !r.note.contains('Hub Security')
         r.note.contains("hub_get_radio_details(radio='zwave', includeStatus=true)")
         !r.containsKey('response')
         !r.toString().contains('Login')

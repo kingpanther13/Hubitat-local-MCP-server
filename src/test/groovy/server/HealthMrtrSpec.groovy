@@ -73,10 +73,10 @@ class HealthMrtrSpec extends ToolSpecBase {
     }
 
     // Continues until the clock passes elapsedMs after the first call started, or the call ends.
-    private List continueScanUntil(String token, long startedAt, long elapsedMs) {
+    private List continueScanUntil(String token, long startedAt, long elapsedMs, Map args = SCAN) {
         List legs = []
         while (clock.get() - startedAt < elapsedMs) {
-            legs << scan(token)
+            legs << scan(token, RADIO, args)
             if (legs.last().result.resultType != 'input_required') break
         }
         legs
@@ -530,6 +530,22 @@ class HealthMrtrSpec extends ToolSpecBase {
         !JsonOutput.toJson(done).contains('S14KEY')
     }
 
+    def 'a radio read with no scan whose background read throws says to call it again, not to wait for a scan'() {
+        given:
+        Map args = [radio: 'zwave']
+        script.metaClass.toolGetRadioDetails = { Map radioArgs -> throw new IllegalStateException('boom') }
+        String token = scan(null, RADIO, args).result.requestState
+        assert token != null
+
+        when:
+        finish(runInMillisCalls[0])
+        def inner = mcpDriver.parseInner(scan(token, RADIO, args))
+
+        then:
+        inner.error.contains('hub_get_radio_details read failed (IllegalStateException); call it again.')
+        !inner.error.contains('channel scan')
+    }
+
     def 'a channel scan that lands inside the first observe window answers complete in one response'() {
         given:
         RUN_IN_MILLIS_OVERRIDE.set({ List scheduled ->
@@ -620,6 +636,23 @@ class HealthMrtrSpec extends ToolSpecBase {
         legs.size() == script._mrtrMaxContinuationSlices()
         clock.get() - startedAt == script._logsJsonObserveWaitMs() * (script._mrtrMaxContinuationSlices() + 1)
         hubGet.calls.empty
+    }
+
+    // Only a read that scans may blame an overlapping scan.
+    def 'a radio read with no scan that outlasts the continuation slices ends with the generic background-read note'() {
+        given:
+        Map args = [radio: 'zwave']
+        long startedAt = clock.get()
+        String token = scan(null, RADIO, args).result.requestState
+        assert token != null
+
+        when:
+        List legs = continueScanUntil(token, startedAt, 60000L, args)
+        def result = mcpDriver.parseInner(legs.last())
+
+        then:
+        result.status == 'slow_read_timeout'
+        result.note == 'No hub state was changed. The background read may still be running. Start a fresh call with a smaller selection; if this repeats, inspect hub performance.'
     }
 
     // A client may pause between legs; the pending scan snapshot is kept 240 s, not the 90 s
@@ -802,7 +835,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         def payload = mcpDriver.parseInner(complete)
         payload.zigbeeData.channel == 20
         payload.channelScan.error == '/hub/zigbeeChannelScanJson returned an unexpected shape'
-        payload.channelScan.note == 'The hub refused the scan or answered with a web page: check Hub Security credentials, then retry.'
+        payload.channelScan.note == "The hub answered with a web page, not the scan: check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee')), then retry."
     }
 
     // Each first call starts its own scan, which is why the description says to send one scan at a
