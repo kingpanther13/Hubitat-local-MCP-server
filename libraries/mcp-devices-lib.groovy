@@ -157,18 +157,18 @@ private Map _listDevicesOptions(Map args) {
         throw new IllegalArgumentException("limit must be a non-negative integer")
     }
     if (args.cursor != null) _parseListCursor(args.cursor, Integer.MAX_VALUE, "hub_list_devices")
-    List deviceIds = null
-    if (args.deviceIds != null) {
+    // A closure keeps these call sites out of the app class, which is at its size limit.
+    List deviceIds = args.deviceIds == null ? null : { List ids ->
         if (!(args.deviceIds instanceof List) || args.deviceIds.isEmpty()) throw new IllegalArgumentException("deviceIds must be a non-empty array of device ids")
-        deviceIds = []
         args.deviceIds.eachWithIndex { v, i ->
             def id = _canonicalDeviceIdArg(v)
             if (id == null) throw new IllegalArgumentException("deviceIds[${i}] must be a non-empty string or integral number (got: ${_describeValueForError(v)})")
-            deviceIds << id
+            ids << id
         }
-        List dupes = deviceIds.countBy { it }.findAll { k, c -> c > 1 }.keySet().sort()
+        List dupes = ids.countBy { it }.findAll { k, c -> c > 1 }.keySet().sort()
         if (dupes) throw new IllegalArgumentException("deviceIds contains duplicate entries: ${dupes} -- each device may appear once")
-    }
+        return ids
+    }([])
     if (args.waitFor != null) {
         if (deviceIds == null || deviceIds.size() > 20) throw new IllegalArgumentException("waitFor requires deviceIds with 1 to 20 devices")
         if (args.cursor) throw new IllegalArgumentException("waitFor cannot be combined with cursor")
@@ -4620,7 +4620,7 @@ def _getAllToolDefinitions_partDevices() {
         // Device Tools
         [
             name: "hub_list_devices",
-            description: """List devices with current states from the hub's Devices page, filtered and paged on the hub. format='context' = plain-text house snapshot, the best first call for "what's going on". unfilteredTotal = devices in scope before filters. deviceIds + waitFor blocks until an attribute matches, e.g. to confirm a command batch. Control only devices the user named exactly. Guide: hub_get_tool_guide(section='performance_devices').""",
+            description: """List devices with current states, filtered and paged on the hub. format='context' = plain-text house snapshot, the best first call for "what's going on". deviceIds + waitFor blocks until an attribute matches, e.g. to confirm a command batch. Control only devices the user named exactly. Guide: hub_get_tool_guide(section='performance_devices').""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -4629,7 +4629,7 @@ def _getAllToolDefinitions_partDevices() {
                     labelFilter: [type: "string", description: "Label substring"],
                     capabilityFilter: [type: "string", description: "Exact capability, e.g. Switch"],
                     roomFilter: [type: "string", description: "Exact room name"],
-                    tagFilter: [type: ["string", "array"], items: [type: "string"], description: "Start of a tag; every one in a list must match"],
+                    tagFilter: [type: ["string", "array"], items: [type: "string"], description: "Start of a tag; list = all match"],
                     disabled: [type: "boolean", description: "true = only disabled"],
                     staleHours: [type: "number", description: "Inactive this many hours"],
                     changedSince: [type: ["string", "integer"], description: "Active since: epoch ms or ISO-8601 with offset"],
