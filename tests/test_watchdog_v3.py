@@ -1291,6 +1291,6 @@ def test_a_hub_that_never_restarts_fails_after_15_minutes(cli, ticking):
     module, hub, seen, _dist = cli
     firmware(hub, seen, [CURRENT], ["2.5.3.149"])
     rebooting(hub, seen, OSError("relay timeout"), range(86_430, 90_000, 30))
-    with pytest.raises(SystemExit, match="did not come back from its reboot within 15 min .*uptime of 87300s"):
+    with pytest.raises(SystemExit, match=r"did not come back from its reboot within 15 min .*uptime of 87300s"):
         module.main(["firmware-update", "--reboot"])
     assert seen["order"].count("reboot") == 1

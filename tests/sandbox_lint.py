@@ -669,6 +669,106 @@ def _block_comment_mask(source_lines):
     return mask
 
 
+# The hub already defines what an input type accepts and how a time reads; a copy of ours goes stale
+# or was never right (issue #561). These match our own date/time patterns and parse formats, and our own
+# lists of page input types. Building a string with .format() is not one of them.
+_HANDWRITTEN_INPUT_TYPE = r"""['"](?:bool|boolean|enum|mode|menu|number|decimal|time|date|text|textarea|email|phone|password)['"]"""
+HANDWRITTEN_CHECKS = {
+    "date/time pattern": re.compile(
+        r"""(?:==~|=~|replaceAll\(|matches\().*(?:\\d\{4\}-|\[0-5\](?:\\d|\[0-9\]))(?!\d?\|)"""
+        r"""|(?:Date\.parse\(\s*|SimpleDateFormat\(\s*)['"]"""
+    ),
+    "input type list": re.compile(
+        r"""\btype\)?\s+in\s+\[\s*""" + _HANDWRITTEN_INPUT_TYPE + r"""(?:\s*,\s*['"][^'"]*['"])+\s*\]"""
+    ),
+}
+# Known hand-written checks per file and method, each still to be checked against the hub (issue #561).
+# Remove an entry with its last check. Never add one for something the hub can answer.
+HANDWRITTEN_INVENTORY = {
+    "hubitat-mcp-server.groovy": {
+        "_modernEraVersion": 1,
+        "_latestLocalHubBackupEpoch": 2,
+        "_rebuildItemBackupIndex": 1,
+        "_rmSanitizeRenderForHash": 1,
+    },
+    "libraries/mcp-code-management-lib.groovy": {
+        "_appConfigChoiceInput": 1,
+    },
+    "libraries/mcp-devices-lib.groovy": {
+        "_normalizeDevicePreferenceValue": 2,
+        "toolGetDeviceHistory": 2,
+        "_deviceHistoryBypass": 1,
+        "_normalizedDevicePreferenceValue": 2,
+        "_planDevicePreferences": 2,
+    },
+    "libraries/mcp-diagnostics-lib.groovy": {
+        "_parseHubLogLine": 1,
+        "_logsTimeArg": 2,
+        "_pastLogTime": 1,
+    },
+    "libraries/mcp-native-forms-lib.groovy": {
+        "_nfValue": 1,
+    },
+    "libraries/mcp-native-model-lib.groovy": {
+        "_nmValidateInputs": 1,
+        "_nmDateTimeValue": 3,
+    },
+    "libraries/mcp-native-rules-lib.groovy": {
+        "_naComparable": 1,
+    },
+    "libraries/mcp-native-runtime-lib.groovy": {
+        "_nrValidateScalar": 3,
+        "_nrValidateInput": 2,
+    },
+    "libraries/mcp-variables-lib.groovy": {
+        "_dateTimeInput": 1,
+    },
+}
+_GROOVY_METHOD = re.compile(r"^(?!return\b|else\b|new\b)(?:[A-Za-z][\w.]*(?:<[^>]*>|\[\])?\s+)+(\w+)\s*\(")
+
+
+def _scan_handwritten_checks(display_path: str, source: str, inventory: dict | None = None) -> list[dict]:
+    """List every hand-written date/time pattern and input type list: known ones warn, new ones are errors."""
+    path = display_path.replace("\\", "/")
+    if path != "hubitat-mcp-server.groovy" and not path.startswith("libraries/"):
+        return []
+    known = (HANDWRITTEN_INVENTORY if inventory is None else inventory).get(path, {})
+    lines = source.split("\n")
+    masked = _block_comment_mask(lines)
+    findings, seen, method = [], {}, ""
+    for line_num, original in enumerate(lines, start=1):
+        if masked[line_num - 1]:
+            continue
+        declared = _GROOVY_METHOD.match(original)
+        if declared:
+            method = declared.group(1)
+        line = _strip_line_comment(original)
+        for kind, pattern in HANDWRITTEN_CHECKS.items():
+            if not pattern.search(line):
+                continue
+            seen[method] = seen.get(method, 0) + 1
+            old = seen[method] <= known.get(method, 0)
+            findings.append({
+                "file": display_path,
+                "line": line_num,
+                "rule": "HANDWRITTEN_CHECK",
+                "message": f"Hand-written {kind} in {method}: " + (
+                    "check it against the hub and remove it where the hub supplies the answer (issue #561)." if old else
+                    "read the value with the hub's own function (timeToday, toDateTime) or use the type the page "
+                    "declares. If the hub supplies neither, add the method to HANDWRITTEN_INVENTORY."),
+                "severity": "warning" if old else "error",
+                "source": original.strip(),
+            })
+    for name, count in known.items():
+        if seen.get(name, 0) < count:
+            findings.append({
+                "file": display_path, "line": 1, "rule": "HANDWRITTEN_CHECK", "severity": "error", "source": name,
+                "message": f"{name} now has {seen.get(name, 0)} hand-written checks, not {count}: "
+                           "lower or remove its HANDWRITTEN_INVENTORY entry.",
+            })
+    return findings
+
+
 def scan_source(source: str, display_path: str) -> list[dict]:
     """Scan Groovy source text for sandbox anti-patterns.
 
@@ -712,7 +812,8 @@ def scan_file(filepath: Path) -> list[dict]:
     """Scan a single groovy file for sandbox anti-patterns."""
     source = filepath.read_text(encoding="utf-8", errors="replace")
     rel_path = str(filepath.relative_to(REPO_ROOT))
-    return scan_source(source, rel_path)
+    # The inventory counts whole files, so it is checked here and not on scan_source's fragments.
+    return scan_source(source, rel_path) + _scan_handwritten_checks(rel_path, source)
 
 
 # ---------------------------------------------------------------------------
