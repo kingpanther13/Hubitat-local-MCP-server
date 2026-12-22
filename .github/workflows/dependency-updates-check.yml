@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      RENOVATE_VERSION: '45.34.3'
+      RENOVATE_VERSION: '45.47.3'
     steps:
       - uses: actions/checkout@v7
         with:

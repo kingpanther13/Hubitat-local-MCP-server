@@ -476,6 +476,37 @@ class RelayBudgetSpec extends ToolSpecBase {
         captured.commands.size() == 1
     }
 
+    def "a modern device command gets the request clock only when the hub refuses its worker (#label)"() {
+        given:
+        settingsMap.useGateways = true
+        settingsMap.enableWrite = true
+        def captured = []
+        script.metaClass.toolSendCommand = { d, c, p = null, w = null, cmds = null, t0 = null, st = true ->
+            captured << t0
+            [success: true, count: 1, sentCount: 1, failedCount: 0, results: []]
+        }
+        RUN_IN_MILLIS_OVERRIDE.set(refuse
+            ? { List call -> throw new IllegalStateException('app 1 has 76 scheduled jobs already') }
+            : { List call -> if (call[1] == 'runMrtrSlice') script.runMrtrSlice(call[2].data as Map) })
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'hub_manage_devices'])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: ++mcpDriver.lastSentId, method: 'tools/call', params: [name: 'hub_manage_devices',
+            arguments: [tool: 'hub_call_device_command', args: [commands: [[deviceId: '10', command: 'on']]]]]])
+
+        when:
+        script.handleMcpRequest()
+        def response = mcpDriver.parseResponseJson() as Map
+
+        then: 'a worker has no request deadline; the in-request fallback keeps it, so its waits end by it'
+        response.result.resultType == 'complete'
+        captured.size() == 1
+        (captured[0] instanceof Long) == refuse
+
+        where:
+        label                                        | refuse
+        'in the background, with no request clock'  | false
+        'refused, so in its request with the clock' | true
+    }
+
     @spock.lang.Unroll
     def "_hubRtLog warns only when a completed internal request meets the relay budget (#elapsed ms, budget #budget)"() {
         given:
