@@ -3551,8 +3551,8 @@ def _mrtrInRequestTools() {
     }.call(null)
 }
 
-// Also in its request: an app delete, which can target this server, and every restore but a rule
-// snapshot's (an app code restore can target this server, a hub database restore reboots the hub).
+// Also in its request: an app delete or app code restore, which can target this server, and a hub
+// database restore, which reboots the hub.
 private boolean _mrtrRunsInRequest(leaf, leafArgs) {
     return { wrapped ->
         String name = leaf?.toString()
@@ -3561,7 +3561,7 @@ private boolean _mrtrRunsInRequest(leaf, leafArgs) {
         if (name == "hub_delete_item") return a.type?.toString() == "app"
         if (name == "hub_restore_backup") {
             return !((a.scope == null || a.scope.toString() == "source") &&
-                (a.backupKey?.toString()?.startsWith("rm-rule_") || a.containsKey('sourceFile')))
+                (a.containsKey('sourceFile') || a.backupKey?.toString() ==~ /(rm-rule|(prerestore_)?(driver|library))_.*/))
         }
         return false
     }.call(null) as boolean

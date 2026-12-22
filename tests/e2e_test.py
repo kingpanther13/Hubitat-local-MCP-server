@@ -13534,6 +13534,52 @@ def updated() {}
                     })
                 except Exception as exc:
                     print(f"  [WARN] app-code restore cleanup: delete code class {code_app_id} failed: {exc}")
+        self._large_driver_restore_answers()
+
+    def _large_driver_restore_answers(self) -> None:
+        """A driver restore slower than one cloud request still returns its answer, and so does its undo.
+
+        A C-7 needs longer than the relay allows to compile this driver, so the restore has to
+        continue through requestState. A faster hub may answer in one request; the outcome is the same.
+        """
+        name = f"Deadman Test Target Large Restore-{time.time_ns()}"
+        methods = "".join(
+            f'def m{i}(x) {{ def y = [a: x, b: "v${{x}}{i}"]; if (y.a) {{ state.k{i % 50} = y.b }}; '
+            'return y.collect { k, v -> "$k=$v" }.join(",") }\n' for i in range(700))
+
+        def source(marker: str) -> str:
+            return (f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") '
+                    f'{{ capability "Actuator" }} }}\n{methods}// {marker}\n')
+
+        def stored() -> str:
+            read = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {
+                "type": "driver", "id": driver_id, "offset": len(source("RESTORE-V1")) - 40}})
+            return "V1" if "RESTORE-V1" in str(read.get("source")) else "V2" if "RESTORE-V2" in str(read.get("source")) else str(read)
+
+        created = self.client.call_tool("hub_manage_code", {
+            "tool": "hub_create_driver", "args": {"source": source("RESTORE-V1"), "confirm": True}})
+        driver_id = created.get("driverId")
+        assert driver_id, f"creating the large driver failed: {created}"
+        try:
+            updated = self.client.call_tool("hub_manage_code", {"tool": "hub_update_driver", "args": {
+                "driverId": driver_id, "source": source("RESTORE-V2"), "confirm": True}})
+            assert updated.get("success") is True, f"updating the large driver failed: {updated}"
+            for key, expected in ((f"driver_{driver_id}", "V1"), (f"prerestore_driver_{driver_id}", "V2")):
+                restored = self.client.call_tool("hub_manage_backup", {
+                    "tool": "hub_restore_backup", "args": {"backupKey": key, "confirm": True}})
+                print(f"    large driver restore {expected}: rounds={self.client._last_continuation_rounds}")
+                assert restored.get("success") is True and restored.get("undoAvailable") is True, \
+                    f"restoring {key} failed: {restored}"
+                assert stored() == expected, f"restoring {key} left the wrong source: {stored()}"
+        finally:
+            # Best effort: a failed delete is reported, not raised, so it never replaces the result.
+            try:
+                res = self.client.call_tool_result("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                    "type": "driver", "itemId": driver_id, "confirm": True}})
+                if isinstance(res, dict) and res.get("success") is False:
+                    print(f"  [WARN] large driver cleanup failed: {res.get('error')}")
+            except (McpError, requests.RequestException) as exc:
+                print(f"  [WARN] large driver cleanup failed: {exc}")
 
     @test("app_code_update")
     def test_update_app_code_trigger_updated(self) -> None:
