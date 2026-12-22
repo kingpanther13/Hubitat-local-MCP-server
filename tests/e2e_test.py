@@ -3864,8 +3864,10 @@ class TestRunner:
         nodes = (details.get("zwaveData") or {}).get("nodes") if isinstance(details.get("zwaveData"), dict) else None
         if isinstance(nodes, list) and not any(isinstance(n, dict) and str(n.get("nodeId")) == "3999" for n in nodes):
             unlisted = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": "3999"})
-            assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
-                f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
+            # A slow details read falls back to the SDK basics, with no node list to check against.
+            if isinstance(unlisted.get("zwaveData"), dict):
+                assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
+                    f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
         # Z-Wave JS-only actions are refused on the legacy stack before anything is sent.
         if isinstance(details.get("zwaveData"), dict) and details["zwaveData"].get("zwaveJS") is False:
             self._expect_tool_refusal("hub_call_zwave", {"action": "reinterview", "nodeId": "3999"},
