@@ -3111,11 +3111,7 @@ def handleToolsCall(msg) {
                     return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
                         "the background worker was still running when this request's wait budget ran out"))
                 }
-                if (scheduled.inline != true) {
-                    return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
-                        _mrtrMarkRejoined(scheduled.failure, rejoined), true)
-                }
-                // The hub refused the worker before anything ran, so this slice runs in the request.
+                // The hub refused the worker, so this slice runs in the request.
                 if (_budgetAwareTools().contains(reactiveToolName?.toString())) executionArgs.__reqT0 = reqT0
             }
             sliceResult = _mrtrExecuteSlice(stateId, rec, executionArgs)
@@ -4885,33 +4881,11 @@ private Map _mrtrScheduleSlice(String stateId, Map rec, Map claim, Map execution
                 MRTR_WORK_ITEMS.remove(claimId)
             }
         }
-        // Nothing has run yet, so the request runs this first slice itself, as it would without a worker.
-        if (rec.checkpoint == null && ((rec.rounds ?: 0) as Integer) == 0) {
-            mcpLog("warn", "mrtr", "Could not schedule the worker for ${rec.leafTool} (${scheduleErr.message}); running it in its request")
-            return [accepted: false, inline: true]
-        }
-        mcpLog("error", "mrtr", "Could not schedule the write worker for ${rec.leafTool}: ${scheduleErr.message}")
-        def failure = _mrtrScheduleFailure(rec, scheduleErr.message?.toString())
-        _mrtrStoreTerminal(stateId, rec, claim, failure, true)
-        return [accepted: false, failure: failure]
+        // Nothing of this slice has run, so the caller runs it itself, as it would without a worker. The hub
+        // refuses a schedule, for one, once the app has more than 75 jobs.
+        mcpLog("warn", "mrtr", "Could not schedule the worker for ${rec.leafTool} (${scheduleErr.message}); running this step without one")
+        return [accepted: false]
     }
-}
-
-// The hub refuses a schedule, for one, once the app has more than 75 jobs. A later slice sits on work that
-// already ran (a clone or import may have made its app), so the failure says what ran and what did not.
-private Map _mrtrScheduleFailure(Map rec, String reason) {
-    return { wrapped ->
-        Map cp = rec.checkpoint instanceof Map ? rec.checkpoint as Map : null
-        String retry = "if scheduling keeps failing the hub's job scheduler is saturated, so check hub_get_logs first."
-        Map failure = _mrtrFailureWithLedger(rec, rec.leafTool,
-            "The Hubitat worker for this call's next step could not be scheduled: ${reason}. Its earlier steps ran; the rest did not.".toString(), true)
-        failure.status = "schedule_failed"
-        if (cp?.newAppId != null) failure.newAppId = cp.newAppId
-        String made = cp?.newAppId != null ? "App ${cp.newAppId} was created and its remaining steps did not run, so it may still be active. " : ""
-        failure.note = "${made}${failure.note ? failure.note + ' ' : ''}This request state only replays this failure. Read the target before any follow-up and do not repeat the whole call; ${retry}".toString()
-        _mrtrCleanupRecord(rec)
-        return failure
-    }.call(null) as Map
 }
 
 // The mapped HTTP request only schedules this ephemeral worker. The worker owns
@@ -5162,10 +5136,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     mcpLog("info", "mrtr", "Server-side continuation of ${leaf} at generation ${generation}: no client request resumed it")
     try {
         _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false)
-        if (rec.background == true) {
-            _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
-            return
-        }
+        if (rec.background == true && _mrtrScheduleSlice(stateId, rec, claim, executionArgs).accepted == true) return
         def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
         _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
     } catch (IllegalArgumentException e) {

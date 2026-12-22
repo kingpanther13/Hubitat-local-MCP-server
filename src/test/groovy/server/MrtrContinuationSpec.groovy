@@ -1999,43 +1999,37 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._activeWrites().isEmpty()
     }
 
-    def "a later slice the hub refuses to schedule reports what ran and what did not"() {
+    def "a later slice the hub refuses to schedule runs in #where"() {
         given: 'a rule batch whose first slice pauses, and a scheduler that then refuses'
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = pausingMultiRuleWrite()
-        def first = modernCall('hub_call_rule', [ruleId: [91, 92], action: 'stop'])
+        def args = [ruleId: [91, 92], action: 'stop']
+        def first = modernCall('hub_call_rule', args)
+        String stateId = first.result.requestState
+        Map job = autoContinueJobs()[-1][2].data as Map
+        script.metaClass.toolRunRmRule = { Map a ->
+            [success: true, partial: false, ruleIds: [92], results: [[success: true, ruleId: 92]]]
+        }
         RUN_IN_MILLIS_OVERRIDE.set({ List call -> throw new IllegalStateException('app 1 has 76 scheduled jobs already') })
 
         when:
-        def refused = modernCall('hub_call_rule', [ruleId: [91, 92], action: 'stop'], first.result.requestState as String)
-        def inner = mcpDriver.parseInner(refused)
+        if (serverResumes) script.runMrtrAutoContinue(job)
+        def done = modernCall('hub_call_rule', args, stateId)
+        def inner = mcpDriver.parseInner(done)
 
-        then:
+        then: 'both rules ran, as they would without a worker'
         first.result.resultType == 'input_required'
-        refused.result.isError == true
-        inner.status == 'schedule_failed'
-        !inner.error.contains('Nothing was run')
-        inner.error.contains('Its earlier steps ran')
-        inner.remainingRuleIds == [92]
-        inner.note.contains('do not repeat the whole call')
-    }
+        done.result.resultType == 'complete'
+        done.result.isError != true
+        inner.success == true
+        inner.results*.ruleId == [91, 92]
+        !inner.containsKey('remainingRuleIds')
+        script._activeWrites().isEmpty()
 
-    def "a clone whose next step the hub refuses to schedule names the app it already made"() {
-        given:
-        List paths = []
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 -> paths << path; [status: 302, data: ''] }
-        Map rec = [leafTool: 'hub_clone_native_app', outerTool: 'hub_clone_native_app', rounds: 3,
-                   checkpoint: [phase: 'stage_disable', clonerAppId: 4242, newAppId: 250]]
-
-        when:
-        Map failure = script._mrtrScheduleFailure(rec, 'app 1 has 76 scheduled jobs already') as Map
-
-        then: 'the app it made is named, and the temporary cloner app is removed'
-        failure.status == 'schedule_failed'
-        failure.newAppId == 250
-        !failure.error.contains('Nothing was run')
-        failure.note.startsWith('App 250 was created')
-        paths == ['/installedapp/forcedelete/4242/quiet']
+        where:
+        where                               | serverResumes
+        'its request'                       | false
+        "the server's own continuation"     | true
     }
 
     def "maxConcurrentWrites zero disables the write cap"() {
