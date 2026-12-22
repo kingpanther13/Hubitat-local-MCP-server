@@ -1480,6 +1480,8 @@ private Map _vrbApplySave(Integer appId, String format, String name, Map definit
     def pauseResult = null
     def savedMeta = null
     if (format == "graph") {
+        // A new rule that is to be paused is paused first, so it never runs between the save and the pause.
+        if (created && pausedRequested == true) pauseResult = _vrbSetPaused(appId, true)
         def definitionJson = groovy.json.JsonOutput.toJson(definition)
         def saved = _vrbSaveGraph(appId, name, definitionJson)
         if (saved.success == false) {
@@ -1497,7 +1499,7 @@ private Map _vrbApplySave(Integer appId, String format, String name, Map definit
         }
         savedMeta = saved
         validationErrors = saved.validationErrors ?: []
-        if (pausedRequested != null) {
+        if (pausedRequested != null && pauseResult == null) {
             // The graph POST carries no rulePaused field; pause state has its own endpoint.
             // A pause failure is surfaced through the read-back check below (verified covers
             // the requested pause state, not just the name).

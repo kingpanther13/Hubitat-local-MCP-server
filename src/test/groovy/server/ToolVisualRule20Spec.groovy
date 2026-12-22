@@ -636,6 +636,26 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         !result.containsKey('translatedFrom')
     }
 
+    def "a new rule that is to be paused is paused before its definition is saved, and only once"() {
+        given:
+        enableWrite()
+        registerAppsList([])
+        stubCreateChild(811)
+        def state = stubGraphChild(811)
+        def postsAtPause = []
+        hubGet.register('/app/ruleBuilderPause/811/true') { params -> postsAtPause << posts.size(); state.rulePaused = true; '{"success":true}' }
+
+        when:
+        def result = script.toolSetVisualRule([name: 'Hall light', definition: editorDefinition(), paused: true, confirm: true])
+
+        then:
+        postsAtPause == [0]
+        posts.size() == 1
+        result.success == true
+        result.rulePaused == true
+        result.verified == true
+    }
+
     def "an editor definition whose composed graph fails pre-flight throws isError validation result BEFORE the child app is created"() {
         given: 'no triggers -> the composed graph has no trigger node'
         enableWrite()
