@@ -17349,10 +17349,11 @@ def updated() {}
         switch = self._ensure_perm_fixture("switch_a")
         for command in ("on", "off"):
             self.client.call_tool("hub_call_device_command", {"deviceId": switch, "command": command, "includeState": False})
-        # Over 30 s, so the next page reads the log again instead of reusing the first page's read.
-        time.sleep(32.0)
+        # Over 5 s, so a fresh read replaces the kept one; the plain read shows the next page now gets the new one.
+        time.sleep(6.0)
+        past_page(fresh=True)
+        newer = past_page()
         second_past = past_page(cursor=first_past["nextCursor"])
-        newer = past_page(fresh=True)
         assert past_key(newer["entries"][0]) != past_key(first_past["entries"][0]), \
             f"the switch commands must add a past-log line: {first_past['entries']} then {newer['entries']}"
         assert [past_key(r) for r in second_past["entries"]] == expected_past, \
