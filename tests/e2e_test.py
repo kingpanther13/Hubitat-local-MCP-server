@@ -5061,6 +5061,23 @@ class TestRunner:
             assert any(c.get("property") == "tags" for c in (result.get("changes") or [])), \
                 f"tags change not recorded: {result}"
             assert preserved_form_fields() == form_before, "Tags edit changed an unrequested native form field"
+
+            def tagged(tag_filter):
+                listed = self.client.call_tool("hub_list_devices", {
+                    "labelFilter": f"{PREFIX}Tags_Edit", "tagFilter": tag_filter, "format": "ids"})
+                return [str(i) for i in listed.get("deviceIds", [])]
+            for hit in ("KITCH", ["down", "kitchen"]):
+                assert tagged(hit) == [str(dev_id)], f"tagFilter {hit!r} missed the tagged device"
+            for miss in ("stairs", ["kitchen", "upstairs"]):
+                assert tagged(miss) == [], f"tagFilter {miss!r} matched: only the start of a tag counts, and every entry"
+            for bad, needle in (({"tagFilter": 7}, "tagFilter must be"),
+                                ({"tagFilter": "kitchen", "scope": "all"}, "tags need scope")):
+                try:
+                    self.client.call_tool("hub_list_devices", bad)
+                except McpError as exc:
+                    assert needle in str(exc), f"refusal of {bad} did not say why: {exc}"
+                else:
+                    raise AssertionError(f"hub_list_devices accepted {bad}")
             # The wholesale form must not have blanked the label.
             dev = self.client.call_tool("hub_get_device", {"deviceId": dev_id})
             assert f"{PREFIX}Tags_Edit" in (dev.get("label") or dev.get("name") or ""), \

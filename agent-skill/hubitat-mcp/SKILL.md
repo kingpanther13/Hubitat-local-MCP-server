@@ -123,7 +123,7 @@ Each domain has its own gateway pair — call the gateway with no args for its s
 ## Performance Tips
 
 - Use the default `hub_list_devices` summary first (one Devices-page read, no per-device cost); page `format='detailed'` with `limit`/`cursor` in batches of 20-30
-- Use `labelFilter` (substring) and `capabilityFilter` (exact capability name) for server-side narrowing -- far cheaper than fetching all devices and filtering client-side
+- Use `labelFilter` (substring), `capabilityFilter` (exact capability name) and `tagFilter` (start of a tag) for server-side narrowing -- far cheaper than fetching all devices and filtering client-side
 - `format='ids'` returns `{deviceIds, count, total}` (cheapest shape, pages with `limit`/`cursor`); `fields=[...]` projects only named fields; only `attributes`/`commands` cost a per-device read
 - `hub_list_device_events` default limit 10, max recommended 50
 - `hub_get_logs`: 100 log lines by default, `limit: 0` for all; page with `cursor`/`pageSize` and narrow with filters

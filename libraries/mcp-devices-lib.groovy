@@ -120,6 +120,9 @@ private Map _listDevicesOptions(Map args) {
     for (argName in ["labelFilter", "capabilityFilter", "roomFilter"]) {
         if (args.get(argName) != null && !(args.get(argName) instanceof String)) throw new IllegalArgumentException("${argName} must be a string")
     }
+    // One tag or a list. A blank entry would match every tagged device, so it is refused.
+    List tagFilter = args.tagFilter instanceof List ? args.tagFilter : (args.tagFilter in [null, ''] ? [] : [args.tagFilter])
+    if (tagFilter.any { !(it instanceof String) || !it.trim() }) throw new IllegalArgumentException("tagFilter must be a tag or an array of tags")
     if (args.disabled != null && !(args.disabled instanceof Boolean)) throw new IllegalArgumentException("disabled must be a boolean")
     if (args.staleHours != null && !(args.staleHours instanceof Number && args.staleHours > 0)) {
         throw new IllegalArgumentException("staleHours must be a positive number of hours")
@@ -179,8 +182,8 @@ private Map _listDevicesOptions(Map args) {
         List identity = ["id", "label", "name", "driver", "room", "roomId", "protocol", "disabled", "parentDeviceId", "source", "linked", "capabilities",
                          "orphan", "user", "remoteDeviceUrl"]
         if (!(format in ["summary", "ids"])) throw new IllegalArgumentException("scope='all' supports format 'summary' or 'ids' only")
-        if (stateFilter || args.staleHours != null || since != null || args.attributeNames || fields?.any { !(it in identity) }) {
-            throw new IllegalArgumentException("scope='all' lists identity only (fields: ${identity.join(', ')}); states need scope='authorized'")
+        if (stateFilter || tagFilter || args.staleHours != null || since != null || args.attributeNames || fields?.any { !(it in identity) }) {
+            throw new IllegalArgumentException("scope='all' lists identity only (fields: ${identity.join(', ')}); states and tags need scope='authorized'")
         }
     }
     if (args.attributeNames && !(format in ["summary", "context"])) {
@@ -200,7 +203,7 @@ private Map _listDevicesOptions(Map args) {
     }
     Map opts = [scope: scope, format: format, fieldSet: fieldSet,
         labelFilter: args.labelFilter ?: null, capabilityFilter: args.capabilityFilter ?: null,
-        roomFilter: args.roomFilter ?: null, disabled: args.disabled, staleHours: args.staleHours,
+        roomFilter: args.roomFilter ?: null, tagFilter: tagFilter ?: null, disabled: args.disabled, staleHours: args.staleHours,
         stateFilter: stateFilter ?: null, sinceDate: sinceDate,
         attributeNames: args.attributeNames ?: null, limit: args.limit != null ? (Math.min(args.limit as long, (long) Integer.MAX_VALUE) as int) : 0,
         cursor: args.cursor?.toString(), redact: _redactsCredentials(), deviceIds: deviceIds,
@@ -210,7 +213,7 @@ private Map _listDevicesOptions(Map args) {
         opts.changedSince = (since instanceof Number || since.toString().trim().isLong()) ?
             sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ") : since.toString().trim()
     }
-    opts.filtered = [opts.labelFilter, opts.capabilityFilter, opts.roomFilter, opts.disabled, opts.staleHours,
+    opts.filtered = [opts.labelFilter, opts.capabilityFilter, opts.roomFilter, opts.tagFilter, opts.disabled, opts.staleHours,
                      opts.stateFilter, sinceDate, deviceIds].any { it != null }
     opts.wantFull = fieldSet.contains("attributes") || fieldSet.contains("commands")
     opts.wantCaps = opts.capabilityFilter != null || format == "context" || fieldSet.contains("capabilities") || fieldSet.contains("buttonCount")
@@ -266,17 +269,19 @@ def toolListDevices(Map args) {
     String lf = opts.labelFilter?.toLowerCase()
     String cf = opts.capabilityFilter
     String rf = opts.roomFilter
+    List tf = opts.tagFilter?.collect { it.trim().toLowerCase() }
     Map stateFilter = opts.stateFilter
     Long staleMs = opts.staleHours != null ? (long) (opts.staleHours * 3600000L) : null
     Long sinceMs = opts.sinceDate?.time
     long nowMs = now()
     List matched = []
     // Devices a filter cannot judge (not in the capability feed, unparseable activity): excluded
-    // and named, never guessed. The label filter runs first so a device it excludes is not reported.
+    // and named, never guessed. The label and tag filters run first so a device they exclude is not reported.
     List unanswered = []
     for (candidate in population) {
         if (idSet != null && !idSet.contains(candidate.id)) continue
         if (lf != null && !candidate.label.toLowerCase().contains(lf)) continue
+        if (tf != null && !tf.every { want -> candidate.tags.any { it.toLowerCase().startsWith(want) } }) continue
         if (cf != null && caps != null) {
             if (!caps.containsKey(candidate.id)) { unanswered << candidate.id; continue }
             if (!caps.get(candidate.id).any { it.equalsIgnoreCase(cf) }) continue
@@ -304,7 +309,7 @@ def toolListDevices(Map args) {
         common.metadataUnavailableIds = unanswered
         common.partial = true
     }
-    for (echoKey in ["labelFilter", "capabilityFilter", "roomFilter", "disabled", "staleHours", "stateFilter", "changedSince"]) {
+    for (echoKey in ["labelFilter", "capabilityFilter", "roomFilter", "tagFilter", "disabled", "staleHours", "stateFilter", "changedSince"]) {
         if (opts.get(echoKey) != null) common.put(echoKey, opts.get(echoKey))
     }
     if (cf != null && total == 0 && caps != null) {
@@ -4624,6 +4629,7 @@ def _getAllToolDefinitions_partDevices() {
                     labelFilter: [type: "string", description: "Label substring"],
                     capabilityFilter: [type: "string", description: "Exact capability, e.g. Switch"],
                     roomFilter: [type: "string", description: "Exact room name"],
+                    tagFilter: [type: ["string", "array"], items: [type: "string"], description: "Start of a tag; every one in a list must match"],
                     disabled: [type: "boolean", description: "true = only disabled"],
                     staleHours: [type: "number", description: "Inactive this many hours"],
                     changedSince: [type: ["string", "integer"], description: "Active since: epoch ms or ISO-8601 with offset"],
