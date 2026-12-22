@@ -175,55 +175,40 @@ private List _vrbNewChildIds(Collection before) {
     return (_vrbParentNode().children ?: []).collect { it?.data?.id?.toString() }.findAll { it && !before.contains(it) }
 }
 
-private Map _vrbCreateChild(String version) {
-    // Resolve once outside the fallback catch: unknown inventory or an authorization refusal
-    // must not trigger another create route, while a confirmed absent parent may bootstrap.
+private Map _vrbCreateChild() {
+    // Resolved outside the catch below: an unreadable inventory, a missing parent or an
+    // authorization refusal is its own error, never a lost create answer.
     boolean checkProtection = !_protectedAppIds().isEmpty()
     def checkedParent = checkProtection ? _vrbParentNode(true) : null
     if (checkedParent != null) {
         _requireUnprotectedAppMutation(checkedParent.data.id, "create a visual rule under")
     }
-    // The VRB parent offers a per-VERSION child-create route, so the DEFINITION picks which
-    // builder the new rule runs instead of the firmware picking for us:
-    //   /installedapp/createchild/hubitat/Visual Rule Builder <version>/parent/<parentId>
+    // The VRB parent's child-create route for the 2.0 builder (the hub keeps 1.0 rules read-only):
+    //   /installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/<parentId>
     //     -> 302 /installedapp/configure/<newId>
-    // A freshly created 2.0 child answers /app/ruleBuilder20Json straight away (empty ruleJson);
-    // a 1.0 child answers /app/ruleBuilderJson with {} until its first classic save, which is why
-    // the format is taken from the route we asked for rather than from a probe.
-    //
-    // Firmware without the versioned child types REFUSES the route (a non-2xx with a body). Only
-    // then is the fallback the parent's own create link, which picks the version ITSELF -- the
-    // caller reconciles what it gets back. A lost answer is reconciled, never retried.
-    def wantedFormat = (version == "1.0") ? "classic" : "graph"
-    def before = [] as Set
-    def parentSeen = false
+    // A freshly created child answers /app/ruleBuilder20Json straight away (empty ruleJson).
+    // A lost answer is reconciled against the parent's children, never retried.
+    def parent = checkedParent ?: _vrbParentNode()
+    def before = ((parent.children ?: []).collect { it?.data?.id?.toString() }.findAll { it }) as Set
     try {
-        def parent = checkProtection ? checkedParent : _vrbParentNode()
-        if (parent == null) throw new IllegalStateException("The Visual Rules Builder parent is not installed yet")
-        parentSeen = true
-        before = ((parent.children ?: []).collect { it?.data?.id?.toString() }.findAll { it }) as Set
-        def path = "/installedapp/createchild/hubitat/Visual Rule Builder ${version}/parent/${parent.data.id}".toString()
+        def path = "/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/${parent.data.id}".toString()
         def resp = hubInternalGetRaw(path)
         // A Groovy Matcher coerces to boolean by calling find(), so test it exactly once.
         def m = (resp?.location?.toString() ?: "") =~ /\/installedapp\/configure\/(\d+)/
         if (m.find()) {
             def newId = m.group(1).toInteger()
-            mcpLog("info", "vrb", "Created Visual Rule Builder ${version} child under parent ${parent.data.id} -> new app id ${newId}")
-            return [appId: newId, format: wantedFormat, version: version, route: "createchild"]
+            mcpLog("info", "vrb", "Created Visual Rule Builder 2.0 child under parent ${parent.data.id} -> new app id ${newId}")
+            return [appId: newId, route: "createchild"]
         }
-        // A redirect to a BUILDER page (/app/ruleBuilder/<id> or /app/ruleBuilder20/<id>, relative or
-        // absolute) is the hub sending us to the child it just made: the id is on the wire, so it
-        // is adopted -- never a second create -- and the page says which builder it opened.
-        def builder = (resp?.location?.toString() ?: "") =~ /\/app\/ruleBuilder(20)?\/(\d+)/
+        // A redirect to the BUILDER page (/app/ruleBuilder20/<id>, relative or absolute) is the hub
+        // sending us to the child it just made: the id is on the wire, so it is adopted -- never a
+        // second create.
+        def builder = (resp?.location?.toString() ?: "") =~ /\/app\/ruleBuilder20\/(\d+)/
         if (builder.find()) {
-            def newId = builder.group(2).toInteger()
-            def fmt = builder.group(1) ? "graph" : "classic"
-            mcpLog("info", "vrb", "Versioned create of a Visual Rule Builder ${version} child redirected to its ${fmt} builder page -> adopted app id ${newId}")
-            // Still the createchild route -- the hub named the id on the wire -- but the id and the
-            // version came from a BUILDER-page redirect, not the configure Location, so say so
-            // rather than let the label imply the usual answer.
-            return [appId: newId, format: fmt, version: fmt == "graph" ? "2.0" : "1.0", route: "createchild",
-                    routeNote: "The hub answered the versioned create with a redirect to its ${fmt} builder page; the new rule's id and version were read from that URL.".toString()]
+            def newId = builder.group(1).toInteger()
+            mcpLog("info", "vrb", "Create of a Visual Rule Builder 2.0 child redirected to its builder page -> adopted app id ${newId}")
+            return [appId: newId, route: "createchild",
+                    routeNote: "The hub answered the create with a redirect to its builder page; the new rule's id was read from that URL."]
         }
         // NOTHING that reaches this line is definitive. A real refusal throws and is classified in
         // the catch below; _hubRequest only turns a 3xx into a struct, and a 3xx means the hub
@@ -235,35 +220,24 @@ private Map _vrbCreateChild(String version) {
         throw new IllegalArgumentException(
                 "createchild answered ${status ?: 'nothing'} with no usable Location (${resp?.location ?: 'none'})".toString())
     } catch (Exception e) {
-        // hubInternalGetRaw THROWS on a definitive non-2xx/non-3xx, so firmware that has no such
-        // child type lands HERE. Only a status that proves the ROUTE DOES NOT EXIST is definitive:
-        // 404/405 (no such path or verb) and 501 (not implemented). A 5xx is NOT -- the hub can
-        // insert the child and then throw rendering the redirect, and a proxy can answer 502/503/504
-        // after the write landed; taking the legacy route on either makes a second rule and orphans
-        // the first. Every 5xx, and an exception with no status at all (timeout, transport), stays
-        // on the reconcile path below, which never re-creates on an unknown outcome.
+        // hubInternalGetRaw THROWS on a definitive non-2xx/non-3xx. Only a status that proves the
+        // ROUTE DOES NOT EXIST is a refusal that created nothing: 404/405 (no such path or verb)
+        // and 501 (not implemented). A 5xx is NOT -- the hub can insert the child and then throw
+        // rendering the redirect, and a proxy can answer 502/503/504 after the write landed. Every
+        // 5xx, and an exception with no status at all (timeout, transport), goes to the reconcile
+        // below, which never re-creates on an unknown outcome.
         Integer thrownStatus = null
         try { thrownStatus = e.response?.status as Integer } catch (Exception ignored) { thrownStatus = null }
-        boolean unsupported = thrownStatus in [404, 405, 501]
-        // Two cases where nothing was created and the legacy route is safe: the parent refused
-        // the child type outright, or the parent itself could not be read (the versioned
-        // create was never attempted).
-        if (unsupported || !parentSeen) {
-            mcpLog("warn", "vrb", "Versioned create of a Visual Rule Builder ${version} child ${unsupported ? 'is unsupported here' : 'was not attempted'} (${e.message}); falling back to /app/createVisualRuleBuilderRule")
-            def legacy = _vrbCreateChildLegacy()
-            legacy.version = (legacy.format == "classic") ? "1.0" : "2.0"
-            legacy.route = "createVisualRuleBuilderRule"
-            return legacy
+        if (thrownStatus in [404, 405, 501]) {
+            throw new IllegalStateException("The hub refused the Visual Rule Builder 2.0 create route (HTTP ${thrownStatus}); nothing was created.")
         }
         // The raw GET may auto-follow an ABSOLUTE redirect and answer 200 with no Location (see
         // hubInternalGetRaw): the child then EXISTS and only its id was lost. Reconcile against the
         // parent's children before any second non-idempotent create -- exactly one new child is
-        // adopted; none means the versioned route is genuinely unsupported; more than one is
-        // refused rather than guessed.
+        // adopted; more than one is refused rather than guessed.
         // "The read showed no new child" and "the read failed" must not collapse into the same
         // branch: the second one leaves the child's existence UNKNOWN, and creating again on unknown
         // is exactly the duplicate this block exists to prevent.
-        // parentSeen is necessarily true here -- the !parentSeen case took the fallback above.
         // ONE expression for the delta, read twice: two copies that drifted apart is exactly what
         // would turn "no child appeared" into a duplicate rule.
         def appeared = []
@@ -279,68 +253,41 @@ private Map _vrbCreateChild(String version) {
             }
         } catch (Exception readError) {
             reconciled = false
-            mcpLog("warn", "vrb", "Could not re-read the Visual Rules Builder parent after a failed versioned create: ${readError.message}")
+            mcpLog("warn", "vrb", "Could not re-read the Visual Rules Builder parent after a failed create: ${readError.message}")
         }
         if (!reconciled) {
-            throw new IllegalStateException("Versioned create of a Visual Rule Builder ${version} child failed (${e.message}) and the parent could not be re-read to tell whether a child was created; refusing to create again. List rules with hub_get_visual_rule, delete any empty unnamed shell, and retry.")
+            throw new IllegalStateException("Create of a Visual Rule Builder 2.0 child failed (${e.message}) and the parent could not be re-read to tell whether a child was created; refusing to create again. List rules with hub_get_visual_rule, delete any empty unnamed shell, and retry.")
         }
         if (appeared.size() == 1) {
             // A list delta alone does not prove ownership -- another client could have created a
             // rule in the same window. Adopt only a child that looks exactly like what this
-            // request would have made: the requested builder version, no name, never saved.
+            // request would have made: a 2.0 rule with no name that was never saved.
             def candidate = appeared[0] as Integer
-            if (_vrbIsFreshShell(candidate, version)) {
-                mcpLog("warn", "vrb", "Versioned create of a Visual Rule Builder ${version} child answered without a usable Location (${e.message}); adopted the fresh shell that appeared, app ${candidate}")
-                return [appId: candidate, format: wantedFormat, version: version, route: "createchild"]
+            if (_vrbIsFreshShell(candidate)) {
+                mcpLog("warn", "vrb", "Create of a Visual Rule Builder 2.0 child answered without a usable Location (${e.message}); adopted the fresh shell that appeared, app ${candidate}")
+                return [appId: candidate, route: "createchild"]
             }
-            throw new IllegalStateException("Versioned create of a Visual Rule Builder ${version} child answered without a usable Location (${e.message}); app ${candidate} appeared meanwhile but is not an empty ${version} shell, so it is not provably this request's -- inspect it with hub_get_visual_rule(appId=${candidate}) and retry.")
+            throw new IllegalStateException("Create of a Visual Rule Builder 2.0 child answered without a usable Location (${e.message}); app ${candidate} appeared meanwhile but is not an empty 2.0 shell, so it is not provably this request's -- inspect it with hub_get_visual_rule(appId=${candidate}) and retry.")
         }
         if (appeared.size() > 1) {
-            throw new IllegalStateException("Versioned create of a Visual Rule Builder ${version} child answered without a usable Location (${e.message}) and ${appeared.size()} new children appeared (${appeared.join(', ')}); refusing to guess which is ours -- delete the strays with hub_delete_visual_rule and retry.")
+            throw new IllegalStateException("Create of a Visual Rule Builder 2.0 child answered without a usable Location (${e.message}) and ${appeared.size()} new children appeared (${appeared.join(', ')}); refusing to guess which is ours -- delete the strays with hub_delete_visual_rule and retry.")
         }
         // Nothing appeared on two reads, and the answer was lost rather than refused: the outcome
         // is unknown, and creating again on unknown is the duplicate this block exists to prevent.
-        throw new IllegalStateException("Versioned create of a Visual Rule Builder ${version} child answered without a usable Location (${e.message}) and no new child appeared; the create outcome is unknown and nothing else was written -- list Visual Rules with hub_get_visual_rule (delete any empty unnamed shell) and retry.")
+        throw new IllegalStateException("Create of a Visual Rule Builder 2.0 child answered without a usable Location (${e.message}) and no new child appeared; the create outcome is unknown and nothing else was written -- list Visual Rules with hub_get_visual_rule (delete any empty unnamed shell) and retry.")
     }
 }
 
-private boolean _vrbIsFreshShell(Integer appId, String version) {
-    // The signature of a child the versioned create just made and nobody has touched: typed as
-    // that builder version, nameless, and never saved (a 2.0 shell answers the graph endpoint
-    // with a blank ruleJson; a 1.0 shell does not yet answer the classic endpoint at all).
+private boolean _vrbIsFreshShell(Integer appId) {
+    // The signature of a child the create just made and nobody has touched: a 2.0 rule with no
+    // name that was never saved (it answers the graph endpoint with a blank ruleJson).
     def existence = _vrbAppExistence(appId)
     if (existence.state != "found") return false
     def info = existence.info
-    if (info.type?.toString() != "Visual Rule Builder ${version}".toString()) return false
+    if (info.type?.toString() != "Visual Rule Builder 2.0") return false
     if (stripAppConfigHtml(info.name)?.toString()?.trim()) return false
-    if (version == "2.0") {
-        def graph = _vrbFetchGraph(appId)
-        return graph != null && !(graph.ruleJson?.toString()?.trim())
-    }
-    return _vrbFetchClassic(appId) == null
-}
-
-private Map _vrbCreateChildLegacy() {
-    // GET /app/createVisualRuleBuilderRule server-creates a new VRB child and returns (or
-    // redirects to) the builder page; the new appId travels ONLY as an injected window global:
-    // HubitatRuleBuilder20AppId (graph editor) or HubitatRuleBuilderAppId (classic editor).
-    // Which global the firmware injects tells us the native format of new rules on this hub.
-    def resp = hubInternalGetRaw("/app/createVisualRuleBuilderRule")
-    def html = resp?.data?.toString()
-    if (!html && resp?.location) {
-        def loc = resp.location.toString()
-        def absolute = loc =~ /^https?:\/\/[^\/]+(\/.*)$/
-        if (absolute.find()) loc = absolute.group(1)
-        html = hubInternalGet(loc)
-    }
-    if (!html) {
-        throw new IllegalStateException("createVisualRuleBuilderRule returned no page body (status=${resp?.status}). Cannot determine the new rule's appId.")
-    }
-    def m20 = html =~ /HubitatRuleBuilder20AppId\s*=\s*(\d+)/
-    if (m20.find()) return [appId: m20.group(1) as Integer, format: "graph"]
-    def m11 = html =~ /HubitatRuleBuilderAppId\s*=\s*(\d+)/
-    if (m11.find()) return [appId: m11.group(1) as Integer, format: "classic"]
-    throw new IllegalStateException("createVisualRuleBuilderRule page did not contain a HubitatRuleBuilderAppId / HubitatRuleBuilder20AppId global (firmware shape change?). First 300 chars: ${html.take(300)}")
+    def graph = _vrbFetchGraph(appId)
+    return graph != null && !(graph.ruleJson?.toString()?.trim())
 }
 
 private Map _vrbSaveGraph(Integer appId, String name, String definitionJson) {
@@ -1010,69 +957,34 @@ private String _vrbPreflightMessage(List validationErrors) {
            " Fix them and retry -- see hub_get_tool_guide(section='visual_rule_reference') for the graph schema, the editor form and the type catalogs."
 }
 
-private Map _vrbResolveTargetDefinition(String targetFormat, String definitionFormat, Map definitionMap) {
+private Map _vrbResolveTargetDefinition(String definitionFormat, Map definitionMap) {
     // Single resolution point shared by create, edit and restore: turn whatever shape the caller
-    // sent into the wire format the TARGET rule speaks.
+    // sent into the 2.0 graph every write target speaks.
     //   [ok: true,  definition: <map>, translatedFrom: <String|null>]
     //   [ok: false, validationErrors: [...]]  -- pre-flight refusal
-    //   [ok: false, formatMismatch: true]     -- a 2.0 document aimed at a 1.0 rule
     // A compose/translate IllegalArgumentException is folded into validationErrors rather than
-    // rethrown: the classic-input path only learns the target format AFTER the child shell
-    // exists, and a validation throw must never fire after a side effect.
-    if (targetFormat == "graph") {
-        Map graph
-        String translatedFrom = null
-        def translationWarnings = []
-        try {
-            if (definitionFormat == "editor") {
-                graph = _vrb2Compose(definitionMap)
-            } else if (definitionFormat == "classic") {
-                graph = _vrbClassicToGraph(definitionMap, translationWarnings)
-                translatedFrom = "classic"
-            } else {
-                graph = definitionMap
-            }
-        } catch (Exception e) {
-            // Any compose/translate failure (a bad shape can also surface as a cast error) is a
-            // pre-flight finding, never a raw throw -- this runs after the shell exists on the
-            // legacy-create fallback. A translation warning (a dropped placeholder row) is the
-            // sentence that explains the failure, so it rides in front of it.
-            return [ok: false, validationErrors: translationWarnings + [e.message?.toString() ?: "definition could not be composed into a 2.0 graph"]]
+    // rethrown, so each caller decides how a pre-flight failure is reported.
+    Map graph
+    String translatedFrom = null
+    def translationWarnings = []
+    try {
+        if (definitionFormat == "editor") {
+            graph = _vrb2Compose(definitionMap)
+        } else if (definitionFormat == "classic") {
+            graph = _vrbClassicToGraph(definitionMap, translationWarnings)
+            translatedFrom = "classic"
+        } else {
+            graph = definitionMap
         }
-        def errors = _vrb2Validate(graph)
-        if (errors) return [ok: false, validationErrors: translationWarnings + errors]
-        return [ok: true, definition: graph, translatedFrom: translatedFrom, warnings: translationWarnings + _vrb2CatalogWarnings(graph)]
+    } catch (Exception e) {
+        // Any compose/translate failure (a bad shape can also surface as a cast error) is a
+        // pre-flight finding, never a raw throw. A translation warning (a dropped placeholder
+        // row) is the sentence that explains the failure, so it rides in front of it.
+        return [ok: false, validationErrors: translationWarnings + [e.message?.toString() ?: "definition could not be composed into a 2.0 graph"]]
     }
-    if (definitionFormat == "classic") return [ok: true, definition: definitionMap, translatedFrom: null]
-    return [ok: false, formatMismatch: true]
-}
-
-private Map _vrbPreflightRefusal(Integer appId, List validationErrors, String extraNote = null) {
-    def out = [success: false]
-    if (appId != null) out.appId = appId
-    out.error = "Definition failed pre-flight validation; nothing was created/saved."
-    out.validationErrors = validationErrors
-    def note = "Fix the listed problems and retry -- see hub_get_tool_guide(section='visual_rule_reference') for the graph schema, the editor form and the type catalogs."
-    out.note = extraNote ? "${note} ${extraNote}" : note
-    return out
-}
-
-private Map _vrbFormatMismatchRefusal(Integer appId, String definitionFormat, String extraNote) {
-    // appId == null: a CREATE on firmware whose builder can only make 1.0 children.
-    // appId != null: an EDIT of a rule that is itself 1.0 (the hub may well run both builders).
-    def out = [success: false]
-    if (appId != null) out.appId = appId
-    out.format = "classic"
-    // Only the CREATE path observed the hub's builder capability (the versioned 2.0 route failed
-    // and the legacy route made a classic child). An EDIT proves only that THIS rule is 1.0.
-    if (appId == null) out.hubNativeFormat = "classic"
-    out.error = appId == null ?
-            "This hub's Visual Rules Builder can only create Visual Rule Builder 1.0 rules, which speak only the classic format; the definition is ${definitionFormat}-format." :
-            "Rule ${appId} is a Visual Rule Builder 1.0 rule, which speaks only the classic format; the definition is ${definitionFormat}-format."
-    def note = "Re-send the rule as a classic definition ({whenNodes, thenNodes, elseNodes}) -- see hub_get_tool_guide(section='visual_rule_reference'). 2.0-only features (OR decisions, a common action tail) have no 1.0 expression" +
-            (appId == null ? " on this hub." : "; to use them, create a new 2.0 rule instead.")
-    out.note = extraNote ? "${note} ${extraNote}" : note
-    return out
+    def errors = _vrb2Validate(graph)
+    if (errors) return [ok: false, validationErrors: translationWarnings + errors]
+    return [ok: true, definition: graph, translatedFrom: translatedFrom, warnings: translationWarnings + _vrb2CatalogWarnings(graph)]
 }
 
 private String _vrbDetectDefinitionFormat(Map definition) {
@@ -1238,48 +1150,35 @@ private Map _toolSetVisualRuleImpl(args) {
     def paused = args?.paused == true
 
     if (args?.appId == null) {
-        // CREATE: the definition's shape selects the builder version, we ask the parent for a
-        // child of that version, then save the definition into it. Both name and definition are
-        // required so no unnamed empty shells are left behind.
+        // CREATE: every new rule is a Visual Rule Builder 2.0 child (the hub keeps 1.0 rules
+        // read-only), and the definition is saved into it. Both name and definition are required
+        // so no unnamed empty shells are left behind.
         if (!name) throw new IllegalArgumentException("name is required when creating a Visual Rule (appId omitted).")
         if (!hasDefinition) throw new IllegalArgumentException("definition is required when creating a Visual Rule. See hub_get_tool_guide(section='visual_rule_reference') for the schema.")
         def normalized = _vrbNormalizeDefinition(args.definition)
-        // Pre-flight a 2.0 document BEFORE the child exists, so a malformed definition never
-        // strands an orphan shell.
-        // Nothing exists yet, so a bad definition is a plain argument error (an isError validation result) here; the
-        // structured refusal envelope is reserved for the legacy-create fallback below, where the
-        // shell already exists and a throw would follow a side effect.
-        // The hub keeps Visual Rule Builder 1.0 rules read-only, so every new rule is a 2.0 one: a
-        // classic node-list is translated to its 2.0 graph.
-        def preflight = _vrbResolveTargetDefinition("graph", normalized.format, normalized.map)
-        if (preflight.ok == false && preflight.validationErrors != null) {
-            throw new IllegalArgumentException(_vrbPreflightMessage(preflight.validationErrors))
-        }
+        // Pre-flight BEFORE the child exists, so a malformed definition never strands an orphan
+        // shell: nothing exists yet, so a bad definition is a plain argument error. A classic
+        // node-list is translated to its 2.0 graph here.
+        def resolved = _vrbResolveTargetDefinition(normalized.format, normalized.map)
+        if (resolved.ok == false) throw new IllegalArgumentException(_vrbPreflightMessage(resolved.validationErrors))
         def created
         try {
-            created = _vrbCreateChild("2.0")
+            created = _vrbCreateChild()
         } catch (Exception e) {
             mcpLog("error", "vrb", "hub_set_visual_rule create failed: ${e.message}")
             return [success: false, error: "Creating the Visual Rule child app failed: ${e.message}"]
         }
-        def resolved = (created.format == "graph" && preflight?.ok == true) ? preflight :
-                _vrbResolveTargetDefinition(created.format, normalized.format, normalized.map)
-        if (resolved.ok == false) {
-            // Either the definition failed the 2.0 pre-flight, or it is a 2.0 document on a hub
-            // whose builder is still 1.0. Delete the orphan shell rather than stranding an empty
-            // unnamed rule.
-            def cleanupNote = _vrbTryCleanupShell(created.appId)
-            return resolved.validationErrors != null ?
-                    _vrbPreflightRefusal(null, resolved.validationErrors, cleanupNote) :
-                    _vrbFormatMismatchRefusal(null, normalized.format, cleanupNote)
-        }
         try {
-            def out = _vrbApplySave(created.appId, created.format, name, resolved.definition, hasPaused ? paused : null, false, true)
-            if (created.version) out.version = created.version
+            def out = _vrbApplySave(created.appId, name, resolved.definition, hasPaused ? paused : null, false, true)
+            if (out.unsaved) {
+                out.remove("unsaved")
+                out.note = _vrbTryCleanupShell(created.appId)
+                return out
+            }
+            out.version = "2.0"
             if (resolved.translatedFrom) out.translatedFrom = resolved.translatedFrom
             if (resolved.warnings) out.preflightWarnings = resolved.warnings
-            // Which create route made the child -- the legacy fallback is otherwise invisible.
-            if (created.route) out.createRoute = created.route
+            out.createRoute = created.route
             if (created.routeNote) out.createRouteNote = created.routeNote
             return out
         } catch (Exception e) {
@@ -1310,37 +1209,29 @@ private Map _toolSetVisualRuleImpl(args) {
     if (detected.format == "classic" && (hasDefinition || name)) {
         return [success: false, appId: appId, format: "classic",
                 error: "Visual Rule ${appId} is a Visual Rule Builder 1.0 rule, which the hub keeps read-only.".toString(),
-                note: "Use the hub's migration tool to move it to 2.0, then edit it."]
+                note: "Use the hub's migration tool to move it to 2.0, then edit it. Pausing and resuming it still works: send paused alone."]
     }
 
     if (hasDefinition) {
         def normalized = _vrbNormalizeDefinition(args.definition)
-        def resolved = _vrbResolveTargetDefinition(detected.format, normalized.format, normalized.map)
-        if (resolved.ok == false) {
-            if (resolved.validationErrors != null) {
-                // Nothing has been written: a pre-flight failure on edit is an argument error.
-                throw new IllegalArgumentException(_vrbPreflightMessage(resolved.validationErrors))
-            }
-            return _vrbFormatMismatchRefusal(appId, normalized.format,
-                    "Fetch the current shape with hub_get_visual_rule(appId=${appId}), or delete and recreate the rule.")
-        }
-        if (detected.format == "graph") {
-            // Create is permissive about type names (newer firmware may know them) but an EDIT
-            // puts a RUNNING rule at risk: a typo would be stored as an inactive draft and stop
-            // it. So a type name this build does not know is refused here unless the rule
-            // already uses it -- that is the hub having accepted it, which is the only oracle.
-            def knownToRule = _vrb2TypeNames(detected.data.definition)
-            // A classic node-list cannot say which surface a type belongs to: the translator files
-            // an unknown whenNode type as a trigger (the condition catalog is closed), so a rule the
-            // hub accepted with a newer CONDITION type would present here as a trigger and be
-            // refused about a type it demonstrably uses. For translated input any surface the rule
-            // already uses vouches for the bare name; graph/editor input keeps the per-surface check.
-            def bareKnown = resolved.translatedFrom == "classic" ? (knownToRule.collect { it.substring(it.indexOf('|') + 1) } as Set) : ([] as Set)
-            def newUnknown = _vrb2UnknownTypes(resolved.definition).findAll { !(_vrb2TypeKey(it.where, it.type) in knownToRule) && !(it.type in bareKnown) }
-            if (newUnknown) {
-                throw new IllegalArgumentException("Refusing to edit rule ${appId}: " + newUnknown.collect { "${it.where} '${it.id}' has type '${it.type}'" }.join("; ") +
-                        " -- this build does not know that type and the rule does not use it today, so saving would stop a running rule as an inactive draft. Check the spelling against hub_get_tool_guide(section='visual_rule_reference'); a type the hub already accepted for this rule is allowed.")
-            }
+        def resolved = _vrbResolveTargetDefinition(normalized.format, normalized.map)
+        // Nothing has been written: a pre-flight failure on edit is an argument error.
+        if (resolved.ok == false) throw new IllegalArgumentException(_vrbPreflightMessage(resolved.validationErrors))
+        // Create is permissive about type names (newer firmware may know them) but an EDIT
+        // puts a RUNNING rule at risk: a typo would be stored as an inactive draft and stop
+        // it. So a type name this build does not know is refused here unless the rule
+        // already uses it -- that is the hub having accepted it, which is the only oracle.
+        def knownToRule = _vrb2TypeNames(detected.data.definition)
+        // A classic node-list cannot say which surface a type belongs to: the translator files
+        // an unknown whenNode type as a trigger (the condition catalog is closed), so a rule the
+        // hub accepted with a newer CONDITION type would present here as a trigger and be
+        // refused about a type it demonstrably uses. For translated input any surface the rule
+        // already uses vouches for the bare name; graph/editor input keeps the per-surface check.
+        def bareKnown = resolved.translatedFrom == "classic" ? (knownToRule.collect { it.substring(it.indexOf('|') + 1) } as Set) : ([] as Set)
+        def newUnknown = _vrb2UnknownTypes(resolved.definition).findAll { !(_vrb2TypeKey(it.where, it.type) in knownToRule) && !(it.type in bareKnown) }
+        if (newUnknown) {
+            throw new IllegalArgumentException("Refusing to edit rule ${appId}: " + newUnknown.collect { "${it.where} '${it.id}' has type '${it.type}'" }.join("; ") +
+                    " -- this build does not know that type and the rule does not use it today, so saving would stop a running rule as an inactive draft. Check the spelling against hub_get_tool_guide(section='visual_rule_reference'); a type the hub already accepted for this rule is allowed.")
         }
         // A classic read fed straight back carries the rule's name and pause flag inside the
         // definition. They are ignored -- the top-level arguments govern -- and when they disagree
@@ -1357,15 +1248,13 @@ private Map _toolSetVisualRuleImpl(args) {
             }
         }
         try {
-            def result = _vrbApplySave(appId, detected.format, name ?: detected.data.name?.toString(), resolved.definition, hasPaused ? paused : null, detected.data.rulePaused == true, false)
+            def result = _vrbApplySave(appId, name ?: detected.data.name?.toString(), resolved.definition, hasPaused ? paused : null, detected.data.rulePaused == true, false)
             if (resolved.translatedFrom) result.translatedFrom = resolved.translatedFrom
             def warnings = (resolved.warnings ?: []) + envelopeWarnings
             if (warnings) result.preflightWarnings = warnings
-            def previousDefinition = detected.format == "graph" ? detected.data.definition :
-                    [whenNodes: detected.data.whenNodes, thenNodes: detected.data.thenNodes, elseNodes: detected.data.elseNodes]
             // A never-saved graph has no prior definition. Omit the optional recovery aid
             // instead of emitting null against its object-shaped wire contract.
-            if (previousDefinition instanceof Map) result.previousDefinition = previousDefinition
+            if (detected.data.definition instanceof Map) result.previousDefinition = detected.data.definition
             return result
         } catch (Exception e) {
             mcpLog("error", "vrb", "hub_set_visual_rule edit failed for ${appId}: ${e.message}")
@@ -1374,58 +1263,55 @@ private Map _toolSetVisualRuleImpl(args) {
     }
 
     // Rename and/or pause without replacing the definition: re-save the EXISTING definition under
-    // the new name (the save endpoints have no rename-only verb), then apply the pause flag.
+    // the new name (the save endpoint has no rename-only verb), then apply the pause flag. Only a
+    // 2.0 rule is renamed; a 1.0 rule reaches this point for a pause alone.
     try {
         // The detected name is already normalized, including before a resume.
         def requestedName = (name ?: detected.data?.name)?.toString()
         if (name && name != detected.data.name?.toString()) {
             Map existing = null
-            if (detected.format == "graph") {
-                // Re-save what the hub STORED, in this order: the ruleJson bytes it returned (parsed
-                // so the shared save tail can re-serialize them), then its parsed graphDocument (the
-                // read prefers that, so `definition` is populated even when ruleJson reads blank),
-                // and only for a never-saved shell the graph the Rule Builder 2.0 UI itself saves
-                // for a rule with nothing in it: its composer (vue-hub2-visual-rule-builder-20,
-                // platform 2.5.1.177) always emits the trigger-merge and decision structure nodes.
-                // Never a template while a stored document exists, or a bare rename could wipe a
-                // rule the read had just shown in full.
-                def stored = detected.data.ruleJson?.toString()?.trim()
-                if (stored) {
-                    try {
-                        def parsed = new groovy.json.JsonSlurper().parseText(stored)
-                        // The bytes win only when they hold a rule. The hub's own loader prefers the
-                        // parsed graphDocument, and the read follows it: a ruleJson of
-                        // {"nodes":[]} beside a populated graphDocument is a shape the read answers
-                        // with the document -- re-saving the bytes there would WIPE the rule, and
-                        // the counts check would pass zero against zero.
-                        if (parsed instanceof Map && parsed.nodes instanceof List && !parsed.nodes.isEmpty()) existing = parsed
-                    } catch (Exception ignore) { /* fall through to the parsed graphDocument */ }
-                }
-                if (existing == null && detected.data.definition instanceof Map) existing = detected.data.definition
-                if (existing == null && (stored || detected.data.definitionParseError)) {
-                    // A stored document that could not be read (ruleJson that is not a JSON object,
-                    // and no graphDocument) is NOT a never-saved shell: the template would overwrite
-                    // it and the counts check would pass the template against itself.
-                    return [success: false, appId: appId,
-                            error: "Rename refused: rule ${appId}'s stored document could not be read (${detected.data.definitionParseError ?: 'ruleJson is not a JSON object'}), so a bare rename would overwrite it with an empty rule; nothing was written.",
-                            note: "Send the full definition together with the new name (hub_set_visual_rule with definition + name), or repair the rule in the Visual Rules Builder UI first."]
-                }
-                if (existing == null) {
-                    existing = [version: 1,
-                                nodes: [[id: "trigger-merge", kind: "merge", type: "triggerMerge", config: [:]],
-                                        [id: "decision", kind: "decision", type: "all", config: [conditions: []]]],
-                                edges: [[from: "trigger-merge", to: "decision", port: "next"]]]
-                }
-            } else {
-                existing = [whenNodes: detected.data.whenNodes, thenNodes: detected.data.thenNodes, elseNodes: detected.data.elseNodes]
+            // Re-save what the hub STORED, in this order: the ruleJson bytes it returned (parsed
+            // so the shared save tail can re-serialize them), then its parsed graphDocument (the
+            // read prefers that, so `definition` is populated even when ruleJson reads blank),
+            // and only for a never-saved shell the graph the Rule Builder 2.0 UI itself saves
+            // for a rule with nothing in it: its composer (vue-hub2-visual-rule-builder-20,
+            // platform 2.5.1.177) always emits the trigger-merge and decision structure nodes.
+            // Never a template while a stored document exists, or a bare rename could wipe a
+            // rule the read had just shown in full.
+            def stored = detected.data.ruleJson?.toString()?.trim()
+            if (stored) {
+                try {
+                    def parsed = new groovy.json.JsonSlurper().parseText(stored)
+                    // The bytes win only when they hold a rule. The hub's own loader prefers the
+                    // parsed graphDocument, and the read follows it: a ruleJson of
+                    // {"nodes":[]} beside a populated graphDocument is a shape the read answers
+                    // with the document -- re-saving the bytes there would WIPE the rule, and
+                    // the counts check would pass zero against zero.
+                    if (parsed instanceof Map && parsed.nodes instanceof List && !parsed.nodes.isEmpty()) existing = parsed
+                } catch (Exception ignore) { /* fall through to the parsed graphDocument */ }
             }
-            // The shared save tail, exactly as a definition edit uses it: the pause rides the
-            // classic body / the pause endpoint, the read-back verifies name + pause + node counts,
+            if (existing == null && detected.data.definition instanceof Map) existing = detected.data.definition
+            if (existing == null && (stored || detected.data.definitionParseError)) {
+                // A stored document that could not be read (ruleJson that is not a JSON object,
+                // and no graphDocument) is NOT a never-saved shell: the template would overwrite
+                // it and the counts check would pass the template against itself.
+                return [success: false, appId: appId,
+                        error: "Rename refused: rule ${appId}'s stored document could not be read (${detected.data.definitionParseError ?: 'ruleJson is not a JSON object'}), so a bare rename would overwrite it with an empty rule; nothing was written.",
+                        note: "Send the full definition together with the new name (hub_set_visual_rule with definition + name), or repair the rule in the Visual Rules Builder UI first."]
+            }
+            if (existing == null) {
+                existing = [version: 1,
+                            nodes: [[id: "trigger-merge", kind: "merge", type: "triggerMerge", config: [:]],
+                                    [id: "decision", kind: "decision", type: "all", config: [conditions: []]]],
+                            edges: [[from: "trigger-merge", to: "decision", port: "next"]]]
+            }
+            // The shared save tail, exactly as a definition edit uses it: the pause goes to the
+            // pause endpoint, the read-back verifies name + pause + node counts,
             // and -- the reason a rename must not have its own envelope -- a stored graph the hub
             // no longer accepts (a device deleted since the last save) is persisted as an INACTIVE
             // DRAFT: that comes back as activated:false + validationErrors + note, never as a
             // clean success, and a rejected save keeps the same diagnostics as any other.
-            def out = _vrbApplySave(appId, detected.format, name, existing, hasPaused ? paused : null, detected.data.rulePaused == true, false)
+            def out = _vrbApplySave(appId, name, existing, hasPaused ? paused : null, detected.data.rulePaused == true, false)
             // A rename ships no document back (it is the operation most likely to run in a loop),
             // and its failure says which operation failed so a batch caller can attribute it.
             if (out.success == false) out.error = "Rename failed: ${out.error}".toString()
@@ -1472,54 +1358,57 @@ private Map _toolSetVisualRuleImpl(args) {
     }
 }
 
-private Map _vrbApplySave(Integer appId, String format, String name, Map definition, Boolean pausedRequested, Boolean currentPaused, boolean created) {
-    // Shared save + pause + read-back-verify tail for create and full-replacement edits.
-    // pausedRequested is null when the caller didn't ask for a pause change; the classic POST
-    // must then carry the rule's CURRENT paused state (the body always includes rulePaused).
+private Map _vrbApplySave(Integer appId, String name, Map definition, Boolean pausedRequested, Boolean currentPaused, boolean created) {
+    // Shared save + pause + read-back-verify tail for create, restore and full-replacement edits
+    // of a 2.0 rule. pausedRequested is null when the caller didn't ask for a pause change;
+    // currentPaused says whether a requested pause state is a change at all.
     def validationErrors = []
     def pauseResult = null
     def savedMeta = null
-    if (format == "graph") {
-        // A new rule that is to be paused is paused first, so it never runs between the save and the pause.
-        if (created && pausedRequested == true) pauseResult = _vrbSetPaused(appId, true)
-        def definitionJson = groovy.json.JsonOutput.toJson(definition)
-        def saved = _vrbSaveGraph(appId, name, definitionJson)
-        if (saved.success == false) {
-            mcpLog("warn", "vrb", "Graph save rejected for ${appId}: ${saved.errorMessage} ${saved.validationErrors ?: ''}")
-            def failed = [success: false, appId: appId, error: "Hub rejected the graph save: ${saved.errorMessage}",
-                          validationErrors: saved.validationErrors, activated: false,
-                          note: created ? _vrbTryCleanupShell(appId) : "The rule's previous definition is untouched."]
-            // containsKey is enough: _vrbSaveGraphMeta sets these only when the hub sent a
-            // non-null value. (Unlike the read-back merge below, where a present EMPTY list is
-            // itself the answer and must not be collapsed by a truthiness test.)
-            ["storedSuccessfully", "activatedSuccessfully", "storageError", "activationError", "validationIssues", "revision", "referencedDeviceIds"].each { k ->
-                if (saved.containsKey(k)) failed[k] = saved[k]
-            }
-            return failed
+    // A new rule that is to be paused is paused first, so it never runs between the save and
+    // the pause. A pause the hub refuses leaves it unsaved: the caller removes the empty rule.
+    if (created && pausedRequested == true) {
+        pauseResult = _vrbSetPaused(appId, true)
+        if (pauseResult.success == false) {
+            return [success: false, appId: appId, unsaved: true,
+                    error: "The hub refused to pause the new rule (${pauseResult.error}), so its definition was not saved.".toString()]
         }
-        savedMeta = saved
-        validationErrors = saved.validationErrors ?: []
-        if (pausedRequested != null && pauseResult == null) {
-            // The graph POST carries no rulePaused field; pause state has its own endpoint.
-            // A pause failure is surfaced through the read-back check below (verified covers
-            // the requested pause state, not just the name).
-            pauseResult = _vrbSetPaused(appId, pausedRequested)
-        }
-    } else {
-        throw new IllegalStateException("Visual Rule Builder 1.0 rules are read-only on the hub")
     }
-    // Neither save endpoint returns a trustworthy body, so the read-back comparison is the
-    // real write verification: name, requested pause state, and node-list sizes (the hub may
+    def definitionJson = groovy.json.JsonOutput.toJson(definition)
+    def saved = _vrbSaveGraph(appId, name, definitionJson)
+    if (saved.success == false) {
+        mcpLog("warn", "vrb", "Graph save rejected for ${appId}: ${saved.errorMessage} ${saved.validationErrors ?: ''}")
+        def failed = [success: false, appId: appId, error: "Hub rejected the graph save: ${saved.errorMessage}",
+                      validationErrors: saved.validationErrors, activated: false,
+                      note: created ? _vrbTryCleanupShell(appId) : "The rule's previous definition is untouched."]
+        // containsKey is enough: _vrbSaveGraphMeta sets these only when the hub sent a
+        // non-null value. (Unlike the read-back merge below, where a present EMPTY list is
+        // itself the answer and must not be collapsed by a truthiness test.)
+        ["storedSuccessfully", "activatedSuccessfully", "storageError", "activationError", "validationIssues", "revision", "referencedDeviceIds"].each { k ->
+            if (saved.containsKey(k)) failed[k] = saved[k]
+        }
+        return failed
+    }
+    savedMeta = saved
+    validationErrors = saved.validationErrors ?: []
+    if (pausedRequested != null && pauseResult?.confirmed != true) {
+        // The graph POST carries no rulePaused field; pause state has its own endpoint.
+        // A pause failure is surfaced through the read-back check below (verified covers
+        // the requested pause state, not just the name).
+        pauseResult = _vrbSetPaused(appId, pausedRequested)
+    }
+    // The save endpoint's body is not proof the write landed, so the read-back comparison is the
+    // real write verification: name, requested pause state, and node and edge counts (the hub may
     // normalize node CONTENTS on save, so deep equality would false-negative).
     def after = _vrbDetect(appId)
-    if (format == "graph" && !validationErrors && after?.data?.validationErrors instanceof List && after.data.validationErrors) {
+    if (!validationErrors && after?.data?.validationErrors instanceof List && after.data.validationErrors) {
         // The POST body can be lost (relay drop, non-JSON 200) while the save landed; the
         // read-back then holds the only copy of the hub's verdict.
         validationErrors = after.data.validationErrors
     }
     def nameOk = after != null && _vrbNameMatches(after, name)
     def pauseOk = pausedRequested == null || ((after?.data?.rulePaused == true) == pausedRequested)
-    def countsOk = after != null && _vrbDefinitionCountsMatch(format, definition, after.data)
+    def countsOk = after != null && _vrbDefinitionCountsMatch(definition, after.data)
     // A pause the hub REFUSED fails the write only when a real state change was asked for. An
     // idempotent re-apply (paused:true on an already-paused rule) changed nothing whether the hub
     // took it or not, so it stays a success and carries the refusal as a note.
@@ -1530,47 +1419,45 @@ private Map _vrbApplySave(Integer appId, String format, String name, Map definit
     // refused-pause failure still has that, a read-back that never confirmed does not.
     def readBackConfirmed = nameOk && pauseOk && countsOk
     def verified = readBackConfirmed && !pauseRefused
-    def out = [success: verified, appId: appId, format: format, created: created,
+    def out = [success: verified, appId: appId, format: "graph", created: created,
                name: after?.data?.name, rulePaused: after?.data?.rulePaused == true, verified: verified]
-    if (format == "graph") {
-        // VRB2 separates STORAGE from ACTIVATION: an invalid document is stored as an inactive
-        // draft. activatedSuccessfully is authoritative when the firmware sends it; otherwise an
-        // empty validationErrors list is the only activation evidence available.
-        // A read-back that never happened (after == null) is "unknown", never "the hub did not
-        // say no" -- activated must not read true beside verified:false.
-        out.activated = savedMeta?.containsKey("activatedSuccessfully") ?
-                (savedMeta.activatedSuccessfully == true) :
-                (after != null && validationErrors.isEmpty() &&
-                        (after.data.containsKey("runtimeActive") ? after.data.runtimeActive == true : after.data.definition instanceof Map))
-        // `activated` means "actually runs". The save happens BEFORE the pause call, so a save the
-        // hub activated and a pause that then landed must not read as running: the read-back's
-        // pause state is the last word (same rule as the read tool).
-        if (after?.data?.rulePaused == true) out.activated = false
-        if (savedMeta?.containsKey("storedSuccessfully")) out.storedSuccessfully = savedMeta.storedSuccessfully
-        if (savedMeta?.containsKey("activatedSuccessfully")) out.activatedSuccessfully = savedMeta.activatedSuccessfully
-        if (savedMeta?.activationError != null) out.activationError = savedMeta.activationError
-        if (savedMeta?.storageError != null) out.storageError = savedMeta.storageError
-        // Presence, not truthiness: an EMPTY list from the save is a positive statement that this
-        // save produced no issues, and must not be replaced by the read-back's older list.
-        def issues = savedMeta?.containsKey("validationIssues") ? savedMeta.validationIssues : after?.data?.validationIssues
-        if (issues != null) out.validationIssues = issues
-        def referenced = savedMeta?.containsKey("referencedDeviceIds") ?
-                savedMeta.referencedDeviceIds : after?.data?.referencedDeviceIds
-        if (referenced != null) out.referencedDeviceIds = referenced
-        // The opaque optimistic-concurrency token: prefer the one the save just minted.
-        def revision = savedMeta?.containsKey("revision") ? savedMeta.revision : after?.data?.revision
-        if (revision != null) out.revision = revision
-        if (after?.data?.runtimeGraph != null) out.runtimeGraph = after.data.runtimeGraph
-    }
+    // VRB2 separates STORAGE from ACTIVATION: an invalid document is stored as an inactive
+    // draft. activatedSuccessfully is authoritative when the firmware sends it; otherwise an
+    // empty validationErrors list is the only activation evidence available.
+    // A read-back that never happened (after == null) is "unknown", never "the hub did not
+    // say no" -- activated must not read true beside verified:false.
+    out.activated = savedMeta?.containsKey("activatedSuccessfully") ?
+            (savedMeta.activatedSuccessfully == true) :
+            (after != null && validationErrors.isEmpty() &&
+                    (after.data.containsKey("runtimeActive") ? after.data.runtimeActive == true : after.data.definition instanceof Map))
+    // `activated` means "actually runs". On an edit the pause lands after the save, so a save
+    // the hub activated must not read as running once the rule is paused: the read-back's
+    // pause state is the last word (same rule as the read tool).
+    if (after?.data?.rulePaused == true) out.activated = false
+    if (savedMeta?.containsKey("storedSuccessfully")) out.storedSuccessfully = savedMeta.storedSuccessfully
+    if (savedMeta?.containsKey("activatedSuccessfully")) out.activatedSuccessfully = savedMeta.activatedSuccessfully
+    if (savedMeta?.activationError != null) out.activationError = savedMeta.activationError
+    if (savedMeta?.storageError != null) out.storageError = savedMeta.storageError
+    // Presence, not truthiness: an EMPTY list from the save is a positive statement that this
+    // save produced no issues, and must not be replaced by the read-back's older list.
+    def issues = savedMeta?.containsKey("validationIssues") ? savedMeta.validationIssues : after?.data?.validationIssues
+    if (issues != null) out.validationIssues = issues
+    def referenced = savedMeta?.containsKey("referencedDeviceIds") ?
+            savedMeta.referencedDeviceIds : after?.data?.referencedDeviceIds
+    if (referenced != null) out.referencedDeviceIds = referenced
+    // The opaque optimistic-concurrency token: prefer the one the save just minted.
+    def revision = savedMeta?.containsKey("revision") ? savedMeta.revision : after?.data?.revision
+    if (revision != null) out.revision = revision
+    if (after?.data?.runtimeGraph != null) out.runtimeGraph = after.data.runtimeGraph
     if (validationErrors) {
         out.validationErrors = validationErrors
         out.note = "Stored as an INACTIVE DRAFT: the hub reported validation errors, so the rule was saved but NOT activated and will not run until they are fixed. See hub_get_tool_guide(section='visual_rule_reference')."
-    } else if (format == "graph" && out.activated == false && after?.data?.rulePaused == true &&
+    } else if (out.activated == false && after?.data?.rulePaused == true &&
             out.activationError == null && savedMeta?.activatedSuccessfully != false) {
         // Not an activation failure: `activated` means "actually runs", and a paused rule does not.
         // The remedy is a resume, never the re-save the branch below prescribes.
         out.note = "Stored; activated is false because the rule is PAUSED, not because activation failed. Resume with hub_set_visual_rule(appId=${appId}, paused: false)."
-    } else if (format == "graph" && out.activated == false) {
+    } else if (out.activated == false) {
         // Storage succeeded, validation passed, and the rule STILL is not running: activation
         // threw on the hub (activationError) or no runtime exists. Say so with the cause.
         out.note = "Stored but NOT activated: " + (out.activationError ? "the hub reported an activation error -- ${out.activationError}." : "the hub reports no active runtime for this rule.") +
@@ -1592,23 +1479,15 @@ private Map _vrbApplySave(Integer appId, String format, String name, Map definit
         out.note = out.note ? "${out.note} ${hints.join(' ')}".toString() : hints.join(" ")
         mcpLog("warn", "vrb", "Read-back verification failed for ${appId} (nameOk=${nameOk}, pauseOk=${pauseOk}, countsOk=${countsOk})")
     }
-    if (after != null && readBackConfirmed) {
-        out.definition = format == "graph" ? after.data.definition :
-                [whenNodes: after.data.whenNodes, thenNodes: after.data.thenNodes, elseNodes: after.data.elseNodes]
-    }
+    if (after != null && readBackConfirmed) out.definition = after.data.definition
     return out
 }
 
-private boolean _vrbDefinitionCountsMatch(String format, Map submitted, Map readBack) {
-    if (format == "graph") {
-        def persisted = readBack.definition
-        if (!(persisted instanceof Map)) return false
-        return (submitted.nodes ?: []).size() == (persisted.nodes ?: []).size() &&
-               (submitted.edges ?: []).size() == (persisted.edges ?: []).size()
-    }
-    return (submitted.whenNodes ?: []).size() == (readBack.whenNodes ?: []).size() &&
-           (submitted.thenNodes ?: []).size() == (readBack.thenNodes ?: []).size() &&
-           (submitted.elseNodes ?: []).size() == (readBack.elseNodes ?: []).size()
+private boolean _vrbDefinitionCountsMatch(Map submitted, Map readBack) {
+    def persisted = readBack.definition
+    if (!(persisted instanceof Map)) return false
+    return (submitted.nodes ?: []).size() == (persisted.nodes ?: []).size() &&
+           (submitted.edges ?: []).size() == (persisted.edges ?: []).size()
 }
 
 def toolDeleteVisualRule(args) {
@@ -1702,6 +1581,7 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
 
     // Escaped exceptions from here on (create route failure, save network error) must come
     // back as a visual-rule envelope -- the caller's generic catch is rm-rule-flavored.
+    Integer newShell = null
     try {
         // In-place when the original app still exists and speaks VRB; otherwise recreate.
         // Whether the original still exists decides in-place vs recreate, and that answer must be
@@ -1735,51 +1615,30 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         }
         Integer targetId
         boolean recreated
-        String targetFormat
-        String createdVersion = null
-        String createdRoute = null
         String createdRouteNote = null
-        // A 1.0 snapshot can be replayed onto a 2.0 target by translating it; the reverse cannot
-        // (2.0-only structure has no 1.0 expression), so a graph snapshot on a classic target
-        // still refuses.
-        def translatable = { String target -> target == "graph" && vrbFormat == "classic" }
         if (existing != null) {
             if (existing.format == "classic") {
                 return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                         error: "App ${savedId} still exists as a Visual Rule Builder 1.0 rule, which the hub keeps read-only.".toString(),
                         note: "Delete the rule first (hub_delete_visual_rule) and re-run the restore: it is recreated as a 2.0 rule."]
             }
-            if (existing.format != vrbFormat && !translatable(existing.format)) {
-                return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
-                        error: "App ${savedId} still exists but is ${existing.format}-format; the snapshot is ${vrbFormat}-format.",
-                        note: "Delete the rule first (hub_delete_visual_rule) and re-run the restore, or recreate manually with hub_set_visual_rule."]
-            }
             targetId = savedId
             recreated = false
-            targetFormat = existing.format
         } else {
             // Recreate as a 2.0 rule: the hub keeps 1.0 rules read-only, so a classic snapshot is translated.
-            def created = _vrbCreateChild("2.0")
-            if (created.format != vrbFormat && !translatable(created.format)) {
-                def cleanupNote = _vrbTryCleanupShell(created.appId)
-                return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName, hubNativeFormat: created.format,
-                        error: "This hub's Visual Rules Builder now creates ${created.format}-format rules; the snapshot is ${vrbFormat}-format and cannot be replayed.",
-                        note: "Recreate the rule manually with hub_set_visual_rule using a ${created.format} definition. ${cleanupNote}"]
-            }
+            def created = _vrbCreateChild()
             targetId = created.appId
             recreated = true
-            targetFormat = created.format
-            createdVersion = created.version
-            createdRoute = created.route
             createdRouteNote = created.routeNote
         }
+        newShell = recreated ? targetId : null
 
         String translatedFrom = null
         List preflightWarnings = null
-        if (targetFormat != vrbFormat) {
-            // Only the translated path is pre-flighted. A same-format graph snapshot is replayed
-            // untouched: it validated on the hub once, and our structural check is not the oracle.
-            def resolved = _vrbResolveTargetDefinition(targetFormat, vrbFormat, definition)
+        if (vrbFormat != "graph") {
+            // Only the translated path is pre-flighted. A graph snapshot is replayed untouched:
+            // it validated on the hub once, and our structural check is not the oracle.
+            def resolved = _vrbResolveTargetDefinition(vrbFormat, definition)
             if (resolved.ok == false) {
                 def cleanupNote = recreated ? _vrbTryCleanupShell(targetId) : "Nothing was written to app ${targetId}."
                 return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
@@ -1792,13 +1651,16 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
             preflightWarnings = resolved.warnings
         }
 
-        def saved = _vrbApplySave(targetId, targetFormat, name, definition,
+        def saved = _vrbApplySave(targetId, name, definition,
                 pausedRequested, existing?.data?.rulePaused == true, recreated)
+        if (saved.unsaved) {
+            return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
+                    error: saved.error, note: _vrbTryCleanupShell(targetId)]
+        }
         def out = [success: saved.success, type: "visual-rule", ruleId: targetId, originalRuleId: savedId,
-                   recreated: recreated, backupFile: fileName, format: targetFormat,
+                   recreated: recreated, backupFile: fileName, format: "graph",
                    name: saved.name, rulePaused: saved.rulePaused, verified: saved.verified]
-        if (createdVersion) out.version = createdVersion
-        if (createdRoute) out.createRoute = createdRoute
+        if (recreated) { out.version = "2.0"; out.createRoute = "createchild" }
         if (createdRouteNote) out.createRouteNote = createdRouteNote
         if (translatedFrom) out.translatedFrom = translatedFrom
         if (preflightWarnings) out.preflightWarnings = preflightWarnings
@@ -1817,9 +1679,11 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         return out
     } catch (Exception e) {
         mcpLog("error", "vrb", "Visual Rule restore failed for snapshot of ${savedId}: ${e.message}")
+        // A rule this restore created and could not finish is removed, so a retry does not pile up empty rules.
         return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                 error: "Visual Rule restore failed: ${e.message}",
-                note: "Likely a transient hub error -- retry, or recreate manually with hub_set_visual_rule."]
+                note: "Likely a transient hub error -- retry, or recreate manually with hub_set_visual_rule." +
+                        (newShell != null ? " ${_vrbTryCleanupShell(newShell)}" : "")]
     }
 }
 
@@ -1903,7 +1767,7 @@ trigger --+                              --false-> linear ELSE chain --+--> opti
 
 Ports by source: trigger `next`, `triggerMerge` `next`, decision `true` / `false`, action `next`, `branchMerge` `next`. Default structure ids are `trigger-merge`, `decision`, `branch-merge`. `branchMerge` is merge-any continuation, not a synchronization barrier — only the branch that ran continues through it.
 
-Pre-flight validation runs BEFORE anything is created or saved; on failure the call is rejected as an `isError` validation result whose message lists every structural problem it can establish (node reachability is judged only once every branch chain walked to its end), and no child app is created. (Only the legacy-create fallback, where a shell already exists, answers `success: false` + `validationErrors` after cleaning that shell up.) It rejects a `version` other than the integer 1; a non-array `nodes`/`edges`; a blank, duplicate, or unknown-in-an-edge node id; a `kind` outside trigger/merge/decision/action; a missing or non-object `config`; zero triggers; anything but exactly one `triggerMerge` and one decision; a second `branchMerge`; an `any` decision with no conditions; duplicate condition ids; a wrong or duplicated port, or two edges leaving one node on the same port (fan-out); a node reached by more than one path (the two structural exceptions: trigger paths converge only at the triggerMerge, and the then/else branches rejoin only at the branchMerge); a declared node the flow never reaches; a branch that fails to reach the branchMerge when one exists; a trigger not wired to the trigger merge, or a trigger merge not wired to the decision; a non-action node in a branch chain; and cycles. It does NOT check config CONTENTS (device ids, enum spelling, ranges), and it does not refuse a trigger/condition/action `type` outside the catalogs below — newer firmware may know it, so on CREATE that comes back as `preflightWarnings` (so does a rule with no action on any branch) and the hub validator owns the verdict, answering with its own `validationErrors` on the save. On EDIT a running rule is at stake, so a type name this build does not know is refused unless the rule already uses it (the hub having accepted it is the oracle). The editor form's key set is closed: a misspelled key (`conditons`) is refused rather than silently read as "none".
+Pre-flight validation runs BEFORE anything is created or saved; on failure the call is rejected as an `isError` validation result whose message lists every structural problem it can establish (node reachability is judged only once every branch chain walked to its end), and no child app is created. It rejects a `version` other than the integer 1; a non-array `nodes`/`edges`; a blank, duplicate, or unknown-in-an-edge node id; a `kind` outside trigger/merge/decision/action; a missing or non-object `config`; zero triggers; anything but exactly one `triggerMerge` and one decision; a second `branchMerge`; an `any` decision with no conditions; duplicate condition ids; a wrong or duplicated port, or two edges leaving one node on the same port (fan-out); a node reached by more than one path (the two structural exceptions: trigger paths converge only at the triggerMerge, and the then/else branches rejoin only at the branchMerge); a declared node the flow never reaches; a branch that fails to reach the branchMerge when one exists; a trigger not wired to the trigger merge, or a trigger merge not wired to the decision; a non-action node in a branch chain; and cycles. It does NOT check config CONTENTS (device ids, enum spelling, ranges), and it does not refuse a trigger/condition/action `type` outside the catalogs below — newer firmware may know it, so on CREATE that comes back as `preflightWarnings` (so does a rule with no action on any branch) and the hub validator owns the verdict, answering with its own `validationErrors` on the save. On EDIT a running rule is at stake, so a type name this build does not know is refused unless the rule already uses it (the hub having accepted it is the oracle). The editor form's key set is closed: a misspelled key (`conditons`) is refused rather than silently read as "none".
 
 ### Trigger catalog (2.0)
 
@@ -2003,7 +1867,7 @@ VRB2 separates STORAGE from ACTIVATION. A document that fails the hub's own vali
 - `activated` — whether the rule actually RUNS. `false` with a non-empty `validationErrors` is an inactive draft; `false` with an empty list means the hub stored the document but reports no live runtime (an `activationError` is passed through when the hub gives one). The response note says which.
 - `validationErrors` — the hub's human-readable problems. `validationIssues` is the same list in editor form (`{nodeId, field, message}`) so you can highlight the offending node, and `referencedDeviceIds` lists the devices the graph touched.
 - `revision` (reads and writes) — the hub's opaque optimistic-concurrency token for the stored document. `ruleApps` (reads with `includeRuleApps: true`; otherwise `ruleAppCount`) lists the installed apps a `runRule` action can legally target. The raw `ruleJson` string is left out of a read whose `definition` parsed. `runtimeGraph` (reads) summarizes the live runtime, and is absent when nothing is active.
-- `createRoute` (create and restore-recreate) — `createchild` when the per-version child route made the rule, `createVisualRuleBuilderRule` when the legacy builder-page fallback did; the fallback is the only path where the firmware, not your definition, picked the builder. `createRouteNote` appears beside it when the child route answered with a redirect to the new rule's builder page instead of a configure Location (the id was adopted from that redirect).
+- `createRoute` (create and restore-recreate) — always `createchild`, the Visual Rules Builder app's own route for a new 2.0 rule. That app must be installed on the hub: without it the create is refused with the install steps. `createRouteNote` appears beside it when the child route answered with a redirect to the new rule's builder page instead of a configure Location (the id was adopted from that redirect).
 - Every field in the two bullets above is OPTIONAL on the wire and appears only when the firmware sends it. `hub_get_rule(ruleId)` reads the same verdict later as `health`; for a graph Visual Rule `broken: true` means non-empty `validationErrors`.
 - When the firmware sends them, the hub's own `storedSuccessfully` / `activatedSuccessfully` flags are passed through verbatim. `activatedSuccessfully` takes precedence over the inferred `activated`.
 

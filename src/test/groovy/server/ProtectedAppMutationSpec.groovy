@@ -470,28 +470,27 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         'invalid app ID'       | '{"apps":[{"id":"bad","type":"Easy Dashboard Parent"}]}'
     }
 
-    def 'visual child creation bootstraps a confirmed absent parent with default self protection'() {
+    def 'visual child creation with no Visual Rules Builder parent creates nothing and says how to install it'() {
         given:
         hubGet.register('/hub2/appsList') {
             '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}}]}'
         }
         script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
             writes << path
-            [status: 200, data: '<script>HubitatRuleBuilder20AppId = 73;</script>']
+            [status: 302, location: '/installedapp/configure/73']
         }
 
         when:
-        def result = script._vrbCreateChild('2.0')
+        script._vrbCreateChild()
 
         then:
-        result.appId == 73
-        result.route == 'createVisualRuleBuilderRule'
-        writes == ['/app/createVisualRuleBuilderRule']
-        hubGet.calls.count { it.path == '/hub2/appsList' } == 1
+        def e = thrown(IllegalStateException)
+        e.message.contains('Add Built-In App -> Visual Rules Builder')
+        writes.empty
     }
 
     @Unroll
-    def 'visual child creation cannot bootstrap through #failure inventory when app protection is enabled'() {
+    def 'visual child creation creates nothing through #failure inventory when app protection is enabled'() {
         given:
         hubGet.register('/hub2/appsList') {
             if (failure == 'unreadable') throw new IOException('offline')
@@ -499,7 +498,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         }
 
         when:
-        script._vrbCreateChild('2.0')
+        script._vrbCreateChild()
 
         then:
         thrown(Exception)
@@ -513,14 +512,14 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         'incomplete'  | '{"apps":[{"data":{"id":42}}]}'
     }
 
-    def 'visual child creation refuses a protected parent without fallback'() {
+    def 'visual child creation refuses a protected parent'() {
         given:
         hubGet.register('/hub2/appsList') {
             '{"apps":[{"data":{"id":42,"type":"Visual Rules Builder"},"children":[]}]}'
         }
 
         when:
-        script._vrbCreateChild('2.0')
+        script._vrbCreateChild()
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -540,7 +539,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         }
 
         when:
-        def result = script._vrbCreateChild('2.0')
+        def result = script._vrbCreateChild()
 
         then:
         result.appId == 73

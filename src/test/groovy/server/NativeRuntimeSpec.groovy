@@ -17,9 +17,7 @@ class NativeRuntimeSpec extends ToolSpecBase {
 
     void setupSpec() {
         appExecutor.getLocation() >> sharedLocation
-        appExecutor.toDateTime(_ as String) >> { String value ->
-            Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", value)
-        }
+        appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
         appExecutor.timeToday(_ as String, _ as TimeZone) >> { String value, TimeZone zone -> hubTimeToday(value, zone) }
     }
 
@@ -192,7 +190,7 @@ class NativeRuntimeSpec extends ToolSpecBase {
         error.message == 'Time required as HH:mm in hub time for atTime1'
         calls.empty
         where:
-        value << ['__invalid_time__', '24:00', '10:60', '', 1000]
+        value << ['__invalid_time__', '24:00', '10:60', '', 1000, '2026-12-22']
     }
 
     def 'native dates validate as calendar yyyy-MM-dd and may be cleared'() {

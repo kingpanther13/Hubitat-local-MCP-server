@@ -1093,7 +1093,7 @@ def test_a_slow_package_install_is_flagged_as_a_warning(module, capsys, elapsed,
 
 
 def firmware(hub, seen, applies, versions=()):
-    """Script the firmware calls: each list is consumed one call at a time (an exception is raised)."""
+    """Script the firmware calls: each list is consumed one call at a time; an Exception entry is raised."""
     original, queues = hub.call, {"apply": list(applies), "version": list(versions)}
 
     def answer(kind):
@@ -1200,14 +1200,6 @@ def test_a_busy_watchdog_is_asked_again_because_nothing_was_scheduled(cli):
     assert seen["order"] == ["clear_hold", "apply", "apply"]
 
 
-def test_a_refused_update_fails_without_waiting(cli):
-    module, hub, seen, _dist = cli
-    refused = {**PENDING, "success": False, "refused": True, "error": "a hub reboot was initiated 30s ago"}
-    firmware(hub, seen, [refused], ["2.5.3.123"])
-    with pytest.raises(SystemExit, match="hub reboot was initiated"):
-        module.main(["firmware-update"])
-
-
 def test_an_update_that_may_have_started_is_followed_not_failed(cli):
     module, hub, seen, _dist = cli
     maybe = {**PENDING, "success": False, "updateMayHaveStarted": True, "error": "No response from updatePlatform"}
@@ -1223,7 +1215,7 @@ def test_an_unrecognised_update_status_fails_hard(cli):
 
 
 def rebooting(hub, seen, reply, uptimes):
-    """Script the reboot reply and the uptimes read after it (an exception is raised)."""
+    """Script the reboot reply and the uptimes read after it; an Exception entry in either is raised."""
     original, uptimes = hub.call, list(uptimes)
 
     def call(url, name, args):
@@ -1301,6 +1293,37 @@ def test_an_e2e_run_also_waits_out_a_reboot_already_under_way_before_it_installs
     assert seen["order"] == ["clear_hold", "apply"]
     assert left == []
     assert hub.calls[-1] == ("main", "probe")
+
+
+def test_a_pending_update_is_installed_after_a_reboot_already_under_way(cli, ticking):
+    module, hub, seen, _dist = cli
+    pending = {"checkForUpdate": check("UPDATE_AVAILABLE", version="2.5.3.150", upgrade=True)}
+    under_way = {**pending, "success": False, "refused": True, "error": "a hub reboot was initiated 30s ago"}
+    accepted = {**pending, "success": True, "updateResponse": '{"success":"true"}'}
+    firmware(hub, seen, [under_way, under_way, accepted], ["2.5.3.149", "2.5.3.150"])
+    left = rebooting(hub, seen, {"success": True}, [86_430, 20])
+    module.main(["firmware-update"])
+    assert seen["order"] == ["clear_hold", "apply", "apply", "apply"]
+    assert left == []
+
+
+def test_a_hub_error_during_the_reboot_wait_is_reported_as_the_hubs_own(cli, ticking, capsys):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [CURRENT], ["2.5.3.149"])
+    rebooting(hub, seen, {"success": True}, [module.ToolError("metrics exploded"), "unavailable", 20])
+    module.main(["firmware-update", "--reboot"])
+    out = capsys.readouterr().out
+    assert "hub answering with an error (metrics exploded)" in out
+    assert "hub reports no readable uptime (unavailable)" in out
+
+
+def test_a_check_the_hub_rejects_ends_the_reboot_wait_at_once(cli, ticking):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [CURRENT], ["2.5.3.149"])
+    left = rebooting(hub, seen, {"success": True}, [module.ToolError("Unknown tool", invalid=True), 20])
+    with pytest.raises(SystemExit, match="The hub rejected the check for coming back from its reboot: Unknown tool"):
+        module.main(["firmware-update", "--reboot"])
+    assert left == [20]
 
 
 def test_an_update_request_that_did_not_finish_cleanly_is_never_followed_by_a_reboot(cli):

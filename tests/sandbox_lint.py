@@ -655,7 +655,8 @@ def _block_comment_mask(source_lines):
     `raw: True` rules match ORIGINAL source, so documentation that spells out the very
     anti-pattern being detected would fire the rule -- _hubRequest's docblock does exactly that.
     A line that merely opens or closes a block is masked too; code sharing a line with a comment
-    delimiter is not worth the extra precision.
+    delimiter is not worth the extra precision. A `/*` inside a `//` comment or a quoted string
+    (a path such as '/app/*') opens nothing: treating it as an opener once hid thousands of lines.
     """
     inside = False
     mask = []
@@ -685,8 +686,10 @@ def _block_comment_mask(source_lines):
 
 
 # Hand-written checks (issue #561). The hub already knows what its inputs accept, and a copy of ours
-# goes stale or was never right. Every regex match, literal value list and date format in tool code is
-# one site, and tests/handwritten_checks.json gives each a class:
+# goes stale or was never right. A regex match (==~, =~, .matches), an `in [...]` list of two or more
+# quoted values and a date format (Date.parse, SimpleDateFormat) in tool code is each one site. Other
+# regex uses (replaceAll, find, split) and number lists are not scanned. tests/handwritten_checks.json
+# gives each site a class:
 #   arg         checks the tool's own arguments or our own data
 #   reads-hub   takes apart text the hub returned, where it gives no structured field
 #   copies-hub  our copy of something the hub defines: to be replaced with the hub's own answer
@@ -773,7 +776,8 @@ def handwritten_sites(source: str) -> list[tuple[int, str, str, str]]:
     lines = source.split("\n")
     code = _blank_strings_and_comments(source)
     methods, method = [], ""
-    for original in lines:
+    # From the blanked text: prose at column 0 of a guide string is not a method declaration.
+    for original in code.split("\n"):
         declared = _GROOVY_METHOD.match(original)
         if declared:
             method = declared.group(1)
@@ -801,6 +805,13 @@ def _scan_handwritten_checks(display_path: str, source: str, inventory: dict | N
         seen.add(key)
         cls = known.get(key)
         if cls in ("arg", "reads-hub", "frozen"):
+            continue
+        if cls is not None and cls not in HANDWRITTEN_CLASSES:
+            findings.append({
+                "file": display_path, "line": line_num, "rule": "HANDWRITTEN_CHECK", "severity": "error", "source": original,
+                "message": f"tests/handwritten_checks.json gives {key} the class '{cls}', which is not one of "
+                           f"{', '.join(HANDWRITTEN_CLASSES)}.",
+            })
             continue
         findings.append({
             "file": display_path, "line": line_num, "rule": "HANDWRITTEN_CHECK", "source": original,

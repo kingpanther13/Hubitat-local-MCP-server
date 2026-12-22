@@ -3,7 +3,7 @@ name: Nightly firmware update and reboot (test hub)
 # Installs a pending Hubitat firmware update on the physical e2e test hub through the standing
 # watchdog, so the hub stays on current stable firmware between e2e runs, and reboots the hub when
 # none is pending, because it slows down over days of e2e runs. Every e2e run also checks
-# before its install (hub-e2e.yml, "Watchdog - firmware update"), so a run never waits on this one.
+# before its install (hub-e2e.yml, "Watchdog - firmware update"), so a run never depends on this one.
 # It waits its turn in the e2e job's hub-e2e-serialized group and takes the hub lease, so it never
 # overlaps an e2e run or a person holding the hub. Logic: watchdog_v3.py firmware-update --reboot.
 

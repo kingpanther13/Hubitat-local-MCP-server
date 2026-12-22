@@ -8630,11 +8630,19 @@ def updated() {}
     def test_set_rule_native_lifecycle(self) -> None:
         clock = native_change("trigger", capability="Certain Time (and optional date)", fields=[
             native_field("time#", "enum", "A specific time"),
-            native_field("atTime#", "time", "2026-01-01T17:00:00.000-0500")])
+            native_field("atTime#", "time", "17:00")])
         # A label that already ends in RM's own " (Paused)" decoration must not read as paused.
         app_id, created = self._rm_rule("Lifecycle", [clock, native_log("native lifecycle")], name_suffix=" (Paused)")
         deleted_inline = False
         try:
+            # The time went in as the HH:mm a page's time input sends, and is stored and scheduled as that.
+            stored = [row.get("value") for name, row in self._rm_settings(app_id).items() if name.startswith("atTime")]
+            assert stored == ["17:00"], stored
+            assert self._rm_health(app_id).get("scheduledJobCount", 0) >= 1, self._rm_health(app_id)
+            for not_a_time in ("24:00", "2026-01-01"):
+                refused = self._rm_refuse(app_id, [native_change("trigger", capability="Certain Time (and optional date)", fields=[
+                    native_field("time#", "enum", "A specific time"), native_field("atTime#", "time", not_a_time)])])
+                assert "Time required as HH:mm in hub time" in refused, refused
             listed = self._rm_listed(app_id)
             assert listed.get("status") == "active" and listed.get("paused") is False, listed
             label = listed.get("name") or listed.get("label")
@@ -12328,7 +12336,7 @@ def updated() {}
             # read-back so the rest of the lifecycle still runs deterministically.
             rb = self._get_visual_rule(app_id)
             fmt = rb.get("format")
-            assert fmt == "graph", f"read-back of dropped-create rule has unknown format {fmt!r}: {rb}"
+            assert fmt == "graph", f"read-back of dropped-create rule must be a 2.0 rule, got format {fmt!r}: {rb}"
             print(f"    hub_set_visual_rule create: created/format assertions skipped (relay 504); "
                   f"adopted appId {app_id}, format {fmt!r} via read-back")
         else:
@@ -12339,7 +12347,7 @@ def updated() {}
             assert created.get("success") is True, f"hub_set_visual_rule create did not verify: {created}"
             assert created.get("created") is True, f"create response missing created=true: {created}"
             fmt = created.get("format")
-            assert fmt == "graph", f"create returned an unknown format {fmt!r}: {created}"
+            assert fmt == "graph", f"create must return a 2.0 rule, got format {fmt!r}: {created}"
             assert created.get("translatedFrom") == "classic", f"a classic definition must be translated: {created}"
 
         try:
@@ -12510,11 +12518,11 @@ def updated() {}
         name = f"{PREFIX}VrbRestore"
 
         def _create() -> Any:
-            # Same contract as the lifecycle test: classic -> 1.0 rule, or translated to 2.0 on a
-            # hub that can only build 2.0 children. No retry branch exists.
+            # Same contract as the lifecycle test: a classic definition is translated to a 2.0 rule.
+            # Created paused: the rule is paused before its definition is saved, and the snapshot keeps that.
             return self.client.call_tool("hub_manage_rule_machine", {
                 "tool": "hub_set_visual_rule",
-                "args": {"name": name, "confirm": True,
+                "args": {"name": name, "confirm": True, "paused": True,
                          "definition": self._vrb_definition("classic", switch_id, "Turns off")}})
 
         cw = self._soft_write(
@@ -12528,7 +12536,7 @@ def updated() {}
             self.created_native_app_ids.append(str(app_id))
             rb = self._get_visual_rule(app_id)
             fmt = rb.get("format")
-            assert fmt == "graph", f"read-back of dropped-create rule has unknown format {fmt!r}: {rb}"
+            assert fmt == "graph", f"read-back of dropped-create rule must be a 2.0 rule, got format {fmt!r}: {rb}"
             print(f"    VRB create: success/format assertions skipped (relay 504); adopted appId {app_id}, format {fmt!r}")
         else:
             created = cw["response"]
@@ -12537,7 +12545,9 @@ def updated() {}
             self.created_native_app_ids.append(str(app_id))
             assert created.get("success") is True, f"hub_set_visual_rule create did not verify: {created}"
             fmt = created.get("format")
-            assert fmt == "graph", f"create returned an unknown format {fmt!r}: {created}"
+            assert fmt == "graph", f"create must return a 2.0 rule, got format {fmt!r}: {created}"
+            assert created.get("rulePaused") is True and created.get("activated") is False, \
+                f"a rule created with paused=true must come back paused and not running: {created}"
 
         # DELETE through hub_delete_native_app -- THIS path takes the VRB-aware
         # snapshot (the feature's entry point); hub_delete_visual_rule does not.
@@ -12602,6 +12612,7 @@ def updated() {}
             assert restored.get("recreated") is True, \
                 f"restoring a DELETED rule must recreate, not patch in place: {restored}"
             assert restored.get("verified") is True, f"restore read-back did not verify: {restored}"
+            assert restored.get("rulePaused") is True, f"a rule deleted while paused must be restored paused: {restored}"
             assert restored.get("format") == fmt, \
                 f"restored format {restored.get('format')!r} != created format {fmt!r}: {restored}"
             assert new_id and str(new_id) != str(app_id), \
@@ -12837,12 +12848,6 @@ def updated() {}
                   f"assertions skipped (relay 504); adopted appId {app_id}")
         else:
             created = cw["response"]
-            if created.get("hubNativeFormat") == "classic":
-                # A hub too old for Visual Rules Builder 2.0 cannot host a composed graph at
-                # all (it answers with the format-mismatch envelope, its shell already
-                # force-deleted). A hub-vintage fact, not a regression.
-                raise SkipTest("this hub's Visual Rules Builder cannot create 2.0 (graph) "
-                               "rules -- the editor form does not apply")
             app_id = created.get("appId")
             assert app_id, f"editor-form create did not return an appId: {created}"
             self.created_native_app_ids.append(str(app_id))
@@ -12853,10 +12858,8 @@ def updated() {}
                 f"a valid editor definition must ACTIVATE, not land as an inactive draft: {created}"
             assert not created.get("validationErrors"), \
                 f"a valid editor definition must come back with no validationErrors: {created}"
-            # The versioned child-create route is what a supported hub (platform 2.5.1+) answers;
-            # the legacy builder page is only reached when the parent REFUSES that route.
             assert created.get("createRoute") == "createchild", \
-                f"a supported hub creates the child through the versioned route: {created}"
+                f"a new rule comes from the Visual Rules Builder app's own create route: {created}"
             # The hub's own storage verdict rides the response when the firmware sends it, and a
             # clean create must not carry a false one.
             if "storedSuccessfully" in created:

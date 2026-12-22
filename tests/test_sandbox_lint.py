@@ -2460,7 +2460,7 @@ def test_native_form_post_path_is_anchored_for_request_analysis():
 
 
 # ---------------------------------------------------------------------------
-# HANDWRITTEN_CHECK: every regex match, literal value list and date format is classified (issue #561)
+# HANDWRITTEN_CHECK: regex matches, quoted value lists and date formats are classified (issue #561)
 # ---------------------------------------------------------------------------
 
 def handwritten(source: str, known: dict | None = None) -> list[tuple[int, str]]:
@@ -2546,4 +2546,17 @@ def test_a_listed_file_that_is_not_scanned_is_an_error(tmp_path, monkeypatch):
     stale.write_text(sl.json.dumps({**listed, "libraries/mcp-gone-lib.groovy": {"old | /x/": "arg"}}), encoding="utf-8")
     monkeypatch.setattr(sl, "HANDWRITTEN_FILE", stale)
     assert [finding["source"] for finding in sl.check_handwritten_inventory()] == ["libraries/mcp-gone-lib.groovy"]
+
+
+def test_a_listed_check_with_an_unknown_class_is_named_as_such():
+    source = "def a(String v) {\n    return v ==~ /[a-z]+/\n}\n"
+    findings = sl._scan_handwritten_checks("libraries/x.groovy", source, {"libraries/x.groovy": {"a | /[a-z]+/": "args"}})
+    assert [(f["severity"], f["message"]) for f in findings] == [
+        ("error", "tests/handwritten_checks.json gives a | /[a-z]+/ the class 'args', which is not one of "
+                  "arg, reads-hub, copies-hub, frozen.")]
+
+
+def test_prose_at_the_start_of_a_line_in_a_guide_string_is_not_a_method():
+    source = "def real(String v) {\n    def g = '''\nSome prose name(\n'''\n    return v ==~ /[0-9]+/\n}\n"
+    assert [key for _line, _kind, key, _src in sl.handwritten_sites(source)] == ["real | /[0-9]+/"]
 

@@ -87,14 +87,17 @@ private Object _nrComparableSetting(String type, Object value) {
 }
 
 // A time as a page's time input sends it: the hub's own functions read it (and throw on anything
-// else), printed as the hub's setting writer prints one. Both saves get this form. The writer
-// (updateSetting) checks it again; given 9:05 untouched it stores that, and Rule Machine then cannot
-// build the row. A page post is not checked on the hub: it stores what it is sent, and the page shows
-// any other form as an empty input. A clock is read in GMT so a DST change cannot move it.
+// else), printed as the hub's setting writer prints one. Both saves get this form: the page post
+// (_nfValue) and the setting writer (_nrWriteSettings). The writer (updateSetting) checks it again;
+// given 9:05 untouched it stores that, and Rule Machine then cannot build the row. A page post is not
+// checked on the hub: it stores what it is sent, and the page shows any other form as an empty input.
+// A bare clock is read in GMT so a DST change cannot move it; a dated value is put in hub time.
 private String _nrClock(Object value) {
     // In a closure, whose class carries the call sites: the server class sits at the JVM's constant-pool limit.
     Closure read = { String text ->
         if (text == '') return text
+        // The hub reads a bare date as midnight (live: 2026-12-22 was saved as 12:00 AM), and a time input never sends one.
+        if (!text.contains(':')) throw new IllegalArgumentException(text)
         try { return toDateTime(text).format('HH:mm', location.timeZone) }
         catch (Exception ignored) {
             TimeZone gmt = TimeZone.getTimeZone('GMT')

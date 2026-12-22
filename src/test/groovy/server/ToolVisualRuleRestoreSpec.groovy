@@ -24,7 +24,6 @@ import support.ToolSpecBase
 class ToolVisualRuleRestoreSpec extends ToolSpecBase {
 
     // The per-version child-create routes the VRB parent (id 700) exposes.
-    private static final String CREATE_1_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 1.0/parent/700'
     private static final String CREATE_2_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/700'
 
     private static final String GRAPH_NOT_FOUND = '{"success":false,"message":"Rule builder instance not found"}'
@@ -138,19 +137,6 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         FakeHttpException(int status, String body) {
             super("status code: ${status}, reason phrase: refused, body: ${body}".toString())
             this.response = [status: status]
-        }
-    }
-
-    /** hubInternalGetRaw stub for firmware WITHOUT the versioned child types: createchild is REFUSED
-     *  (the transport throws the status), so the legacy builder-page route creates the child. */
-    private void stubLegacyCreateOnly(String html) {
-        def paths = rawPaths
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
-            paths << path
-            if (path.startsWith('/installedapp/createchild/')) {
-                throw new FakeHttpException(404, 'No such app type')
-            }
-            [status: 200, location: null, data: html]
         }
     }
 
@@ -491,12 +477,16 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         hubGet.register('/app/ruleBuilder20Json/510') { params ->
             json([name: state.name, rulePaused: state.rulePaused, ruleJson: state.ruleJson, validationErrors: []])
         }
-        hubGet.register('/app/ruleBuilderPause/510/true') { params -> state.rulePaused = true; '{"success":true}' }
+        def postsAtPause = []
+        hubGet.register('/app/ruleBuilderPause/510/true') { params -> postsAtPause << posts.size(); state.rulePaused = true; '{"success":true}' }
 
         when:
         def result = script._rmRestoreFromBackup([fileName: 'mcp-rm-backup-500-t.json'])
 
-        then: 'the replay preserves the own name and the saved pause state'
+        then: 'the recreated rule was paused before its definition was saved, and only once'
+        postsAtPause == [0]
+
+        and: 'the replay preserves the own name and the saved pause state'
         result.success == true
         result.name == expected
         new JsonSlurper().parseText(posts[0].body as String).name == expected
@@ -586,8 +576,39 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         rawPaths.isEmpty()
     }
 
-    def "restore recreate through the builder-page route TRANSLATES a classic snapshot into a 2.0 rule"() {
-        given: 'rule 640 is gone; no versioned child type, and the legacy route yields a GRAPH child at 999'
+    @spock.lang.Unroll
+    def "a recreate whose pause #failure saves nothing and removes the empty rule it made"() {
+        given: 'rule 641 is gone and its snapshot was paused'
+        enableWrite()
+        def snapshot = vrbSnapshot(641, [appLabel: 'Was paused', vrbFormat: 'graph', vrbRulePaused: true, vrbRuleJson: json(graphDefinition())])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/app/ruleBuilder20Json/641') { params -> GRAPH_NOT_FOUND }
+        hubGet.register('/app/ruleBuilderJson/641') { params -> '{}' }
+        hubGet.register('/installedapp/json/641') { params -> '' }  // existence probe: gone
+        registerVrbParent()
+        stubCreateChild(997)
+        stubPostJson()
+        hubGet.register('/app/ruleBuilderPause/997/true') { params -> answer() }
+        hubGet.register('/installedapp/json/997') { params -> '' }  // post-cleanup existence probe: gone
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-641-t.json'])
+
+        then:
+        result.success == false
+        result.error.contains(error)
+        result.note.contains('cleaned up')
+        posts.isEmpty()
+        rawPaths == [CREATE_2_0, '/installedapp/forcedelete/997/quiet']
+
+        where:
+        failure            | answer                                                       | error
+        'is refused'       | { '{"success":false,"message":"pause rejected"}' }           | 'refused to pause the new rule'
+        'throws'           | { throw new IOException('connection reset') }               | 'connection reset'
+    }
+
+    def "restore recreate TRANSLATES a classic snapshot into a 2.0 rule"() {
+        given: 'rule 640 is gone, and the create route yields a 2.0 child at 999'
         def snapshot = vrbSnapshot(640, [appLabel: 'Old classic', vrbFormat: 'classic',
                                          vrbRulePaused: false, vrbDefinition: classicDefinition()])
         stubDownload(json(snapshot).getBytes('UTF-8'))
@@ -596,7 +617,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         hubGet.register('/app/ruleBuilderJson/640') { params -> '{}' }
         hubGet.register('/installedapp/json/640') { params -> '' }  // existence probe: gone
         registerVrbParent()
-        stubLegacyCreateOnly('<html><script>window.HubitatRuleBuilder20AppId = 999;</script></html>')
+        stubCreateChild(999)
         def state999 = [name: null, rulePaused: false, ruleJson: null]
         stubPostJson { path, body ->
             def b = new JsonSlurper().parseText(body)
@@ -633,7 +654,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         graph.edges.find { it.port == 'true' }.to == graph.nodes.find { it.kind == 'action' }.id
 
         and: 'no shell was force-deleted -- the create was used, not abandoned'
-        rawPaths == [CREATE_2_0, '/app/createVisualRuleBuilderRule']
+        rawPaths == [CREATE_2_0]
     }
 
     def "restore recreate whose activation threw on the hub reports activated=false and keeps the hub's activationError"() {
@@ -747,36 +768,6 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         result.name == 'Hall light'
         rawPaths.isEmpty()
         posts[0].path == '/app/ruleBuilder20Json/642'
-    }
-
-    def "restore recreate format mismatch: a hub that can only create 1.0 children refuses a GRAPH snapshot and cleans up the shell"() {
-        given: 'rule 641 is gone; no versioned child type, and the legacy route yields a CLASSIC child at 998'
-        def snapshot = vrbSnapshot(641, [appLabel: 'New graph', vrbFormat: 'graph',
-                                         vrbRulePaused: false, vrbRuleJson: json(graphDefinition())])
-        stubDownload(json(snapshot).getBytes('UTF-8'))
-        hubGet.register('/installedapp/configure/json/641') { params -> throw new RuntimeException('410 -- rule gone') }
-        hubGet.register('/app/ruleBuilder20Json/641') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/641') { params -> '{}' }
-        hubGet.register('/installedapp/json/641') { params -> '' }  // existence probe: gone
-        registerVrbParent()
-        stubLegacyCreateOnly('<html><script>window.HubitatRuleBuilderAppId = 998;</script></html>')
-        hubGet.register('/installedapp/json/998') { params -> '' }  // post-cleanup existence probe: gone
-        stubPostJson()
-
-        when:
-        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-641-t.json'])
-
-        then: '2.0 structure has no 1.0 expression, so this direction still refuses'
-        result.success == false
-        result.originalRuleId == 641
-        result.hubNativeFormat == 'classic'
-        result.error.contains('classic-format')
-        result.error.contains('graph-format')
-        result.note.contains('cleaned up')
-
-        and: 'the orphan shell created during the attempt was force-deleted; no save ever fired'
-        rawPaths == [CREATE_2_0, '/app/createVisualRuleBuilderRule', '/installedapp/forcedelete/998/quiet']
-        posts.isEmpty()
     }
 
     def "restore writes NOTHING and reports failure when the existence read of the original throws"() {

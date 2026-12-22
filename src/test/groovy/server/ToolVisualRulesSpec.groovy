@@ -16,8 +16,6 @@ import support.ToolSpecBase
  *                                                   or {"success":false,...} for EVERY non-graph id
  *   GET  /app/ruleBuilderJson/<id>               -> raw state of ANY app ({} when nonexistent); only the
  *                                                   whenNodes+thenNodes shape identifies a classic VRB rule
- *   GET  /app/createVisualRuleBuilderRule        -> builder page; new appId rides in a window global
- *                                                   (HubitatRuleBuilder20AppId = graph, HubitatRuleBuilderAppId = classic)
  *   POST /app/ruleBuilder20Json/<id>             -> {name, ruleJson:<JSON STRING>} (double-encoded graph)
  *   POST /app/ruleBuilderJson/<id>               -> {name, rulePaused, whenNodes, thenNodes, elseNodes} (real arrays)
  *   GET  /app/ruleBuilderPause/<id>/<bool>       -> {success}
@@ -55,7 +53,6 @@ class ToolVisualRulesSpec extends ToolSpecBase {
     private static final String GRAPH_NOT_FOUND = '{"success":false,"message":"Rule builder instance not found"}'
 
     // The per-version child-create routes the VRB parent (id 700 in registerAppsList) exposes.
-    private static final String CREATE_1_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 1.0/parent/700'
     private static final String CREATE_2_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/700'
 
     // Fresh per feature (Spock builds a new spec instance per feature method).
@@ -149,16 +146,15 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         }
     }
 
-    /** hubInternalGetRaw stub for firmware WITHOUT the versioned child types: createchild is REFUSED
-     *  (the transport throws the status), so the legacy builder-page route creates the child. */
-    private void stubLegacyCreateOnly(String html, int status = 404) {
+    /** hubInternalGetRaw stub for a hub that REFUSES the create route: the transport throws the status. */
+    private void stubCreateRefused(int status) {
         def paths = rawPaths
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
             paths << path
             if (path.startsWith('/installedapp/createchild/')) {
                 throw new FakeHttpException(status, 'No such app type')
             }
-            [status: 200, location: null, data: html]
+            [status: 302, location: '/installedapp/list', data: null]
         }
     }
 
@@ -181,7 +177,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         }
     }
 
-    private void stubGraphChild(int appId) {
+    private Map stubGraphChild(int appId) {
         def state = [name: null, rulePaused: false, ruleJson: null]
         stubPostJson { path, body ->
             def b = new JsonSlurper().parseText(body)
@@ -192,6 +188,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         hubGet.register("/app/ruleBuilder20Json/${appId}") { params ->
             json([name: state.name, rulePaused: state.rulePaused, ruleJson: state.ruleJson, validationErrors: []])
         }
+        return state
     }
 
     // ==================== hub_get_visual_rule: list mode ====================
@@ -483,46 +480,45 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         result.createRouteNote.contains('read from that URL')
     }
 
-    def "definitive createchild status #status falls back once without duplicating the child"() {
+    def "a create route the hub refuses with #status creates nothing and tries no other route"() {
         given:
         enableWrite()
         registerAppsList([])
-        stubLegacyCreateOnly('<html>window.HubitatRuleBuilder20AppId = 1235</html>', status)
-        stubGraphChild(1235)
+        stubCreateRefused(status)
+        stubPostJson()
 
         when:
-        def result = script.toolSetVisualRule([name: 'Legacy fallback', definition: graphDefinition(), confirm: true])
+        def result = script.toolSetVisualRule([name: 'Refused', definition: graphDefinition(), confirm: true])
 
         then:
-        result.success == true
-        result.appId == 1235
-        rawPaths == [CREATE_2_0, '/app/createVisualRuleBuilderRule']
-        posts.size() == 1
+        result.success == false
+        result.error.contains("refused the Visual Rule Builder 2.0 create route (HTTP ${status})")
+        rawPaths == [CREATE_2_0]
+        posts.isEmpty()
 
         where:
         status << [404, 405, 501]
     }
 
-    def "a graph definition on a hub that can only create 1.0 children is refused and the orphan shell force-deleted"() {
-        given: 'no versioned child type, and the legacy route creates a classic child'
+    def "create on a hub without the Visual Rules Builder app says how to install it"() {
+        given:
         enableWrite()
-        registerAppsList([])
-        stubLegacyCreateOnly('<html>window.HubitatRuleBuilderAppId = 555</html>')
-        hubGet.register('/installedapp/json/555') { params -> '' }  // post-cleanup existence probe: gone
+        hubGet.register('/hub2/appsList') { params ->
+            json([apps: [[key: 5, data: [id: 5, appTypeId: 1, name: 'Rule Machine', type: 'Rule Machine 5.1', disabled: false], children: []]]])
+        }
+        stubCreateChild(1)
+        stubPostJson()
 
         when:
-        def result = script.toolSetVisualRule([name: 'Mismatch', definition: graphDefinition(), confirm: true])
+        def result = script.toolSetVisualRule([name: 'X', definition: classicDefinition(), confirm: true])
 
-        then:
+        then: 'an envelope, not an uncaught exception, and no create was attempted'
+        noExceptionThrown()
         result.success == false
-        result.hubNativeFormat == 'classic'
-        result.error.contains('Visual Rule Builder 1.0')
-        result.error.contains('graph-format')
-        result.note.contains('appId 555')
-        result.note.contains('cleaned up')
-
-        and: 'the empty child created during the attempt was force-deleted'
-        rawPaths == [CREATE_2_0, '/app/createVisualRuleBuilderRule', '/installedapp/forcedelete/555/quiet']
+        result.error.contains('Creating the Visual Rule child app failed')
+        result.error.contains('Add Built-In App -> Visual Rules Builder')
+        rawPaths.isEmpty()
+        posts.isEmpty()
     }
 
     def "create (graph) with paused=true pauses via the dedicated endpoint and verifies the pause state"() {
@@ -555,31 +551,46 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         result.rulePaused == true
     }
 
-    def "create (graph) with paused=true surfaces a pause-endpoint failure through the verification"() {
-        given: 'the save succeeds but the pause endpoint reports failure and the rule reads back unpaused'
+    def "create (graph) with paused=true whose pause the hub refuses saves nothing and removes the empty rule"() {
+        given: 'the pause endpoint reports failure on the new rule'
         enableWrite()
         registerAppsList([])
         stubCreateChild(802)
-        def state802 = [name: null, rulePaused: false, ruleJson: null]
-        stubPostJson { path, body ->
-            def b = new JsonSlurper().parseText(body)
-            state802.name = b.name
-            state802.ruleJson = b.ruleJson
-            [name: b.name, ruleJson: b.ruleJson, validationErrors: []]
-        }
-        hubGet.register('/app/ruleBuilderPause/802/true') { params -> '{"success":false}' }
-        hubGet.register('/app/ruleBuilder20Json/802') { params ->
-            json([name: state802.name, rulePaused: state802.rulePaused, ruleJson: state802.ruleJson, validationErrors: []])
-        }
+        stubPostJson()
+        hubGet.register('/app/ruleBuilderPause/802/true') { params -> '{"success":false,"message":"pause rejected"}' }
+        hubGet.register('/installedapp/json/802') { params -> '' }  // post-cleanup existence probe: gone
 
         when:
-        def result = script.toolSetVisualRule([name: 'Stuck running', definition: graphDefinition(), paused: true, confirm: true])
+        def result = script.toolSetVisualRule([name: 'Never running', definition: graphDefinition(), paused: true, confirm: true])
 
-        then: 'verified covers the requested pause state, and the note names the failing endpoint'
+        then: 'the definition was never saved, so the rule never ran'
         result.success == false
-        result.verified == false
-        result.error.contains('pause ok: false')
-        result.note.contains('pause endpoint reported failure')
+        result.error.contains('refused to pause the new rule')
+        result.error.contains('pause rejected')
+        !result.containsKey('unsaved')
+        posts.isEmpty()
+
+        and: 'the empty rule is gone'
+        rawPaths == [CREATE_2_0, '/installedapp/forcedelete/802/quiet']
+        result.note.contains('cleaned up')
+    }
+
+    def "create (graph) with paused=true whose first pause is not confirmed pauses again after the save"() {
+        given: 'the pause endpoint answers with an empty body: neither a refusal nor a confirmation'
+        enableWrite()
+        registerAppsList([])
+        stubCreateChild(803)
+        def state = stubGraphChild(803)
+        def pauses = []
+        hubGet.register('/app/ruleBuilderPause/803/true') { params -> pauses << posts.size(); state.rulePaused = !posts.isEmpty(); '' }
+
+        when:
+        def result = script.toolSetVisualRule([name: 'Paused late', definition: graphDefinition(), paused: true, confirm: true])
+
+        then:
+        pauses == [0, 1]
+        result.success == true
+        result.rulePaused == true
     }
 
     def "create (graph) whose save the hub rejects cleans up the shell and names the orphan appId"() {
@@ -599,22 +610,6 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         result.error.contains('bad graph')
         result.note.contains('appId 801')
         rawPaths == [CREATE_2_0, '/installedapp/forcedelete/801/quiet']
-    }
-
-    def "create returns a structured error when neither the versioned route nor the builder page yields an appId"() {
-        given: 'firmware-shape drift: no versioned child type, and the create page has neither window global'
-        enableWrite()
-        registerAppsList([])
-        stubLegacyCreateOnly('<html><body>maintenance mode</body></html>')
-
-        when:
-        def result = script.toolSetVisualRule([name: 'X', definition: classicDefinition(), confirm: true])
-
-        then: 'an envelope, not an uncaught exception'
-        noExceptionThrown()
-        result.success == false
-        result.error.contains('Creating the Visual Rule child app failed')
-        result.error.contains('HubitatRuleBuilderAppId')
     }
 
     def "create accepts the definition as a JSON string and round-trips it end-to-end"() {

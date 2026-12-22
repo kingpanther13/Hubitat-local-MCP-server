@@ -45,7 +45,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     void setupSpec() {
         appExecutor.getApp() >> serverApp
         appExecutor.getLocation() >> sharedLocation
-        appExecutor.toDateTime(_ as String) >> { String value -> Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", value) }
+        appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
         appExecutor.timeToday(_ as String, _ as TimeZone) >> { String value, TimeZone zone -> hubTimeToday(value, zone) }
     }
 

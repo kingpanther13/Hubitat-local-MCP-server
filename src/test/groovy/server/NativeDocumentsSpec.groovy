@@ -3422,6 +3422,22 @@ class NativeDocumentsSpec extends ToolSpecBase {
         GroovySystem.metaClassRegistry.removeMetaClass(NativeDocumentChild)
     }
 
+    def 'a new rule whose own check stores no broken flag is refused before any change'() {
+        given:
+        int checks = 0
+        NativeDocumentChild.metaClass.broken = { -> checks++; false }
+        hubGet.register('/app/ruleBuilderJson/42') { q -> JsonOutput.toJson(nativeState + lifecycle) }
+        when:
+        def result = script.executeTool('hub_set_rule', [operation: 'create', confirm: true, args: [parentId: 28, name: 'New document', changes: [logChange()]]])
+        then:
+        checks == 1
+        result.success == false
+        JsonOutput.toJson(result).contains('Native rule health is unavailable before changes')
+        !events.contains('action')
+        cleanup:
+        GroovySystem.metaClassRegistry.removeMetaClass(NativeDocumentChild)
+    }
+
     def 'empty create installs a native rule while empty update remains a prewrite refusal'() {
         given:
         nativeState = [actionList: [], actions: [:], capabsfalse: [:], capabstrue: [:],

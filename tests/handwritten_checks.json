@@ -385,11 +385,8 @@
   "_vrb2Validate | !(type in [\"all\", \"any\"]": "copies-hub",
   "_vrb2Validate | !(type in [\"triggerMerge\", \"branchMerge\"]": "copies-hub",
   "_vrb2Validate | (!(kind in [\"trigger\", \"merge\", \"decision\", \"action\"]": "copies-hub",
-  "_vrbCreateChild | /\\/app\\/ruleBuilder(20)?\\/(\\d+)/": "reads-hub",
+  "_vrbCreateChild | /\\/app\\/ruleBuilder20\\/(\\d+)/": "reads-hub",
   "_vrbCreateChild | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
-  "_vrbCreateChildLegacy | /HubitatRuleBuilder20AppId\\s*=\\s*(\\d+)/": "reads-hub",
-  "_vrbCreateChildLegacy | /HubitatRuleBuilderAppId\\s*=\\s*(\\d+)/": "reads-hub",
-  "_vrbCreateChildLegacy | /^https?:\\/\\/[^\\/]+(\\/.*)$/": "reads-hub",
   "_vrbListRules | /(\\d+\\.\\d+)\\s*$/": "reads-hub",
   "_vrbParentNode | /[1-9][0-9]*/": "arg",
   "_vrbValidateClassicShape | !(it in [\"whenNodes\", \"thenNodes\", \"elseNodes\"]": "arg"
