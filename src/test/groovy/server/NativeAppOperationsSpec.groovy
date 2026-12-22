@@ -1961,13 +1961,16 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     // ---- group, set_type and config: the hub's own app endpoints ----
 
     private List jsonPosts = []
+    private List jsonTimeouts = []
 
     // Answers each JSON POST from a queue per path, or from a closure given the body; an exception is thrown.
     private void hubPosts(Map answers) {
         jsonPosts = []
+        jsonTimeouts = []
         script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420, boolean retry = false, Map query = null ->
             Map sent = new groovy.json.JsonSlurper().parseText(body) as Map
             jsonPosts << [path: path, body: sent]
+            jsonTimeouts << timeout
             def answer = answers[path]
             if (answer instanceof List) answer = answer.size() > 1 ? answer.remove(0) : answer[0]
             if (answer instanceof Closure) answer = answer.call(sent)
@@ -2636,6 +2639,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         hub.rendered
+        jsonTimeouts == [60]
         result.success && !result.note
         result.configApplied == config.keySet() as List
         jsonPosts.size() == 1
