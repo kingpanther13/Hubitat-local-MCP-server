@@ -16511,7 +16511,8 @@ def updated() {}
         assert hub_model.group(1) == expected_model, \
             f"report Hub model {hub_model.group(1)!r} != hub_get_info model {expected_model!r}"
         # The device count and the hub state are the readings hub_get_info gives.
-        assert re.search(rf"^- \*\*Devices exposed to MCP:\*\* {info['mcpDeviceCount']}\b", report, re.MULTILINE), (
+        bypassed = r" \(allowlist bypassed\)" if info.get("deviceAllowlistBypassed") else ""
+        assert re.search(rf"^- \*\*Devices exposed to MCP:\*\* {info['mcpDeviceCount']}{bypassed}$", report, re.MULTILINE), (
             f"the report's device count is not hub_get_info's {info['mcpDeviceCount']}: {report[:1500]!r}")
         hub_state = re.search(
             r"^- \*\*Hub state:\*\* uptime \d+d \d+h \d+m, free memory \d+ KB, database (\d+) MB, safe mode (on|off), "

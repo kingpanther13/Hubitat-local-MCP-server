@@ -397,7 +397,9 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
 
 private String _bugReportDeviceCount() {
     def reach = _mcpDeviceReach()
-    return reach.count + (reach.bypassed ? " (allowlist bypassed)" : "") + (reach.containsKey('error') ? " (the hub's device list could not be read)" : "")
+    boolean unread = reach.containsKey("error")
+    if (unread) mcpLog("warn", "bug-report", "device count: the hub's device list could not be read: ${reach.error}")
+    return reach.count + (reach.bypassed ? " (allowlist bypassed)" : "") + (unread ? " (selected and MCP-managed devices only; the hub's device list could not be read)" : "")
 }
 
 // What explains a slow call or trouble right after an update. Each part is read on its own, so one failure costs only itself.
@@ -410,8 +412,8 @@ private String _bugReportHubState() {
         }
         return [
             part("uptime") { _hubUptimeText(location.hub?.uptime) },
-            part("free memory") { def kb = _hubNumber(hubInternalGet("/hub/advanced/freeOSMemory")); kb == null ? null : "${kb} KB" },
-            part("database") { def mb = _hubNumber(hubInternalGet("/hub/advanced/databaseSize")); mb == null ? null : "${mb} MB" },
+            part("free memory") { def kb = _hubNumber(hubInternalGet("/hub/advanced/freeOSMemory")); kb instanceof Number ? "${kb} KB" : null },
+            part("database") { def mb = _hubNumber(hubInternalGet("/hub/advanced/databaseSize")); mb instanceof Number ? "${mb} MB" : null },
             part("safe mode") { def hub2 = _getHub2HubData(); hub2 instanceof Map ? (hub2.safeMode == true ? "on" : "off") : null },
             "app setup ${SETUP_CURRENT ? 'matches' : 'does not match'} the installed version".toString()
         ].join(", ")
@@ -494,7 +496,7 @@ private List _bugReportSettingsLines(String privacyMode) {
                 "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
             ]
         } catch (Throwable e) {
-            return ["- **Settings:** unavailable (${e.class.simpleName}: ${e.message})".toString()]
+            return ["- **Settings:** unavailable (${_bugReportField("${e.class.simpleName}: ${e.message}")})".toString()]
         }
     }.call(null)
 }
@@ -769,7 +771,7 @@ private String _bugReportBuildMarkdown(Map params) {
         ruleSection = """
 ## Related Custom MCP Rule
 - **Rule ID:** ${ruleInfo.id}
-- **Rule Name:** ${ruleInfo.name ?: 'Unknown'}
+- **Rule Name:** ${_bugReportField(ruleInfo.name) ?: 'Unknown'}
 - **Enabled:** ${ruleInfo.enabled}
 - **Triggers:** ${ruleInfo.triggerCount}
 - **Conditions:** ${ruleInfo.conditionCount}
@@ -860,7 +862,7 @@ _Add any other context, screenshots, or transcripts when filing._
 }
 
 // Credentials reach the report through pasted transcripts and logs, and it is headed for a public issue tracker, so
-// they go in BOTH privacy modes. _appConfigSecretName judges a name, as in the device and app tools, and the value after
+// they go in BOTH privacy modes. _appConfigSecretName judges a name, as in the app tools, and the value after
 // it is hidden. Losing a little evidence after a credential is fine; leaving part of one is not.
 private String _bugReportScrubSecrets(String text) {
     // In a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
@@ -872,9 +874,9 @@ private String _bugReportScrubSecrets(String text) {
             at < 1 ? all : head + "<redacted>" + (rest.substring(0, at).contains("=") ? "" : rest.substring(at))
         }
         Map verdicts = [:]
-        // The second test takes what the shared check leaves out: access tokens, which have their own setting there, and header names.
+        // The second test takes what the shared check leaves out: access tokens, which have their own setting there, authorization and signature.
         def secret = { String name ->
-            if (!verdicts.containsKey(name)) verdicts.put(name, _appConfigSecretName(name) || name ==~ /(?i)(?:.*[._ -])?(?:access_?token|authorization|signature)/)
+            if (!verdicts.containsKey(name)) verdicts.put(name, _appConfigSecretName(name) || name ==~ /(?i)(?:.*[._ -])?(?:access_?token|signature)|.*authorization/)
             verdicts.get(name)
         }
         String flagWord = "(?i:true|false|null|none)"
@@ -937,9 +939,9 @@ private String _bugReportScrubSecrets(String text) {
             if (!header && flag.find(from)) return null
             def span = quoted(from, json)
             if (span != null) return span
-            if (from < src.length() && src.charAt(from).toString() in ["{", "["] && (codes || name ==~ /.*[sS]/)) return [from, structureEnd(from)]
+            if (from < src.length() && src.charAt(from).toString() in ["{", "["] && (json || codes || name ==~ /.*[sS]/)) return [from, structureEnd(from)]
             int listed = codes && codeList.find(from) ? codeList.end() : -1
-            // Past a line break, only a list of codes follows a name that is not JSON.
+            // Past a line break, an unquoted value counts only as a list of codes, unless the name is JSON.
             if (!json && sep =~ /[\r\n]/) return listed < 0 ? null : [from, listed]
             if (name ==~ /(?i).*cookies?/) return cookie.find(from) ? [from, cookie.end()] : null
             // After a scheme word (Bearer), which stays, any value goes. A password may itself be such a word, so there both go.
@@ -954,11 +956,12 @@ private String _bugReportScrubSecrets(String text) {
             if (!found) return null
             int end = run.end()
             if (sep != "=" && !header) {
-                // Prose follows a colon too, so the value must look like a credential: a digit or a mark, 16 characters, or
-                // six for a password. An X-...-Secret style header names nothing else.
+                // Only a tight = rules out prose, so here the value must look like a credential: a digit or a mark, 16 characters,
+                // or six for a password, a closing mark included. An X-...-Secret style header names nothing else.
+                int whole = end - start
                 while (end > start && ",;.})]\\".indexOf(src.substring(end - 1, end)) >= 0) end--
                 String value = src.substring(start, end)
-                any = any || value =~ /[0-9=+\/_~.)\]}]/ || value.length() >= (password ? 6 : 16) || name ==~ /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/
+                any = any || value =~ /[0-9=+\/_~.)\]}]/ || (password ? whole >= 6 : value.length() >= 16) || name ==~ /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/
                 if (!any) end = start
             }
             if (listed > end) end = listed
@@ -990,8 +993,9 @@ private String _bugReportScrubSecrets(String text) {
             }
             def span = null
             if (json && name == "name" && rowValue.find(pos) && secret(rowValue.group(1))) {
-                pos = rowValue.end()
-                span = valueSpan(rowValue.group(1), pos, ":", true)
+                // pos stays, as another secret may sit between the name and the value.
+                def rowSpan = valueSpan(rowValue.group(1), rowValue.end(), ":", true)
+                if (rowSpan != null) spans << rowSpan
             } else if (json && name in ["value", "currentValue"]) {
                 span = quoted(pos, true) ?: (atom.find(pos) ? [pos, atom.end()] : null)
                 if (span == null || !rowName.find(span[1]) || !secret(rowName.group(1))) span = null
@@ -999,7 +1003,7 @@ private String _bugReportScrubSecrets(String text) {
                 span = valueSpan(name, pos, sep, json)
             } else if (sep == "=" && name ==~ /(?i)(?:.*[._ -])?(?:sig|auth|key)/) {
                 boolean quotedValue = quoteOpen.find(pos)
-                if (quotedValue ? name ==~ /(?i)(?:.*\s)?(?:sig|auth|key)/ : !(name ==~ /(?i).*key/ && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+                if (quotedValue ? name ==~ /(?i)(?:.*\s)?(?:sig|auth|key)/ : !(name ==~ /(?i)(?:.*\s)?key/ && plain.find(pos))) span = valueSpan(name, pos, sep, json)
             }
             if (span != null) {
                 spans << span

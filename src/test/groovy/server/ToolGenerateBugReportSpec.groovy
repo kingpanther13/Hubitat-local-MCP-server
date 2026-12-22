@@ -1368,23 +1368,23 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         seedLogs([])
         script.callerClient = [id: '1', label: 'Kitchen tablet']
         settingsMap['clientTools_1'] = ['hub_list_modes', 'hub_report_issue']
-        settingsMap['clientWrite_1'] = false
-        settingsMap['clientCloud_1'] = false
+        settingsMap["client${off[0]}_1".toString()] = false
+        settingsMap["client${off[1]}_1".toString()] = false
 
         when:
         def report = script.toolGenerateBugReport(baseArgs([privacyMode: privacyMode])).report
 
         then:
-        report.contains('- **Client token limits:** read on, write off, local on, cloud off')
+        report.contains("- **Client token limits:** ${limits}")
         report.contains('Kitchen tablet') == named
 
         cleanup:
         script.callerClient = null
 
         where:
-        privacyMode | named
-        'private'   | true
-        'public'    | false
+        privacyMode | off                | named | limits
+        'private'   | ['Write', 'Cloud'] | true  | 'read on, write off, local on, cloud off'
+        'public'    | ['Read', 'Cloud']  | false | 'read off, write on, local on, cloud off'
     }
 
     def "the hub state is one line, and a reading that fails costs only itself"() {
@@ -1402,6 +1402,30 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         memory                              | line
         ({ -> '456232\n' })                 | '- **Hub state:** uptime 2d 3h 2m, free memory 456232 KB, database 25 MB, safe mode on, app setup '
         ({ -> throw new IOException('x') }) | '- **Hub state:** uptime 2d 3h 2m, free memory unavailable, database 25 MB, safe mode on, app setup'
+        ({ -> '' })                         | 'free memory unavailable, database 25 MB'
+        ({ -> '<html>login</html>' })       | 'free memory unavailable, database 25 MB'
+    }
+
+    @Unroll
+    def "the hub state says whether the app setup is current: #current"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        def field = script.getClass().getDeclaredField('SETUP_CURRENT')
+        field.accessible = true
+        def before = field.get(script)
+        field.set(script, current)
+
+        expect:
+        script.toolGenerateBugReport(baseArgs()).report.contains(line)
+
+        cleanup:
+        field.set(script, before)
+
+        where:
+        current | line
+        true    | ', app setup matches the installed version\n'
+        false   | ', app setup does not match the installed version\n'
     }
 
     def "the device count is the one hub_get_info gives with the allowlist bypassed"() {
@@ -1417,7 +1441,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         where:
         devices                                                     | line
         ({ -> '{"devices":[{"data":{"id":1}},{"data":{"id":3}}]}' }) | '2 (allowlist bypassed)'
-        ({ -> throw new IOException('down') })                      | "0 (allowlist bypassed) (the hub's device list could not be read)"
+        ({ -> throw new IOException('down') })                      | "0 (allowlist bypassed) (selected and MCP-managed devices only; the hub's device list could not be read)"
     }
 
     def "a failingTool carrying the hub's tool-name digit matches its log entries"() {
@@ -2371,7 +2395,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             '`key=status`',
             '{\\"url\\":\\"/x?key=status\\"}',
             '/x?key=on&auth=none',
-            // A URL's fragment is no part of the value before it.
             'sort by key=label, then',
             '/x?auth=none&key=status',
             'signature=none',
@@ -2383,7 +2406,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             // A PIN needs a digit or a marker; a URL with no password has none to hide.
             'pin: high',
             'devicePasscode: unset',
-            // The guide names each of these as one that can stay.
+            // Short letters-only values after a colon, and flag words, can stay.
             'password=none',
             'token: "true"',
             'secret: abcdefghijklmno',
@@ -2539,7 +2562,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'passCode=fake+Pc'                         | 'fake+Pc'            | 'passCode=<redacted>'
         'pass_code: 1357'                          | '1357'               | 'pass_code: <redacted>'
         '{\\"pin\\":\\"8024\\"}'                 | '8024'               | '{\\"pin\\":\\"<redacted>\\"}'
-        // An unquoted = value crosses , and ; unless the next field follows, and # outside a URL query.
+        // An unquoted = value runs to a space, a quote or the next &.
         'password=hunter2;x9'                      | ';x9'                | 'password=<redacted>'
         'password=P@ss#123'                        | '#123'               | 'password=<redacted>'
         'DB_PASSWORD=Ab3#kd9!x'                    | 'kd9!x'              | 'DB_PASSWORD=<redacted>'
@@ -2555,7 +2578,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'rtsp://admin:abc#123@192.0.2.5/stream'    | 'abc#123'            | 'rtsp://admin:<redacted>@192.0.2.5/stream'
         // The cost: a URL with a port and an @ further on loses both, as nothing marks a user there.
         'http://host:8080/x/a@b'                   | '8080/x'             | 'http://host:<redacted>@b'
-        // An @ inside a query or fragment value: the rest of that value goes too, the next field stays.
+        // An @ inside a query or fragment value: it could be a password's, so everything to the next space or quote goes.
         'http://host:8080/x?mail=a@b.example'      | 'b.example'          | 'http://host:<redacted>'
         'http://host:8080/x?token=abc@fakeQa1'     | 'fakeQa1'            | 'http://host:<redacted>'
         'http://host:8080/x?a=1&key=b@fakeQa2&c=3' | 'fakeQa2'            | 'http://host:<redacted>'
@@ -2640,7 +2663,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'setCode(1, \'48 fakeSc6\', Guest)'        | 'fakeSc6'            | 'setCode(1, \'<redacted>\', Guest)'
         'setCode(1, \\"48,fakeSc7\\", Bob)'        | 'fakeSc7'            | 'setCode(1, \\"<redacted>\\", Bob)'
         'setCode(1, "48,fakeSc8'                   | 'fakeSc8'            | 'setCode(1, "<redacted>'
-        // Outside a URL, a # between letters is a mark inside the value.
+        // A # between letters is a mark inside the value.
         'key=abc#fakeHsx tail'                     | 'fakeHsx'            | 'key=<redacted> tail'
         '/x?token=fakeHsq#access_token=fakeHsf'    | 'fakeHsf'            | '/x?token=<redacted>'
         // A code key written as words.
@@ -2692,7 +2715,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         // Text that starts with the placeholder is still a value.
         'password=<redacted>fakeTail1'   | 'fakeTail1' | 'password=<redacted>'
         'password=<redacted>,fakeTail2'  | 'fakeTail2' | 'password=<redacted>'
-        'token=<redacted>,deviceId=5'    | '<redacted>,<' | 'token=<redacted>'
     }
 
     @Unroll
@@ -2710,10 +2732,22 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'lockCodes:{"1":{"name":"A","code":"4857"},"2":{"code":"1357",'  | 'lockCodes:<redacted>'
         'token=fakeR5,deviceId=5'                                        | 'token=<redacted>'
         'key=status'                                                     | 'key=status'
+        'token=<redacted>,deviceId=5'                                    | 'token=<redacted>'
+        '/x?APIkey=swordfish12&b=1'                                      | '/x?APIkey=<redacted>&b=1'
+        '"PASSwd":"swordfish"'                                           | '"PASSwd":"<redacted>"'
+        'proxyAuthorization: Basic dXNlcjpwYXNz'                         | 'proxyAuthorization: Basic <redacted>'
+        'hub_key=swordfish'                                              | 'hub_key=<redacted>'
+        '{"apiKeys":["swordfish","hunter"],"battery":90}'                | '{"apiKeys":<redacted>,"battery":90}'
+        '{"clientTokens":{"1":"swordfish"},"battery":90}'                | '{"clientTokens":<redacted>,"battery":90}'
+        '{"password":["swordfish"],"battery":90}'                        | '{"password":<redacted>,"battery":90}'
+        '[username:bob, password:admin]'                                 | '[username:bob, password:<redacted>]'
+        '{user: bob, password: apple}'                                   | '{user: bob, password: <redacted>}'
+        'failed with password: admin, then retried'                      | 'failed with password: <redacted>, then retried'
+        '{"name":"userCode","password":"swordfish","value":"4857"}'      | '{"name":"userCode","password":"<redacted>","value":"<redacted>"}'
     }
 
     @Unroll
-    def "the report judges a name as the device tools do: #name"() {
+    def "names go through the shared secret-name check: #name"() {
         expect:
         script._bugReportScrubSecrets("{\"${name}\":\"swordfish\"}") == (hidden ? "{\"${name}\":\"<redacted>\"}" : "{\"${name}\":\"swordfish\"}").toString()
         script._deviceConfigurationSecretKey(name) == hidden
@@ -2854,7 +2888,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "a generic key in the = form needs a credential-shaped value: #payload"() {
+    def "a plain key=word stays, while auth and sig take any value: #payload"() {
         given:
         sharedLocation.hub = new TestHub()
         seedLogs([])
@@ -2890,7 +2924,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'key=status,def123 tail'         | 'def123'        | 'key=<redacted> tail'
         'key=status;def124&mode=on'      | 'def124'        | 'key=<redacted>&mode=on'
         'key=status.,def125'             | 'def125'        | 'key=<redacted>'
-        // In a URL query, auth and the signature names take any value; key still needs the shape.
+        // auth and the signature names take any value; a plain key=word stays.
         '/x?auth=secretword&mode=on'     | 'secretword'    | '/x?auth=<redacted>&mode=on'
         '/x?mode=on&sig=secretword'      | 'secretword'    | '/x?mode=on&sig=<redacted>'
     }
@@ -2904,7 +2938,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         when:
         def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
 
-        then: 'only a credential suffix redacts; a key, a word ending in one, or prose naming one survives'
+        then: 'only a secret name redacts; a key, a word ending in one, or prose naming one survives'
         result.report.contains(payload)
         !result.report.contains('<redacted>')
 
@@ -3359,6 +3393,37 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         result.preflight[0].contains('hub_set_log_level is not available to this client')
         result.preflight[0].contains("ask the user to raise it in the app's settings")
         !result.preflight[0].contains("hub_set_log_level(level='debug')")
+    }
+
+    // ---------- wrap edge cases ----------
+
+    def "_bugReportWrap collapses a space run straddling the break into one line break"() {
+        given: 'the run spans the wrap column, so both halves of it sit at a boundary'
+        def line = ('x' * 98) + (' ' * 5) + ('y' * 20)
+
+        when:
+        def wrapped = script._bugReportWrap(line)
+
+        then: 'one break, no blank line, no trailing space, no leading space'
+        wrapped == ('x' * 98) + '\n' + ('y' * 20)
+    }
+
+    def "_bugReportWrap wraps CRLF input at the same column as LF"() {
+        given:
+        def body = ('alpha ' * 30).trim()
+
+        expect:
+        script._bugReportWrap(body + '\r\n' + body) == script._bugReportWrap(body + '\n' + body)
+        !script._bugReportWrap(body + '\r\n' + body).contains('\r')
+    }
+
+    def "_bugReportWrap leaves a markdown table row unwrapped"() {
+        given:
+        def row = '| ' + ('cell | ' * 30)
+
+        expect:
+        row.length() > 100
+        script._bugReportWrap(row) == row
     }
 
     def "the settings snapshot prints the capped captured-state limit next to the configured one"() {

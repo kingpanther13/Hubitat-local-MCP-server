@@ -241,8 +241,6 @@ def toolGetHubInfo(args = null) {
     info.setupCurrent = SETUP_CURRENT
     info.setupVersion = state.setupVersion
     info.mcpClient = mcpClientIdentity()
-    // Every device the MCP tools reach: the selected devices plus the MCP-managed virtual devices,
-    // or with the allowlist bypassed every device on the hub's Devices page.
     Map reach = _mcpDeviceReach()
     if (reach.bypassed) info.deviceAllowlistBypassed = true
     if (reach.containsKey("error")) info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${reach.error}); the count covers the selected and MCP-managed devices only.".toString()
