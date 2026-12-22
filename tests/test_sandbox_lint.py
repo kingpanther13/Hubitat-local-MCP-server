@@ -2460,43 +2460,47 @@ def test_native_form_post_path_is_anchored_for_request_analysis():
 
 
 # ---------------------------------------------------------------------------
-# HANDWRITTEN_CHECK: our own date/time patterns and input type lists (issue #561)
+# HANDWRITTEN_CHECK: every regex match, literal value list and date format is classified (issue #561)
 # ---------------------------------------------------------------------------
 
-def handwritten(source: str, inventory: dict | None = None) -> list[tuple[int, str]]:
+def handwritten(source: str, known: dict | None = None) -> list[tuple[int, str]]:
     path = "libraries/x.groovy"
-    findings = sl._scan_handwritten_checks(path, source, {path: inventory or {}})
+    findings = sl._scan_handwritten_checks(path, source, {path: known or {}})
     return [(f["line"], f["severity"]) for f in findings]
 
 
-@pytest.mark.parametrize("line", [
-    r"    if (clock ==~ /(?:[01][0-9]|2[0-3]):[0-5][0-9]/) return clock",
-    r"    boolean valid = value ==~ /\d{4}-\d{2}-\d{2}/",
-    "    def when = Date.parse('yyyy-MM-dd', value)",
-    '    def sdf = new java.text.SimpleDateFormat("HH:mm")',
-    "    if (field.type in ['number', 'decimal']) return",
+@pytest.mark.parametrize("line, key", [
+    (r"    if (clock ==~ /(?:[01][0-9]|2[0-3]):[0-5][0-9]/) return clock", r"check | /(?:[01][0-9]|2[0-3]):[0-5][0-9]/"),
+    ("    def when = Date.parse('yyyy-MM-dd', value)", "check | Date.parse('yyyy-MM-dd'"),
+    ("    if (field.type in ['number', 'decimal']) return", "check | (field.type in ['number', 'decimal']"),
+    ('    if (!(mode in ["any", "all"])) return', 'check | (!(mode in ["any", "all"]'),
 ])
-def test_a_new_handwritten_check_is_an_error(line):
-    assert handwritten("private void check(Map field) {\n" + line + "\n}") == [(2, "error")]
+def test_a_handwritten_check_fails_until_it_is_classified(line, key):
+    source = "private void check(Map field) {\n" + line + "\n}"
+    assert handwritten(source) == [(2, "error")]
+    assert handwritten(source, {key: "arg"}) == []
+    assert handwritten(source, {key: "reads-hub"}) == []
+    assert handwritten(source, {key: "copies-hub"}) == [(2, "warning")]
 
 
 @pytest.mark.parametrize("line", [
     "    timeToday(value, location.timeZone).format('HH:mm', location.timeZone)",
     "    // the page sends type in ['number', 'decimal']",
     "    if (field.type == 'time') return",
-    "    if (args.type in ['app', 'driver']) return",
-    r"    if (!(host ==~ /(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d)){3}/)) return",
 ])
-def test_hub_functions_and_other_lists_are_not_handwritten_checks(line):
+def test_hub_functions_comments_and_single_comparisons_are_not_handwritten_checks(line):
     assert handwritten("def check(Map field) {\n" + line + "\n}") == []
 
 
-def test_a_known_handwritten_check_stays_listed_and_one_more_in_its_method_is_an_error():
-    line = "    Date.parse('yyyy-MM-dd', value)\n"
-    source = "boolean old(String value) {\n" + line + "}\nboolean other(String value) {\n}\n"
-    assert handwritten(source, {"old": 1}) == [(2, "warning")]
-    assert handwritten(source.replace(line, line * 2), {"old": 1}) == [(2, "warning"), (3, "error")]
+def test_a_removed_handwritten_check_must_leave_the_file():
+    assert handwritten("def old() {\n}\n", {"old | /x/": "arg"}) == [(1, "error")]
 
 
-def test_a_removed_handwritten_check_must_leave_the_inventory():
-    assert handwritten("def old() {\n}\n", {"old": 1}) == [(1, "error")]
+def test_every_listed_handwritten_check_has_a_known_class():
+    listed = sl.json.loads(sl.HANDWRITTEN_FILE.read_text(encoding="utf-8"))
+    assert {cls for sites in listed.values() for cls in sites.values()} <= set(sl.HANDWRITTEN_CLASSES)
+
+
+def test_a_slash_star_inside_a_line_comment_or_a_quoted_path_opens_no_block_comment():
+    lines = ["// reads /hub2/* pages", "def path = '/hub/advanced/*'", "x = 1", "/* real", "block */", "y = 2"]
+    assert sl._block_comment_mask(lines) == [False, False, False, True, True, False]

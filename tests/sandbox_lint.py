@@ -12,6 +12,7 @@ Outputs GitHub Actions annotations when running in CI.
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -659,6 +660,8 @@ def _block_comment_mask(source_lines):
     inside = False
     mask = []
     for line in source_lines:
+        # A `/*` inside a `//` comment or a quoted path ("/hub2/*") opens nothing.
+        line = re.sub(r"'[^'\n]*'|\"[^\"\n]*\"", "", _strip_line_comment(line))
         opens = "/*" in line
         closes = "*/" in line
         mask.append(inside or opens)
@@ -669,73 +672,30 @@ def _block_comment_mask(source_lines):
     return mask
 
 
-# The hub already defines what an input type accepts and how a time reads; a copy of ours goes stale
-# or was never right (issue #561). These match our own date/time patterns and parse formats, and our own
-# lists of page input types. Building a string with .format() is not one of them.
-_HANDWRITTEN_INPUT_TYPE = r"""['"](?:bool|boolean|enum|mode|menu|number|decimal|time|date|text|textarea|email|phone|password)['"]"""
-HANDWRITTEN_CHECKS = {
-    "date/time pattern": re.compile(
-        r"""(?:==~|=~|replaceAll\(|matches\().*(?:\\d\{4\}-|\[0-5\](?:\\d|\[0-9\]))(?!\d?\|)"""
-        r"""|(?:Date\.parse\(\s*|SimpleDateFormat\(\s*)['"]"""
-    ),
-    "input type list": re.compile(
-        r"""\btype\)?\s+in\s+\[\s*""" + _HANDWRITTEN_INPUT_TYPE + r"""(?:\s*,\s*['"][^'"]*['"])+\s*\]"""
-    ),
-}
-# Known hand-written checks per file and method, each still to be checked against the hub (issue #561).
-# Remove an entry with its last check. Never add one for something the hub can answer.
-HANDWRITTEN_INVENTORY = {
-    "hubitat-mcp-server.groovy": {
-        "_modernEraVersion": 1,
-        "_latestLocalHubBackupEpoch": 2,
-        "_rebuildItemBackupIndex": 1,
-        "_rmSanitizeRenderForHash": 1,
-    },
-    "libraries/mcp-code-management-lib.groovy": {
-        "_appConfigChoiceInput": 1,
-    },
-    "libraries/mcp-devices-lib.groovy": {
-        "_normalizeDevicePreferenceValue": 2,
-        "toolGetDeviceHistory": 2,
-        "_deviceHistoryBypass": 1,
-        "_normalizedDevicePreferenceValue": 2,
-        "_planDevicePreferences": 2,
-    },
-    "libraries/mcp-diagnostics-lib.groovy": {
-        "_parseHubLogLine": 1,
-        "_logsTimeArg": 2,
-        "_pastLogTime": 1,
-    },
-    "libraries/mcp-native-forms-lib.groovy": {
-        "_nfValue": 1,
-    },
-    "libraries/mcp-native-model-lib.groovy": {
-        "_nmValidateInputs": 1,
-        "_nmDateTimeValue": 3,
-    },
-    "libraries/mcp-native-rules-lib.groovy": {
-        "_naComparable": 1,
-    },
-    "libraries/mcp-native-runtime-lib.groovy": {
-        "_nrValidateScalar": 3,
-        "_nrValidateInput": 2,
-    },
-    "libraries/mcp-variables-lib.groovy": {
-        "_dateTimeInput": 1,
-    },
-}
+# Hand-written checks (issue #561). The hub already knows what its inputs accept, and a copy of ours
+# goes stale or was never right. Every regex match, literal value list and date format in tool code is
+# one site, and tests/handwritten_checks.json gives each a class:
+#   arg         checks the tool's own arguments or our own data
+#   reads-hub   takes apart text the hub returned, where it gives no structured field
+#   copies-hub  our copy of something the hub defines: to be replaced with the hub's own answer
+#   frozen      the closed custom rule engine
+# A site missing from the file fails the lint, so new code uses the hub or says which class it is. New
+# copies-hub entries are not accepted in review; the existing ones print as warnings to work through.
+HANDWRITTEN_FILE = Path(__file__).resolve().parent / "handwritten_checks.json"
+HANDWRITTEN_CLASSES = ("arg", "reads-hub", "copies-hub", "frozen")
+_HANDWRITTEN_SITES = (
+    ("value list", re.compile(r"""(\S+\s+in\s+\[\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))+\s*\])""")),
+    ("pattern", re.compile(r"""(?:==~|=~)\s*(/(?:[^/\\\n]|\\.)+/)""")),
+    ("date format", re.compile(r"""((?:Date\.parse|SimpleDateFormat)\(\s*['"][^'"]+['"])""")),
+)
 _GROOVY_METHOD = re.compile(r"^(?!return\b|else\b|new\b)(?:[A-Za-z][\w.]*(?:<[^>]*>|\[\])?\s+)+(\w+)\s*\(")
 
 
-def _scan_handwritten_checks(display_path: str, source: str, inventory: dict | None = None) -> list[dict]:
-    """List every hand-written date/time pattern and input type list: known ones warn, new ones are errors."""
-    path = display_path.replace("\\", "/")
-    if path != "hubitat-mcp-server.groovy" and not path.startswith("libraries/"):
-        return []
-    known = (HANDWRITTEN_INVENTORY if inventory is None else inventory).get(path, {})
+def handwritten_sites(source: str) -> list[tuple[int, str, str, str]]:
+    """Every hand-written check in a source: (line, kind, key, source line). The key is `method | text`."""
     lines = source.split("\n")
     masked = _block_comment_mask(lines)
-    findings, seen, method = [], {}, ""
+    sites, method = [], ""
     for line_num, original in enumerate(lines, start=1):
         if masked[line_num - 1]:
             continue
@@ -743,29 +703,41 @@ def _scan_handwritten_checks(display_path: str, source: str, inventory: dict | N
         if declared:
             method = declared.group(1)
         line = _strip_line_comment(original)
-        for kind, pattern in HANDWRITTEN_CHECKS.items():
-            if not pattern.search(line):
-                continue
-            seen[method] = seen.get(method, 0) + 1
-            old = seen[method] <= known.get(method, 0)
-            findings.append({
-                "file": display_path,
-                "line": line_num,
-                "rule": "HANDWRITTEN_CHECK",
-                "message": f"Hand-written {kind} in {method}: " + (
-                    "check it against the hub and remove it where the hub supplies the answer (issue #561)." if old else
-                    "read the value with the hub's own function (timeToday, toDateTime) or use the type the page "
-                    "declares. If the hub supplies neither, add the method to HANDWRITTEN_INVENTORY."),
-                "severity": "warning" if old else "error",
-                "source": original.strip(),
-            })
-    for name, count in known.items():
-        if seen.get(name, 0) < count:
-            findings.append({
-                "file": display_path, "line": 1, "rule": "HANDWRITTEN_CHECK", "severity": "error", "source": name,
-                "message": f"{name} now has {seen.get(name, 0)} hand-written checks, not {count}: "
-                           "lower or remove its HANDWRITTEN_INVENTORY entry.",
-            })
+        if "description:" in line:
+            continue
+        for kind, pattern in _HANDWRITTEN_SITES:
+            for text in pattern.findall(line):
+                sites.append((line_num, kind, f"{method} | {' '.join(text.split())}", original.strip()))
+    return sites
+
+
+def _scan_handwritten_checks(display_path: str, source: str, inventory: dict | None = None) -> list[dict]:
+    path = display_path.replace("\\", "/")
+    if path != "hubitat-mcp-server.groovy" and not path.startswith("libraries/"):
+        return []
+    if inventory is None:
+        inventory = json.loads(HANDWRITTEN_FILE.read_text(encoding="utf-8"))
+    known = inventory.get(path, {})
+    findings, seen = [], set()
+    for line_num, kind, key, original in handwritten_sites(source):
+        seen.add(key)
+        cls = known.get(key)
+        if cls in ("arg", "reads-hub", "frozen"):
+            continue
+        findings.append({
+            "file": display_path, "line": line_num, "rule": "HANDWRITTEN_CHECK", "source": original,
+            "severity": "warning" if cls == "copies-hub" else "error",
+            "message": f"Hand-written {kind} that copies the hub ({key}): replace it with the hub's own answer (issue #561)."
+            if cls == "copies-hub" else
+            f"New hand-written {kind} ({key}). Let the hub validate, call the hub's own function, or read the "
+            f"page's own descriptor. If it only checks the tool's own arguments or reads hub text, add it to "
+            f"tests/handwritten_checks.json as one of {', '.join(HANDWRITTEN_CLASSES[:2])}.",
+        })
+    for key in sorted(set(known) - seen):
+        findings.append({
+            "file": display_path, "line": 1, "rule": "HANDWRITTEN_CHECK", "severity": "error", "source": key,
+            "message": f"tests/handwritten_checks.json lists a check that is gone ({key}): remove its entry.",
+        })
     return findings
 
 
