@@ -417,10 +417,14 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     // settings and locals) still apply there.
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
-                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient]
+                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient, cloud: _isCloudRequest()]
     Map snapshot = _hubReadSnapshot(null, args, work)
     if (work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
+    }
+    if (snapshot.state == "unscheduled") {
+        mcpLog("warn", "mrtr", "Could not schedule the background read for ${tool}; running it in its request")
+        return _executeWithDeviceReadContext(tool, args, null)
     }
     if (snapshot.state == "pending") return [status: "in_progress", tool: tool]
     context.fetchedAt = snapshot.fetchedAt
@@ -482,7 +486,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 NATIVE_LOG_SNAPSHOTS[key].work = deviceRead
                 NATIVE_LOG_SNAPSHOTS[key].scope = deviceRead.scope
             }
-            job = [key: key, owner: owner, fetchId: fetchId, query: query]
+            job = [key: key, owner: owner, fetchId: fetchId, query: query, device: deviceRead != null]
         }
         def snapshot = NATIVE_LOG_SNAPSHOTS[key]
         fetchId = snapshot.fetchId
@@ -508,6 +512,8 @@ private Map _observeHubReadSnapshot(String key, String fetchId, Map job, Map arg
             synchronized (NATIVE_LOG_SNAPSHOTS) {
                 if (NATIVE_LOG_SNAPSHOTS[key]?.fetchId == job.fetchId) NATIVE_LOG_SNAPSHOTS.remove(key)
             }
+            // A tool read the hub refused to schedule runs in its request instead (see _deviceReadSnapshot).
+            if (job.device == true) return [state: "unscheduled"]
             throw scheduleError
         }
     }
@@ -554,8 +560,11 @@ def _runNativeLogFetchBody(Map job = [:]) {
     }
     Map result
     Map caller = callerClient
+    Long previousWorkerStart = mrtrWorkerSliceStartedAt
     try {
         if (work != null) {
+            _keepRequestSettings([cloud: work.cloud == true])
+            mrtrWorkerSliceStartedAt = now()
             if (work.scope != _deviceReadAccessScope()) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
@@ -587,6 +596,10 @@ def _runNativeLogFetchBody(Map job = [:]) {
         if (work != null) result.scope = work.scope
     } finally {
         callerClient = caller
+        if (work != null) {
+            _keepRequestSettings(null)
+            mrtrWorkerSliceStartedAt = previousWorkerStart
+        }
     }
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
