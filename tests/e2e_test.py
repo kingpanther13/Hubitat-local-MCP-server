@@ -12394,13 +12394,13 @@ def updated() {}
             assert "Visual Rule Builder 1.0 rules have no run button" in str(ran.get("error")) \
                 and "Nothing was dispatched" in str(ran.get("error")), ran
 
-    def _check_visual_rule_health(self, rule_id: Any) -> None:
+    def _check_visual_rule_health(self, rule_id: Any, version: str) -> None:
         # hub_get_rule reports a Visual Rule's engine-native verdict instead of refusing it.
         vh = self.client.call_tool("hub_read_rules", {
             "tool": "hub_get_rule", "args": {"ruleId": int(rule_id)}})["health"]
-        assert vh.get("ruleFormat") in ("vrb-graph", "vrb-classic"), \
-            f"hub_get_rule did not recognize Visual Rule {rule_id}: {vh}"
-        if vh.get("ruleFormat") == "vrb-graph":
+        assert vh.get("ruleFormat") == ("vrb-graph" if version == "2.0" else "vrb-classic"), \
+            f"hub_get_rule did not report Visual Rule {rule_id} as a {version} rule: {vh}"
+        if version == "2.0":
             assert vh.get("broken") is False, f"a freshly created healthy 2.0 rule should report broken:false: {vh}"
 
     @test("visual_rules")
@@ -12451,7 +12451,7 @@ def updated() {}
                 assert fb["response"].get("success") is True, fb["response"]
                 assert fb["response"].get("previousDefinition") == got.get("definition"), fb["response"]
 
-            self._check_visual_rule_health(rule_id)
+            self._check_visual_rule_health(rule_id, "1.0")
             self._check_visual_rule_call_rule(rule_id, "1.0", switch_id)
 
             # RENAME of a paused rule keeps it paused.
@@ -12513,7 +12513,7 @@ def updated() {}
                  "definition": self._vrb_definition("1.0", switch_id, "Turns off")},
                 f"Rule {rule_id} is a Visual Rule Builder 2.0 rule", "nothing was written")
 
-            self._check_visual_rule_health(rule_id)
+            self._check_visual_rule_health(rule_id, "2.0")
             self._check_visual_rule_call_rule(rule_id, "2.0", switch_id)
 
             # EDIT: the read's definition with the 'Turns on' variant.
@@ -12672,6 +12672,9 @@ def updated() {}
         masked = self._vrb_definition("2.0", switch_id, "Turns off")
         masked["nodes"][0]["config"]["note"] = "access_token=***redacted (access token)***"
         self._set_visual_rule_refused({"name": refused_name, "definition": masked, "confirm": True}, "redaction marker")
+        # The same marker in a JSON-string definition, spelled with JSON escapes.
+        escaped = json.dumps(masked).replace("***redacted", "\\u002a" * 3 + "redacted")
+        self._set_visual_rule_refused({"name": refused_name, "definition": escaped, "confirm": True}, "redaction marker")
         assert self._find_visual_rule_id_by_name(refused_name, strict=True) is None, \
             "a refused hub_set_visual_rule create must not create the rule"
 
@@ -21224,7 +21227,14 @@ def updated() {}
                     print(f"  [WARN] Failed to delete native app {app_id}: {exc}")
             self.created_native_app_ids.clear()
             try:
-                nrules = self.client.call_tool("hub_manage_rule_machine", {"tool": "hub_list_rules", "args": {}})
+                try:
+                    nrules = self.client.call_tool("hub_manage_rule_machine", {"tool": "hub_list_rules", "args": {}})
+                except McpToolError as exc:
+                    # A failed Rule Machine lookup still lists the Visual Rules.
+                    nrules = _tool_error_payload(exc)
+                    if not nrules.get("rules"):
+                        raise
+                    print(f"  [WARN] Native rule sweep has a partial list: {nrules.get('error')}")
                 nlist = nrules if isinstance(nrules, list) else nrules.get("rules", [])
                 for r in nlist:
                     rname = r.get("name") or r.get("label") or ""

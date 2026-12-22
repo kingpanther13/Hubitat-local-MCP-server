@@ -435,10 +435,10 @@ def toolGetVisualRule(args) {
 def toolSetVisualRule(args) {
     requireDestructiveConfirm(args?.confirm as Boolean)
     String name = args?.name?.toString()?.trim()
-    if (_isRedactionMarker(groovy.json.JsonOutput.toJson([args?.name, args?.definition]))) {
+    Map shape = args?.definition != null ? _vrbDefinitionShape(args.definition) : null
+    if (_isRedactionMarker(groovy.json.JsonOutput.toJson([args?.name, shape?.doc]))) {
         throw new IllegalArgumentException("name or definition contains a redaction marker: the stored value holds a secret that reads hide. Send the real value in its place; nothing was written.")
     }
-    Map shape = args?.definition != null ? _vrbDefinitionShape(args.definition) : null
     if (args?.ruleId == null) {
         if (!name) throw new IllegalArgumentException("name is required when creating a Visual Rule (ruleId omitted).")
         if (shape == null) throw new IllegalArgumentException("definition is required when creating a Visual Rule. See hub_get_tool_guide(section='visual_rule_reference').")

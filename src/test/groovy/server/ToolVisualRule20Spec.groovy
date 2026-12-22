@@ -466,6 +466,25 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         posts.isEmpty()
     }
 
+    def "a JSON-string definition whose escapes decode to a redaction marker is refused before any write"() {
+        given:
+        enableWrite()
+        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph())])
+        stubPosts([])
+        def masked = graph()
+        masked.nodes[3].config.notificationMessage = script._appConfigRedactedMarker()
+        String escaped = json(masked).replace('***redacted', '\\u002a\\u002a\\u002aredacted')
+
+        when:
+        script.toolSetVisualRule([ruleId: 31, definition: escaped, confirm: true])
+
+        then:
+        escaped.contains('u002aredacted')
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('redaction marker')
+        posts.isEmpty()
+    }
+
     def "a rule that was not running keeps the new document as an inactive draft"() {
         given:
         enableWrite()
