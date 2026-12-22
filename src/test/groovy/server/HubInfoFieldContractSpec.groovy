@@ -406,25 +406,38 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.platformUpdate.updateCheck == 'unavailable'
     }
 
-    def "getHubInfo reports the update its own live check finds when the hub data does not show it yet"() {
+    @spock.lang.Unroll
+    def "getHubInfo available follows the live update check (#status, upgrade #upgrade, hub data #hubData)"() {
         given:
         sharedLocation.hub = new TestHub()
         hubGet.register('/hub2/hubData') { params -> hubData }
         hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
-        hubGet.register('/hub/cloud/checkForUpdate') { params -> '{"status":"UPDATE_AVAILABLE","upgrade":true,"version":"2.5.3.158"}' }
+        hubGet.register('/hub/cloud/checkForUpdate') { params ->
+            groovy.json.JsonOutput.toJson([status: status, version: version] + (upgrade == null ? [:] : [upgrade: upgrade]))
+        }
 
         when:
         def update = script.toolGetHubInfo([includeUpdateStatus: true]).platformUpdate
 
         then:
-        update.available == true
-        update.availableVersion == '2.5.3.158'
-        !update.containsKey('note')
+        update.available == available
+        update.availableVersion == availableVersion
+        update.containsKey('note') == note
         update.installStatus == [status: 'IDLE']
-        update.updateCheck.version == '2.5.3.158'
+        update.updateCheck.status == status
 
         where:
-        hubData << ['{"alerts":{"platformUpdateAvailable":false}}', '{"alerts":{"alertItems":[]}}']
+        hubData                                                                          | status                | version     | upgrade | available | availableVersion | note
+        '{"alerts":{"platformUpdateAvailable":false}}'                                   | 'UPDATE_AVAILABLE'    | '2.5.3.158' | true    | true      | '2.5.3.158'      | false
+        '{"alerts":{"alertItems":[]}}'                                                   | 'UPDATE_AVAILABLE'    | '2.5.3.158' | 'true'  | true      | '2.5.3.158'      | false
+        // An older version on offer is not an update.
+        '{"alerts":{"platformUpdateAvailable":false}}'                                   | 'UPDATE_AVAILABLE'    | '2.5.3.158' | false   | false     | null             | false
+        '{"alerts":{"platformUpdateAvailable":true,"platformUpdateVersion":"2.5.3.158"}}' | 'UPDATE_AVAILABLE'    | '2.5.3.158' | 'false' | false     | null             | false
+        // No word on which is newer: the hub data's answer stands.
+        '{"alerts":{"platformUpdateAvailable":false}}'                                   | 'UPDATE_AVAILABLE'    | '2.5.3.158' | null    | false     | null             | false
+        '{"alerts":{"platformUpdateAvailable":true,"platformUpdateVersion":"2.5.3.158"}}' | 'NO_UPDATE_AVAILABLE' | null        | null    | false     | null             | false
+        'not json'                                                                       | 'NO_UPDATE_AVAILABLE' | null        | null    | false     | null             | false
+        'not json'                                                                       | 'UPDATE_AVAILABLE'    | '2.5.3.158' | null    | null      | null             | true
     }
 
     @spock.lang.Unroll

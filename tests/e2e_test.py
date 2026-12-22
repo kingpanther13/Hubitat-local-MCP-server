@@ -16311,8 +16311,9 @@ def updated() {}
             check = with_status["platformUpdate"].get("updateCheck")
             assert check == "unavailable" or (isinstance(check, dict) and check.get("status") and "accountEmails" not in check), \
                 "includeUpdateStatus must return the hub's update check without the account emails"
-            if check != "unavailable" and check["status"] == "UPDATE_AVAILABLE":
-                assert with_status["platformUpdate"].get("available") is True, \
+            if check != "unavailable" and (check["status"] == "NO_UPDATE_AVAILABLE" or "upgrade" in check):
+                newer = check["status"] == "UPDATE_AVAILABLE" and str(check["upgrade"]).lower() == "true"
+                assert with_status["platformUpdate"].get("available") is newer, \
                     f"available must agree with the hub's own update check: {with_status['platformUpdate']}"
         try:
             answered = self.client.call_tool("hub_get_info", {"includeUpdateStatus": "true"})
