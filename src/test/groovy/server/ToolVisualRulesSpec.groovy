@@ -8,7 +8,7 @@ import support.ToolSpecBase
 
 /**
  * Spec for hub_get_visual_rule and hub_set_visual_rule (McpVisualRulesLib): the read of both builder
- * versions, the 1.0 save, the create route and the argument checks. The 2.0 save contract is in
+ * versions, the 1.0 refusals, the create route and the argument checks. The 2.0 save contract is in
  * ToolVisualRule20Spec; backup and restore in ToolVisualRuleRestoreSpec; listing in ToolListRmRulesSpec.
  *
  * Hub API contracts exercised here:
@@ -18,7 +18,7 @@ import support.ToolSpecBase
  *   GET  /app/ruleBuilderJson/<id>               -> raw state of ANY app ({} when nonexistent); only the
  *                                                   whenNodes+thenNodes shape identifies a 1.0 rule
  *   GET  /installedapp/createchild/hubitat/Visual Rule Builder <v>/parent/<id> -> 302 to the new child
- *   POST /app/ruleBuilderJson/<id>               body {name, rulePaused, whenNodes, thenNodes, elseNodes}
+ *                                                   (GET only: the 1.0 builder is read-only)
  *   GET  /installedapp/forcedelete/<id>/quiet    -> delete
  *   GET  /installedapp/json/<id>                 -> {id,name,type,disabled,user}
  *
@@ -28,7 +28,6 @@ import support.ToolSpecBase
 class ToolVisualRulesSpec extends ToolSpecBase {
 
     private static final String GRAPH_NOT_FOUND = '{"success":false,"message":"Internal error occurred"}'
-    private static final String CREATE_1_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 1.0/parent/700'
     private static final String CREATE_2_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/700'
     private static final String PAUSED = " <span class='text-red'>(Paused)</span>"
 
@@ -215,6 +214,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         result.name == 'Literal (Paused)'
         result.paused == true
         result.definition == classicDefinition()
+        result.note.startsWith('Visual Rule Builder 1.0 is read-only')
         !result.containsKey('activated')
     }
 
@@ -269,57 +269,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         ex.message.contains('ruleId is required')
     }
 
-    // ==================== hub_set_visual_rule: 1.0 ====================
-
-    def "create of a 1.0 node list makes a 1.0 child, saves once and confirms with one read-back"() {
-        given:
-        enableWrite()
-        registerAppsList([])
-        stubRaw(801)
-        stubPostJson()
-        hubGet.register('/app/ruleBuilderJson/801') { json(classicDefinition() + [name: 'New', rulePaused: false]) }
-
-        when:
-        def result = script.toolSetVisualRule([name: 'New', definition: classicDefinition(), confirm: true])
-
-        then:
-        result == [success: true, ruleId: 801, name: 'New', version: '1.0', created: true]
-        rawPaths == [CREATE_1_0]
-        posts.size() == 1
-        posts[0].path == '/app/ruleBuilderJson/801'
-        posts[0].body == [name: 'New', rulePaused: false] + classicDefinition()
-    }
-
-    def "a 1.0 create whose read-back does not confirm deletes the new rule and fails"() {
-        given:
-        enableWrite()
-        registerAppsList([])
-        stubRaw(801)
-        stubPostJson()
-        hubGet.register('/app/ruleBuilderJson/801') { json([:]) }
-        hubGet.register('/installedapp/json/801') { throw new HubHttpException(404) }
-
-        when:
-        def result = script.toolSetVisualRule([name: 'New', definition: classicDefinition(), confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('reading the rule back')
-        result.note.contains('was deleted again')
-        rawPaths == [CREATE_1_0, '/installedapp/forcedelete/801/quiet']
-    }
-
-    def "a definition sent as a JSON string is accepted"() {
-        given:
-        enableWrite()
-        registerAppsList([])
-        stubRaw(801)
-        stubPostJson()
-        hubGet.register('/app/ruleBuilderJson/801') { json(classicDefinition() + [name: 'New', rulePaused: false]) }
-
-        expect:
-        script.toolSetVisualRule([name: 'New', definition: json(classicDefinition()), confirm: true]).success == true
-    }
+    // ==================== hub_set_visual_rule: arguments and 1.0 refusals ====================
 
     @Unroll
     def "a bad definition is refused before any hub call: #label"() {
@@ -339,10 +289,10 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
         where:
         label                 | definition                                                   | message
-        'unknown 1.0 key'     | classicDefinition() + [rulePaused: true]                     | 'Unknown 1.0 definition key(s): rulePaused'
+        '1.0 node list'       | classicDefinition()                                          | 'definition is a 1.0 node list; nothing was written'
         'editor-form shape'   | [triggers: [], thenActions: []]                              | 'definition must be'
         'nodes not a list'    | [nodes: [a: 1], edges: []]                                   | 'definition.nodes must be a list'
-        'node list of scalar' | [whenNodes: ['x'], thenNodes: []]                            | 'definition.whenNodes must be a list of node objects'
+        '1.0 as JSON string'  | json(classicDefinition())                                    | 'migrate it on the hub'
         'JSON array string'   | '[1,2]'                                                      | 'definition must be'
         'invalid JSON string' | '{nope'                                                      | 'not valid JSON'
     }
@@ -365,86 +315,33 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
         where:
         label                 | args                                  | message
-        'create without name' | [definition: classicDefinition()]     | 'name is required'
+        'create without name' | [definition: graphDefinition()]       | 'name is required'
         'create without doc'  | [name: 'X']                           | 'definition is required'
         'edit with nothing'   | [ruleId: 31]                          | 'Nothing to change'
     }
 
-    def "a 1.0 edit replaces the nodes, keeps the pause and returns the previous definition"() {
-        given:
-        enableWrite()
-        def stored = classicDefinition() + [name: 'Old', rulePaused: true]
-        registerClassic(100, stored)
-        stubPostJson { path, body -> stored = new JsonSlurper().parseText(body); null }
-        hubGet.register('/app/ruleBuilderJson/100') { json(stored) }
-        def replacement = classicDefinition() + [elseNodes: [[actionType: 'turnOn', deviceIds: [122], switches: [122], index: 0, type: 'else']]]
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 100, definition: replacement, confirm: true])
-
-        then:
-        result.success == true
-        result.version == '1.0'
-        result.previousDefinition == classicDefinition()
-        posts.size() == 1
-        posts[0].body.rulePaused == true
-        posts[0].body.name == 'Old'
-        posts[0].body.elseNodes.size() == 1
-    }
-
-    def "a 1.0 rename re-saves the stored nodes under the new name"() {
-        given:
-        enableWrite()
-        def stored = classicDefinition() + [name: 'Old', rulePaused: false]
-        registerClassic(100, stored)
-        stubPostJson { path, body -> stored = new JsonSlurper().parseText(body); null }
-        hubGet.register('/app/ruleBuilderJson/100') { json(stored) }
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 100, name: 'New name', confirm: true])
-
-        then:
-        result.success == true
-        result.name == 'New name'
-        !result.containsKey('previousDefinition')
-        posts[0].body == [name: 'New name', rulePaused: false] + classicDefinition()
-    }
-
-    def "a 1.0 edit whose read-back differs reports success false"() {
-        given:
-        enableWrite()
-        registerClassic(100, classicDefinition() + [name: 'Old', rulePaused: false])
-        stubPostJson()
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 100, name: 'New name', confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('reading the rule back')
-    }
-
     @Unroll
-    def "an edit whose definition is the other version's shape is refused before writing (#ruleVersion rule)"() {
+    def "a 1.0 rule is refused before writing: #label"() {
         given:
         enableWrite()
-        if (ruleVersion == '2.0') registerGraph(31, [name: 'R', rulePaused: false, ruleJson: json(graphDefinition())])
-        else registerClassic(31, classicDefinition() + [name: 'R', rulePaused: false])
+        registerClassic(31, stored)
+        hubGet.register('/installedapp/json/31') { json([id: 31, name: 'R', type: 'Visual Rule Builder 1.0']) }
         stubPostJson()
 
         when:
-        script.toolSetVisualRule([ruleId: 31, definition: definition, confirm: true])
+        script.toolSetVisualRule([ruleId: 31, confirm: true] + args)
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains("is a Visual Rule Builder ${ruleVersion} rule")
-        ex.message.contains('nothing was written')
+        ex.message.contains('Rule 31 is a Visual Rule Builder 1.0 rule; nothing was written')
+        ex.message.contains('migrate it on the hub')
         posts.isEmpty()
 
         where:
-        ruleVersion | definition
-        '2.0'       | classicDefinition()
-        '1.0'       | graphDefinition()
+        label               | args                            | stored
+        'rename'            | [name: 'New']                   | classicDefinition() + [name: 'R', rulePaused: false]
+        '2.0 document'      | [definition: graphDefinition()] | classicDefinition() + [name: 'R', rulePaused: false]
+        'never-saved rule'  | [definition: graphDefinition()] | [:]
     }
 
     def "an edit of an app that is not a Visual Rule writes nothing"() {
@@ -513,7 +410,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         stubRaw(801)
 
         when:
-        def result = script.toolSetVisualRule([name: 'New', definition: classicDefinition(), confirm: true])
+        def result = script.toolSetVisualRule([name: 'New', definition: graphDefinition(), confirm: true])
 
         then:
         result.success == false
@@ -572,35 +469,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         result.version == '1.0'
         result.paused == false
         result.definition == [whenNodes: [], thenNodes: [], elseNodes: []]
-        result.note == 'This rule has no document yet (created, never saved).'
-    }
-
-    def "a never-saved 1.0 rule takes a 1.0 definition but refuses a rename alone"() {
-        given:
-        enableWrite()
-        def stored = [:]
-        registerClassic(105, [:])
-        hubGet.register('/app/ruleBuilderJson/105') { json(stored) }
-        hubGet.register('/installedapp/json/105') { json([id: 105, name: '', type: 'Visual Rule Builder 1.0']) }
-        stubPostJson { path, body -> stored = new JsonSlurper().parseText(body); null }
-
-        when:
-        def rename = script.toolSetVisualRule([ruleId: 105, name: 'Only a name', confirm: true])
-
-        then:
-        rename.success == false
-        rename.error.contains('no stored document yet')
-        posts.isEmpty()
-
-        when:
-        def edit = script.toolSetVisualRule([ruleId: 105, name: 'Porch', definition: classicDefinition(), confirm: true])
-
-        then:
-        edit.success == true
-        edit.version == '1.0'
-        edit.previousDefinition == [whenNodes: [], thenNodes: [], elseNodes: []]
-        posts.size() == 1
-        posts[0].body == [name: 'Porch', rulePaused: false] + classicDefinition()
+        result.note.startsWith('This rule has no document yet (created, never saved). Visual Rule Builder 1.0 is read-only')
     }
 
     def "a 2.0 rule whose read fails is reported unreadable, never as not a Visual Rule"() {
@@ -631,80 +500,6 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
         where:
         tool << ['hub_set_visual_rule', 'hub_get_visual_rule']
-    }
-
-    // ==================== 1.0 save failures ====================
-
-    def "a 1.0 edit whose POST throws fails and says to read the rule"() {
-        given:
-        enableWrite()
-        registerClassic(100, classicDefinition() + [name: 'Old', rulePaused: false])
-        stubPostJson { path, body -> throw new RuntimeException('timeout') }
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 100, name: 'New', confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('Saving Visual Rule 100 failed: timeout')
-        result.note.contains('hub_get_visual_rule(ruleId=100)')
-    }
-
-    @Unroll
-    def "a 1.0 edit whose POST answers a failure reports it: #label"() {
-        given:
-        enableWrite()
-        registerClassic(100, classicDefinition() + [name: 'Old', rulePaused: false])
-        stubPostJson { path, body -> answer }
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 100, name: 'New', confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('the hub refused the save')
-        result.error.contains(message)
-
-        where:
-        label        | answer                                                | message
-        'success'    | [success: false, message: 'Rule not found']           | 'Rule not found'
-    }
-
-    @Unroll
-    def "a 1.0 edit whose POST answer is not JSON is judged by the read-back: landed=#landed"() {
-        given:
-        enableWrite()
-        registerClassic(100, classicDefinition() + [name: 'Old', rulePaused: false])
-        stubPostJson { path, body ->
-            if (landed) registerClassic(100, classicDefinition() + [name: 'New', rulePaused: false])
-            [_unparseable: true, message: 'non-JSON body']
-        }
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 100, name: 'New', confirm: true])
-
-        then:
-        result.success == landed
-        landed || result.error.contains('reading the rule back')
-
-        where:
-        landed << [true, false]
-    }
-
-    def "a 1.0 edit whose new nodes did not land fails even when the counts match"() {
-        given:
-        enableWrite()
-        registerClassic(100, classicDefinition() + [name: 'Old', rulePaused: false])
-        stubPostJson()
-        def changed = classicDefinition()
-        changed.thenNodes = [[actionType: 'turnOn', deviceIds: [123], switches: [123], index: 0, type: 'then']]
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 100, definition: changed, confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('reading the rule back')
     }
 
     // ==================== create reconcile ====================
@@ -879,7 +674,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         'a missing confirm'| true        | [name: 'X', definition: [whenNodes: [], thenNodes: []]]                 | 'SAFETY CHECK FAILED'
         'a missing confirm'| false       | [name: 'X', definition: [whenNodes: [], thenNodes: []]]                 | 'SAFETY CHECK FAILED'
         'the removed paused argument' | false | [ruleId: 31, paused: true, confirm: true]                       | 'paused'
-        'an unknown 1.0 key' | false     | [name: 'X', definition: [whenNodes: [], thenNodes: [], x: 1], confirm: true] | 'Unknown 1.0 definition key(s): x'
+        'a 1.0 node list'  | false       | [name: 'X', definition: [whenNodes: [], thenNodes: []], confirm: true]  | 'definition is a 1.0 node list; nothing was written'
     }
 
     @Unroll
@@ -941,16 +736,16 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         enableWrite()
         registerAppsList([])
         stubRaw(801)
-        stubPostJson()
-        hubGet.register('/app/ruleBuilderJson/801') { json(classicDefinition() + [name: 'New', rulePaused: false]) }
+        stubPostJson { path, body -> [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
 
         when:
-        def response = mcpDriver.callTool('hub_set_visual_rule', [name: 'New', definition: json(classicDefinition()), confirm: true])
+        def response = mcpDriver.callTool('hub_set_visual_rule', [name: 'New', definition: json(graphDefinition()), confirm: true])
 
         then:
         def inner = mcpDriver.parseInner(response)
         inner.success == true
-        inner.version == '1.0'
+        inner.version == '2.0'
+        new JsonSlurper().parseText(posts[0].body.ruleJson as String) == graphDefinition()
 
         where:
         useGateways << [true, false]

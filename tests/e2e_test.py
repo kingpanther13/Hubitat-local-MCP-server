@@ -12169,13 +12169,13 @@ def updated() {}
     # GROUP 4b2: visual_rules -- the Visual Rules Builder tools
     # (hub_get_visual_rule / hub_set_visual_rule; listing through hub_list_rules, delete through
     # hub_delete_native_app, pause/resume/run through hub_call_rule).
-    # A Visual Rule is one JSON document: a 2.0 graph ({version, nodes, edges}) saved with one POST
-    # to /app/ruleBuilder20Json, or a 1.0 node list ({whenNodes, thenNodes, elseNodes}). The
-    # definition's shape picks the builder; the hub validates a 2.0 document itself.
+    # A Visual Rule is one JSON document, a 2.0 graph ({version, nodes, edges}) saved with one POST to
+    # /app/ruleBuilder20Json; the hub validates it. The hub's 1.0 builder is read-only, so no 1.0 rule
+    # can be made here and only the 1.0 refusals are tested.
     # -----------------------------------------------------------------------
 
-    def _vrb_definition(self, version: str, switch_id: int, switch_event: str) -> dict:
-        """The same rule in either builder's shape: when the test switch fires `switch_event`,
+    def _vrb_definition(self, switch_id: int, switch_event: str) -> dict:
+        """When the test switch fires `switch_event`,
         re-assert that same state.
 
         HARMLESS-STRAND INVARIANT: the action always MATCHES the trigger event
@@ -12183,14 +12183,6 @@ def updated() {}
         re-assert the state the switch already reached; an opposing action stranded across runs
         would revert every command the switch tests send."""
         action = "turnOff" if switch_event == "Turns off" else "turnOn"
-        if version == "1.0":
-            return {
-                "whenNodes": [{"triggerType": "switch", "switches": [switch_id], "deviceIds": [switch_id],
-                               "switchEvent": switch_event, "index": 0, "type": "when"}],
-                "thenNodes": [{"actionType": action, "switches": [switch_id], "deviceIds": [switch_id],
-                               "index": 0, "type": "then"}],
-                "elseNodes": [],
-            }
         # The hub's 2.0 schema: every node carries kind (category) and type (variety) plus config;
         # a valid rule has exactly one triggerMerge and one decision, which exits on "true".
         return {
@@ -12254,16 +12246,12 @@ def updated() {}
 
     @staticmethod
     def _assert_trigger_device(got: Any, switch_id: Any, where: str = "") -> None:
-        """Assert the test switch's id is on the rule's trigger node, in whichever shape it speaks.
+        """Assert the test switch's id is on the rule's trigger node.
         A blob substring match would false-pass on any field that happens to contain the digits."""
         definition = got.get("definition") or {}
-        if got.get("version") == "1.0":
-            trigger_node = (definition.get("whenNodes") or [None])[0]
-        else:
-            trigger_node = next((n for n in definition.get("nodes", []) if n.get("kind") == "trigger"), None)
+        trigger_node = next((n for n in definition.get("nodes", []) if n.get("kind") == "trigger"), None)
         assert isinstance(trigger_node, dict), f"no trigger node in the {where}read-back: {got}"
-        trigger_devices = (trigger_node.get("deviceIds")
-                           or (trigger_node.get("config") or {}).get("switches") or [])
+        trigger_devices = (trigger_node.get("config") or {}).get("switches") or []
         assert int(switch_id) in trigger_devices, \
             f"trigger device {switch_id} not on the {where}trigger node: {trigger_node}"
 
@@ -12375,7 +12363,7 @@ def updated() {}
                 assert row is not None and row.get("name") == expected_name and row.get("paused") is paused, \
                     f"hub_list_rules must keep the typed name and the real pause state: {row}"
                 assert row.get("status") == ("paused" if paused else "active"), row
-                if own.get("version") == "2.0" and paused:
+                if paused:
                     # A rename of a paused rule keeps it paused; the hub keeps its document activated.
                     again = self._set_visual_rule(ruleId=int(rule_id), name=expected_name)
                     assert again.get("success") is True and again.get("activated") is True, again
@@ -12386,9 +12374,9 @@ def updated() {}
                 assert health.get("paused") is paused and health.get("label") == expected_name, \
                     f"health disagrees with the Visual Rule's own state/name: {health}"
 
-    def _check_visual_rule_call_rule(self, rule_id: Any, version: str, switch_id: int) -> None:
+    def _check_visual_rule_call_rule(self, rule_id: Any, switch_id: int) -> None:
         """hub_call_rule on a Visual Rule: stop/start refused, pause/resume through the builder,
-        run through the 2.0 run endpoint (refused for 1.0, which has no run button)."""
+        run through the builder's run endpoint."""
         for action in ("stop", "start"):
             try:
                 no_stop = self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": action})
@@ -12405,107 +12393,22 @@ def updated() {}
             assert self._get_visual_rule(rule_id).get("paused") is paused, f"hub_call_rule {action} did not land"
             row = self._visual_rule_row(rule_id)
             assert row is not None and row.get("paused") is paused, f"hub_list_rules must show paused={paused}: {row}"
-        if version == "2.0":
-            # The rule's action turns the switch off, so the switch is turned on first: a run that
-            # did nothing would leave it on.
-            self.client.call_tool("hub_call_device_command", {"deviceId": str(switch_id), "command": "on"})
-            lit = self._wait_attribute(switch_id, "switch", "on", timeoutMs=4000)
-            assert lit.get("converged") is True, f"the test switch did not turn on before the run: {lit}"
-            ran = self.client.call_tool_result("hub_call_rule", {"ruleId": int(rule_id), "action": "actions"})
-            assert ran.get("success") is True and ran.get("rmAction") == "ruleBuilderRun", ran
-            dark = self._wait_attribute(switch_id, "switch", "off", timeoutMs=8000)
-            assert dark.get("converged") is True, f"the Visual Rule's actions did not turn the switch off: {dark}"
-        else:
-            try:
-                ran = self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": "actions"})
-            except McpToolError as exc:
-                ran = _tool_error_payload(exc)
-            assert "Visual Rule Builder 1.0 rules have no run button" in str(ran.get("error")) \
-                and "Nothing was dispatched" in str(ran.get("error")), ran
+        # The rule's action turns the switch off, so the switch is turned on first: a run that
+        # did nothing would leave it on.
+        self.client.call_tool("hub_call_device_command", {"deviceId": str(switch_id), "command": "on"})
+        lit = self._wait_attribute(switch_id, "switch", "on", timeoutMs=4000)
+        assert lit.get("converged") is True, f"the test switch did not turn on before the run: {lit}"
+        ran = self.client.call_tool_result("hub_call_rule", {"ruleId": int(rule_id), "action": "actions"})
+        assert ran.get("success") is True and ran.get("rmAction") == "ruleBuilderRun", ran
+        dark = self._wait_attribute(switch_id, "switch", "off", timeoutMs=8000)
+        assert dark.get("converged") is True, f"the Visual Rule's actions did not turn the switch off: {dark}"
 
-    def _check_visual_rule_health(self, rule_id: Any, version: str) -> None:
+    def _check_visual_rule_health(self, rule_id: Any) -> None:
         # hub_get_rule reports a Visual Rule's engine-native verdict instead of refusing it.
         vh = self.client.call_tool("hub_read_rules", {
             "tool": "hub_get_rule", "args": {"ruleId": int(rule_id)}})["health"]
-        assert vh.get("ruleFormat") == ("vrb-graph" if version == "2.0" else "vrb-classic"), \
-            f"hub_get_rule did not report Visual Rule {rule_id} as a {version} rule: {vh}"
-        if version == "2.0":
-            assert vh.get("broken") is False, f"a freshly created healthy 2.0 rule should report broken:false: {vh}"
-
-    @test("visual_rules")
-    def test_visual_rule_classic_lifecycle(self) -> None:
-        # Visual Rule Builder 1.0 round trip: create from a node list, read, list, refusals that
-        # write nothing, the read fed back, hub_call_rule, rename, replace, delete.
-        switch_id = int(self.get_test_switch_id())
-        name = f"{PREFIX}VisualRule"
-        rule_id, created = self._create_visual_rule(
-            name, self._vrb_definition("1.0", switch_id, "Turns off"), "hub_set_visual_rule create (1.0)")
-        if created is not None:
-            assert created.get("version") == "1.0", f"a node list must create a 1.0 rule: {created}"
-        try:
-            got = self._get_visual_rule(rule_id)
-            assert got.get("success") is True and got.get("name") == name and got.get("version") == "1.0", got
-            assert got.get("paused") is False, got
-            assert sorted(got.get("definition") or {}) == ["elseNodes", "thenNodes", "whenNodes"], got
-            self._assert_trigger_device(got, switch_id)
-            row = self._visual_rule_row(rule_id)
-            assert row is not None, f"Visual Rule {rule_id} missing from hub_list_rules"
-            assert row.get("name") == name and row.get("version") == "1.0" and row.get("status") == "active", row
-
-            # A 2.0 document aimed at this 1.0 rule is refused before any write.
-            self._set_visual_rule_refused(
-                {"ruleId": int(rule_id), "confirm": True,
-                 "definition": self._vrb_definition("2.0", switch_id, "Turns off")},
-                f"Rule {rule_id} is a Visual Rule Builder 1.0 rule", "nothing was written")
-            # A misspelled 1.0 key is named, not read as an empty list.
-            self._set_visual_rule_refused(
-                {"ruleId": int(rule_id), "confirm": True, "definition": {
-                    "whenNodes": got["definition"]["whenNodes"], "thenNodez": got["definition"]["thenNodes"]}},
-                "thenNodez")
-            # Neither shape: refused before any write.
-            self._set_visual_rule_refused(
-                {"ruleId": int(rule_id), "confirm": True, "definition": {"triggers": []}},
-                "definition must be")
-            # Nothing to change.
-            self._set_visual_rule_refused({"ruleId": int(rule_id), "confirm": True}, "Nothing to change")
-            unchanged = self._get_visual_rule(rule_id)
-            assert unchanged.get("definition") == got.get("definition"), \
-                f"the refused edits must have left the rule untouched: {unchanged}"
-
-            # The read's definition sent straight back is accepted.
-            fb = self._soft_write(
-                lambda: self._set_visual_rule(ruleId=int(rule_id), definition=unchanged["definition"]),
-                lambda: True, "hub_set_visual_rule edit (1.0 read fed back)")
-            if not fb["relayDropped"]:
-                assert fb["response"].get("success") is True, fb["response"]
-                assert fb["response"].get("previousDefinition") == got.get("definition"), fb["response"]
-
-            self._check_visual_rule_health(rule_id, "1.0")
-            self._check_visual_rule_call_rule(rule_id, "1.0", switch_id)
-
-            # RENAME of a paused rule keeps it paused.
-            self._set_visual_rule_paused(rule_id, True)
-            renamed = f"{PREFIX}VisualRuleRenamed"
-            rp = self._soft_write(lambda: self._set_visual_rule(ruleId=int(rule_id), name=renamed),
-                                  lambda: True, "hub_set_visual_rule rename (1.0)")
-            if not rp["relayDropped"]:
-                assert rp["response"].get("success") is True, rp["response"]
-            got = self._get_visual_rule(rule_id)
-            assert got.get("name") == renamed and got.get("paused") is True, got
-            self._set_visual_rule_paused(rule_id, False)
-
-            # REPLACE with the 'Turns on' variant.
-            rr = self._soft_write(
-                lambda: self._set_visual_rule(ruleId=int(rule_id),
-                                              definition=self._vrb_definition("1.0", switch_id, "Turns on")),
-                lambda: True, "hub_set_visual_rule replace (1.0)")
-            if not rr["relayDropped"]:
-                assert rr["response"].get("success") is True, rr["response"]
-            got = self._get_visual_rule(rule_id)
-            assert "Turns on" in json.dumps(got.get("definition")), got
-            self._check_visual_literal_pause_name(rule_id, f"{PREFIX}VisualRuleLiteral (Paused)")
-        finally:
-            self._delete_visual_rule(rule_id)
+        assert vh.get("ruleFormat") == "vrb-graph", f"hub_get_rule did not report Visual Rule {rule_id} as a 2.0 rule: {vh}"
+        assert vh.get("broken") is False, f"a freshly created healthy 2.0 rule should report broken:false: {vh}"
 
     @test("visual_rules")
     def test_visual_rule_graph_lifecycle(self) -> None:
@@ -12515,7 +12418,7 @@ def updated() {}
         switch_id = int(self.get_test_switch_id())
         name = f"{PREFIX}VrbGraph"
         rule_id, created = self._create_visual_rule(
-            name, self._vrb_definition("2.0", switch_id, "Turns off"), "hub_set_visual_rule create (2.0)")
+            name, self._vrb_definition(switch_id, "Turns off"), "hub_set_visual_rule create (2.0)")
         if created is not None:
             assert created.get("version") == "2.0" and created.get("activated") is True, created
             assert not created.get("validationErrors"), created
@@ -12536,19 +12439,24 @@ def updated() {}
             row = self._visual_rule_row(rule_id)
             assert row is not None and row.get("version") == "2.0" and row.get("status") == "active", row
 
-            # A 1.0 node list aimed at this 2.0 rule is refused before any write.
+            # A 1.0 node list, a document of neither shape and an edit with nothing to change are
+            # refused before any write.
             self._set_visual_rule_refused(
-                {"ruleId": int(rule_id), "confirm": True,
-                 "definition": self._vrb_definition("1.0", switch_id, "Turns off")},
-                f"Rule {rule_id} is a Visual Rule Builder 2.0 rule", "nothing was written")
+                {"ruleId": int(rule_id), "confirm": True, "definition": {"whenNodes": [], "thenNodes": []}},
+                "definition is a 1.0 node list; nothing was written")
+            self._set_visual_rule_refused(
+                {"ruleId": int(rule_id), "confirm": True, "definition": {"triggers": []}}, "definition must be")
+            self._set_visual_rule_refused({"ruleId": int(rule_id), "confirm": True}, "Nothing to change")
+            assert self._get_visual_rule(rule_id).get("definition") == got.get("definition"), \
+                "the refused edits must have left the rule untouched"
 
-            self._check_visual_rule_health(rule_id, "2.0")
-            self._check_visual_rule_call_rule(rule_id, "2.0", switch_id)
+            self._check_visual_rule_health(rule_id)
+            self._check_visual_rule_call_rule(rule_id, switch_id)
 
             # EDIT: the read's definition with the 'Turns on' variant.
             ew = self._soft_write(
                 lambda: self._set_visual_rule(ruleId=int(rule_id),
-                                              definition=self._vrb_definition("2.0", switch_id, "Turns on")),
+                                              definition=self._vrb_definition(switch_id, "Turns on")),
                 lambda: True, "hub_set_visual_rule edit (2.0)")
             if not ew["relayDropped"]:
                 assert ew["response"].get("success") is True and ew["response"].get("activated") is True, ew["response"]
@@ -12612,7 +12520,7 @@ def updated() {}
         switch_id = int(self.get_test_switch_id())
         name = f"{PREFIX}VrbRestore"
         rule_id, _ = self._create_visual_rule(
-            name, self._vrb_definition("2.0", switch_id, "Turns off"), "hub_set_visual_rule create (restore fixture)")
+            name, self._vrb_definition(switch_id, "Turns off"), "hub_set_visual_rule create (restore fixture)")
         original = self._get_visual_rule(rule_id)
         self._set_visual_rule_paused(rule_id, True)
         try:
@@ -12688,17 +12596,20 @@ def updated() {}
         no_confirm_name = f"{PREFIX}VisualNoConfirm"
         self._set_visual_rule_refused({"ruleId": 99999999, "paused": True, "confirm": True}, "paused")
         self._set_visual_rule_refused(
-            {"name": no_confirm_name, "definition": self._vrb_definition("2.0", switch_id, "Turns off")}, "confirm")
+            {"name": no_confirm_name, "definition": self._vrb_definition(switch_id, "Turns off")}, "confirm")
         assert self._find_visual_rule_id_by_name(no_confirm_name, strict=True) is None, \
             "hub_set_visual_rule without confirm must not create the rule"
         refused_name = f"{PREFIX}VrbRefused"
         self._set_visual_rule_refused(
-            {"definition": self._vrb_definition("2.0", switch_id, "Turns off"), "confirm": True}, "name is required")
+            {"definition": self._vrb_definition(switch_id, "Turns off"), "confirm": True}, "name is required")
         self._set_visual_rule_refused({"name": refused_name, "confirm": True}, "definition is required")
         self._set_visual_rule_refused(
             {"name": refused_name, "definition": {"nodes": {"a": 1}, "edges": []}, "confirm": True},
             "definition.nodes must be a list")
-        masked = self._vrb_definition("2.0", switch_id, "Turns off")
+        self._set_visual_rule_refused(
+            {"name": refused_name, "definition": {"whenNodes": [], "thenNodes": []}, "confirm": True},
+            "definition is a 1.0 node list; nothing was written", "migrate it on the hub")
+        masked = self._vrb_definition(switch_id, "Turns off")
         masked["nodes"][0]["config"]["note"] = "access_token=***redacted (access token)***"
         self._set_visual_rule_refused({"name": refused_name, "definition": masked, "confirm": True}, "redaction marker")
         # The same marker in a JSON-string definition, spelled with JSON escapes.
@@ -12741,7 +12652,7 @@ def updated() {}
         self.created_device_dnis.append(dni)
         orphan_name = f"{PREFIX}VrbGoneDevice"
         orphan_id, _ = self._create_visual_rule(
-            orphan_name, self._vrb_definition("2.0", int(dev_id), "Turns off"), "hub_set_visual_rule create (device to delete)")
+            orphan_name, self._vrb_definition(int(dev_id), "Turns off"), "hub_set_visual_rule create (device to delete)")
         try:
             dw = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_virtual_device", {

@@ -1227,7 +1227,7 @@ A Visual Rule is one rule made in the hub's Visual Rules Builder: triggers (any 
 
 - List: `hub_list_rules` returns Visual Rules beside Rule Machine rules (`kind: 'visualRule'`, `version` '2.0' or '1.0', `status`).
 - Read: `hub_get_visual_rule(ruleId)` returns `name`, `version`, `paused` and `definition` (the hub's document). A 2.0 read adds `activated` (the document passed validation and has a live runtime; a paused rule keeps it but does not run), `validationErrors`, `validationIssues`, `referencedDeviceIds`, `revision` and `ruleAppCount` (`includeRuleApps: true` lists `ruleApps`, the apps a `runRule` action may target).
-- Write: `hub_set_visual_rule` (below). Pause, resume and run: `hub_call_rule`. Delete: `hub_delete_native_app`, which saves a restorable backup first.
+- Write: `hub_set_visual_rule` (below). Pause, resume and run: `hub_call_rule`. Delete: `hub_delete_native_app`, which saves a backup first (restorable for a 2.0 rule).
 
 ### Version 2.0 document
 
@@ -1266,22 +1266,22 @@ hub_set_visual_rule(name="Hall light", confirm=true, definition={
     {"from": "decision", "to": "a2", "port": "false"}]})
 ```
 
-### Version 1.0 node list
+### Version 1.0 rules (read-only)
 
-`{whenNodes: [...], thenNodes: [...], elseNodes: [...]}` and no other key. Every node is flat: `triggerType` (when) or `actionType` (then/else), its fields, `deviceIds` mirroring the device list, `index` (0-based per list) and `type` ("when"/"then"/"else"). A when-node with a condition type (`timeIsBetween`, `daysOfWeek`) gates the rule; at least one must be a real trigger.
+The hub's 1.0 builder is read-only. `hub_get_visual_rule` still reads a 1.0 rule (`definition` is `{whenNodes, thenNodes, elseNodes}`), `hub_call_rule` pauses and resumes it, and `hub_delete_native_app` deletes it. Creating, editing, renaming or restoring one is refused before any write.
 
-Example (1.0): `{"whenNodes": [{"triggerType": "switch", "switches": [59], "deviceIds": [59], "switchEvent": "Turns off", "index": 0, "type": "when"}], "thenNodes": [{"actionType": "turnOff", "switches": [122], "deviceIds": [122], "index": 0, "type": "then"}], "elseNodes": []}`
+- To change a 1.0 rule, the owner opens it on the hub and presses Migrate to 2.0. The hub makes a paused 2.0 copy and keeps the original; edit the copy here. Or write a new 2.0 document from the nodes the read returns, then pause or delete the 1.0 rule.
+- Before deleting a 1.0 rule, know that `hub_restore_backup` cannot bring it back. Its backup file keeps the nodes (`vrbDefinition`) for writing a 2.0 rule.
 
 ### hub_set_visual_rule
 
-- Create: omit `ruleId`, send `name` and `definition`. The shape picks the builder: a `nodes` list makes a 2.0 rule, `whenNodes`/`thenNodes` a 1.0 rule; anything else is refused before any write.
-- Edit: `ruleId` plus `definition` (a whole replacement, never a patch) and/or `name` (a rename re-saves the stored document under the new name). The shape must match the rule's version; a rule's version cannot change. An edit that sends `definition` returns the document it replaced as `previousDefinition`, when that could be read; one too large for the response is left out and `previousDefinitionOmitted` says so.
+- Create: omit `ruleId`, send `name` and `definition`, a 2.0 document. Anything else is refused before any write.
+- Edit: `ruleId` plus `definition` (a whole replacement, never a patch) and/or `name` (a rename re-saves the stored document under the new name). The rule must be a 2.0 rule. An edit that sends `definition` returns the document it replaced as `previousDefinition`, when that could be read; one too large for the response is left out and `previousDefinitionOmitted` says so.
 - A 2.0 save is one POST, as the builder makes, plus one more to save the previous document back when an edit would break a working rule; the result is the hub's answer: `success` means the hub stored the document; `activated` says whether the hub made it live; `validationErrors` / `validationIssues` (`{nodeId, field, message}`), `activationError`, `storageError`, `revision` and `referencedDeviceIds` are passed through when the hub sends them.
 - Stored is not running. The hub stores a document that fails validation as an inactive draft and does not run it:
   - a create whose document has validation errors, or that the hub does not store, is deleted again and returns `success: false` with the hub's errors, so no broken rule is left behind; a create stored but not activated for another reason (`activationError`) is kept and returns `activated: false` with a note;
   - an edit that would break a working rule, paused or not, is undone: the previous document and name are saved back, and the result is `success: false` with the hub's errors and `restored: true|false`;
   - an edit of a rule that was not activated keeps the draft and returns `activated: false` with a note.
-- A 1.0 save is one POST and one read-back of the name and of each node's trigger or action type and device ids, because the 1.0 save answers nothing usable (an answer of `success: false` is still reported as a failure). A 1.0 rule created in the hub and never saved reads an empty definition; edit it with a definition.
 - Write master, `confirm=true` and a hub backup from the last 24 hours are required. Make tool calls one at a time.
 
 ## Hub Variables

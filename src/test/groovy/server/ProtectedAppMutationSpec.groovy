@@ -476,7 +476,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         }
 
         when:
-        script._vrbCreateChild('2.0')
+        script._vrbCreateChild()
 
         then:
         def e = thrown(IllegalStateException)
@@ -494,7 +494,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         }
 
         when:
-        script._vrbCreateChild('2.0')
+        script._vrbCreateChild()
 
         then:
         thrown(Exception)
@@ -515,7 +515,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         }
 
         when:
-        script._vrbCreateChild('2.0')
+        script._vrbCreateChild()
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -535,11 +535,10 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         }
 
         when:
-        def result = script._vrbCreateChild('2.0')
+        def result = script._vrbCreateChild()
 
         then:
         result.appId == 73
-        result.version == '2.0'
         writes == ['/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/70']
         hubGet.calls.count { it.path == '/hub2/appsList' } == 1
     }

@@ -63,7 +63,7 @@ def _getAllToolDefinitions_partNativeRM() {
             name: "hub_delete_native_app",
             description: """Delete any native automation app (RM rule, Visual Rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.). Same endpoint family across all of them.[[FLAT_TRIM]] force=false (default) soft-deletes (hub refuses if the app has child apps/devices); force=true hard-deletes with no child safety checks.[[/FLAT_TRIM]]
 
-BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] Call hub_restore_backup (in hub_manage_backup) with that key to recreate the app with all its settings re-applied (a Visual Rule with its saved document).[[/FLAT_TRIM]]
+BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] Call hub_restore_backup (in hub_manage_backup) with that key to recreate the app with all its settings re-applied (a Visual Rule 2.0 with its saved document; a Visual Rule 1.0 cannot be recreated, because the hub made that builder read-only).[[/FLAT_TRIM]]
 
 Requires Write master + confirm=true + recent hub backup.""",
             inputSchema: [
@@ -2037,7 +2037,10 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     mcpLog("info", "rm-native", "Backed up rule ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
     return [backupKey: backupKey,
             baselineReused: false,
-            rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
+            // Only a Visual Rule 2.0 with a document can be saved back; the hub has no save for a 1.0 rule.
+            rollbackScope: snapshot.appType == "visual_rule" && !snapshot.vrbRuleJson ?
+                    "This backup cannot restore rule ${ruleId}: ${snapshot.vrbDefinition ? 'the hub cannot recreate a Visual Rule 1.0. It keeps the rule\'s nodes for writing a 2.0 rule' : 'the rule had no document'}." :
+                    "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
         entry + [retentionNote: _itemBackupRetentionNote()]
 }
 
@@ -2809,7 +2812,6 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
         if (snapshot.schemaVersion != 1) return false
         def appType = snapshot.appType?.toString() ?: "rule_machine"
         if (appType == "visual_rule") {
-            if (snapshot.vrbFormat == "classic") return snapshot.vrbDefinition instanceof Map
             if (snapshot.vrbFormat == "graph" && snapshot.vrbRuleJson) {
                 try {
                     return new groovy.json.JsonSlurper().parseText(snapshot.vrbRuleJson.toString()) instanceof Map

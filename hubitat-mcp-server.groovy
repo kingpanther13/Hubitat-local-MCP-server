@@ -6248,7 +6248,7 @@ def getGatewayConfig() {
                     hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
                     hub_delete_native_app: "Delete any classic native app incl. RM rules and Visual Rules (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm.",
                     hub_get_visual_rule: "Read one Visual Rules Builder rule: name, version, paused, activation and its JSON document. Args: ruleId, includeRuleApps?",
-                    hub_set_visual_rule: "Create, replace or rename a Visual Rules Builder rule from the hub's own rule document (2.0 nodes/edges or 1.0 node lists). Args: ruleId (omit=create), name, definition, confirm."
+                    hub_set_visual_rule: "Create, replace or rename a Visual Rules Builder 2.0 rule from the hub's own rule document (nodes/edges; 1.0 rules are read-only). Args: ruleId (omit=create), name, definition, confirm."
                 ],
                 searchHints: [
                     hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
