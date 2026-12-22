@@ -629,7 +629,7 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         noExceptionThrown()
         result.network.success == false
         result.network.error
-        result.network.note.contains('hub_admin_write_system')
+        result.network.note.contains('hub_admin_settings')
 
         where:
         label                  | response

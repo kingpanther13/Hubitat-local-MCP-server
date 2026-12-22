@@ -20636,6 +20636,12 @@ def updated() {}
         assert "set_rule_reference" in (first.get("availableSections") or [])
         sub_map = first.get("availableSubSections") or {}
         assert "builtin_app_tools_rules" in (sub_map.get("builtin_app_tools") or [])
+        assert "hub_admin_settings" in (first.get("availableSections") or [])
+        settings = self.client.call_tool("hub_get_tool_guide", {"section": "hub_admin_settings"})
+        text = settings.get("content", "")
+        assert "### hub_get_info" in text and "### hub_set_system_settings" in text, text[:200]
+        admin = self.client.call_tool("hub_get_tool_guide", {"section": "hub_admin_write"}).get("content", "")
+        assert "### hub_get_info" not in admin and "### hub_set_system_settings" not in admin
 
         cursor = first.get("nextCursor")
         assert cursor, f"guide is larger than one page but no nextCursor was returned: {first.keys()}"
