@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 6.0.1 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.0.2 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -23,7 +23,8 @@
 @groovy.transform.Field static final Set LIVE_WRITE_EXECUTIONS = new java.util.HashSet()
 @groovy.transform.Field Map REQUEST_SETTINGS = null
 private Map _requestSettingsSnapshot() {
-    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString()]
+    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString(),
+     cloud: _isCloudRequest()]
 }
 private void _keepRequestSettings(Map snap) { REQUEST_SETTINGS = snap ?: null }
 private String _requestSetting(String key) { (REQUEST_SETTINGS ?: [:]).get(key)?.toString() }
@@ -58,8 +59,8 @@ private String _effectiveBackupSetting(String key) {
 @groovy.transform.Field static volatile String TOOL_SEARCH_CORPUS_FP = null
 @groovy.transform.Field static final Map TOOL_SEARCH_INDEX = new java.util.HashMap()
 @groovy.transform.Field static final Map TOOL_METADATA_CACHE = new java.util.HashMap()
-@groovy.transform.Field static final long WORKER_START_DELAY_MS = 50L
-@groovy.transform.Field static final long WORKER_POLL_MS = 50L
+@groovy.transform.Field static final long WORKER_START_DELAY_MS = 10L
+@groovy.transform.Field static final long WORKER_POLL_MS = 10L
 @groovy.transform.Field static final Map PROTECTED_APPS_LOCK = new java.util.HashMap()
 @groovy.transform.Field static final Set HUB_SECURITY_CHECKED = new java.util.HashSet()
 @groovy.transform.Field static final Map HUB_SECURITY_RETRY_AT = new java.util.HashMap()
@@ -6581,10 +6582,14 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     workArgs.remove("__reqT0")
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
-                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient]
+                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient, cloud: _isCloudRequest()]
     Map snapshot = _hubReadSnapshot(null, args, work)
     if (work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
+    }
+    if (snapshot.state == "unscheduled") {
+        mcpLog("warn", "mrtr", "Could not schedule the background read for ${tool}; running it in its request")
+        return _executeWithDeviceReadContext(tool, args, null)
     }
     if (snapshot.state == "pending") return [status: "in_progress", tool: tool]
     context.fetchedAt = snapshot.fetchedAt
@@ -6634,7 +6639,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 NATIVE_LOG_SNAPSHOTS[key].work = deviceRead
                 NATIVE_LOG_SNAPSHOTS[key].scope = deviceRead.scope
             }
-            job = [key: key, owner: owner, fetchId: fetchId, query: query]
+            job = [key: key, owner: owner, fetchId: fetchId, query: query, device: deviceRead != null]
         }
         def snapshot = NATIVE_LOG_SNAPSHOTS[key]
         fetchId = snapshot.fetchId
@@ -6659,6 +6664,7 @@ private Map _observeHubReadSnapshot(String key, String fetchId, Map job, Map arg
             synchronized (NATIVE_LOG_SNAPSHOTS) {
                 if (NATIVE_LOG_SNAPSHOTS[key]?.fetchId == job.fetchId) NATIVE_LOG_SNAPSHOTS.remove(key)
             }
+            if (job.device == true) return [state: "unscheduled"]
             throw scheduleError
         }
     }
@@ -6703,8 +6709,11 @@ def _runNativeLogFetchBody(Map job = [:]) {
     }
     Map result
     Map caller = callerClient
+    Long previousWorkerStart = mrtrWorkerSliceStartedAt
     try {
         if (work != null) {
+            _keepRequestSettings([cloud: work.cloud == true])
+            mrtrWorkerSliceStartedAt = now()
             if (work.scope != _deviceReadAccessScope()) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
@@ -6732,6 +6741,10 @@ def _runNativeLogFetchBody(Map job = [:]) {
         if (work != null) result.scope = work.scope
     } finally {
         callerClient = caller
+        if (work != null) {
+            _keepRequestSettings(null)
+            mrtrWorkerSliceStartedAt = previousWorkerStart
+        }
     }
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
@@ -10263,7 +10276,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete drops kept form pages[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses): every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards[[/FLAT_TRIM]].""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete drops every kept hub_set_rule / hub_set_native_app form page.[[FLAT_TRIM]] It does so even when its reply is lost, but not when the hub refuses it. Reopen a form in progress afterwards.[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -10363,7 +10376,7 @@ def _getAllToolDefinitions_partSystem() {
                     reconnect: [type: "boolean", description: "true: reconnect (links drop briefly)."],
                     regenerateToken: [type: "boolean", description: "true: new token here; peers with the old one lose access."],
                     migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: ⚠️ repoint ALL linked devices to another hub, only after restoring the source's backup there.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "true + a backup <24h[[FLAT_TRIM]], for regenerateToken or migrateLinkedDevices[[/FLAT_TRIM]]."]
+                    confirm: [type: "boolean", description: "REQUIRED for regenerateToken and migrateLinkedDevices: true + a backup <24h."]
                 ]
             ]
         ],
@@ -14797,6 +14810,19 @@ private Map _hubVarsGoneFailure(String name) {
     return failure
 }
 private boolean _hubVarSourceGone(Map row) { return row.linked == true && !row.sourceIp }
+private Map _hubVarLinkedResult(String name, Map row) {
+    return { wrapped ->
+        if (row.linked != true) return [:]
+        Map mesh = _meshJson()
+        def link = mesh?.localLinkedHubVariables?.find { it.name?.toString() == name }
+        def listed = mesh?.hubList?.find { link != null && it.hubId?.toString() == link.sourceHubId?.toString() }?.hubVarNames
+        if (listed instanceof List && listed.any { it?.toString() == link.sourceVarName?.toString() }) return [linked: true]
+        String source = link == null ? "its source" : "its source '${link.sourceVarName}' on ${link.sourceHubName}"
+        return [linked: true, note: (listed instanceof List ?
+            "This is a linked variable, and the peer hub no longer lists ${source}. If the source was deleted, the value went nowhere: only this hub's copy changed. If it was only unshared, the value still reaches it." :
+            "This is a linked variable, and whether the peer hub still has ${source} could not be checked with hub_get_hub_mesh.").toString()]
+    }.call(null)
+}
 private Map _hubVarsSourceGoneFailure(String name) {
     Map failure = _hubVarsFailureWithNote("hub_set_variable", "'${name}' is a linked variable and this hub cannot reach its source hub, so nothing was written: the source's value would replace it.",
         "Nothing was changed. Retry when hub_get_hub_mesh localLinkedHubVariables[] shows hubAvailable true for it.")
@@ -14939,7 +14965,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
         note: "This is a linked variable: its source is on the peer hub. Read all linked variables via hub_get_hub_mesh."
     ]
 }
-private Map _relinkMeshVariable(String name, String hubId, String source) {
+private Map _relinkMeshVariable(String name, String hubId, String source, boolean force) {
     return { wrapped ->
         if (!hubId || !source) throw new IllegalArgumentException("Linking '${name}' to another source needs BOTH meshSourceHubId and meshSourceName (the hubId + name of one hub_get_hub_mesh availableLinkedHubVariables[] row).")
         List why = []
@@ -14955,9 +14981,22 @@ private Map _relinkMeshVariable(String name, String hubId, String source) {
                 "Linked: ${mesh.localLinkedHubVariables.collect { it.name }.join(', ') ?: 'none'}. To make a new link, use hub_create_variable.")
         }
         if (isSource(current)) throw new IllegalArgumentException("'${name}' is already linked to '${source}' on that hub; nothing to change.")
-        if (!mesh.availableLinkedHubVariables.any { it.hubId?.toString() == hubId && it.name?.toString() == source }) {
+        def offer = mesh.availableLinkedHubVariables.find { it.hubId?.toString() == hubId && it.name?.toString() == source }
+        if (offer == null) {
             throw new IllegalArgumentException("No shared variable with hubId ${hubId} + name '${source}' is offered in hub_get_hub_mesh availableLinkedHubVariables[]. Nothing was changed.")
         }
+        if (!offer.hubName) return _hubVarsNativeFailure("hub_set_variable", "the Hub Mesh lists do not name the hub that offers '${source}', so the variable's new name is unknown", true)
+        String target = "${source} on ${offer.hubName}".toString()
+        List rows
+        try { rows = _hubVarsNativeModel().variables }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+        Map row = rows.find { it instanceof Map && it.name?.toString() == name }
+        if (row == null) return _hubVarsGoneFailure(name)
+        if (rows.any { it instanceof Map && it.name?.toString() == target }) {
+            throw new IllegalArgumentException("Linking '${name}' to '${source}' would name it '${target}', which ${target == name ? 'is its name now' : 'another variable has'}, and the hub deletes the variable that has that name. Nothing was changed. " +
+                "Rename '${target}' with newName first, then link ${target == name ? 'it under its new name' : 'again'}.")
+        }
+        Map users = _hubVarsRenameUsers(name, row, force)
         List others = mesh.localLinkedHubVariables.findAll(isSource).collect { it.name }
         String threw = null
         try { hubInternalGetEncoded("/hub2/updateLinkedHubVar/${_hubVarPathSegment(name)}/${_hubVarPathSegment(hubId)}/${_hubVarPathSegment(source)}".toString()) }
@@ -14975,14 +15014,16 @@ private Map _relinkMeshVariable(String name, String hubId, String source) {
             linked = after?.localLinkedHubVariables?.find { isSource(it) && !(it.name in others) }
         }
         if (linked == null) {
+            List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
             return [success: false, name: name,
                     error: ((threw ? "The call to link '${name}' to '${source}' failed (${threw})" : "The hub answered the call to link '${name}' to '${source}'") +
                         (after == null ? ", and the Hub Mesh lists could not be read back." : ", but the hub does not show the new source.")).toString(),
-                    note: "Read localLinkedHubVariables[] with hub_get_hub_mesh before retrying: the change may still land."]
+                    note: ("Read localLinkedHubVariables[] with hub_get_hub_mesh before retrying: the change may still land." +
+                        (pending ? " If it did, open each rule in rulesPendingDone and press Done so it listens on the variable's new name." : "")).toString()] + (pending ? [rulesPendingDone: pending] : [:])
         }
         mcpLog("info", "hub-vars", "Linked hub variable '${name}' to '${source}' on hub ${hubId}")
-        Map result = [success: true, name: linked.name, sourceName: source, sourceHubId: hubId, linked: true, previousSourceName: current.sourceVarName, previousSourceHubId: current.sourceHubId]
-        return linked.name == name ? result : result + [previousName: name, note: "The hub also renamed the variable: check the apps that used it under its old name."]
+        Map result = [sourceName: source, sourceHubId: hubId, linked: true, previousSourceName: current.sourceVarName, previousSourceHubId: current.sourceHubId]
+        return _hubVarsRenamed(name, linked.name.toString(), users, result)
     }.call(null)
 }
 private Map _createVariablesBulk(variables) {
@@ -15338,7 +15379,7 @@ private Map _incrementHubVariable(String name, increment) {
         }
         mcpLog("info", "hub-vars", "Incremented hub variable '${name}' by ${amount}: ${before} -> ${text}")
         return [success: true, name: name, source: "hub", type: hv.type, increment: amount,
-                previousValue: _hubVarTypedValue(type, before), value: _hubVarTypedValue(type, text)]
+                previousValue: _hubVarTypedValue(type, before), value: _hubVarTypedValue(type, text)] + _hubVarLinkedResult(name, row)
     }
 }
 private Map _renameHubVariable(String name, newName, boolean force) {
@@ -15371,26 +15412,31 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
     _nfForgetAllApps(name)
-    List updated = [], notUpdated = []
-    users.rules.findAll { !it.stopped }.each { rule ->
-        String reason = _hubVarsRenameDone(rule, name, target)
-        if (reason == null) updated << [id: rule.id, label: rule.label]
-        else notUpdated << [id: rule.id, label: rule.label, reason: reason]
-    }
-    List stopped = users.rules.findAll { it.stopped }.collect { [id: it.id, label: it.label] }
-    Map lists = [rulesUpdated: updated, rulesStopped: stopped, appsNotUpdated: users.others.collect { [id: it.id, label: it.label] }].findAll { k, v -> v }
-    String events = "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}."
-    String stoppedText = stopped ? " Stopped rules in rulesStopped were left stopped; they listen on the new name once started." : ""
-    String forcedText = users.others ? " The apps in appsNotUpdated were renamed past with force; check that each still works." : ""
-    if (users.unknown) forcedText += " Which apps use the variable could not be read, so none was updated; check its rules with hub_get_variable(includeDependents=true)."
-    if (notUpdated) {
-        String text = "hub_set_variable: renamed '${name}' to '${target}', but ${notUpdated.size() == 1 ? 'this rule may still listen' : 'these rules may still listen'} on the old name: " +
-            notUpdated.collect { "${it.label} (id=${it.id}): ${it.reason}" }.join("; ")
-        mcpLog("warn", "hub-vars", text)
-        return [success: false, isError: true, renamed: true, name: target, previousName: name, source: "hub"] + lists + [rulesNotUpdated: notUpdated, error: text,
-                note: "The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on '${target}'.${stoppedText}${forcedText} ${events} See hub_get_tool_guide(section='variables').".toString()]
-    }
-    return [success: true, name: target, previousName: name, source: "hub"] + lists + [note: "${events}${stoppedText}${forcedText}".toString()]
+    return _hubVarsRenamed(name, target, users, [source: "hub"])
+}
+private Map _hubVarsRenamed(String name, String target, Map users, Map extra) {
+    return { wrapped ->
+        List updated = [], notUpdated = []
+        users.rules.findAll { !it.stopped }.each { rule ->
+            String reason = _hubVarsRenameDone(rule, name, target)
+            if (reason == null) updated << [id: rule.id, label: rule.label]
+            else notUpdated << [id: rule.id, label: rule.label, reason: reason]
+        }
+        List stopped = users.rules.findAll { it.stopped }.collect { [id: it.id, label: it.label] }
+        Map lists = [rulesUpdated: updated, rulesStopped: stopped, appsNotUpdated: users.others.collect { [id: it.id, label: it.label] }].findAll { k, v -> v }
+        String events = "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}."
+        String stoppedText = stopped ? " Stopped rules in rulesStopped were left stopped; they listen on the new name once started." : ""
+        String forcedText = users.others ? " The apps in appsNotUpdated were renamed past with force; check that each still works." : ""
+        if (users.unknown) forcedText += " Which apps use the variable could not be read, so none was updated; check its rules with hub_get_variable(includeDependents=true)."
+        if (notUpdated) {
+            String text = "hub_set_variable: renamed '${name}' to '${target}', but ${notUpdated.size() == 1 ? 'this rule may still listen' : 'these rules may still listen'} on the old name: " +
+                notUpdated.collect { "${it.label} (id=${it.id}): ${it.reason}" }.join("; ")
+            mcpLog("warn", "hub-vars", text)
+            return [success: false, isError: true, renamed: true, name: target, previousName: name] + extra + lists + [rulesNotUpdated: notUpdated, error: text,
+                    note: "The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on '${target}'.${stoppedText}${forcedText} ${events} See hub_get_tool_guide(section='variables').".toString()]
+        }
+        return [success: true, name: target, previousName: name] + extra + lists + [note: "${events}${stoppedText}${forcedText}".toString()]
+    }.call(null)
 }
 private Map _hubVarsRenameUsers(String name, Map row, boolean force) {
     List apps
@@ -15474,11 +15520,11 @@ def toolSetVariable(Map args) {
         }
         boolean hasValue = args.containsKey("value")
         boolean hasMeshShared = args.containsKey("meshShared")
+        boolean hasMeshSource = args.containsKey("meshSourceHubId") || args.containsKey("meshSourceName")
         if (args.containsKey("force")) {
-            if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
+            if (!args.containsKey("newName") && !hasMeshSource) throw new IllegalArgumentException("force applies only to a rename (newName) or a new mesh source (meshSourceHubId + meshSourceName); drop it from this call.")
             if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
         }
-        boolean hasMeshSource = args.containsKey("meshSourceHubId") || args.containsKey("meshSourceName")
         if (args.containsKey("newName")) {
             if (hasValue || hasMeshShared || args.containsKey("increment") || hasMeshSource) {
                 throw new IllegalArgumentException("newName runs on its own; send value, increment, meshShared or a new mesh source on a separate call.")
@@ -15493,7 +15539,7 @@ def toolSetVariable(Map args) {
         }
         if (hasMeshSource) {
             if (hasValue || hasMeshShared) throw new IllegalArgumentException("meshSourceHubId and meshSourceName run on their own; send value or meshShared on a separate call.")
-            return _relinkMeshVariable(name.toString(), args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim())
+            return _relinkMeshVariable(name.toString(), args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim(), args.force == true)
         }
         if (!hasValue && !hasMeshShared) {
             throw new IllegalArgumentException("Provide value, meshShared, or both (or increment, newName or meshSourceHubId + meshSourceName on its own).")
@@ -15524,6 +15570,8 @@ def toolSetVariable(Map args) {
         def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
         if (result.success != true) return result
         if (hasMeshShared) {
+            String valueNote = result.note
+            Map valueFacts = result.linked ? [linked: true] : [:]
             boolean share = (args.meshShared == true)
             String meshThrew = null
             try {
@@ -15536,19 +15584,19 @@ def toolSetVariable(Map args) {
             def sharedNames = _meshSharedHubVarNames()
             Boolean present = (sharedNames != null) ? sharedNames.contains(name.toString()) : null
             String verb = share ? 'share' : 'unshare'
-            def valueLegNote = "The value leg${hasValue ? ' committed' : ' was not requested'}"
+            def valueLegNote = "${valueNote ? valueNote + ' ' : ''}The value leg${hasValue ? ' committed' : ' was not requested'}"
             if (meshThrew != null) {
                 if (present != null && present == share) {
                     result.meshShareConfirmed = true
                     result.note = "The Hub Mesh ${verb} call errored (${meshThrew}) but the sharedHubVariables read-back confirms it applied."
                 } else if (present != null && present != share) {
                     return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
-                            valueApplied: hasValue ? result.value : null,
+                            valueApplied: hasValue ? result.value : null] + valueFacts + [
                             error: "Failed to ${verb} hub variable '${name}' over Hub Mesh: ${meshThrew}",
                             note: "${valueLegNote}; the mesh ${verb} did not take (sharedHubVariables shows '${name}' is ${present ? 'still shared' : 'not shared'}). Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
                 } else {
                     return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: null,
-                            valueApplied: hasValue ? result.value : null,
+                            valueApplied: hasValue ? result.value : null] + valueFacts + [
                             error: "The Hub Mesh ${verb} of hub variable '${name}' errored: ${meshThrew}",
                             note: "${valueLegNote}. The mesh ${verb} MAY have applied (a read timeout can fire after the hub commits) -- verify with hub_get_hub_mesh rather than assuming it failed. This is usually transient: Hub Mesh takes time to re-establish a peer connection after a peer reboots or updates."]
                 }
@@ -15559,9 +15607,9 @@ def toolSetVariable(Map args) {
                 result.meshShareConfirmed = true
             } else {
                 return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
-                        valueApplied: hasValue ? result.value : null,
+                        valueApplied: hasValue ? result.value : null] + valueFacts + [
                         error: "Hub Mesh ${verb} of '${name}' did not take: sharedHubVariables shows it is ${present ? 'still shared' : 'not shared'} after the request.",
-                        note: "This is this hub's own state, so the change did not apply. Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
+                        note: "${valueNote ? valueNote + ' ' : ''}This is this hub's own state, so the change did not apply. Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
             }
             if (!share) {
                 def caution = ("Unshared over Hub Mesh: this hub cannot see which peers linked '${name}', and any hub that linked it " +
@@ -15569,6 +15617,7 @@ def toolSetVariable(Map args) {
                     "teardown, unlink the copy on those hubs first (hub_delete_variable there), then unshare here.").toString()
                 result.note = result.note ? "${result.note} ${caution}".toString() : caution
             }
+            if (valueNote && !result.note.contains(valueNote)) result.note = "${valueNote} ${result.note}".toString()
         }
         return result
     }.call(null)
@@ -15678,7 +15727,7 @@ private Map _setHubVariableValue(String name, hubVar, value) {
         return _hubVarsPostFailure("hub_set_variable", _hubVarsWithTypeHint(e, name, type))
     }
     mcpLog("info", "hub-vars", "Set hub variable '${name}' to ${text}")
-    return [success: true, name: name, value: (type == "datetime") ? text : _hubVarTypedValue(type, text), source: "hub"]
+    return [success: true, name: name, value: (type == "datetime") ? text : _hubVarTypedValue(type, text), source: "hub"] + _hubVarLinkedResult(name, row)
 }
 private List _meshSharedHubVarNames() {
     def j = _meshJson()
@@ -15874,10 +15923,10 @@ def _getAllToolDefinitions_partVariables() {
                     value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
                     newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name. A rename that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').[[/FLAT_TRIM]]"],
-                    force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "With newName or a new mesh source: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"],
-                    meshSourceHubId: [type: "string", description: "Hub Mesh: relink to this peer hubId.[[FLAT_TRIM]] Goes with meshSourceName. Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone. Drops kept form pages, as newName does.[[/FLAT_TRIM]]"],
-                    meshSourceName: [type: "string", description: "Hub Mesh: that peer's variable name."]
+                    meshSourceHubId: [type: "string", description: "Hub Mesh: relink to this peer hubId; the hub renames the variable[[FLAT_TRIM]] to '<source> on <peer>'[[/FLAT_TRIM]].[[FLAT_TRIM]] Goes with meshSourceName. Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone (force may go with them). Refused when a variable, this one included, already has that name. Rules, other apps, Protected apps and kept form pages are handled as for newName.[[/FLAT_TRIM]]"],
+                    meshSourceName: [type: "string", description: "Hub Mesh: that peer's variable name.[[FLAT_TRIM]] The hub renames this variable after it (see meshSourceHubId).[[/FLAT_TRIM]]"]
                 ],
                 required: ["name"]
             ]
@@ -15915,7 +15964,7 @@ def _getAllToolDefinitions_partVariables() {
                 properties: [
                     name: [type: "string", description: "Variable name to delete"],
                     confirm: [type: "boolean", description: "REQUIRED: true, with a backup <24h"],
-                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]] or that cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]], or when its use cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
                 ],
                 required: ["name", "confirm"]
             ]
@@ -29941,7 +29990,7 @@ def handleToolsCall(msg) {
                 }
             }
             claim = _mrtrClaimWithWait(stateId, toolName, reactiveToolName,
-                binding, reqT0, _mrtrBackgroundTools().contains(leafName))
+                binding, reqT0, !_mrtrRunsInRequest(leafName, _mrtrLeafArguments(toolName?.toString(), leafName, args as Map)))
             rec = claim.record as Map
             if (claim.outcome == "terminal") {
                 if (rec.terminalResult instanceof Map && rec.terminalResult.__slowReadReplay == true && rec.read == true) {
@@ -29986,8 +30035,7 @@ def handleToolsCall(msg) {
                     return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
                         "the background worker was still running when this request's wait budget ran out"))
                 }
-                return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
-                    _mrtrMarkRejoined(scheduled.failure, rejoined), true)
+                if (_budgetAwareTools().contains(reactiveToolName?.toString())) executionArgs.__reqT0 = reqT0
             }
             sliceResult = _mrtrExecuteSlice(stateId, rec, executionArgs)
             Map completion = _mrtrCommitSlice(stateId, rec, claim, executionArgs, sliceResult)
@@ -30251,7 +30299,7 @@ private Map _writeOutcome(result) {
     try {
         if (!(result instanceof Map)) return [outcome: "completed"]
         Map r = result as Map
-        if (r.__deviceValidation != null) return [outcome: "failed", error: "validation refused the call"]
+        if (r.__workerValidation != null) return [outcome: "failed", error: "validation refused the call"]
         if (r.status?.toString() == "in_progress") {
             return r.requestId != null ? [outcome: "accepted"]
                 : [outcome: "partial", error: "paused with remaining work in the result"]
@@ -30276,6 +30324,7 @@ private String _writeOutcomeCode(Map r, String fallback) {
     return fallback
 }
 def _isCloudRequest() {
+    if (REQUEST_SETTINGS instanceof Map && REQUEST_SETTINGS.containsKey("cloud")) return REQUEST_SETTINGS.cloud == true
     try { return request?.requestSource?.toString() == "cloud" }
     catch (Exception e) { return false }
 }
@@ -30317,24 +30366,31 @@ def _budgetAwareTools() {
             "hub_get_device", "hub_list_devices", "hub_get_device_health",
             "hub_list_rules", "hub_get_rule"] as Set
 }
-private Set _mrtrBackgroundTools() {
-    return ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule",
-            "hub_set_native_app", "hub_set_rule", "hub_create_driver", "hub_update_driver", "hub_delete_item",
-            "hub_manage_virtual_device", "hub_update_device", "hub_restore_backup", "hub_create_backup"] as Set
+def _mrtrInRequestTools() {
+    return { wrapped ->
+        ["hub_get_info", "hub_get_logs", "hub_report_issue", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package",
+         "hub_update_app", "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"] as Set
+    }.call(null)
+}
+private boolean _mrtrRunsInRequest(leaf, leafArgs) {
+    return { wrapped ->
+        String name = leaf?.toString()
+        Map a = leafArgs instanceof Map ? leafArgs as Map : [:]
+        if (_mrtrInRequestTools().contains(name)) return true
+        if (name == "hub_delete_item") return a.type?.toString() == "app"
+        if (name == "hub_restore_backup") {
+            return !((a.scope == null || a.scope.toString() == "source") &&
+                (a.backupKey?.toString()?.startsWith("rm-rule_") || a.containsKey('sourceFile')))
+        }
+        return false
+    }.call(null) as boolean
 }
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
-    String name = leaf?.toString()
-    return _mrtrBackgroundTools().contains(name) && getReadOnlyToolNames().contains(name) &&
+    return getReadOnlyToolNames().contains(leaf?.toString()) && !_mrtrRunsInRequest(leaf, leafArgs) &&
         !(leafArgs instanceof Map && leafArgs.waitFor != null)
 }
 private boolean _mrtrBackgroundWrite(String leaf, leafArgs) {
-    if (!_mrtrBackgroundTools().contains(leaf) || getReadOnlyToolNames().contains(leaf) || !(leafArgs instanceof Map)) return false
-    if (leaf == "hub_delete_item") return leafArgs.type?.toString() == "driver"
-    if (leaf == "hub_restore_backup") {
-        return (leafArgs.scope == null || leafArgs.scope.toString() == "source") &&
-            (leafArgs.backupKey?.toString()?.startsWith("rm-rule_") || leafArgs.containsKey('sourceFile'))
-    }
-    return true
+    return leafArgs instanceof Map && !_mrtrRunsInRequest(leaf, leafArgs)
 }
 private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean bpsChecked = false) {
     Map previous = deviceReadContext
@@ -30344,7 +30400,7 @@ private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean b
     finally { deviceReadContext = previous }
 }
 def _mrtrReadContinuationActive() {
-    return (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
+    return mrtrWorkerSliceStartedAt == null && (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
 }
 private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     String outer = outerToolName?.toString()
@@ -31278,7 +31334,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
             }
             break
     }
-    out.remove("status")
+    if (out.status == "in_progress") out.remove("status")
     out.remove("resume")
     out.mrtr = [continued: true, rounds: ((rec.rounds ?: 0) as Integer) + 1,
                 startedAt: rec.startedAt]
@@ -31360,15 +31416,8 @@ private Map _mrtrScheduleSlice(String stateId, Map rec, Map claim, Map execution
                 MRTR_WORK_ITEMS.remove(claimId)
             }
         }
-        mcpLog("error", "mrtr", "Could not schedule the write worker for ${rec.leafTool}: ${scheduleErr.message}")
-        def failure = [
-            success: false, isError: true, status: "schedule_failed",
-            tool: rec.leafTool,
-            error: "The Hubitat write worker could not be scheduled: ${scheduleErr.message}. Nothing was run.",
-            note: "This request state is terminal -- continuing it just replays this failure. Start a fresh call instead; if scheduling keeps failing the hub's job scheduler is saturated, so check hub_get_logs first."
-        ]
-        _mrtrStoreTerminal(stateId, rec, claim, failure, true)
-        return [accepted: false, failure: failure]
+        mcpLog("warn", "mrtr", "Could not schedule the worker for ${rec.leafTool} (${scheduleErr.message}); running this step without one")
+        return [accepted: false]
     }
 }
 def runMrtrSlice(Map job = [:]) { _loadGuardTimed { _runMrtrSliceBody(job) } }
@@ -31377,50 +31426,61 @@ def _runMrtrSliceBody(Map job = [:]) {
     String claimId = job?.claimId?.toString()
     def generationRaw = job?.generation
     Integer generation = (generationRaw instanceof Number) ? generationRaw.intValue() : null
-    Map work = null
-    Map rec = null
     Map claim = [outcome: "claimed", claimId: claimId, generation: generation]
-    synchronized (WRITE_RESERVATION_LOCK) {
-        def current = MRTR_WORK_ITEMS.get(claimId)
-        if (current instanceof Map && current.started != true
-                && current.stateId?.toString() == stateId
-                && current.generation == generation) {
-            rec = _mrtrOwnedRecordLocked(stateId, claim)
-            if (rec != null && rec.expiresAt != null && (rec.expiresAt as Long) > now()) {
+    Map work = { wrapped ->
+        synchronized (WRITE_RESERVATION_LOCK) {
+            def current = MRTR_WORK_ITEMS.get(claimId)
+            if (!(current instanceof Map && current.started != true
+                    && current.stateId?.toString() == stateId
+                    && current.generation == generation)) return null
+            Map owned = _mrtrOwnedRecordLocked(stateId, claim)
+            if (owned != null && owned.expiresAt != null && (owned.expiresAt as Long) > now()) {
                 LIVE_WRITE_EXECUTIONS.add(claimId)
                 current = [:] + (current as Map)
                 current.started = true
                 MRTR_WORK_ITEMS.put(claimId, current)
-                work = current
-                claim.record = rec
-            } else {
-                MRTR_WORK_ITEMS.remove(claimId)
-                _mrtrReleaseExecutionLocked(claimId)
+                claim.record = owned
+                return current
             }
+            MRTR_WORK_ITEMS.remove(claimId)
+            _mrtrReleaseExecutionLocked(claimId)
+            return null
         }
-    }
+    }.call(null) as Map
+    Map rec = claim.record as Map
     if (work == null || rec == null) return
     if (rec.client != null) callerClient = [id: rec.client.toString(), label: rec.clientLabel?.toString()]
     Long previousWorkerStart = mrtrWorkerSliceStartedAt
     mrtrWorkerSliceStartedAt = now()
     try {
-        Map executionArgs = _mrtrCopyMap(work.arguments as Map)
-        _keepRequestSettings(work.requestSettings as Map)
-        def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
-        _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
-    } catch (Exception workerErr) {
-        if (workerErr instanceof IllegalArgumentException &&
-                rec.leafTool in ["hub_manage_virtual_device", "hub_update_device"]) {
-            _mrtrStoreTerminalOrLog(stateId, rec, claim, [__deviceValidation: workerErr.message], rec.leafTool)
-            return
-        }
-        mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
-        def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
-        _mrtrCleanupRecord(rec)
-        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
+        return { wrapped ->
+            try {
+                Map executionArgs = _mrtrCopyMap(work.arguments as Map)
+                _keepRequestSettings(work.requestSettings as Map)
+                _mrtrValidateAccess(rec.outerTool, rec.leafTool, executionArgs, false)
+                def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
+                _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
+            } catch (Exception workerErr) {
+                if (workerErr instanceof IllegalArgumentException) {
+                    Map refusal = [__workerValidation: workerErr.message]
+                    _mrtrAttachLedger(refusal, rec, true)
+                    _mrtrCleanupRecord(rec)
+                    _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
+                    return
+                }
+                mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
+                def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
+                _mrtrCleanupRecord(rec)
+                _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
+            }
+        }.call(null)
+    } catch (Error fatal) {
+        synchronized (WRITE_RESERVATION_LOCK) { MRTR_WORK_ITEMS.remove(claimId) }
+        _mrtrSettleFatal(stateId, rec, claim, fatal)
+        throw fatal
     } finally {
-        _keepRequestSettings(null)
         mrtrWorkerSliceStartedAt = previousWorkerStart
+        _keepRequestSettings(null)
         synchronized (WRITE_RESERVATION_LOCK) {
             def current = MRTR_WORK_ITEMS.get(claimId)
             if (current instanceof Map && current.stateId?.toString() == stateId
@@ -31558,10 +31618,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     mcpLog("info", "mrtr", "Server-side continuation of ${leaf} at generation ${generation}: no client request resumed it")
     try {
         _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false)
-        if (rec.background == true) {
-            _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
-            return
-        }
+        if (rec.background == true && _mrtrScheduleSlice(stateId, rec, claim, executionArgs).accepted == true) return
         def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
         _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
     } catch (IllegalArgumentException e) {
@@ -31594,7 +31651,7 @@ private void _mrtrLogBackgroundCommit(String stateId, Map rec, Map completion) {
 private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map failure, leafTool, Map auditOutcome = null) {
     if (!_mrtrStoreTerminal(stateId, rec, claim, failure, true, auditOutcome)) {
         mcpLog("error", "mrtr", "${leafTool} failure could not be stored for its requestState; a continuation " +
-            "will report expiry instead: ${failure.error ?: failure.__deviceValidation}")
+            "will report expiry instead: ${failure.error ?: failure.__workerValidation}")
     }
 }
 private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String reason) {
@@ -31728,7 +31785,7 @@ private Map _toolLogDetails(reactiveToolName, toolName, args, Map extra = [:]) {
     return details + extra
 }
 private def _renderValidationError(id, toolName, reactiveToolName, args, String detail,
-                                   boolean rejoined = false, Map rec = null) {
+                                   boolean rejoined = false, Map rec = null, Map ledger = null) {
     if (_isProtocolValidation(detail)) {
         return jsonRpcError(id, -32602, "Invalid params: ${detail}")
     }
@@ -31745,7 +31802,8 @@ private def _renderValidationError(id, toolName, reactiveToolName, args, String 
     String joint = text =~ /[.!?]\s*$/ ? ' ' : '. '
     def failure = [success: false, isError: true, tool: _externalToolName(reactiveToolName as String),
                    error: hint ? "${text}${joint}${hint}".toString() : text, __validation: true]
-    _mrtrAttachLedger(failure, rec, true)
+    if (ledger) failure.putAll(ledger)
+    else _mrtrAttachLedger(failure, rec, true)
     return _renderToolResult(id, toolName, reactiveToolName, args,
         _mrtrMarkRejoined(failure, rejoined), true)
 }
@@ -31753,12 +31811,12 @@ private boolean _isFailureResult(result) {
     return result instanceof Map && (result.isError == true || result.success == false)
 }
 private def _renderToolResult(id, toolName, reactiveToolName, args, result, boolean isErrorOverride = false) {
-    if (result instanceof Map && result.__deviceValidation != null) {
-        String detail = result.__deviceValidation.toString()
+    if (result instanceof Map && result.__workerValidation != null) {
+        String detail = result.__workerValidation.toString()
         mcpLog("error", "server", "Validation error in ${reactiveToolName}: ${detail}", null,
             [details: _toolLogDetails(reactiveToolName, toolName, args, [error: detail])])
         return _renderValidationError(id, toolName, reactiveToolName, args, detail,
-            result.rejoined == true)
+            result.rejoined == true, null, (result as Map).findAll { k, v -> !(k in ["__workerValidation", "rejoined"]) })
     }
     def rendered = _publicToolResultValue(result)
     boolean validation = rendered instanceof Map && rendered.remove("__validation") == true
@@ -32085,7 +32143,7 @@ def getGatewayConfig() {
                 summaries: [
                     hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
                     hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?",
-                    hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. meshSourceHubId + meshSourceName link a linked variable to another source. Args: name, value | increment | newName (+force?) | meshSourceHubId + meshSourceName, meshShared?",
+                    hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. meshSourceHubId + meshSourceName link a linked variable to another source. Args: name, value | increment | newName (+force?) | meshSourceHubId + meshSourceName (+force?), meshShared?",
                     hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form)",
                     hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if apps or rules use it]",
                     hub_create_connector: "Create a virtual-device connector for an existing hub variable. connectorType picks a device type the hub offers for it (Number/Decimal: Dimmer|Variable|Volume|ColorTemp|Humidity|Illuminance; default Variable). Args: name, connectorType?, confirm=true",
@@ -32891,7 +32949,7 @@ def getToolDefinitions() {
         ]]
     }
     def transformed = applyDescriptionTransform(baseTools + gatewayTools, false)
-    Set writeLeaves = _mrtrBackgroundTools() - readOnlyNames
+    Set writeLeaves = (getAllToolDefinitions()*.name as Set) - readOnlyNames - _mrtrInRequestTools()
     boolean modern = _modernEraRequest() as boolean
     return transformed.collect { tool ->
         String name = tool.name as String
@@ -36114,7 +36172,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "6.0.1"
+    return "6.0.2"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -36505,7 +36563,7 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 **`parameters` arg.** Omit for no-arg commands like on/off. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{\"hue\":0,\"saturation\":100,\"level\":50}"]`) and coerced hub-side.
 
-**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. BLOCKS the request up to timeoutMs and queues concurrent MCP calls.
+**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. It queues concurrent MCP calls until it ends. A 2026-07-28 client's command runs in the background, so the wait is not cut at the request deadline and the call continues until it ends. A 2025-11-25 client's wait, and one the hub could not schedule in the background (it refuses once this app holds more than 75 jobs), runs in its request and ends by the deadline the way hub_get_device's does: `budgetLimited: true` means the command was sent, so confirm the rest with a read instead of sending it again.
 
 A malformed `waitFor` spec is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`.
 
@@ -37521,8 +37579,9 @@ Hub Mesh shares hub variables between Hubitat hubs on the same LAN (not the Z-Wa
 
 - **Share / unshare** one of THIS hub's variables into the mesh: `hub_set_variable(name, meshShared=true|false)`. `meshShared` may stand alone or accompany a `value` write. It applies only to HUB variables — a rule_engine-only name is rejected. The result reports `meshShared` and `meshShareConfirmed` (null when the `sharedHubVariables` read-back is unavailable).
 - **Link** a variable a PEER hub shares onto this hub: `hub_create_variable(meshSourceHubId, meshSourceName, confirm=true)` — the pair comes from `hub_get_hub_mesh` `availableLinkedHubVariables[]` (`hubId` + `name`), and is mutually exclusive with the create forms (`name`/`type`/`value` or `variables`). The `createLinkedHubVar` GET returns 200 with an empty body even when nothing links, so the tool reads mesh state back and keys on the source: if the variable links (its name appears in `localLinkedHubVariables[]`, or its `availableLinkedHubVariables[]` row flips `linkedLocally:true`) you get `success`; if it stays present with `linkedLocally:false` (a confirmed silent no-op) you get a `success:false` FAILURE, NOT a soft warning; only an unreadable mesh list is a warn-not-fail. A no-op is usually transient — Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates and a link briefly no-ops during that window before clearing itself — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `hubList[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
-- **Link to another source**: `hub_set_variable(name, meshSourceHubId, meshSourceName)` on a variable that is already linked, with the new source's pair from `availableLinkedHubVariables[]`. Send it alone. The tool reads the link back; the result's `name` is the linked variable's local name afterwards, and `previousSourceName` / `previousSourceHubId` the old source. If the hub gave it another name, `previousName` is the old one: check the apps that used it. Like a create, it drops every caller's kept form pages, so reopen a form in progress.
-- **Unlink** a variable a peer shares: `hub_delete_variable(name, confirm=true)` on the LINKED variable. It shows up as an ordinary local hub variable whose display name is DECORATED (`"<sourceVar> on <peerName>"`) — pass that decorated name. Unlinking removes only THIS hub's local copy; the peer's source variable is untouched. It needs `force=true` when a real local app uses it (the mesh row's `inUseByApps` is `true`) OR when that use can't be confirmed (the row is missing / `inUseByApps` unreadable); only a clean unlink (`inUseByApps:false`) does NOT require force, even though the hub's generic in-use registry always marks a linked variable in-use (that registration is the mesh link itself, not a consumer). A successful unlink returns `unlinked:true`.
+- **Link to another source**: `hub_set_variable(name, meshSourceHubId, meshSourceName)` on a variable that is already linked, with the new source's pair from `availableLinkedHubVariables[]`. Send it alone. The tool reads the link back; the result's `name` is the linked variable's local name afterwards, and `previousSourceName` / `previousSourceHubId` the old source. The hub also renames the variable to `"<source> on <peerName>"` (`previousName` is the old name), so the call works like `newName` for the apps that use it: the same `rulesUpdated` / `rulesStopped` / `rulesNotUpdated` / `appsNotUpdated` lists, the same refusals for other kinds of apps (`force=true` overrides) and for Protected apps (nothing overrides), and the same dropped form pages. It is refused, with nothing sent, when a variable already has the new name, because the hub would delete that variable. This includes the variable itself, as when a replacement hub has the old hub's name and the same source: rename it with `newName` first, then link it under that name.
+- **Write to a linked variable**: `value` and `increment` go to the source on the peer, and the result carries `linked:true`. A `note` says when the peer no longer lists the source: if it was deleted, only this hub's copy changed; if it was only unshared, the value still reaches it. A source deleted in the last few seconds may still be listed, so the note can be missing then. While the source hub is unreachable the write is refused.
+- **Unlink** a variable a peer shares: `hub_delete_variable(name, confirm=true)` on the LINKED variable. It shows up as an ordinary local hub variable whose display name is DECORATED (`"<sourceVar> on <peerName>"`) — pass that decorated name. Unlinking removes only THIS hub's local copy; the peer's source variable is untouched. It needs `force=true` when a real local app uses it (the mesh row's `inUseByApps` is `true`) OR when that use can't be confirmed (the row is missing / `inUseByApps` unreadable); only a clean unlink (`inUseByApps:false`) does NOT require force. A successful unlink returns `unlinked:true`.
 - **Teardown ORDER matters.** To fully undo a shared→linked variable, unlink on the linking hub(s) FIRST (`hub_delete_variable` there), THEN unshare on the owner (`hub_set_variable(name, meshShared=false)`). Unsharing first silently STRANDS the linked copies: the owner hub cannot see or notify who linked its variable, so each linking hub keeps a stale local copy (last value, no orphan flag) that consuming apps keep reading. The unshare result carries a caution to this effect.
 
 Read the current mesh variable state (shared/linked/available lists) with `hub_get_hub_mesh`.
