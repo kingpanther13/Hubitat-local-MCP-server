@@ -8949,7 +8949,7 @@ def _postMultipartBackup(String path, String field, String fileName, byte[] file
 def requireDestructiveConfirm(confirmParam) {
     // Only a real boolean: Groovy truth would take the text "false" as true.
     if (confirmParam != null && !(confirmParam instanceof Boolean)) {
-        throw new IllegalArgumentException("confirm must be true or false (got '${confirmParam}')")
+        throw new IllegalArgumentException("confirm must be true or false (got '${confirmParam}'): send the JSON boolean, not text or a number.")
     }
     if (confirmParam != true) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to use this tool. Did you create a backup with hub_create_backup first? Review the tool description for the mandatory pre-flight checklist, or call hub_get_tool_guide for the tool's full reference.")

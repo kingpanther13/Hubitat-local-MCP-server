@@ -825,6 +825,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         def posted = []
         script.metaClass.hubInternalPost = { String path, Map body = null -> posted << path; 'x' }
         script.metaClass._hubReboot = { boolean r, boolean p -> posted << 'reboot'; 'ok' }
+        // The deletes, clones and imports write through other helpers; the refusal text guards those rows.
 
         when:
         def response = useGateways && gateway ?
@@ -842,8 +843,13 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
             ['hub_shutdown', 'hub_manage_destructive_ops', [:]],
             ['hub_reboot', 'hub_manage_destructive_ops', [:]],
             ['hub_delete_variable', 'hub_manage_variables', [name: 'zz_nope']],
-            ['hub_delete_native_app', 'hub_manage_native_rules_and_apps', [appId: '999999']]
-        ].collectMany { t -> ['false', 'yes', 1].collectMany { c -> [true, false].collect { g -> t + [c, g] } } }
+            ['hub_delete_native_app', 'hub_manage_native_rules_and_apps', [appId: '999999']],
+            ['hub_delete_connector', 'hub_manage_variables', [name: 'zz_nope']],
+            ['hub_clone_native_app', 'hub_manage_native_rules_and_apps', [sourceAppId: '999999', newName: 'zz']],
+            ['hub_import_native_app', 'hub_manage_native_rules_and_apps', [parentHintAppId: '999999']],
+            ['hub_set_visual_rule', 'hub_manage_rule_machine', [appId: '999999']],
+            ['hub_delete_visual_rule', 'hub_manage_rule_machine', [appId: '999999']]
+        ].collectMany { t -> ['false', 'true', 'yes', 1].collectMany { c -> [true, false].collect { g -> t + [c, g] } } }
     }
 
     // -------- toolDeleteDevice --------

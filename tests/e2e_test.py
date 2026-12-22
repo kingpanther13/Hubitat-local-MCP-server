@@ -19029,9 +19029,6 @@ def updated() {}
             "name": var_name, "confirm": "false"}}, "confirm must be true or false (got 'false')")
         verify = self.client.call_tool("hub_manage_variables", {"tool": "hub_get_variable", "args": {"name": var_name}})
         assert verify.get("value") == "safe", f"variable was deleted by confirm='false': {verify}"
-        # The same gate guards the shutdown: refused before anything is sent to the hub.
-        self._expect_tool_refusal("hub_manage_destructive_ops", {"tool": "hub_shutdown", "args": {"confirm": "false"}},
-                                  "confirm must be true or false (got 'false')")
 
     @test("developer_mode")
     def test_per_key_mcplogs_validation_atomic(self) -> None:
