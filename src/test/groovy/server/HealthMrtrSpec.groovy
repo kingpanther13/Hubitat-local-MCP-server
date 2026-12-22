@@ -390,16 +390,46 @@ class HealthMrtrSpec extends ToolSpecBase {
         hubGet.calls*.path.count(SCAN_PATH) == scans
         scanTimeouts == (scans ? [90] : [])
         runInMillisCalls.empty
-        script._deviceSnapshotRead(RADIO, args) == (scans == 1)
 
         where:
-        label                      | cloud | relayBudgetMs | version      | args                                         | scans
-        'LAN without lanBudgetMs'  | false | 6000          | '2026-07-28' | SCAN                                         | 1
-        'LAN legacy'               | false | 6000          | '2025-11-25' | SCAN                                         | 1
-        'no includeChannelScan'    | true  | 6000          | '2026-07-28' | [radio: 'zigbee']                            | 0
-        'includeChannelScan false' | true  | 6000          | '2026-07-28' | [radio: 'zigbee', includeChannelScan: false] | 0
-        'Z-Wave over cloud'        | true  | 6000          | '2026-07-28' | [radio: 'zwave']                             | 0
-        'Thread over cloud legacy' | true  | 6000          | '2025-11-25' | [radio: 'Thread']                            | 0
+        label                      | cloud | relayBudgetMs | version      | args              | scans
+        'LAN without lanBudgetMs'  | false | 6000          | '2026-07-28' | SCAN              | 1
+        'LAN legacy'               | false | 6000          | '2025-11-25' | SCAN              | 1
+        'Thread over cloud legacy' | true  | 6000          | '2025-11-25' | [radio: 'Thread'] | 0
+    }
+
+    // Like every other read, a radio read with no scan runs in the background on a budgeted call.
+    def 'a budgeted radio read with no scan runs in the background like any read: #label'() {
+        given:
+        hubGet.register('/hub/zwaveDetails/json') { JsonOutput.toJson([enabled: true]) }
+
+        when:
+        def first = scan(null, RADIO, args)
+        String token = first.result.requestState
+
+        then:
+        script._deviceSnapshotRead(RADIO, args)
+        first.result.resultType == 'input_required'
+        runInMillisCalls.size() == 1
+        hubGet.calls.empty
+
+        when:
+        finish(runInMillisCalls[0])
+        def complete = scan(token, RADIO, args)
+        def payload = mcpDriver.parseInner(complete)
+
+        then:
+        complete.result.resultType == 'complete'
+        complete.result.isError != true
+        payload.zigbeeData?.channel == (args.radio == 'zwave' ? null : 20)
+        payload.channelScan == null
+        hubGet.calls*.path.count(SCAN_PATH) == 0
+
+        where:
+        label                      | args
+        'no includeChannelScan'    | [radio: 'zigbee']
+        'includeChannelScan false' | [radio: 'zigbee', includeChannelScan: false]
+        'Z-Wave'                   | [radio: 'zwave']
     }
 
     // Only a Zigbee or omitted radio takes a scan: any other radio is refused inline, before a requestState is reserved.
