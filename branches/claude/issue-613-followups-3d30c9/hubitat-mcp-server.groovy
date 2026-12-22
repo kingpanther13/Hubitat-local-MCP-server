@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 6.0.1 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.0.2 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -23,7 +23,8 @@
 @groovy.transform.Field static final Set LIVE_WRITE_EXECUTIONS = new java.util.HashSet()
 @groovy.transform.Field Map REQUEST_SETTINGS = null
 private Map _requestSettingsSnapshot() {
-    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString()]
+    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString(),
+     cloud: _isCloudRequest()]
 }
 private void _keepRequestSettings(Map snap) { REQUEST_SETTINGS = snap ?: null }
 private String _requestSetting(String key) { (REQUEST_SETTINGS ?: [:]).get(key)?.toString() }
@@ -58,8 +59,8 @@ private String _effectiveBackupSetting(String key) {
 @groovy.transform.Field static volatile String TOOL_SEARCH_CORPUS_FP = null
 @groovy.transform.Field static final Map TOOL_SEARCH_INDEX = new java.util.HashMap()
 @groovy.transform.Field static final Map TOOL_METADATA_CACHE = new java.util.HashMap()
-@groovy.transform.Field static final long WORKER_START_DELAY_MS = 50L
-@groovy.transform.Field static final long WORKER_POLL_MS = 50L
+@groovy.transform.Field static final long WORKER_START_DELAY_MS = 10L
+@groovy.transform.Field static final long WORKER_POLL_MS = 10L
 @groovy.transform.Field static final Map PROTECTED_APPS_LOCK = new java.util.HashMap()
 @groovy.transform.Field static final Set HUB_SECURITY_CHECKED = new java.util.HashSet()
 @groovy.transform.Field static final Map HUB_SECURITY_RETRY_AT = new java.util.HashMap()
@@ -5681,6 +5682,7 @@ def toolGenerateBugReport(args) {
     if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 0L, Integer.MAX_VALUE)) {
         throw new IllegalArgumentException("logWindowSeconds must be a whole number of seconds, 0 or more. Leave it out for 120.")
     }
+    if (args.failingTool) args = args + [failingTool: _internalToolName(args.failingTool.toString())]
     def includeRawLogs = privacyMode == "private" && args.includeRawLogs != false
     def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Long) * 1000L
     def retainedErrors = _reportErrorsForScope(args, _reportErrorSnapshot())
@@ -5846,7 +5848,8 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         toolMode: (settings.useGateways == false) ? "flat" : "gateway",
         customMcpRuleCount: getChildApps()?.size() ?: 0,
         nativeRm: _bugReportNativeRmStatus(),
-        deviceCount: selectedDevices?.size() ?: 0,
+        deviceCount: _bugReportDeviceCount(),
+        hubState: _bugReportHubState(),
         connection: _isCloudRequest() ? "cloud" : "local",
         clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportScrubSecrets(_bugReportClientLine(client as Map)),
         protocolVersion: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : (client?.protocolVersion ? "${client.protocolVersion} (${client.era ?: 'unknown'})" : "not reported by client"),
@@ -5854,6 +5857,28 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         llmModel: _bugReportField(args.llmModel) ?: "Not provided",
         settingsLines: _bugReportSettingsLines(privacyMode)
     ]
+}
+private String _bugReportDeviceCount() {
+    def reach = _mcpDeviceReach()
+    boolean unread = reach.containsKey("error")
+    if (unread) mcpLog("warn", "bug-report", "device count: the hub's device list could not be read: ${reach.error}")
+    return reach.count + (reach.bypassed ? " (allowlist bypassed)" : "") + (unread ? " (selected and MCP-managed devices only; the hub's device list could not be read)" : "")
+}
+private String _bugReportHubState() {
+    return { wrapped ->
+        def part = { String label, Closure read ->
+            def value = null
+            try { value = read.call() } catch (Exception e) { mcpLog("warn", "bug-report", "hub state '${label}' could not be read: ${e.message}") }
+            return "${label} ${value == null ? 'unavailable' : value}".toString()
+        }
+        return [
+            part("uptime") { _hubUptimeText(location.hub?.uptime) },
+            part("free memory") { def kb = _hubNumber(hubInternalGet("/hub/advanced/freeOSMemory")); kb instanceof Number ? "${kb} KB" : null },
+            part("database") { def mb = _hubNumber(hubInternalGet("/hub/advanced/databaseSize")); mb instanceof Number ? "${mb} MB" : null },
+            part("safe mode") { def hub2 = _getHub2HubData(); hub2 instanceof Map ? (hub2.safeMode == true ? "on" : "off") : null },
+            "app setup ${SETUP_CURRENT ? 'matches' : 'does not match'} the installed version".toString()
+        ].join(", ")
+    }.call(null)
 }
 private String _bugReportClientLine(Map client) {
     if (!client?.name) return "not reported on this request"
@@ -5864,188 +5889,95 @@ private String _bugReportClientLine(Map client) {
     return line
 }
 private List _bugReportSettingsLines(String privacyMode) {
-    try {
-        def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
-        def effNum = { raw, effective ->
-            if (raw == null) return "${effective} (default)".toString()
-            return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+    return { wrapped ->
+        try {
+            def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
+            def effNum = { raw, effective ->
+                if (raw == null) return "${effective} (default)".toString()
+                return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+            }
+            def nameList = { raw -> (raw ?: []).collect { it.toString() } }
+            def disabledGateways = nameList(settings.disabled_gateways)
+            def disabledTools = nameList(settings.disabled_tools)
+            def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
+            def extraOrigins = _configuredExtraOriginHosts()
+            def onOff = { value -> value ? "on" : "off" }
+            def access = _clientAccessInfo()
+            String clientLimits = access == null ? "none (main token)" :
+                "read ${onOff(access.readEnabled)}, write ${onOff(access.writeEnabled)}, local ${onOff(access.localAccessEnabled)}, cloud ${onOff(access.cloudAccessEnabled)}" +
+                (privacyMode == "public" ? "" : " (client: ${_bugReportField(access.client)})")
+            return [
+                "- **Read tools:** ${eff(settings.enableRead, true)}",
+                "- **Write tools:** ${eff(settings.enableWrite, true)}",
+                "- **Local access:** ${eff(settings.enableLocalAccess, true)}",
+                "- **Cloud access:** ${eff(settings.enableCloudAccess, true)}",
+                "- **Client token limits:** ${clientLimits}",
+                "- **Tool-name digit:** ${_hubToolNumber() ?: 'none'}",
+                "- **Protected apps:** ${_protectedAppIds().size()}",
+                "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
+                "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
+                "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
+                "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
+                "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
+                "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
+                "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
+                "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
+                "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
+                "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
+                "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
+                "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
+                "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
+                "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
+                "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
+                "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
+                "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
+                "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
+                "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
+                "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
+                "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
+                "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
+                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
+                "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
+                "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
+                "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
+            ]
+        } catch (Throwable e) {
+            return ["- **Settings:** unavailable (${_bugReportField("${e.class.simpleName}: ${e.message}")})".toString()]
         }
-        def nameList = { raw -> (raw ?: []).collect { it.toString() } }
-        def disabledGateways = nameList(settings.disabled_gateways)
-        def disabledTools = nameList(settings.disabled_tools)
-        def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
-        def extraOrigins = _configuredExtraOriginHosts()
-        return [
-            "- **Read tools:** ${eff(settings.enableRead, true)}",
-            "- **Write tools:** ${eff(settings.enableWrite, true)}",
-            "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
-            "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
-            "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
-            "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
-            "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
-            "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
-            "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
-            "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
-            "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
-            "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
-            "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
-            "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
-            "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
-            "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
-            "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
-            "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
-            "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
-            "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
-            "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
-            "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
-            "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
-            "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
-            "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
-            "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
-            "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
-            "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
-        ]
-    } catch (Throwable e) {
-        return ["- **Settings:** unavailable (${e.class.simpleName}: ${e.message})".toString()]
-    }
+    }.call(null)
 }
 private String _bugReportFence(String text) {
     def runs = (text ?: "").findAll(/`+/)
     int longest = runs ? runs.collect { it.length() }.max() : 0
     return "`".multiply(Math.max(3, longest + 1))
 }
-private String _bugReportProse(String text) {
-    return { wrapped ->
-        if (text == null) return null
-        String normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-        List containers = []
-        List fenceContainers = []
-        String open = null
-        String openPrefix = ""
-        boolean paragraph = false
-        List html = null
-        def htmlStart = { String rest, boolean inParagraph ->
-            if (!rest.startsWith("<")) return null
-            String tag = rest.find(/(?i)^<(?:pre|script|style|textarea)(?=[\s>]|$)/)
-            if (tag) return [/(?i)<\/(?:pre|script|style|textarea)>/, "</" + tag.substring(1) + ">"]
-            if (rest.startsWith("<!--")) return ["-->", "-->"]
-            if (rest.startsWith("<?")) return [/\?>/, "?>"]
-            if (rest.startsWith("<![CDATA[")) return [/\]\]>/, "]]>"]
-            if (rest =~ /^<![A-Z]/) return [">", ">"]
-            if (rest =~ /(?i)^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\s|\/?>|$)/) return ["", ""]
-            !inParagraph && rest =~ /^<(?:\/[A-Za-z][A-Za-z0-9-]*+\s*+|[A-Za-z][A-Za-z0-9-]*+(?:\s++[A-Za-z_:][\w.:-]*+(?:\s*+=\s*+(?:[^\s"'=<>`]++|'[^']*+'|"[^"]*+"))?+)*+\s*+\/?)>\s*+$/ ? ["", ""] : null
+private String _bugReportWrap(String text, int width = 100) {
+    if (text == null) return null
+    def limit = width > 0 ? width : 100
+    boolean inFence = false
+    def out = []
+    String normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized.split("\n", -1).each { String line ->
+        if (line.trim().startsWith("```")) {
+            inFence = !inFence
+            out << line
+            return
         }
-        String rule = /(?:(?:\*[ \t]*+){3,}+|(?:-[ \t]*+){3,}+|(?:_[ \t]*+){3,}+)$/
-        normalized.split("\n", -1).each { String line ->
-            boolean blank = !line.trim()
-            List cs = open != null ? fenceContainers : containers
-            int pos = 0
-            int col = 0
-            int quote = blank ? cs.indexOf(-1) : 0
-            int matched = !blank ? 0 : quote < 0 ? cs.size() : quote
-            List walked = blank ? [] : cs
-            for (Object c in walked) {
-                List ws = _mdSkipSpace(line, pos, col, c == -1 ? col + 4 : c as int)
-                if (c == -1) {
-                    if (ws[1] - col > 3 || ws[0] >= line.length() || line.charAt(ws[0]) != ('>' as char)) break
-                    List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
-                    pos = after[0]
-                    col = after[1]
-                } else {
-                    if (ws[1] < (c as int)) break
-                    pos = ws[0]
-                    col = ws[1]
-                }
-                matched++
-            }
-            if (open != null) {
-                if (matched == cs.size()) {
-                    List ws = _mdSkipSpace(line, pos, col)
-                    String run = ws[1] - col <= 3 ? line.substring(ws[0]).find(/^(?:`{3,}+|~{3,}+)[ \t]*+$/)?.trim() : null
-                    if (run && run[0] == open[0] && run.length() >= open.length()) open = null
-                    return
-                }
-                open = null
-                containers = cs.take(matched)
-                paragraph = false
-            } else if (html != null && matched == cs.size()) {
-                String rest = line.substring(pos)
-                if (html[0] ? rest =~ html[0] : !rest.trim()) html = null
-                return
-            } else if (matched < cs.size()) {
-                html = null
-                String rest = line.substring(_mdSkipSpace(line, pos, col)[0])
-                if (paragraph && !blank && !htmlStart(rest, false) && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|${rule})/)) return
-                containers = cs.take(matched)
-                paragraph = false
-            }
-            boolean fresh = false
-            boolean interrupts = paragraph && matched == cs.size()
-            int ruleFrom = line.length() - (line.reverse().find(/^[ \t]*+([-*_])(?:[ \t]*+\1)*+/)?.length() ?: 0)
-            while (true) {
-                List ws = _mdSkipSpace(line, pos, col)
-                if (ws[1] - col > 3 || ws[0] >= line.length()) break
-                if (line.charAt(ws[0]) == ('>' as char)) {
-                    containers << -1
-                    List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
-                    pos = after[0]
-                    col = after[1]
-                } else {
-                    if (ws[0] >= ruleFrom && line.substring(ws[0]) =~ /^${rule}/) {
-                        paragraph = false
-                        return
-                    }
-                    String marker = line.substring(ws[0], Math.min(line.length(), ws[0] + 11)).find(/^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/)
-                    if (marker == null) break
-                    if (interrupts && !fresh && (!line.substring(ws[0] + marker.length()).trim() || marker.length() > 1 && !(marker ==~ /0*1[.)]/))) break
-                    int markerPos = ws[0] + marker.length()
-                    int markerCol = ws[1] + marker.length()
-                    List after = _mdSkipSpace(line, markerPos, markerCol)
-                    if (after[0] >= line.length() || after[1] - markerCol > 4) after = _mdSkipSpace(line, markerPos, markerCol, markerCol + 1)
-                    containers << Math.max(after[1] as int, markerCol + 1)
-                    pos = after[0]
-                    col = after[1]
-                }
-                fresh = true
-            }
-            List ws = _mdSkipSpace(line, pos, col)
-            boolean indentedCode = ws[1] - col > 3
-            String rest = line.substring(ws[0])
-            def prefix = { line.substring(0, ws[0]).replaceAll(/[-*+]|\d{1,9}[.)]/) { String m -> " " * m.length() } }
-            html = indentedCode ? null : htmlStart(rest, paragraph && !fresh)
-            if (html != null) {
-                if (html[0] && rest =~ html[0]) html = null
-                openPrefix = prefix()
-                paragraph = false
-                return
-            }
-            String run = indentedCode ? null : rest.find(/^(?:`{3,}+|~{3,}+)/)
-            if (run != null && !(run.startsWith("`") && rest.substring(run.length()).contains("`"))) {
-                open = run
-                fenceContainers = new ArrayList(containers)
-                openPrefix = prefix()
-                paragraph = false
-                return
-            }
-            paragraph = rest && (indentedCode ? paragraph && !fresh :
-                !(rest =~ /^#{1,6}(?:[ \t]|$)/) && !(paragraph && !fresh && rest =~ /^(?:=++|-++)[ \t]*+$/))
+        if (inFence || line.length() <= limit || line.startsWith(" ") || line.startsWith("\t") || line.startsWith("|")) {
+            out << line
+            return
         }
-        String closer = open ?: html?.getAt(1)
-        return closer ? normalized + "\n" + openPrefix + closer : normalized
-    }.call(null)
-}
-private List _mdSkipSpace(String line, int pos, int col, int limit = Integer.MAX_VALUE) {
-    while (pos < line.length() && col < limit) {
-        char ch = line.charAt(pos)
-        if (ch == (' ' as char)) col++
-        else if (ch == ('\t' as char)) {
-            int stop = (col.intdiv(4) + 1) * 4
-            if (stop > limit) return [pos, limit]
-            col = stop
-        } else break
-        pos++
+        String rest = line
+        while (rest.length() > limit) {
+            int cut = rest.substring(0, limit + 1).lastIndexOf(" ")
+            if (cut < 0) cut = rest.indexOf(" ", limit + 1)
+            if (cut < 0) break
+            out << rest.substring(0, cut).replaceAll(/ +$/, "")
+            rest = rest.substring(cut + 1).replaceFirst(/^ +/, "")
+        }
+        if (rest.trim()) out << rest
     }
-    return [pos, col]
+    return out.join("\n")
 }
 private List _bugReportMissingContext(args, String issueType, Map client, String identityError) {
     identityError = _bugReportScrubSecrets(identityError)
@@ -6207,7 +6139,7 @@ private String _bugReportBuildMarkdown(Map params) {
     def nativeAppId = _bugReportField(args.nativeAppId)
     def failingToolLine = failingTool ? "- **Failing tool:** ${failingTool}${params.inferredTool ? ' (inferred from the newest retained error; not stated by the reporter)' : ''}\n" : ""
     def nativeAppLine = nativeAppId ? "- **Native RM app id:** ${nativeAppId}\n" : ""
-    def reproSection = args.stepsToReproduce ? "\n### Steps to Reproduce\n${_bugReportProse(_bugReportScrubSecrets(args.stepsToReproduce.toString()))}\n" : ""
+    def reproSection = args.stepsToReproduce ? "\n### Steps to Reproduce\n${_bugReportWrap(_bugReportScrubSecrets(args.stepsToReproduce.toString()))}\n" : ""
     def settingsSection = "## MCP Server Settings\n" + (env.settingsLines ?: []).join("\n") + "\n"
     def verbatim = _bugReportScrubSecrets(args.verbatimToolCalls?.toString()?.trim())
     def clientLogText = _bugReportScrubSecrets(args.clientLogs?.toString()?.trim())
@@ -6228,7 +6160,7 @@ private String _bugReportBuildMarkdown(Map params) {
         ruleSection = """
 ## Related Custom MCP Rule
 - **Rule ID:** ${ruleInfo.id}
-- **Rule Name:** ${ruleInfo.name ?: 'Unknown'}
+- **Rule Name:** ${_bugReportField(ruleInfo.name) ?: 'Unknown'}
 - **Enabled:** ${ruleInfo.enabled}
 - **Triggers:** ${ruleInfo.triggerCount}
 - **Conditions:** ${ruleInfo.conditionCount}
@@ -6265,8 +6197,8 @@ private String _bugReportBuildMarkdown(Map params) {
     }
     String titleLine = "# ${heading}: ${_bugReportTitle(args) ?: 'Issue report'}"
     String proseSections = expectedActualHeader +
-        "\n\n### Expected\n" + _bugReportProse(_bugReportScrubSecrets(args.expected?.toString()) ?: "") +
-        "\n\n### Actual\n" + _bugReportProse(_bugReportScrubSecrets(args.actual?.toString()) ?: "") +
+        "\n\n### Expected\n" + _bugReportWrap(_bugReportScrubSecrets(args.expected?.toString()) ?: "") +
+        "\n\n### Actual\n" + _bugReportWrap(_bugReportScrubSecrets(args.actual?.toString()) ?: "") +
         "\n" + reproSection
     def headPart = """
 
@@ -6288,6 +6220,7 @@ private String _bugReportBuildMarkdown(Map params) {
 - **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}
 - ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
 - **Devices exposed to MCP:** ${env.deviceCount}
+- **Hub state:** ${env.hubState}
 - **LLM / client:** ${env.llmClient}
 - **Model:** ${env.llmModel}
 ${failingToolLine}${nativeAppLine}
@@ -6307,93 +6240,147 @@ _Add any other context, screenshots, or transcripts when filing._
 private String _bugReportScrubSecrets(String text) {
     return { wrapped ->
         if (text == null) return null
-        String compoundHead = "(?-i:[a-zA-Z][a-zA-Z0-9]*(?:"
-        String pwSuffixes = "Password|Passwd|Pwd"
-        String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
-        String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
-        String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
-        String narrowKeys = "${named}|signature|authorization|cookie"
-        String start = /(?:(?<![\w-])|(?<=[_.-]))/
-        String nextField = /\\*+["']?[\w.-]+\\*+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
-        String flagWord = "(?:true|false|null|none)"
-        String notFlag = /(?!${flagWord}(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
-        String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"']*+:)([^\s"']*+)/) { String all, String head, String rest ->
+        String src = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"']*+:)([^\s"']*+)/) { String all, String head, String rest ->
             int at = rest.lastIndexOf("@")
-            if (at <= 0) return all
-            String field = rest.substring(Math.max(rest.lastIndexOf("&", at), 0), at)
-            String tail = rest.substring(at)
-            head + "<redacted>" + (field =~ /[?&#][^=&?#]*+=/ ? tail.replaceFirst(/^[^&#]*+/, '') : tail)
+            at < 1 ? all : head + "<redacted>" + (rest.substring(0, at).contains("=") ? "" : rest.substring(at))
         }
-        String gap = /(?:[ \t]++|[_-])?/
-        String colon = /\s*+:\s*+/
-        String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
-        String lockCodesKey = /(?i)${start}((?:[a-z0-9]*?${codeWords}${gap}(?:codes|pins|pin_?codes)|pass${gap}codes|pins|pin${gap}codes)(?:\\*["']${colon}|\\*["']?[ \t]*[:=]\s*+))/
-        out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\r\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
-        String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|(?<!\\)\\"(?:\\{4}|\\{3}"|(?!\\")[^\n])*+\\"|\\{3}"(?:\\{8}|\\{7}"|(?!\\{3}")[^\n])*+\\{3}"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
-        String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
-        out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
-        out = out.replaceAll(/(?i)${start}((?:lock_?codes\\*["']?[ \t]*[:=][ \t]*|lock${gap}codes\\*["']?[ \t]*[:=][ \t]*+(?:(?:\r\n?|\n)\s*+(?!\d++[.:\/-]\d))?+(?!\d{1,9}[.)](?!\S))(?=\S{0,64}?\d)))${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
-        String codeKeys = /[a-z0-9]*?(?:${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|pass${gap}codes?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
-        String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}codes?|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
-        String rowValue = /(?:(\2")(?:\2\\(?:\2\\|\2"|[^\\"\r\n])|(?!\2")[^\r\n])*+(\2")?|[^\s,}\]\\"]++)/
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"${colon}\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"\s*+:)[^{}]){0,256}+\2"(?:current)?value\2"${colon})${rowValue}/, '$1$3<redacted>$4')
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"${colon})(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"${colon}\2"${rowName}\2")/, '$1$3<redacted>$4')
-        String codeArg = /\[\s*+[^,\[\]{}()\n]{0,32}+,\s*+/
-        def codeValue = { int n, String bare ->
-            String level = "\\" + (n + 1)
-            String close = level + "\\" + (n + 2)
-            /(?:((\\*+)(["']))(?!<redacted>)(?:${level}\\(?:${level}\\|${close}|[^\\"'\r\n])|(?!${close})[^\r\n])++|(\\*+["']?)(?!<redacted>)${bare}++)/
+        Map verdicts = [:]
+        def secret = { String name ->
+            if (!verdicts.containsKey(name)) verdicts.put(name, _appConfigSecretName(name) || name ==~ /(?i)(?:.*[._ -])?(?:access_?token|signature)|.*authorization/)
+            verdicts.get(name)
         }
-        String listCode = codeValue(3, /[^,\]\\"'\r\n]/)
-        String paramsLead = /"parameters\2"${colon}(?:\\*+"[ \t]*+)?${codeArg}/
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${listCode}/, '$1$3$6<redacted>')
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${listCode}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3$6<redacted>')
-        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+))${codeValue(2, /(?:[^\s,()\[\]"'\\]|\\++(?!["']))/)}/, '$1$2$5<redacted>')
-        String sep = /[,;](?=\S)(?!${nextField})/
-        String v = /[^&\s"',;]/
-        String lead = /${notFlag}(?!\\["']|<redacted>(?:(?![^&\s"'#])|[,;](?:(?!\S)|${nextField})))/
-        String value = /(?:${v}|${sep})++/
-        def scrubEquals = { String part ->
-            part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(${named}|authorization|cookie|signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(key)=${lead}(?!(?:[a-z]{0,15}|[a-z]{0,14}[.!?:)\]}>*`|\\])(?!${v}|${sep}))${value}/, '$1=<redacted>')
+        String flagWord = "(?i:true|false|null|none)"
+        String nextField = /["'\\]*+[\w.-]++["'\\]*+[ \t]*+(?::|=(?=[^=\s,;&}\])]))/
+        def flag = src =~ /\G(?:\\*+["']${flagWord}\\*+["']|${flagWord}(?:(?=["'\\&}\])\s])|\z|[,;](?:\s|\z|${nextField})))/
+        def quoteOpen = src =~ /\G(\\*+)(["'])/
+        def quoteOrLine = src =~ /(?<!\\)(\\*+)(["'])|[\r\n]|\z/
+        def quoteEnd = { int from, int slashes, String quote ->
+            int at = from
+            while (quoteOrLine.find(at) && quoteOrLine.group(2) != null) {
+                int found = quoteOrLine.group(1).length()
+                if (quoteOrLine.group(2) == quote && (found < slashes || found % (2 * slashes + 2) == slashes)) return quoteOrLine.end(1) - Math.min(found, slashes)
+                at = quoteOrLine.end()
+            }
+            -1
         }
-        out = out.replaceAll(/(?<![^\s"'])[^\s"'?=&]*+\?[^\s"'#]++#?+/) { String url ->
-            url.endsWith('#') ? scrubEquals(url[0..-2]) + '\u000B#' : scrubEquals(url)
+        def word = src =~ /\G[ \t]*+\S*+/
+        def quoted = { int from, boolean json ->
+            if (!quoteOpen.find(from)) return null
+            int start = quoteOpen.end()
+            int end = quoteEnd(start, quoteOpen.group(1).length(), quoteOpen.group(2))
+            if (end < 0) end = json ? quoteOrLine.start() : word.find(start) ? word.end() : start
+            [start, end]
         }
-        out = scrubEquals(out).replace('\u000B#', '#')
-        out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"${colon}\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
-        String keyed = /(?:${start}\\?["']?(?:${narrowKeys})(?:\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
-        out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?!${flagWord}\2)(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
-        out = out.replaceAll(/(?i)(${keyed}(\\?["']))(?!${flagWord}\2)(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
-        String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
-        String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
-        String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
-        String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
-        out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-        out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-        String spacedSep = /([ \t]*)(:|(?<=[ \t])=(?!=)|=(?=[ \t]))[ \t]*/
-        out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)${spacedSep}${notFlag}(?!<redacted>)${shaped}${hv}++(?:${sep}${hv}*+)*+/, '$1$2$3$4 <redacted>')
-        out = out.replaceAll(/(?i)${start}(${pwKeys})${spacedSep}${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1$2$3 <redacted>')
-        String pinName = /${start}(pins?|pin${gap}codes?|pass${gap}codes?|${codeKeys})/
-        String pinValue = /[^\s"'&,;})\]\\]/
-        String codeTail = /(?:[#@!%^*+=~?$]++${pinValue}++)?+/
-        out = out.replaceAll(/(?i)${pinName}(\\?["'](?![ \t]*+:[ \t]*+\S)${colon}|\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)${codeTail}/, '$1$2<redacted>')
-        String pinKey = /${pinName}(\\?["']?[ \t]*[:=][ \t]*)/
-        String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
-        out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
-        out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
-        String codeNumber = /\d{3,}+(?!\w|[.:\/-]\w)${codeTail}/
-        String codeMark = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)/
-        String joiner = /[ \t]*+(?:[,;&]|and\b)[ \t]*+/
-        out = out.replaceAll(/${lockCodesKey}${codeMark}${codeNumber}/, '$1<redacted>')
-        out = out.replaceAll(/${lockCodesKey}<redacted>(?:(?:${joiner}|[ \t]*+)(?:(?:\r\n?|\n)[ \t]*+)?+${codeMark}?+${codeNumber})++/, '$1<redacted>')
-        out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=]\s*+<redacted>)(?:${joiner}(?:(?:\r\n?|\n)[ \t]*+)?+${codeNumber})++/, '$1$2')
-        out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
-        out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*)(?!(?:Bearer|Basic|Digest|Token)\b)[^\s"']+/, '$1<redacted>')
-        out = out.replaceAll(/(?i)((?:Set-)?Cookie:[ \t]*)[^"'\r\n]+/, '$1<redacted>')
-        out = out.replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
-        return out
+        def bracket = src =~ /(?<!\\)(\\*+)(")|(?<=[\[{:, ])'[^'\r\n]*+'(?=\s*+[,:\]}])|[\[\]{}]/
+        def structureEnd = { int from ->
+            int depth = 0
+            int at = from
+            while (bracket.find(at)) {
+                at = bracket.end()
+                if (bracket.group(2) != null) {
+                    if (quoteEnd(at, bracket.group(1).length(), '"') < 0) break
+                    at = quoteOrLine.end()
+                } else if (bracket.group() in ["{", "["]) {
+                    depth++
+                } else if (bracket.group() in ["}", "]"] && --depth == 0) {
+                    return at
+                }
+            }
+            src.length()
+        }
+        String code = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)?+\d{3,}+(?!\w|[.:\/-]\w)[^\s"',;&})\]\\]*+/
+        def codeList = src =~ /\G${code}(?:\s*+(?:(?:[,;&]|and\b)\s*+)?+${code})*+/
+        def scheme = src =~ /\G(?i:Bearer|Basic|Digest|Token)(?![^\s"'])[ \t]*+/
+        def cookie = src =~ /\G[^"'\r\n]++/
+        def assigned = src =~ /\G[^&\s"']++/
+        def spaced = src =~ /\G[^\s"']++/
+        def field = src =~ /\G(?:[^\s"',;]|[,;](?!${nextField}))++/
+        def valueSpan = { String name, int from, String sep, boolean json ->
+            boolean header = name ==~ /(?i).*(?:authorization|cookies?)/
+            boolean password = name =~ /(?i)pass|pwd|psw/
+            boolean codes = name ==~ /(?i).*(?:codes?|pins?)/
+            if (!header && flag.find(from)) return null
+            def span = quoted(from, json)
+            if (span != null) return span
+            if (from < src.length() && src.charAt(from).toString() in ["{", "["] && (json || codes || name ==~ /.*[sS]/)) return [from, structureEnd(from)]
+            int listed = codes && codeList.find(from) ? codeList.end() : -1
+            if (!json && sep =~ /[\r\n]/) return listed < 0 ? null : [from, listed]
+            if (name ==~ /(?i).*cookies?/) return cookie.find(from) ? [from, cookie.end()] : null
+            int start = scheme.find(from) ? scheme.end() : from
+            boolean any = header || start > from
+            def run = sep == "=" ? assigned : password || any ? spaced : field
+            boolean found = run.find(start)
+            if (password) {
+                start = from
+                found = found || run.find(from)
+            }
+            if (!found) return null
+            int end = run.end()
+            if (sep != "=" && !header) {
+                int whole = end - start
+                while (end > start && ",;.})]\\".indexOf(src.substring(end - 1, end)) >= 0) end--
+                String value = src.substring(start, end)
+                any = any || value =~ /[0-9=+\/_~.)\]}]/ || (password ? whole >= 6 : value.length() >= 16) || name ==~ /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/
+                if (!any) end = start
+            }
+            if (listed > end) end = listed
+            end > start ? [start, end] : null
+        }
+        List spans = []
+        def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
+        def equalSigns = src =~ /\G=++/
+        String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
+        def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
+        def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
+        def atom = src =~ /\G[^\s,()\[\]{}"'\\]++/
+        def key = src =~ /(?<![\w.-])((?:\w++[ \t]++(?=(?:codes?|pins?|keys?)\b))?+[\w.-]++)(\\*+["']?+)(\s*+(?::=|=>(?=[\s"'\\])|[:=])\s*+)/
+        int pos = 0
+        while (key.find(pos)) {
+            String name = key.group(1)
+            String sep = key.group(3)
+            boolean json = key.group(2).length() > 0
+            pos = key.end()
+            if (!secret(name) && key.start() > 0 && src.substring(key.start() - 1, key.start()) == "\\" && name.length() > 1) name = name.substring(1)
+            if (sep.endsWith("=") && equalSigns.find(pos)) {
+                pos = equalSigns.end()
+                if (sep != "=" || flag.find(pos)) continue
+            }
+            def span = null
+            if (json && name == "name" && rowValue.find(pos) && secret(rowValue.group(1))) {
+                def rowSpan = valueSpan(rowValue.group(1), rowValue.end(), ":", true)
+                if (rowSpan != null) spans << rowSpan
+            } else if (json && name in ["value", "currentValue"]) {
+                span = quoted(pos, true) ?: (atom.find(pos) ? [pos, atom.end()] : null)
+                if (span == null || !rowName.find(span[1]) || !secret(rowName.group(1))) span = null
+            } else if (secret(name)) {
+                span = valueSpan(name, pos, sep, json)
+            } else if (sep == "=" && name ==~ /(?i)(?:.*[._ -])?(?:sig|auth|key)/) {
+                boolean quotedValue = quoteOpen.find(pos)
+                if (quotedValue ? name ==~ /(?i)(?:.*\s)?(?:sig|auth|key)/ : !(name ==~ /(?i)(?:.*\s)?key/ && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+            }
+            if (span != null) {
+                spans << span
+                pos = Math.max(pos, span[1])
+            }
+        }
+        String second = /[\[(]\s*+[^,\[\]{}()\r\n]{0,32}+,\s*+/
+        String parameters = /"parameters\\*+"\s*+:\s*+(?:\\*+"\s*+)?+/
+        def isSetCode = src =~ /\G[^{}]{0,256}?"command\\*+"\s*+:\s*+\\*+"setCode\\*+"/
+        [[src =~ /(?<![\w$])(?i:setCode)(?:\\*+"[^{}\[]{0,256}?${parameters}|\s*+:?+\s*+)${second}/, false], [src =~ /${parameters}${second}/, true]].each { finder, boolean commandLast ->
+            int at = 0
+            while (finder.find(at)) {
+                at = finder.end()
+                def span = quoted(at, true) ?: (atom.find(at) ? [at, atom.end()] : null)
+                if (span != null && (!commandLast || isSetCode.find(span[1]))) spans << span
+            }
+        }
+        StringBuilder out = new StringBuilder()
+        int done = 0
+        spans.sort { it[0] }.each { span ->
+            if (span[0] >= done) out.append(src.substring(done, span[0])).append("<redacted>")
+            done = Math.max(done, span[1])
+        }
+        return out.append(src.substring(done)).toString().replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
     }.call(null)
 }
 private String _bugReportRawSection(String heading, String body, boolean includeRawLogs, boolean needsEvidence, String privacyMode) {
@@ -6764,10 +6751,14 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     workArgs.remove("__reqT0")
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
-                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient]
+                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient, cloud: _isCloudRequest()]
     Map snapshot = _hubReadSnapshot(null, args, work)
     if (work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
+    }
+    if (snapshot.state == "unscheduled") {
+        mcpLog("warn", "mrtr", "Could not schedule the background read for ${tool}; running it in its request")
+        return _executeWithDeviceReadContext(tool, args, null)
     }
     if (snapshot.state == "pending") return [status: "in_progress", tool: tool]
     context.fetchedAt = snapshot.fetchedAt
@@ -6817,7 +6808,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 NATIVE_LOG_SNAPSHOTS[key].work = deviceRead
                 NATIVE_LOG_SNAPSHOTS[key].scope = deviceRead.scope
             }
-            job = [key: key, owner: owner, fetchId: fetchId, query: query]
+            job = [key: key, owner: owner, fetchId: fetchId, query: query, device: deviceRead != null]
         }
         def snapshot = NATIVE_LOG_SNAPSHOTS[key]
         fetchId = snapshot.fetchId
@@ -6842,6 +6833,7 @@ private Map _observeHubReadSnapshot(String key, String fetchId, Map job, Map arg
             synchronized (NATIVE_LOG_SNAPSHOTS) {
                 if (NATIVE_LOG_SNAPSHOTS[key]?.fetchId == job.fetchId) NATIVE_LOG_SNAPSHOTS.remove(key)
             }
+            if (job.device == true) return [state: "unscheduled"]
             throw scheduleError
         }
     }
@@ -6886,8 +6878,11 @@ def _runNativeLogFetchBody(Map job = [:]) {
     }
     Map result
     Map caller = callerClient
+    Long previousWorkerStart = mrtrWorkerSliceStartedAt
     try {
         if (work != null) {
+            _keepRequestSettings([cloud: work.cloud == true])
+            mrtrWorkerSliceStartedAt = now()
             if (work.scope != _deviceReadAccessScope()) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
@@ -6915,6 +6910,10 @@ def _runNativeLogFetchBody(Map job = [:]) {
         if (work != null) result.scope = work.scope
     } finally {
         callerClient = caller
+        if (work != null) {
+            _keepRequestSettings(null)
+            mrtrWorkerSliceStartedAt = previousWorkerStart
+        }
     }
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
@@ -7673,10 +7672,7 @@ def toolGetHubPerformance(args) {
     } catch (Exception e) { current.databaseSizeMB = "unavailable" }
     try { current.uptimeSeconds = location.hub?.uptime } catch (Exception e) { current.uptimeSeconds = "unavailable" }
     if (current.uptimeSeconds && current.uptimeSeconds instanceof Number) {
-        def days = (current.uptimeSeconds / 86400).toInteger()
-        def hours = ((current.uptimeSeconds % 86400) / 3600).toInteger()
-        def mins = ((current.uptimeSeconds % 3600) / 60).toInteger()
-        current.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+        current.uptimeFormatted = _hubUptimeText(current.uptimeSeconds)
     }
     def csvFileName = "mcp-performance-history.csv"
     def csvHeader = "timestamp,freeMemoryKB,internalTempC,databaseSizeMB,uptimeSeconds"
@@ -9323,6 +9319,11 @@ def _hubHardwareModel() {
     }
     return null
 }
+String _hubUptimeText(seconds) {
+    if (!(seconds instanceof Number)) return null
+    long s = seconds.longValue()
+    return "${s.intdiv(86400)}d ${(s % 86400).intdiv(3600)}h ${(s % 3600).intdiv(60)}m".toString()
+}
 def toolGetHubInfo(args = null) {
     def logHistory = getDebugLogReadResult(args ?: [:])
     if (logHistory.status == "in_progress") return logHistory + [tool: "hub_get_info"]
@@ -9348,11 +9349,8 @@ def toolGetHubInfo(args = null) {
     try {
         def uptimeSec = hub?.uptime
         if (uptimeSec && uptimeSec instanceof Number) {
-            def days = (uptimeSec / 86400).toInteger()
-            def hours = ((uptimeSec % 86400) / 3600).toInteger()
-            def mins = ((uptimeSec % 3600) / 60).toInteger()
             info.uptimeSeconds = uptimeSec
-            info.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+            info.uptimeFormatted = _hubUptimeText(uptimeSec)
         }
     } catch (Exception e) { info.uptimeSeconds = "unavailable" }
     try {
@@ -9396,18 +9394,10 @@ def toolGetHubInfo(args = null) {
     info.setupCurrent = SETUP_CURRENT
     info.setupVersion = state.setupVersion
     info.mcpClient = mcpClientIdentity()
-    List children = getChildDevices() ?: []
-    Set reachable = _mcpAuthorizedIds(children)
-    if (reachable == null) {
-        info.deviceAllowlistBypassed = true
-        try {
-            reachable = _readDevicesPage().collect { it.id } as Set
-        } catch (Exception e) {
-            info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${e.message}); the count covers the selected and MCP-managed devices only.".toString()
-            reachable = _selectedAndChildIds(children)
-        }
-    }
-    info.mcpDeviceCount = reachable.size()
+    Map reach = _mcpDeviceReach()
+    if (reach.bypassed) info.deviceAllowlistBypassed = true
+    if (reach.containsKey("error")) info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${reach.error}); the count covers the selected and MCP-managed devices only.".toString()
+    info.mcpDeviceCount = reach.count
     info.mcpRuleCount = getChildApps()?.size() ?: 0
     info.mcpLogEntries = logHistory.entries == null ? null : logHistory.entries.size()
     if (logHistory.error) {
@@ -10666,6 +10656,16 @@ private Set _selectedAndChildIds(List children) {
 }
 private Set _mcpAuthorizedIds(List children) {
     return _bypassEnabled() ? null : _selectedAndChildIds(children)
+}
+Map _mcpDeviceReach() {
+    List children = getChildDevices() ?: []
+    Set reachable = _mcpAuthorizedIds(children)
+    if (reachable != null) return [count: reachable.size()]
+    try {
+        return [count: (_readDevicesPage().collect { it.id } as Set).size(), bypassed: true]
+    } catch (Exception e) {
+        return [count: _selectedAndChildIds(children).size(), bypassed: true, error: e.message]
+    }
 }
 private List _listDeviceFieldNames() {
     ["id", "label", "name", "driver", "room", "roomId", "disabled", "deviceNetworkId", "lastActivity", "protocol",
@@ -30038,7 +30038,7 @@ def handleToolsCall(msg) {
                 }
             }
             claim = _mrtrClaimWithWait(stateId, toolName, reactiveToolName,
-                binding, reqT0, _mrtrBackgroundTools().contains(leafName))
+                binding, reqT0, !_mrtrRunsInRequest(leafName, _mrtrLeafArguments(toolName?.toString(), leafName, args as Map)))
             rec = claim.record as Map
             if (claim.outcome == "terminal") {
                 if (rec.terminalResult instanceof Map && rec.terminalResult.__slowReadReplay == true && rec.read == true) {
@@ -30083,8 +30083,7 @@ def handleToolsCall(msg) {
                     return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
                         "the background worker was still running when this request's wait budget ran out"))
                 }
-                return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
-                    _mrtrMarkRejoined(scheduled.failure, rejoined), true)
+                if (_budgetAwareTools().contains(reactiveToolName?.toString())) executionArgs.__reqT0 = reqT0
             }
             sliceResult = _mrtrExecuteSlice(stateId, rec, executionArgs)
             Map completion = _mrtrCommitSlice(stateId, rec, claim, executionArgs, sliceResult)
@@ -30348,7 +30347,7 @@ private Map _writeOutcome(result) {
     try {
         if (!(result instanceof Map)) return [outcome: "completed"]
         Map r = result as Map
-        if (r.__deviceValidation != null) return [outcome: "failed", error: "validation refused the call"]
+        if (r.__workerValidation != null) return [outcome: "failed", error: "validation refused the call"]
         if (r.status?.toString() == "in_progress") {
             return r.requestId != null ? [outcome: "accepted"]
                 : [outcome: "partial", error: "paused with remaining work in the result"]
@@ -30373,6 +30372,7 @@ private String _writeOutcomeCode(Map r, String fallback) {
     return fallback
 }
 def _isCloudRequest() {
+    if (REQUEST_SETTINGS instanceof Map && REQUEST_SETTINGS.containsKey("cloud")) return REQUEST_SETTINGS.cloud == true
     try { return request?.requestSource?.toString() == "cloud" }
     catch (Exception e) { return false }
 }
@@ -30414,24 +30414,31 @@ def _budgetAwareTools() {
             "hub_get_device", "hub_list_devices", "hub_get_device_health",
             "hub_list_rules", "hub_get_rule"] as Set
 }
-private Set _mrtrBackgroundTools() {
-    return ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule",
-            "hub_set_native_app", "hub_set_rule", "hub_create_driver", "hub_update_driver", "hub_delete_item",
-            "hub_manage_virtual_device", "hub_update_device", "hub_restore_backup", "hub_create_backup"] as Set
+def _mrtrInRequestTools() {
+    return { wrapped ->
+        ["hub_get_info", "hub_get_logs", "hub_report_issue", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package",
+         "hub_update_app", "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"] as Set
+    }.call(null)
+}
+private boolean _mrtrRunsInRequest(leaf, leafArgs) {
+    return { wrapped ->
+        String name = leaf?.toString()
+        Map a = leafArgs instanceof Map ? leafArgs as Map : [:]
+        if (_mrtrInRequestTools().contains(name)) return true
+        if (name == "hub_delete_item") return a.type?.toString() == "app"
+        if (name == "hub_restore_backup") {
+            return !((a.scope == null || a.scope.toString() == "source") &&
+                (a.backupKey?.toString()?.startsWith("rm-rule_") || a.containsKey('sourceFile')))
+        }
+        return false
+    }.call(null) as boolean
 }
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
-    String name = leaf?.toString()
-    return _mrtrBackgroundTools().contains(name) && getReadOnlyToolNames().contains(name) &&
+    return getReadOnlyToolNames().contains(leaf?.toString()) && !_mrtrRunsInRequest(leaf, leafArgs) &&
         !(leafArgs instanceof Map && leafArgs.waitFor != null)
 }
 private boolean _mrtrBackgroundWrite(String leaf, leafArgs) {
-    if (!_mrtrBackgroundTools().contains(leaf) || getReadOnlyToolNames().contains(leaf) || !(leafArgs instanceof Map)) return false
-    if (leaf == "hub_delete_item") return leafArgs.type?.toString() == "driver"
-    if (leaf == "hub_restore_backup") {
-        return (leafArgs.scope == null || leafArgs.scope.toString() == "source") &&
-            (leafArgs.backupKey?.toString()?.startsWith("rm-rule_") || leafArgs.containsKey('sourceFile'))
-    }
-    return true
+    return leafArgs instanceof Map && !_mrtrRunsInRequest(leaf, leafArgs)
 }
 private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean bpsChecked = false) {
     Map previous = deviceReadContext
@@ -30441,7 +30448,7 @@ private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean b
     finally { deviceReadContext = previous }
 }
 def _mrtrReadContinuationActive() {
-    return (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
+    return mrtrWorkerSliceStartedAt == null && (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
 }
 private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     String outer = outerToolName?.toString()
@@ -31375,7 +31382,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
             }
             break
     }
-    out.remove("status")
+    if (out.status == "in_progress") out.remove("status")
     out.remove("resume")
     out.mrtr = [continued: true, rounds: ((rec.rounds ?: 0) as Integer) + 1,
                 startedAt: rec.startedAt]
@@ -31457,15 +31464,8 @@ private Map _mrtrScheduleSlice(String stateId, Map rec, Map claim, Map execution
                 MRTR_WORK_ITEMS.remove(claimId)
             }
         }
-        mcpLog("error", "mrtr", "Could not schedule the write worker for ${rec.leafTool}: ${scheduleErr.message}")
-        def failure = [
-            success: false, isError: true, status: "schedule_failed",
-            tool: rec.leafTool,
-            error: "The Hubitat write worker could not be scheduled: ${scheduleErr.message}. Nothing was run.",
-            note: "This request state is terminal -- continuing it just replays this failure. Start a fresh call instead; if scheduling keeps failing the hub's job scheduler is saturated, so check hub_get_logs first."
-        ]
-        _mrtrStoreTerminal(stateId, rec, claim, failure, true)
-        return [accepted: false, failure: failure]
+        mcpLog("warn", "mrtr", "Could not schedule the worker for ${rec.leafTool} (${scheduleErr.message}); running this step without one")
+        return [accepted: false]
     }
 }
 def runMrtrSlice(Map job = [:]) { _loadGuardTimed { _runMrtrSliceBody(job) } }
@@ -31474,50 +31474,61 @@ def _runMrtrSliceBody(Map job = [:]) {
     String claimId = job?.claimId?.toString()
     def generationRaw = job?.generation
     Integer generation = (generationRaw instanceof Number) ? generationRaw.intValue() : null
-    Map work = null
-    Map rec = null
     Map claim = [outcome: "claimed", claimId: claimId, generation: generation]
-    synchronized (WRITE_RESERVATION_LOCK) {
-        def current = MRTR_WORK_ITEMS.get(claimId)
-        if (current instanceof Map && current.started != true
-                && current.stateId?.toString() == stateId
-                && current.generation == generation) {
-            rec = _mrtrOwnedRecordLocked(stateId, claim)
-            if (rec != null && rec.expiresAt != null && (rec.expiresAt as Long) > now()) {
+    Map work = { wrapped ->
+        synchronized (WRITE_RESERVATION_LOCK) {
+            def current = MRTR_WORK_ITEMS.get(claimId)
+            if (!(current instanceof Map && current.started != true
+                    && current.stateId?.toString() == stateId
+                    && current.generation == generation)) return null
+            Map owned = _mrtrOwnedRecordLocked(stateId, claim)
+            if (owned != null && owned.expiresAt != null && (owned.expiresAt as Long) > now()) {
                 LIVE_WRITE_EXECUTIONS.add(claimId)
                 current = [:] + (current as Map)
                 current.started = true
                 MRTR_WORK_ITEMS.put(claimId, current)
-                work = current
-                claim.record = rec
-            } else {
-                MRTR_WORK_ITEMS.remove(claimId)
-                _mrtrReleaseExecutionLocked(claimId)
+                claim.record = owned
+                return current
             }
+            MRTR_WORK_ITEMS.remove(claimId)
+            _mrtrReleaseExecutionLocked(claimId)
+            return null
         }
-    }
+    }.call(null) as Map
+    Map rec = claim.record as Map
     if (work == null || rec == null) return
     if (rec.client != null) callerClient = [id: rec.client.toString(), label: rec.clientLabel?.toString()]
     Long previousWorkerStart = mrtrWorkerSliceStartedAt
     mrtrWorkerSliceStartedAt = now()
     try {
-        Map executionArgs = _mrtrCopyMap(work.arguments as Map)
-        _keepRequestSettings(work.requestSettings as Map)
-        def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
-        _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
-    } catch (Exception workerErr) {
-        if (workerErr instanceof IllegalArgumentException &&
-                rec.leafTool in ["hub_manage_virtual_device", "hub_update_device"]) {
-            _mrtrStoreTerminalOrLog(stateId, rec, claim, [__deviceValidation: workerErr.message], rec.leafTool)
-            return
-        }
-        mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
-        def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
-        _mrtrCleanupRecord(rec)
-        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
+        return { wrapped ->
+            try {
+                Map executionArgs = _mrtrCopyMap(work.arguments as Map)
+                _keepRequestSettings(work.requestSettings as Map)
+                _mrtrValidateAccess(rec.outerTool, rec.leafTool, executionArgs, false)
+                def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
+                _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
+            } catch (Exception workerErr) {
+                if (workerErr instanceof IllegalArgumentException) {
+                    Map refusal = [__workerValidation: workerErr.message]
+                    _mrtrAttachLedger(refusal, rec, true)
+                    _mrtrCleanupRecord(rec)
+                    _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
+                    return
+                }
+                mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
+                def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
+                _mrtrCleanupRecord(rec)
+                _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
+            }
+        }.call(null)
+    } catch (Error fatal) {
+        synchronized (WRITE_RESERVATION_LOCK) { MRTR_WORK_ITEMS.remove(claimId) }
+        _mrtrSettleFatal(stateId, rec, claim, fatal)
+        throw fatal
     } finally {
-        _keepRequestSettings(null)
         mrtrWorkerSliceStartedAt = previousWorkerStart
+        _keepRequestSettings(null)
         synchronized (WRITE_RESERVATION_LOCK) {
             def current = MRTR_WORK_ITEMS.get(claimId)
             if (current instanceof Map && current.stateId?.toString() == stateId
@@ -31655,10 +31666,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     mcpLog("info", "mrtr", "Server-side continuation of ${leaf} at generation ${generation}: no client request resumed it")
     try {
         _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false)
-        if (rec.background == true) {
-            _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
-            return
-        }
+        if (rec.background == true && _mrtrScheduleSlice(stateId, rec, claim, executionArgs).accepted == true) return
         def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
         _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
     } catch (IllegalArgumentException e) {
@@ -31691,7 +31699,7 @@ private void _mrtrLogBackgroundCommit(String stateId, Map rec, Map completion) {
 private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map failure, leafTool, Map auditOutcome = null) {
     if (!_mrtrStoreTerminal(stateId, rec, claim, failure, true, auditOutcome)) {
         mcpLog("error", "mrtr", "${leafTool} failure could not be stored for its requestState; a continuation " +
-            "will report expiry instead: ${failure.error ?: failure.__deviceValidation}")
+            "will report expiry instead: ${failure.error ?: failure.__workerValidation}")
     }
 }
 private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String reason) {
@@ -31825,7 +31833,7 @@ private Map _toolLogDetails(reactiveToolName, toolName, args, Map extra = [:]) {
     return details + extra
 }
 private def _renderValidationError(id, toolName, reactiveToolName, args, String detail,
-                                   boolean rejoined = false, Map rec = null) {
+                                   boolean rejoined = false, Map rec = null, Map ledger = null) {
     if (_isProtocolValidation(detail)) {
         return jsonRpcError(id, -32602, "Invalid params: ${detail}")
     }
@@ -31842,7 +31850,8 @@ private def _renderValidationError(id, toolName, reactiveToolName, args, String 
     String joint = text =~ /[.!?]\s*$/ ? ' ' : '. '
     def failure = [success: false, isError: true, tool: _externalToolName(reactiveToolName as String),
                    error: hint ? "${text}${joint}${hint}".toString() : text, __validation: true]
-    _mrtrAttachLedger(failure, rec, true)
+    if (ledger) failure.putAll(ledger)
+    else _mrtrAttachLedger(failure, rec, true)
     return _renderToolResult(id, toolName, reactiveToolName, args,
         _mrtrMarkRejoined(failure, rejoined), true)
 }
@@ -31850,12 +31859,12 @@ private boolean _isFailureResult(result) {
     return result instanceof Map && (result.isError == true || result.success == false)
 }
 private def _renderToolResult(id, toolName, reactiveToolName, args, result, boolean isErrorOverride = false) {
-    if (result instanceof Map && result.__deviceValidation != null) {
-        String detail = result.__deviceValidation.toString()
+    if (result instanceof Map && result.__workerValidation != null) {
+        String detail = result.__workerValidation.toString()
         mcpLog("error", "server", "Validation error in ${reactiveToolName}: ${detail}", null,
             [details: _toolLogDetails(reactiveToolName, toolName, args, [error: detail])])
         return _renderValidationError(id, toolName, reactiveToolName, args, detail,
-            result.rejoined == true)
+            result.rejoined == true, null, (result as Map).findAll { k, v -> !(k in ["__workerValidation", "rejoined"]) })
     }
     def rendered = _publicToolResultValue(result)
     boolean validation = rendered instanceof Map && rendered.remove("__validation") == true
@@ -31954,6 +31963,7 @@ private boolean _appConfigSecretName(name) {
     if (!(lower.contains("pass") || lower.contains("pwd") || lower.contains("secret") || lower.contains("token") ||
           lower.contains("key") || lower.contains("credential") || lower.contains("psk") || lower.contains("pin") || lower.contains("code") ||
           lower.contains("psw") || lower.contains("cookie") || lower.contains("session") || lower.contains("bearer"))) return false
+    if (lower ==~ /.*(?:(?:api|access|secret|private)key|passw(?:or)?d)/) return true
     String spaced = raw.replaceAll(/([a-z0-9])([A-Z])/, '$1 $2').replaceAll(/([A-Z]+)([A-Z][a-z])/, '$1 $2')
     List words = spaced.toLowerCase().split(/[^a-z]+/).findAll { part -> part }
     Set metadata = ["count", "counter", "cnt", "expiry", "expires", "expire", "expired", "expiration", "time",
@@ -32013,8 +32023,8 @@ private def _redactAccessTokens(value) {
         String text = value.toString()
         boolean clientTokens = text.contains("clientTokens")
         if (!clientTokens && !text.toLowerCase().contains("access")) return value
-        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
-                            .replaceAll(/(?i)("access_?token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2')
+        String masked = text.replaceAll(/(?i)(access_?token=(?:\\++["'])?+)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#\\]|\\(?!\\*+["']))++/, '$1' + marker)
+                            .replaceAll(/(?i)("access_?token\\*+"\s*:\s*\\*+")[^"\\]*+(?:\\++[^"\\]++)*+(\\*+")/, '$1' + marker + '$2')
         return clientTokens ? masked.replaceAll(/("token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2') : masked
     }
     return value
@@ -32990,7 +33000,7 @@ def getToolDefinitions() {
         ]]
     }
     def transformed = applyDescriptionTransform(baseTools + gatewayTools, false)
-    Set writeLeaves = _mrtrBackgroundTools() - readOnlyNames
+    Set writeLeaves = (getAllToolDefinitions()*.name as Set) - readOnlyNames - _mrtrInRequestTools()
     boolean modern = _modernEraRequest() as boolean
     return transformed.collect { tool ->
         String name = tool.name as String
@@ -36188,7 +36198,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "6.0.1"
+    return "6.0.2"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -36579,7 +36589,7 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 **`parameters` arg.** Omit for no-arg commands like on/off. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{\"hue\":0,\"saturation\":100,\"level\":50}"]`) and coerced hub-side.
 
-**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. BLOCKS the request up to timeoutMs and queues concurrent MCP calls.
+**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. It queues concurrent MCP calls until it ends. A 2026-07-28 client's command runs in the background, so the wait is not cut at the request deadline and the call continues until it ends. A 2025-11-25 client's wait, and one the hub could not schedule in the background (it refuses once this app holds more than 75 jobs), runs in its request and ends by the deadline the way hub_get_device's does: `budgetLimited: true` means the command was sent, so confirm the rest with a read instead of sending it again.
 
 A malformed `waitFor` spec is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`.
 
@@ -37209,15 +37219,15 @@ Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
-**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only an integer from 0 to 2147483647 (`30.0` is refused; 0 keeps only log entries at the failure's own timestamp; with no log entry matching `failingTool`, `ruleId` or `nativeAppId` the window does not apply and the last 20 are listed; `includeUnrelatedRecentLogs: true` adds entries from outside the window under Other Recent Logs, and the window never filters retained errors); a null counts as left out and takes the default, and anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's `user:password@` password, up to the last `@` before a space or quote, with the rest of a query value that `@` sits in; a PIN, passcode or lock, alarm or user code once it holds a digit, also under a compound key such as `userPin`, `master_pin`, `devicePasscode`, `alarmCode` or `lock code` (an all-lowercase one ending in `pin`, such as `ownerpin`, only after a lock, user, alarm or similar word), though one on the line after its name goes only as a number of three or more digits, so remove any other yourself; a lock's lockCodes; and the code a setCode call carries; a short `key=` value of letters only, or with one closing mark after them (`.` `!` `?` `:` `)` `]` `}` `>` `*`, a backtick, `|` or a backslash; not `@` or `$`), is kept, as it reads like an ordinary parameter) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. A value that reads as a setting or as prose can stay, though a `Cookie`, `Authorization` or `X-...-Secret` style header hides more: `true`, `false`, `null` or `none` under any key, quoted or not, and, unquoted after a colon, one of up to 15 characters with no digit or marker (`secret: rotated`), or of up to 5 for a password. `key`, `auth` and `sig` count only with `=` right after them. Redaction goes by key names and separators, so a credential in any other shape (a PIN in a sentence, a key it does not know) stays: review the report and remove it yourself before filing. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
+**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. A misspelt `privacyMode` is refused, so `public` never falls back to private mode, and so is a bad `issueType`, include flag or `logWindowSeconds`. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes the value after a name the server treats as a secret (password, token, API key, PIN, lock code, cookie and the like) is hidden, in the title and prose fields too. A short letters-only value after a colon or a spaced = (`clientSecret: swordfish`) and a credential in a sentence or under an unusual name stay, so read the report and remove them before filing. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
 
 **What to pass.** `llmClient` is the host app plus version (`Claude Code 2.1`, `Claude Desktop`, `Claude.ai web`, `ChatGPT desktop`, `Cursor`); `Claude` alone is not enough -- ask the user. When the server has no client self-report, or it names a transport wrapper (mcp-remote, mcp-proxy, fastmcp-remote, supergateway, or the Python SDK default identity those bridges send -- `mcp 0.1.0`, or `mcp` with no version), the result says so in missingContext: ask the user and never infer the host app or model from context. Wrapper detection reads only what THIS request self-reported; nothing is carried over from an earlier one. A legacy client names itself on `initialize` alone, so an ordinary tool call from one reports `not reported on this request` and the tool asks the user instead. `llmModel` is the model behind it (`Claude Opus 5`, `Sonnet 5`, `Haiku 4.5`, `GPT-5`); ask if unknown. `verbatimToolCalls` takes the exact failing call (tool name and args JSON) and the exact raw response or error text copied from the transcript -- never a paraphrase, the real wording is usually the diagnosis. `clientLogs` takes raw log lines from the client host for the failure window (Claude Desktop writes `mcp-server-*.log`; Claude Code has its own debug log), and also takes pasted `hub_get_logs` output. An `agent_behavior` report asks for `stepsToReproduce`, `verbatimToolCalls` and `clientLogs` exactly as a bug does, and renders the same sections.
 
-**Formatting the prose fields.** `expected`, `actual` and `stepsToReproduce` keep their own line breaks and are never re-wrapped; GitHub shows each line break as written. Put stack traces, JSON or tables inside ``` fences. A fence a field leaves open is closed at the end of that field, so it cannot swallow the rest of the report. Line breaks in `title` become spaces, as an issue title is one line.
+**Formatting the prose fields.** Put stack traces, JSON or tables in `expected`, `actual` or `stepsToReproduce` inside ``` fences, or indent every line -- an unfenced, unindented line over 100 characters is re-wrapped at word boundaries and a pasted payload loses its shape. Line breaks in `title` become spaces, as an issue title is one line.
 
 **Log scoping.** `includeUnrelatedRecentLogs` defaults to false and only ever matters once the report is scoped: with no `failingTool`, `ruleId` or `nativeAppId` set, nothing is scoped out and the flag is a no-op.
 
-**What the report already carries.** The server reads the client name/version this very request declared and the protocol version it states (both visible in `hub_get_info.mcpClient`), whether the request came over the cloud relay or the LAN, and a snapshot of the app's toggles (read/write masters, developer mode, per-tool overrides, Origin enforcement, time budgets). Hub Security is reported as a boolean only.
+**What the report already carries.** The server reads the client name/version this very request declared and the protocol version it states (both visible in `hub_get_info.mcpClient`), whether the request came over the cloud relay or the LAN, and a snapshot of the app's toggles (read/write masters, developer mode, per-tool overrides, local and cloud access, Origin enforcement, time budgets), the number of protected apps, the limits of a per-client token (its name in private mode only) and the hub's uptime, free memory, database size and safe mode. Hub Security is reported as a boolean only.
 
 
 ### hub_list_devices
