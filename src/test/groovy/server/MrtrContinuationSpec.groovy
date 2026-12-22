@@ -2007,8 +2007,10 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def first = modernCall('hub_call_rule', args)
         String stateId = first.result.requestState
         Map job = autoContinueJobs()[-1][2].data as Map
+        List ranWith = []
         script.metaClass.toolRunRmRule = { Map a ->
-            [success: true, partial: false, ruleIds: [92], results: [[success: true, ruleId: 92]]]
+            ranWith << a.ruleId
+            [success: true, partial: false, ruleIds: a.ruleId, results: a.ruleId.collect { [success: true, ruleId: it] }]
         }
         RUN_IN_MILLIS_OVERRIDE.set({ List call -> throw new IllegalStateException('app 1 has 76 scheduled jobs already') })
 
@@ -2017,7 +2019,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def done = modernCall('hub_call_rule', args, stateId)
         def inner = mcpDriver.parseInner(done)
 
-        then: 'both rules ran, as they would without a worker'
+        then: 'only the rule left over ran, once'
+        ranWith == [[92]]
         first.result.resultType == 'input_required'
         done.result.resultType == 'complete'
         done.result.isError != true
