@@ -182,6 +182,10 @@ Supporting files:
   has no `broken` key until the rule's own `broken()` check runs. The rule is
   usable afterwards. On 2.5.3.152 the install stored the flag (observed
   2026-12-22 on a C-7).
+- **Visual Rule Builder 1.0 rules are read-only on platform 2.5.3.158.** The 1.0
+  save, a POST to `/app/ruleBuilderJson/<id>`, answers 405 Method Not Allowed
+  (observed 2026-12-22). The release notes point to a migration tool that moves a
+  rule to 2.0.
 
 ### On the "Rule Machine is a black box" note
 

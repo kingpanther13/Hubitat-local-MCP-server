@@ -181,6 +181,19 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         }
     }
 
+    private void stubGraphChild(int appId) {
+        def state = [name: null, rulePaused: false, ruleJson: null]
+        stubPostJson { path, body ->
+            def b = new JsonSlurper().parseText(body)
+            state.name = b.name
+            state.ruleJson = b.ruleJson
+            [name: b.name, ruleJson: b.ruleJson, validationErrors: []]
+        }
+        hubGet.register("/app/ruleBuilder20Json/${appId}") { params ->
+            json([name: state.name, rulePaused: state.rulePaused, ruleJson: state.ruleJson, validationErrors: []])
+        }
+    }
+
     // ==================== hub_get_visual_rule: list mode ====================
 
     def "list mode returns appId/name/disabled/paused for every child of the Visual Rules Builder parent"() {
@@ -376,44 +389,6 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
     // ==================== hub_set_visual_rule: create ====================
 
-    def "create golden path (classic definition): creates a 1.0 child, saves nodes, verifies via read-back"() {
-        given:
-        enableWrite()
-        registerAppsList([])
-        stubCreateChild(1234)
-        def savedState = [:]
-        stubPostJson { path, body -> savedState.putAll(new JsonSlurper().parseText(body) as Map); null }
-        hubGet.register('/app/ruleBuilder20Json/1234') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/1234') { params -> json(savedState) }
-
-        when:
-        def result = script.toolSetVisualRule([name: 'Hall light', definition: classicDefinition(), confirm: true])
-
-        then: 'a Visual Rule Builder 1.0 child was created and the save POSTed to the classic endpoint'
-        rawPaths == [CREATE_1_0]
-        posts.size() == 1
-        posts[0].path == '/app/ruleBuilderJson/1234'
-
-        and: 'POST body carries the full classic envelope with rulePaused defaulting to false'
-        def body = new JsonSlurper().parseText(posts[0].body as String)
-        body.name == 'Hall light'
-        body.rulePaused == false
-        body.whenNodes[0].switchEvent == 'Turns off'
-        body.thenNodes[0].actionType == 'turnOff'
-        body.elseNodes == []
-
-        and: 'result is the verified created rule with the read-back definition echoed'
-        result.success == true
-        result.created == true
-        result.format == 'classic'
-        result.version == '1.0'
-        result.verified == true
-        result.appId == 1234
-        result.name == 'Hall light'
-        result.rulePaused == false
-        result.definition.whenNodes[0].triggerType == 'switch'
-    }
-
     def "create golden path (graph definition): creates a 2.0 child, ruleJson POSTed as a JSON STRING"() {
         given:
         enableWrite()
@@ -489,19 +464,16 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         def paths = rawPaths
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
             paths << path
-            [status: 302, location: 'http://127.0.0.1:8080/app/ruleBuilder/1234', data: null]
+            [status: 302, location: 'http://127.0.0.1:8080/app/ruleBuilder20/1234', data: null]
         }
-        hubGet.register('/app/ruleBuilder/1234') { params -> '<html>window.HubitatRuleBuilderAppId = 1234</html>' }
-        def savedState = [:]
-        stubPostJson { path, body -> savedState.putAll(new JsonSlurper().parseText(body) as Map); null }
-        hubGet.register('/app/ruleBuilder20Json/1234') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/1234') { params -> json(savedState) }
+        hubGet.register('/app/ruleBuilder20/1234') { params -> '<html>window.HubitatRuleBuilder20AppId = 1234</html>' }
+        stubGraphChild(1234)
 
         when:
-        def result = script.toolSetVisualRule([name: 'Redirected', definition: classicDefinition(), confirm: true])
+        def result = script.toolSetVisualRule([name: 'Redirected', definition: graphDefinition(), confirm: true])
 
         then: 'the versioned route alone: the redirect named the child, so no second create was issued'
-        rawPaths == [CREATE_1_0]
+        rawPaths == [CREATE_2_0]
         result.success == true
         result.appId == 1234
         result.createRoute == 'createchild'
@@ -515,19 +487,16 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         given:
         enableWrite()
         registerAppsList([])
-        stubLegacyCreateOnly('<html>window.HubitatRuleBuilderAppId = 1235</html>', status)
-        def savedState = [:]
-        stubPostJson { path, body -> savedState.putAll(new JsonSlurper().parseText(body) as Map); null }
-        hubGet.register('/app/ruleBuilder20Json/1235') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/1235') { params -> json(savedState) }
+        stubLegacyCreateOnly('<html>window.HubitatRuleBuilder20AppId = 1235</html>', status)
+        stubGraphChild(1235)
 
         when:
-        def result = script.toolSetVisualRule([name: 'Legacy fallback', definition: classicDefinition(), confirm: true])
+        def result = script.toolSetVisualRule([name: 'Legacy fallback', definition: graphDefinition(), confirm: true])
 
         then:
         result.success == true
         result.appId == 1235
-        rawPaths == [CREATE_1_0, '/app/createVisualRuleBuilderRule']
+        rawPaths == [CREATE_2_0, '/app/createVisualRuleBuilderRule']
         posts.size() == 1
 
         where:
@@ -653,20 +622,17 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         enableWrite()
         registerAppsList([])
         stubCreateChild(1300)
-        def savedState = [:]
-        stubPostJson { path, body -> savedState.putAll(new JsonSlurper().parseText(body) as Map); null }
-        hubGet.register('/app/ruleBuilder20Json/1300') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/1300') { params -> json(savedState) }
+        stubGraphChild(1300)
 
         when:
-        def result = script.toolSetVisualRule([name: 'Stringly', definition: json(classicDefinition()), confirm: true])
+        def result = script.toolSetVisualRule([name: 'Stringly', definition: json(graphDefinition()), confirm: true])
 
         then:
-        posts[0].path == '/app/ruleBuilderJson/1300'
-        new JsonSlurper().parseText(posts[0].body as String).whenNodes[0].triggerType == 'switch'
+        def saved = new JsonSlurper().parseText(new JsonSlurper().parseText(posts[0].body as String).ruleJson as String)
+        saved.nodes.find { it.kind == 'trigger' }.type == 'switch'
         result.success == true
         result.verified == true
-        result.format == 'classic'
+        result.format == 'graph'
     }
 
     def "create rejects a definition string that encodes a JSON array"() {
@@ -703,61 +669,6 @@ class ToolVisualRulesSpec extends ToolSpecBase {
     }
 
     // ==================== hub_set_visual_rule: edit ====================
-
-    def "a classic definition edit preserves literal markup in its own name"() {
-        given: 'a paused classic rule whose own name contains literal span markup'
-        enableWrite()
-        def state43 = [name: "Door alert <span class='text-red'>(Paused)</span>", rulePaused: true, promptHistory: []] + classicDefinition()
-        hubGet.register('/app/ruleBuilder20Json/43') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/43') { params -> json(state43) }
-        stubPostJson { path, body -> state43.putAll(new JsonSlurper().parseText(body) as Map); null }
-        def newDefinition = [whenNodes: [[result: true, deviceIds: [60], switches: [60], switchEvent: 'Turns on',
-                                          index: 0, triggerType: 'switch', type: 'when']],
-                             thenNodes: [[actionType: 'turnOn', deviceIds: [123], switches: [123], index: 0, type: 'then']],
-                             elseNodes: []]
-
-        when:
-        def result = script.toolSetVisualRule([appId: 43, definition: newDefinition, confirm: true])
-
-        then: 'the classic JSON name is already the own name'
-        def body = new JsonSlurper().parseText(posts[0].body as String)
-        body.name == "Door alert <span class='text-red'>(Paused)</span>"
-        result.success == true
-        result.verified == true
-        result.name == "Door alert <span class='text-red'>(Paused)</span>"
-        result.rulePaused == true
-    }
-
-    def "edit full replacement (classic) preserves the rule's CURRENT rulePaused=true when paused is not passed"() {
-        given: 'an existing paused classic rule'
-        enableWrite()
-        def state42 = [name: 'Door alert', rulePaused: true, promptHistory: []] + classicDefinition()
-        hubGet.register('/app/ruleBuilder20Json/42') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/42') { params -> json(state42) }
-        stubPostJson { path, body -> state42.putAll(new JsonSlurper().parseText(body) as Map); null }
-        def newDefinition = [whenNodes: [[result: true, deviceIds: [60], switches: [60], switchEvent: 'Turns on',
-                                          index: 0, triggerType: 'switch', type: 'when']],
-                             thenNodes: [[actionType: 'turnOn', deviceIds: [123], switches: [123], index: 0, type: 'then']],
-                             elseNodes: []]
-
-        when:
-        def result = script.toolSetVisualRule([appId: 42, definition: newDefinition, confirm: true])
-
-        then: 'regression-sensitive: the classic POST body always carries rulePaused, so it must echo the CURRENT paused state'
-        posts[0].path == '/app/ruleBuilderJson/42'
-        def body = new JsonSlurper().parseText(posts[0].body as String)
-        body.rulePaused == true
-        body.name == 'Door alert'
-        body.whenNodes[0].switchEvent == 'Turns on'
-
-        and: 'verified replacement, with the prior definition returned as a recovery aid'
-        result.success == true
-        result.created == false
-        result.verified == true
-        result.rulePaused == true
-        result.definition.thenNodes[0].actionType == 'turnOn'
-        result.previousDefinition.whenNodes[0].switchEvent == 'Turns off'
-    }
 
     def "edit full replacement (graph) re-double-encodes ruleJson and returns the previous definition"() {
         given: 'an existing graph rule storing the old graph as its ruleJson string'
@@ -825,49 +736,6 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         !result.containsKey('previousDefinition')
     }
 
-    def "edit full replacement reports success=false when the read-back does not confirm the rename"() {
-        given: 'rule 42 answers every read with its OLD state -- the save never sticks'
-        enableWrite()
-        hubGet.register('/app/ruleBuilder20Json/42') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/42') { params ->
-            json([name: 'Old name', rulePaused: false] + classicDefinition())
-        }
-        stubPostJson()  // accepts the POST, but the read-back state above never changes
-
-        when:
-        def result = script.toolSetVisualRule([appId: 42, name: 'New name', definition: classicDefinition(), confirm: true])
-
-        then:
-        posts.size() == 1
-        result.success == false
-        result.verified == false
-        result.error.contains('did not confirm')
-        result.error.contains('name ok: false')
-        result.note.contains('hub_get_visual_rule')
-    }
-
-    def "classic rename+pause verifies the undecorated JSON name"() {
-        given:
-        enableWrite()
-        def state44 = [name: 'Old name', rulePaused: false, promptHistory: []] + classicDefinition()
-        hubGet.register('/app/ruleBuilder20Json/44') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/44') { params -> json(state44) }
-        stubPostJson { path, body ->
-            // Classic builder JSON echoes the own name without display decoration.
-            state44.name = 'New name'
-            state44.rulePaused = true
-            null
-        }
-
-        when:
-        def result = script.toolSetVisualRule([appId: 44, name: 'New name', paused: true, confirm: true])
-
-        then: 'the own name and requested pause state both verify'
-        result.success == true
-        result.verified == true
-        result.rulePaused == true
-    }
-
     @Unroll
     def "rename preserves builder name strings (#format, paused=#paused, #requested)"() {
         given:
@@ -894,30 +762,10 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
         where:
         [format, paused, requested] << [
-            ['classic', 'graph'], [false, true],
+            ['graph'], [false, true],
             ['Literal <span>(Paused)</span>', 'Literal &amp; (Paused)',
              "Literal <span class='text-red'>(Paused)</span> inside name"]
         ].combinations()
-    }
-
-    def "rename-only on an already-paused classic rule preserves its pause state"() {
-        given: 'the classic name remains undecorated while paused'
-        enableWrite()
-        def state46 = [name: 'Old name', rulePaused: true,
-                       promptHistory: []] + classicDefinition()
-        hubGet.register('/app/ruleBuilder20Json/46') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/46') { params -> json(state46) }
-        stubPostJson { path, body ->
-            state46.name = 'New name'
-            null
-        }
-
-        when: 'no paused flag is passed -- this call only renames'
-        def result = script.toolSetVisualRule([appId: 46, name: 'New name', confirm: true])
-
-        then:
-        result.success == true
-        result.verified == true
     }
 
     def "resume of a classic rule preserves a literal pause suffix"() {
@@ -945,71 +793,6 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
         and: 'and it went through the dedicated pause endpoint, not the save POST'
         hubGet.calls*.path.contains('/app/ruleBuilderPause/48/false')
-    }
-
-    def "classic full replacement with paused=true verifies the own name"() {
-        given:
-        enableWrite()
-        def state47 = [name: 'Old name', rulePaused: false, promptHistory: []] + classicDefinition()
-        hubGet.register('/app/ruleBuilder20Json/47') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/47') { params ->
-            json(state47) }
-        stubPostJson { path, body ->
-            def sent = new JsonSlurper().parseText(body) as Map
-            state47.putAll(sent)
-            state47.name = 'New name'
-            state47.rulePaused = true
-            null
-        }
-
-        when: 'the save path (_vrbApplySave), not the rename-only path'
-        def result = script.toolSetVisualRule([appId: 47, name: 'New name',
-                                               definition: classicDefinition(), paused: true, confirm: true])
-
-        then:
-        result.success == true
-        result.verified == true
-    }
-
-    def "rename+pause still fails when the read-back name differs beyond the decoration"() {
-        given:
-        enableWrite()
-        def state45 = [name: 'Old name', rulePaused: false, promptHistory: []] + classicDefinition()
-        hubGet.register('/app/ruleBuilder20Json/45') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/45') { params -> json(state45) }
-        stubPostJson { path, body ->
-            state45.name = "Something else <span class='text-red'>(Paused)</span>"
-            state45.rulePaused = true
-            null
-        }
-
-        when:
-        def result = script.toolSetVisualRule([appId: 45, name: 'New name', paused: true, confirm: true])
-
-        then: 'stripping the decoration must not turn a genuinely wrong name into a pass'
-        result.success == false
-        result.verified == false
-    }
-
-    def "edit full replacement (classic) with paused=true commits the pause inside the save POST body"() {
-        given:
-        enableWrite()
-        def state43 = [name: 'Door alert', rulePaused: false, promptHistory: []] + classicDefinition()
-        hubGet.register('/app/ruleBuilder20Json/43') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/43') { params -> json(state43) }
-        stubPostJson { path, body -> state43.putAll(new JsonSlurper().parseText(body) as Map); null }
-
-        when:
-        def result = script.toolSetVisualRule([appId: 43, definition: classicDefinition(), paused: true, confirm: true])
-
-        then: 'the classic body always carries rulePaused, so the requested pause commits with the save'
-        new JsonSlurper().parseText(posts[0].body as String).rulePaused == true
-
-        and: 'no separate pause-endpoint call was needed'
-        !hubGet.calls*.path.any { it.toString().startsWith('/app/ruleBuilderPause/') }
-        result.success == true
-        result.verified == true
-        result.rulePaused == true
     }
 
     def "rename-only on a never-saved graph rule POSTs the default empty template, not a blank ruleJson"() {
@@ -1295,8 +1078,8 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         !result.containsKey('health')
     }
 
-    def "edit with a definition format that mismatches the rule's format returns success=false without saving"() {
-        given: 'rule 42 is classic; caller supplies a graph definition'
+    def "a definition or a rename for a 1.0 rule is refused as read-only, nothing written (#change)"() {
+        given: 'rule 42 is a Visual Rule Builder 1.0 rule, which the hub keeps read-only'
         enableWrite()
         hubGet.register('/app/ruleBuilder20Json/42') { params -> GRAPH_NOT_FOUND }
         hubGet.register('/app/ruleBuilderJson/42') { params ->
@@ -1305,16 +1088,17 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         stubPostJson()
 
         when:
-        def result = script.toolSetVisualRule([appId: 42, definition: graphDefinition(), confirm: true])
+        def result = script.toolSetVisualRule([appId: 42, confirm: true] + change)
 
         then:
         result.success == false
         result.format == 'classic'
-        result.error.startsWith('Rule 42 is a Visual Rule Builder 1.0 rule')
-        result.error.contains('graph-format')
-        !result.containsKey('hubNativeFormat')   // an edit measured THIS rule, not the hub's builders
-        result.note.contains('hub_get_visual_rule')
+        result.error == 'Visual Rule 42 is a Visual Rule Builder 1.0 rule, which the hub keeps read-only.'
+        result.note.contains('migration tool')
         posts.isEmpty()
+
+        where:
+        change << [[definition: graphDefinition()], [definition: classicDefinition()], [name: 'New name']]
     }
 
     // ==================== hub_delete_visual_rule ====================
