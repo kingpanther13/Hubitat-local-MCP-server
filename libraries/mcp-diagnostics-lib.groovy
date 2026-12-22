@@ -2654,6 +2654,7 @@ def toolCallZwave(args) {
                 case "local_backup_import":
                     if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
                     if (_confirmFlag(args.confirm) != true) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
+                    _requireBackupUrl(args.backupUrl.toString(), "backupUrl")
                     return _zwJsOnlyRefusal(action) ?: _zwaveBackupImport(args.backupUrl.toString())
                 case "local_backup_keys":
                     if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")

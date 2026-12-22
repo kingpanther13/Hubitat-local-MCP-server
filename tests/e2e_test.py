@@ -4057,7 +4057,7 @@ class TestRunner:
                 sent = str(current[name]).lower()
                 try:
                     self._expect_tool_refusal("hub_set_zigbee", {**current, name: sent},
-                                              f"{name} must be a boolean (true or false), got: {sent}")
+                                              f"{name} must be a boolean (true or false), got: '{sent}'")
                 except Exception:
                     try:
                         self.client.call_tool("hub_set_zigbee", dict(current))

@@ -3160,6 +3160,20 @@ class RadioGatewaySpec extends ToolSpecBase {
         'local_backup_keys'     | [importId: 'imp-1', securityKeys: [S0_Legacy: 'a' * 32]]
     }
 
+    def "local_backup_import refuses a URL at this hub before reading the stack"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, zwaveJS: false, nodes: []]) }
+
+        when:
+        script.toolCallZwave([action: 'local_backup_import', backupUrl: 'http://127.0.0.1:8080/hub/zwave2/enable', confirm: true])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('points at this hub')
+        hubGet.calls.isEmpty()
+    }
+
     def "hub_call_zwave reinterview on Z-Wave JS still sends the request"() {
         given:
         hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, zwaveJS: true]) }
