@@ -2417,12 +2417,12 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     // -------- toolDeleteHubVariable Hub Mesh linked-variable unlink --------
     // A linked variable is a normal local hub var whose DECORATED name ("<src> on <peer>") is what the
-    // caller passes. The hub's generic in-use registry ALWAYS marks it in-use (the mesh link
-    // itself), so unlink keys on the mesh row's inUseByApps, not the registry. Mesh rows come from
+    // caller passes. Unlink keys on the mesh row's inUseByApps, not the registry (on 2.5.3 the
+    // registry lists the Hub mesh app for a SHARED variable, not for a linked one). Mesh rows come from
     // /hub2/hubMeshJson localLinkedHubVariables[].
 
-    private void stubMirror(Map meshRow) {
-        stubDeletableHubVar('porchTemp on Peer', [linked: true, sourceName: 'Peer', usedBy: [[id: 1, label: 'Hub Mesh']]])
+    private void stubMirror(Map meshRow, List usedBy = []) {
+        stubDeletableHubVar('porchTemp on Peer', [linked: true, sourceName: 'Peer', usedBy: usedBy])
         hubGet.register('/hub2/hubMeshJson') { params ->
             groovy.json.JsonOutput.toJson([localLinkedHubVariables: [
                 [name: 'porchTemp on Peer', sourceVarName: 'porchTemp', sourceHubId: 'HUB-A', sourceHubName: 'Peer', type: 'Number'] + meshRow
@@ -2430,15 +2430,15 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         }
     }
 
-    def "hub_delete_variable unlinks a Hub Mesh linked variable (inUseByApps=false) without force, bypassing the generic in-use guard"() {
-        given: 'the registry marks it in use (the mesh link), but its mesh row reports no real consumer'
+    def "hub_delete_variable unlinks a Hub Mesh linked variable (inUseByApps=false) without force"() {
+        given: 'its mesh row reports no consumer'
         enableWrite()
         stubMirror([inUseByApps: false])
 
         when:
         def result = script.toolDeleteHubVariable([name: 'porchTemp on Peer', confirm: true])
 
-        then: 'the delete happened, acknowledging the mesh link'
+        then:
         varPosts == [[path: '/hub2/variables/remove', body: [name: 'porchTemp on Peer', acknowledgeUse: true]]]
         result.success == true
         result.deleted == true

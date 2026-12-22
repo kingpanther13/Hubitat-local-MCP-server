@@ -1356,6 +1356,8 @@ def toolSetVariable(Map args) {
 
         if (hasMeshShared) {
             String valueNote = result.note
+            // What each failed share still says about the value leg, a gone source included.
+            Map valueFacts = result.linked ? [linked: true] : [:]
             boolean share = (args.meshShared == true)
             // A throw is an UNKNOWN outcome (a read timeout can fire after the hub applied it), not proof the
             // change did not happen -- capture it and let the sharedHubVariables read-back classify.
@@ -1372,7 +1374,7 @@ def toolSetVariable(Map args) {
             def sharedNames = _meshSharedHubVarNames()
             Boolean present = (sharedNames != null) ? sharedNames.contains(name.toString()) : null
             String verb = share ? 'share' : 'unshare'
-            def valueLegNote = "The value leg${hasValue ? ' committed' : ' was not requested'}"
+            def valueLegNote = "${valueNote ? valueNote + ' ' : ''}The value leg${hasValue ? ' committed' : ' was not requested'}"
 
             if (meshThrew != null) {
                 if (present != null && present == share) {
@@ -1382,13 +1384,13 @@ def toolSetVariable(Map args) {
                 } else if (present != null && present != share) {
                     // Errored AND provably not applied -> a real failure.
                     return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
-                            valueApplied: hasValue ? result.value : null,
+                            valueApplied: hasValue ? result.value : null] + valueFacts + [
                             error: "Failed to ${verb} hub variable '${name}' over Hub Mesh: ${meshThrew}",
                             note: "${valueLegNote}; the mesh ${verb} did not take (sharedHubVariables shows '${name}' is ${present ? 'still shared' : 'not shared'}). Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
                 } else {
                     // Errored and unreadable -> UNKNOWN; may have applied, so do not claim it did not happen.
                     return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: null,
-                            valueApplied: hasValue ? result.value : null,
+                            valueApplied: hasValue ? result.value : null] + valueFacts + [
                             error: "The Hub Mesh ${verb} of hub variable '${name}' errored: ${meshThrew}",
                             note: "${valueLegNote}. The mesh ${verb} MAY have applied (a read timeout can fire after the hub commits) -- verify with hub_get_hub_mesh rather than assuming it failed. This is usually transient: Hub Mesh takes time to re-establish a peer connection after a peer reboots or updates."]
                 }
@@ -1402,9 +1404,9 @@ def toolSetVariable(Map args) {
                 // No throw, readable, and it DISAGREES with the request. This is this hub's own state, so a
                 // confirmed mismatch is a real failure (mirroring the link paths' confirmed no-op).
                 return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
-                        valueApplied: hasValue ? result.value : null,
+                        valueApplied: hasValue ? result.value : null] + valueFacts + [
                         error: "Hub Mesh ${verb} of '${name}' did not take: sharedHubVariables shows it is ${present ? 'still shared' : 'not shared'} after the request.",
-                        note: "This is this hub's own state, so the change did not apply. Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
+                        note: "${valueNote ? valueNote + ' ' : ''}This is this hub's own state, so the change did not apply. Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
             }
             if (!share) {
                 // Why warn on unshare: the owner hub cannot see which peers linked the variable, so a linking
@@ -1615,9 +1617,8 @@ def toolDeleteHubVariable(args) {
     if (isHubVar) {
         // A linked variable's display name is DECORATED ("<sourceVar> on <peer>") -- the name given is that,
         // so match localLinkedHubVariables[].name against varName (the create/link read-back instead keys
-        // on sourceVarName+sourceHubId). Why it needs its own path: the platform ALWAYS registers
-        // the mesh link itself as an in-use consumer, so the generic guard would force-gate every unlink;
-        // the row's inUseByApps is the accurate signal. Unreadable -> null, fall through to the generic guard.
+        // on sourceVarName+sourceHubId). Its own path: the row's
+        // inUseByApps decides, and the refusal says that only the local copy goes. Unreadable -> null, fall through to the generic guard.
         Map meshJson = _meshJson()
         def meshRows = (meshJson?.localLinkedHubVariables instanceof List) ? meshJson.localLinkedHubVariables : null
         if (meshRows != null) {
@@ -1634,9 +1635,8 @@ def toolDeleteHubVariable(args) {
             def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
             // Relax the force-gate ONLY on a POSITIVE inUseByApps==false. inUseByApps==true means a
             // real app depends on it; null/absent means we couldn't confirm -- both stay
-            // cautious and require force (codebase convention: unknown = treat as in-use). The generic
-            // in-use registry always reads "true" for a linked variable (the mesh link itself), so inUseByApps
-            // is the accurate signal; a clean unlink still removes only the local copy (peer untouched).
+            // cautious and require force (codebase convention: unknown = treat as in-use).
+            // A clean unlink still removes only the local copy (peer untouched).
             if (linkedRow.inUseByApps != false && !force) {
                 String why = (linkedRow.inUseByApps == true) ?
                     "But at least one real app on this hub uses it and will break when it is removed." :
@@ -1646,8 +1646,7 @@ def toolDeleteHubVariable(args) {
                     "deleting it UNLINKS it -- only this hub's local copy is removed, the source variable on ${srcHub} is untouched. " +
                     "${why} Update or remove the consuming apps first, or pass force=true to unlink anyway.")
             }
-            // Clean unlink (inUseByApps==false) or forced: bypass the generic in-use force-gate -- that
-            // refusal is only the mesh-link registration, not a real consumer. requireDestructiveConfirm
+            // Clean unlink (inUseByApps==false) or forced: the generic in-use force-gate is skipped. requireDestructiveConfirm
             // (confirm + recent backup) still applied above; force is NOT required for the clean case.
         } else if (platformInUse != false && !force) {
             throw new IllegalArgumentException(platformInUse ?
@@ -1673,8 +1672,7 @@ def toolDeleteHubVariable(args) {
         def previousValue = hubVar.value
         def previousType  = hubVar.type
         def hadConnector  = hubVar.deviceId != null
-        // A linked variable acknowledges use because the hub counts the mesh link itself as one;
-        // inUseByApps gated it above.
+        // A linked variable was gated by inUseByApps above.
         try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedRow != null]) }
         catch (Exception e) {
             if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
@@ -1704,8 +1702,7 @@ def toolDeleteHubVariable(args) {
             def cc = consumers.size()
             consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
         }
-        // For a linked variable the platform in-use registry always reads "true" (the mesh link itself),
-        // so suppress the generic forced-registry note and record the unlink instead.
+        // A linked variable records the unlink instead of the generic forced-registry note.
         boolean unlinked = (linkedRow != null)
         String unlinkNote = null
         String meshNote = ""
@@ -1801,7 +1798,7 @@ def _getAllToolDefinitions_partVariables() {
                     newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name. A rename that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').[[/FLAT_TRIM]]"],
                     force: [type: "boolean", description: "With newName or a new mesh source: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"],
-                    meshSourceHubId: [type: "string", description: "Hub Mesh: relink to this peer hubId. The hub renames the variable to '<source> on <peer>'.[[FLAT_TRIM]] Goes with meshSourceName. Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone (force may go with them). Refused when a variable, this one included, already has that name. Rules, other apps, Protected apps and kept form pages are handled as for newName.[[/FLAT_TRIM]]"],
+                    meshSourceHubId: [type: "string", description: "Hub Mesh: relink to this peer hubId; the hub renames the variable[[FLAT_TRIM]] to '<source> on <peer>'[[/FLAT_TRIM]].[[FLAT_TRIM]] Goes with meshSourceName. Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone (force may go with them). Refused when a variable, this one included, already has that name. Rules, other apps, Protected apps and kept form pages are handled as for newName.[[/FLAT_TRIM]]"],
                     meshSourceName: [type: "string", description: "Hub Mesh: that peer's variable name.[[FLAT_TRIM]] The hub renames this variable after it (see meshSourceHubId).[[/FLAT_TRIM]]"]
                 ],
                 required: ["name"]

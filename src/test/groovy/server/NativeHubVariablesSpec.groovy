@@ -639,10 +639,10 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         variables.containsKey('Counter')
     }
 
-    def 'clean Hub Mesh linked variable unlink acknowledges the mesh link without force'() {
+    def 'an unused Hub Mesh linked variable is unlinked without force'() {
         given:
         String mirror = 'Counter on Peer'
-        seed(mirror, 'Number', 1, [[id: 7, label: 'Hub Mesh']])
+        seed(mirror)
         meshJson.localLinkedHubVariables = [[name: mirror, sourceVarName: 'Counter', sourceHubName: 'Peer', inUseByApps: false]]
         when:
         def result = script.toolDeleteHubVariable([confirm: true, name: mirror])
@@ -1815,6 +1815,28 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         result.success == true
         result.note.contains('no longer lists its source')
         result.note.contains('STALE local copy')
+    }
+
+    @spock.lang.Unroll
+    def 'a failed share of a linked variable keeps the note about its gone source: #label'() {
+        given: 'the hub answers a share of a linked variable but does not do it'
+        seedLinked()
+        meshJson.hubList[0].hubVarNames = []
+        meshJson.sharedHubVariables = shared
+        relinkLands = false
+        relinkFailure = failure
+        when:
+        def result = script.toolSetVariable([name: 'temp on Peer', value: 7, meshShared: true])
+        then:
+        result.success == false
+        result.valueApplied == 7
+        result.linked == true
+        result.note.contains('no longer lists its source')
+        where:
+        label                              | shared | failure
+        'not shared'                       | []     | null
+        'the call failed'                  | []     | new RuntimeException('Read timed out')
+        'the call failed, list unreadable' | null   | new RuntimeException('Read timed out')
     }
 
     def 'via dispatch: linking to a taken name is an isError result (useGateways=#useGateways)'() {
