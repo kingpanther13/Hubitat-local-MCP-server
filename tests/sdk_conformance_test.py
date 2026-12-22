@@ -530,8 +530,25 @@ class ModernMrtrScenario:
             if self.leftover is not None:
                 # The limiter that failed the proof can fail its cleanup too. A retry that passed
                 # over the first fixture would hide the rule left behind.
-                await self._cleanup_fixture(client, *self.leftover, bps_keys["hub_delete_native_app"])
+                await self._clean_leftover(client, bps_keys["hub_delete_native_app"])
         await self._prove_once(client, bps_keys)
+
+    async def _clean_leftover(self, client: Client, bps_key: str) -> None:
+        """Delete the rule a failed cleanup left. Its writes may still be running, and its delete may
+        have landed with the reply lost, so the hub is read first and a delete goes only to a rule still there."""
+        fixture_name, fixture_id = self.leftover
+        for tool in ("hub_set_rule", "hub_delete_native_app"):
+            if not await wait_for_running_writes(lambda: self._recent_writes(client), tool, anyio.sleep):
+                raise AssertionError(f"the first fixture's {tool} write was still running after 180 s")
+        if fixture_id is not None:
+            rows = await read_app_inventory(self._app_inventory(client), "instances")
+            # The server itself is an installed app, so an empty list is a failed read.
+            assert rows, "the app list came back empty, so the first fixture's cleanup cannot be confirmed"
+            if not any(str(row.get("id")) == str(fixture_id) for row in rows):
+                self.leftover = None
+                return
+        await self._cleanup_fixture(client, fixture_name, fixture_id, bps_key)
+        self.leftover = None
 
     @staticmethod
     def _app_inventory(client: Client):
@@ -680,30 +697,51 @@ class ModernMrtrScenario:
             primary_error = exc
             raise
         finally:
-            if primary_error is not None and fixture_id is not None:
-                # A client that gave up (a round limit, a lost leg) leaves the write applying on
-                # the hub; deleting the rule under it would fail the write for a reason of our own.
-                try:
-                    settled = await wait_for_running_writes(
-                        lambda: self._recent_writes(client), "hub_set_rule", anyio.sleep)
-                except Exception as status_error:
-                    # The proof's failure stays the primary error, and cleanup still runs.
-                    print(f"         [WARN] could not read recent writes ({type(status_error).__name__}); cleaning up anyway")
-                else:
-                    if not settled:
-                        print("         [WARN] the proof's write was still running after 180 s; cleaning up anyway")
+            await self._finish_fixture(client, fixture_name, fixture_id, primary_error, bps_keys["hub_delete_native_app"])
+
+    async def _finish_fixture(
+        self,
+        client: Client,
+        fixture_name: str,
+        fixture_id: str | None,
+        primary_error: BaseException | None,
+        bps_key: str,
+    ) -> None:
+        """Delete the proof's fixture. A failure here is raised when the proof passed, and kept
+        behind the proof's own error otherwise; either way the rule is recorded for the retry."""
+        writes_ended = True
+        if primary_error is not None:
+            # A client that gave up (a round limit, a lost leg) leaves the write applying on
+            # the hub; deleting the rule under it would fail the write for a reason of our own.
+            # A create whose reply was lost can still add the rule, so it is waited for too.
+            try:
+                writes_ended = await wait_for_running_writes(
+                    lambda: self._recent_writes(client), "hub_set_rule", anyio.sleep)
+            except Exception as status_error:
+                # The proof's failure stays the primary error, and cleanup still runs.
+                writes_ended = False
+                print(f"         [WARN] could not read recent writes ({type(status_error).__name__}); cleaning up anyway")
+            else:
+                if not writes_ended:
+                    print("         [WARN] the proof's write was still running after 180 s; cleaning up anyway")
+        try:
             cleanup_error = await cleanup_preserving_primary(
                 lambda: self._cleanup_fixture(
-                    client, fixture_name, fixture_id, bps_keys["hub_delete_native_app"],
+                    client, fixture_name, fixture_id, bps_key,
+                    create_unsettled=fixture_id is None and not writes_ended,
                 ),
                 primary_error,
             )
-            if cleanup_error is not None:
-                self.leftover = (fixture_name, fixture_id)
-                print(
-                    "         [WARN] fixture cleanup also failed: "
-                    f"{_failure_detail(cleanup_error, self.config['safe_endpoint'])}"
-                )
+        except Exception:
+            # The proof passed and only its cleanup failed: a capacity retry must still delete this rule.
+            self.leftover = (fixture_name, fixture_id)
+            raise
+        if cleanup_error is not None:
+            self.leftover = (fixture_name, fixture_id)
+            print(
+                "         [WARN] fixture cleanup also failed: "
+                f"{_failure_detail(cleanup_error, self.config['safe_endpoint'])}"
+            )
 
     async def _cleanup_fixture(
         self,
@@ -711,6 +749,7 @@ class ModernMrtrScenario:
         fixture_name: str,
         fixture_id: str | None,
         bps_key: str,
+        create_unsettled: bool = False,
     ) -> None:
         """Delete only this run's exact UUID-named app; never sweep backups or probe apps."""
         target_id = fixture_id
@@ -729,6 +768,8 @@ class ModernMrtrScenario:
                 sleep=anyio.sleep,
             )
         if target_id is None:
+            if create_unsettled:
+                raise AssertionError(f"no rule named {fixture_name} yet, and its create had not ended, so it can still appear")
             return
 
         async def _delete() -> None:

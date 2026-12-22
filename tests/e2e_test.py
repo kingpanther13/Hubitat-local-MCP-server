@@ -6786,10 +6786,9 @@ class TestRunner:
         assert "_Renamed" in label, f"hub_set_native_app rename did not land; label={label!r} (cfg keys: {list(cfg.keys())})"
 
         # This server's own app is refused before anything runs. confirm=false, so a broken refusal still deletes nothing.
-        assert self.server_app_id, "HUBITAT_APP_ID is needed for the own-app refusal"
         try:
             own = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app",
-                "args": {"appId": int(self.server_app_id), "force": True, "confirm": False}})
+                "args": {"appId": int(self.client.app_id), "force": True, "confirm": False}})
         except McpToolError as exc:
             own = _tool_error_payload(exc)
         else:

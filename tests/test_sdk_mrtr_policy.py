@@ -125,3 +125,109 @@ def test_captured_preflight_state_resumes_after_sdk_exhaustion():
             assert all(call["requestState"] == saved_state for call in peer.calls[1:])
 
     anyio.run(scenario)
+
+
+# The proof's fixture cleanup and the capacity retry's cleanup of a rule left behind, against a
+# scripted hub: what is read and what is written, with no network and no waits.
+
+class CleanupHub:
+    """Answers the cleanup's reads and deletes; `apps` is the hub's installed-app ids."""
+
+    def __init__(self, apps=(), running=(), rules=(), delete_fails=False):
+        self.apps = {str(a) for a in apps}
+        self.running = list(running)
+        self.rules = list(rules)
+        self.delete_fails = delete_fails
+        self.deletes = []
+
+    async def call_tool(self, name, arguments):
+        from mcp_types import TextContent
+
+        tool = arguments.get("tool", name)
+        if tool == "hub_get_info":
+            payload = {"recentWrites": [{"tool": t, "status": "running"} for t in self.running]}
+        elif tool == "hub_list_apps":
+            payload = {"apps": [{"id": a} for a in sorted(self.apps | {"1"})], "nextCursor": None}
+        elif tool == "hub_list_rules":
+            payload = {"rules": self.rules}
+        elif tool == "hub_delete_native_app":
+            self.deletes.append(arguments["args"]["appId"])
+            if self.delete_fails:
+                payload = {"success": False, "error": "busy"}
+            else:
+                self.apps.discard(str(arguments["args"]["appId"]))
+                payload = {"success": True}
+        else:
+            raise AssertionError(f"unexpected call {name} {arguments}")
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(payload))],
+                              is_error=False, result_type="complete")
+
+
+def _cleanup_scenario(monkeypatch):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import sdk_conformance_helpers
+    import sdk_conformance_test
+
+    async def no_wait(_seconds):
+        return None
+    monkeypatch.setattr(anyio, "sleep", no_wait)
+    return sdk_conformance_test.ModernMrtrScenario({"safe_endpoint": "hub"},
+                                                   sdk_conformance_helpers.RequestTrace())
+
+
+def test_a_passing_proof_whose_cleanup_fails_records_the_rule_for_the_retry(monkeypatch):
+    scenario = _cleanup_scenario(monkeypatch)
+    hub = CleanupHub(apps=["42"], delete_fails=True)
+    with pytest.raises(AssertionError, match="success=false"):
+        anyio.run(scenario._finish_fixture, hub, "BAT_E2E_SDK_MRTR_x", "42", None, "key")
+    assert scenario.leftover == ("BAT_E2E_SDK_MRTR_x", "42")
+
+
+def test_a_lost_create_still_running_fails_its_cleanup_instead_of_passing(monkeypatch):
+    scenario = _cleanup_scenario(monkeypatch)
+    hub = CleanupHub(running=["hub_set_rule"])
+    anyio.run(scenario._finish_fixture, hub, "BAT_E2E_SDK_MRTR_x", None, RuntimeError("lost"), "key")
+    assert scenario.leftover == ("BAT_E2E_SDK_MRTR_x", None)
+    assert hub.deletes == []
+
+
+def test_a_lost_create_that_ended_without_a_rule_needs_no_cleanup(monkeypatch):
+    scenario = _cleanup_scenario(monkeypatch)
+    hub = CleanupHub()
+    anyio.run(scenario._finish_fixture, hub, "BAT_E2E_SDK_MRTR_x", None, RuntimeError("lost"), "key")
+    assert scenario.leftover is None
+    assert hub.deletes == []
+
+
+def test_the_retry_does_not_resend_a_delete_that_landed(monkeypatch):
+    scenario = _cleanup_scenario(monkeypatch)
+    scenario.leftover = ("BAT_E2E_SDK_MRTR_x", "42")
+    hub = CleanupHub(apps=[])
+    anyio.run(scenario._clean_leftover, hub, "key")
+    assert hub.deletes == [] and scenario.leftover is None
+
+
+def test_the_retry_deletes_a_rule_still_there_once(monkeypatch):
+    scenario = _cleanup_scenario(monkeypatch)
+    scenario.leftover = ("BAT_E2E_SDK_MRTR_x", "42")
+    hub = CleanupHub(apps=["42"])
+    anyio.run(scenario._clean_leftover, hub, "key")
+    assert hub.deletes == ["42"] and scenario.leftover is None
+
+
+def test_the_retry_waits_for_the_first_writes_before_reading(monkeypatch):
+    scenario = _cleanup_scenario(monkeypatch)
+    scenario.leftover = ("BAT_E2E_SDK_MRTR_x", "42")
+    hub = CleanupHub(apps=["42"], running=["hub_delete_native_app"])
+    with pytest.raises(AssertionError, match="still running"):
+        anyio.run(scenario._clean_leftover, hub, "key")
+    assert hub.deletes == []
+
+
+def test_the_retry_finds_a_lost_create_by_name(monkeypatch):
+    scenario = _cleanup_scenario(monkeypatch)
+    scenario.leftover = ("BAT_E2E_SDK_MRTR_x", None)
+    hub = CleanupHub(apps=["57"], rules=[{"id": 57, "name": "BAT_E2E_SDK_MRTR_x"}])
+    anyio.run(scenario._clean_leftover, hub, "key")
+    assert hub.deletes == ["57"] and scenario.leftover is None
