@@ -445,6 +445,42 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.defaultsNotPosted*.name == ['pick']
     }
 
+    // Live: the hub saves the fields and the page then throws; an update's Done still runs, as in the browser.
+    @Unroll
+    def 'a submitOnChange post whose page fails is followed by the Done only on an update the hub saved: #label'() {
+        given:
+        List first = [input('note', 'text', [submitOnChange: true]), input('lux', 'number', [defaultValue: 10])]
+        if (operation == 'create') {
+            parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')
+            childAt(93L, 45L, 'Thermostat Scheduler 2.0', [page(93L, first)])
+        } else {
+            existing(93L)
+            pages['/installedapp/configure/json/93'] = [page(93L, first), page(93L, first, [settings: [note: 'x']])]
+        }
+        replies['/installedapp/update/json'] = answers
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
+
+        when:
+        def result = operation == 'create' ? create([appType: 'thermostat_scheduler', fields: [note: 'x']]) : update(93L, [fields: [note: 'x']])
+
+        then:
+        posts.findAll { it.path == '/installedapp/update/json' }*.body*._action_update == sent
+        posts.drop(1).every { !it.body.containsKey('settings[note]') && !it.body.containsKey('settings[lux]') }
+        result.success == succeeds
+        !result.success || (result.fieldsApplied == ['note'] && !result.containsKey('committed') && result.defaultsPosted == ['lux'])
+        (result.note + result.error).contains(told)
+        records.any { it.contains(told) }
+        !(JsonOutput.toJson(result) + records).contains('PW77')
+
+        where:
+        label                            | operation | sent           | succeeds | told | answers
+        'an update'                      | 'update'  | [null, 'Done'] | true     | 'page boom at http://u:***redacted (password)***@h.example/' | [erroredPage(93L, 'page boom at http://u:PW77@h.example/'), DONE]
+        'an update whose Done fails too' | 'update'  | [null, 'Done'] | false    | 'page boom at http://u:***redacted (password)***@h.example/' | [erroredPage(93L, 'page boom at http://u:PW77@h.example/'), erroredPage(93L, 'still broken')]
+        'a create'                       | 'create'  | [null]         | false    | 'page boom at http://u:***redacted (password)***@h.example/' | [erroredPage(93L, 'page boom at http://u:PW77@h.example/')]
+        'a post the hub rejects'         | 'update'  | [null]         | false    | 'Native form rejected the request' | [[status: 'error', message: 'page boom at http://u:PW77@h.example/']]
+    }
+
     def 'a create refused after the first post reports that post\'s defaults only when the new app could not be removed: #label'() {
         given:
         parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')

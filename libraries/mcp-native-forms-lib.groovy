@@ -993,7 +993,7 @@ private Map _nfExecute(Long id, Map plan) {
     Map label = plan.relabel ? _nfRelabel(id, plan, model) : [:]
     if (plan.relabel && plan.labelSeen instanceof Map) plan.labelSeen.putAll([wanted: _nfLabelText(plan.relabel.field, plan.relabel.value), supplied: plan.relabel.supplied] + label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
     if (broken != null) {
-        // The caller reports this failure itself.
+        // The label repair renders the same failing page, and the caller reports that failure.
         if (plan.labelSeen instanceof Map) plan.labelSeen.remove('pageError')
         if (!label.labelLost || plan.labelSeen instanceof Map) throw broken
         throw new IllegalStateException("${broken.message} ${_nfLabelLostError(label.labelLost)}".toString(), broken)
@@ -1124,7 +1124,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Long createdId = null
     Map navigation = null
     Map labelOutcome = [:]
-    // The label outcome of the submit in progress, filled before its Done, Next or link is sent.
+    // The label outcome of the submit in progress, filled before its Done, Next or link is sent, and its pageError.
     Map stepLabel = [:]
     String pageError = null
     Map context = _nfKept(NATIVE_FORM_CONTEXTS[key])

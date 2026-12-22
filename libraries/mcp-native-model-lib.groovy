@@ -131,14 +131,6 @@ private Map _nmOpenParameter(Long ruleId, String id, List pending, Map stored, C
             }
             Map chosen = _nrWriteSettings(ruleId, [[name: 'editParam', type: 'enum', value: slot.toString()]])
             if (chosen.success != true) return [error: "Rule Machine did not open parameter ${slot} for editing: ${chosen.error ?: chosen.reason ?: 'the choice was not saved'}".toString()]
-            // Rule Machine shows uVar for some types only and keeps a stored true, which then hides the value from the
-            // command. So a parameter that gets a value lets go of its variable before its type changes.
-            String variable = "uVar${slot}.${id}".toString()
-            if (pending.any { it.name == "cpVal${slot}.${id}".toString() } && stored.get(variable)?.value?.toString() == 'true' && !pending.any { it.name == variable && it.value == true }) {
-                Map cleared = _nrWriteSettings(ruleId, [[name: variable, type: 'bool', value: false]])
-                if (cleared.success != true) return [error: "Rule Machine did not switch parameter ${slot} from a variable to a value".toString()]
-                pending.removeAll { it.name == variable }
-            }
             found = look.call(render.call())
         } else if (inputs.containsKey('moreParams')) {
             _nrHandle(ruleId).appButtonHandler('moreParams')
@@ -146,12 +138,12 @@ private Map _nmOpenParameter(Long ruleId, String id, List pending, Map stored, C
         }
         String offered = inputs.keySet().find { it ==~ /cpType\d+\..*/ }
         if (found || !offered) return found
-        [error: "Rule Machine does not offer '${next.name}', it offers '${offered}'. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Each parameter takes cpType with cpVal, or cpType number or decimal with uVar true and xVar, not both; send uVar false to go from a variable back to cpVal".toString()]
+        [error: "Rule Machine does not offer '${next.name}', it offers '${offered}'. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Each parameter takes cpType with cpVal, or cpType number or decimal with uVar true and xVar, not both; cpVal alone goes from a variable back to a value".toString()]
     }.call(null)
 }
 
 // Rule Machine closes a new parameter on the render after its value lands, and an edited one on its doneParams button.
-// Returns the last page.
+// Returns the last page. Throws, for the caller to roll back, when the type shown takes no variable and one is stored.
 private Object _nmCloseParameter(Long ruleId, Closure render) {
     def page = render.call()
     Map inputs = [:]
@@ -591,7 +583,13 @@ Map _nmUpsertAction(Long ruleId, Map row) {
                 _nrHandle(ruleId).appButtonHandler('hasAll')
                 render.call()
             }
-            Map inputValidation = _nmWriteExposed(ruleId, waitRule ? settings.take(2) : settings, settings.take(2).collect { it.name }, render.call(), render,
+            // Rule Machine shows uVar for some types only and keeps a stored true, which then hides the value from the
+            // command. So a parameter that gets a value lets go of its variable first, whether or not its editor is open.
+            List freed = fields.findAll { it.name ==~ /cpVal\d+\..*/ }.collect { it.name.replace('cpVal', 'uVar') }.findAll { name ->
+                savedSettings.get(name)?.value?.toString() == 'true' && !fields.any { it.name == name && it.value == true }
+            }
+            if (freed && _nrWriteSettings(ruleId, freed.collect { [name: it, type: 'bool', value: false] }).success != true) return reject.call([error: 'Native input persistence failed'])
+            Map inputValidation = _nmWriteExposed(ruleId, waitRule ? settings.take(2) : settings.findAll { !(it.name in freed) }, settings.take(2).collect { it.name }, render.call(), render,
                 row.subtype == 'getDefinedAction' ? { List pending -> _nmOpenParameter(ruleId, id, pending, savedSettings, render) } : null)
             if (inputValidation.success != true) return reject.call(inputValidation)
             if (row.subtype == 'getDefinedAction') {

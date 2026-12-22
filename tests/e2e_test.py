@@ -9253,6 +9253,8 @@ def updated() {}
                 [native_change("trigger", capability="Rule paused", fields=[])],
                 [native_change("condition", capability="Between two times", fields=[
                     native_field("starting#", "enum", "Sunrise"), native_field("startSunriseOffset#", "number", 0)])],
+                [native_change("action", type="delayActs", subtype="getWaitEvents", fields=[], events=[
+                    {"capability": "Switch", "fields": [native_field("tDev#", "capability.switch", sw)]}])],
                 # Edits of the compiled baseline rows.
                 [action("sceneActs", "getBlindTilt", [
                     ("blindTilt", "capability.windowBlind", [str(blind)]), ("uVar", "bool", True),
@@ -10103,16 +10105,19 @@ def updated() {}
         # Edit a trigger in place, refuse an unknown id, delete and re-add in one batch, stop a batch
         # at its first invalid trigger, and bind a Conditional Trigger to a condition. A rule whose only triggers
         # register no subscription or job (End Point URLs, Private Boolean, Rule paused) still creates and updates.
+        target, _ = self._rm_rule("RPTarget", [native_log("target")])
         for label, triggers in (("EndPoints", [native_change("trigger", capability=capability, fields=[])
                                                for capability in ("Local End Point", "Cloud End Point")]),
                                 ("PBTrigger", [native_change("trigger", capability="Private Boolean",
                                                              fields=[native_field("tstate#", "enum", "true")])]),
-                                ("RPTrigger", [native_change("trigger", capability="Rule paused", fields=[])])):
+                                ("RPTrigger", [native_change("trigger", capability="Rule paused", fields=[
+                                    native_field("tDev#", "enum", [str(target)]), native_field("tstate#", "enum", "true")])])):
             unsubscribed, _ = self._rm_rule(label, triggers)
             try:
                 self._rm_update(unsubscribed, [native_log("no subscription")])
             finally:
                 self._delete_native(unsubscribed)
+        self._delete_native(target)
         switch = self._ensure_perm_fixture("switch_a")
         # A log action: under deferred deletes the rule outlives the test, still triggered by the shared switch.
         app_id, created = self._rm_rule("TrigMut", [self._rm_switch_trigger(switch), native_log("trigger mutations")])
@@ -10277,6 +10282,8 @@ def updated() {}
             error = self._rm_refuse(app_id, [native_change("action", id=customs[1], type="modeActs", subtype="getDefinedAction",
                                                            fields=[native_field("cpType1.#", "enum", "string")])])
             assert "Parameter 1 is set from a hub variable" in error, error
+            # The same with that parameter's editor left open.
+            self._rm_submit(app_id, self._rm_open_action(app_id, customs[1]), fields={"editParam": "1"})
             self._rm_update(app_id, [native_change("action", id=customs[1], type="modeActs", subtype="getDefinedAction", fields=[
                 native_field("cpType1.#", "enum", "string"), native_field("cpVal1.#", "text", "44")])])
             assert self._rm_values(app_id)[f"uVar1.{customs[1]}"] in (False, "false"), self._rm_values(app_id)

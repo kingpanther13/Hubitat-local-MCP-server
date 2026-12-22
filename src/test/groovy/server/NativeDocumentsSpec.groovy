@@ -738,8 +738,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.empty
     }
 
-    // A name Rule Machine accepts passes the batch check: Rule Machine decides, and the write
-    // reads the name back or checks the rule lists it.
+    // The batch check leaves the name to Rule Machine: the write reads a created name back, or
+    // checks the rule lists it.
     @spock.lang.Unroll
     def 'a variable #operation of #name passes the batch check'() {
         when:

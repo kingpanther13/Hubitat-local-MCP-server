@@ -213,7 +213,9 @@ per-action; `<N>` is the action index unless noted.
   (default 0) for a clean total-wait computation.
 - **Run Custom Action parameters (`getDefinedAction`)** — `doActPage` shows one
   parameter at a time: `cpType<P>.<N>` (number/decimal/string), then `cpVal<P>.<N>`
-  (text), or `uVar<P>.<N>` (bool) and `xVar<P>.<N>` (hub variable). `<P>` is the
+  (text), or `uVar<P>.<N>` (bool) and `xVar<P>.<N>` (hub variable; number and
+  decimal only). Changing the type to string hides `uVar` but keeps a stored `true`,
+  and the command then runs without that parameter (live). `<P>` is the
   parameter's number, counted in state `paramNdx.<N>`. State `paramsDone` is one
   flag for the whole rule: while it is true a new action hides `cpType1.<N>` and
   shows only the button `moreParams`, which raises the counter, so a later action

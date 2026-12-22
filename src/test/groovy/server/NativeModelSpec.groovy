@@ -798,11 +798,12 @@ class NativeModelSpec extends ToolSpecBase {
     }
 
     // Live: Rule Machine shows no uVar for text, kept the stored true and ran the command without the parameter.
-    def 'an edit from a hub variable to #type lets go of the variable first (uVar sent: #sent)'() {
+    def 'an edit from a hub variable to #type lets go of the variable first (uVar sent: #sent, editor left open: #open)'() {
         given:
         savedCustomAction()
         settings.remove('cpVal2.2')
         settings.putAll(['uVar2.2': [type: 'bool', value: true], 'xVar2.2': [type: 'enum', value: 'Level']])
+        if (open) settings.editParam = [type: 'enum', value: '2']
         customActionEditor('2')
         when:
         def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields:
@@ -812,10 +813,11 @@ class NativeModelSpec extends ToolSpecBase {
         settings['uVar2.2'].value == false && settings['cpVal2.2'].value == '5678' && settings['cpType2.2'].value == type
         settings['cpVal1.2'].value == '10'
         where:
-        type     | sent
-        'string' | false
-        'string' | true
-        'number' | false
+        type     | sent  | open
+        'string' | false | false
+        'string' | true  | false
+        'string' | false | true
+        'number' | false | false
     }
 
     def 'an edit that gives a hub variable parameter a type that takes none, and no value, is refused and rolled back'() {
@@ -1278,6 +1280,22 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.keep == [unknown: true]
     }
 
+    def 'a new wait event Rule Machine offers no Done for is refused and rolled back'() {
+        given:
+        configureWaitNative(true)
+        List buttons = []
+        Closure press = nativeRule.appButtonHandler
+        nativeRule.appButtonHandler = { String name -> buttons << name; press.call(name) }
+        rowComplete = false
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'delayActs', subtype: 'getWaitEvents', fields: [], events: [[capability: 'Switch', fields: []]]])
+        then:
+        !result.success
+        result.error.startsWith('Rule Machine does not offer Done for this row, so it is incomplete; without a value: tstate-7')
+        !('hasAll' in buttons) && !('actionDone' in buttons)
+        !nativeState.actions
+    }
+
     def 'persisted wait settings without native derived duration cannot report success'() {
         given:
         configureWaitNative(false)
@@ -1625,8 +1643,7 @@ class NativeModelSpec extends ToolSpecBase {
         reject | compiledLabel
         false  | 'Switch A off'
         true   | "<span class='text-hubitat-danger'>**Broken Condition**</span>"
-        // A device that has no current value yet: RM renders it as null inside its value span, styled
-        // inline on 2.5.2 firmware and classed on 2.5.3.
+        // null in a label, here a device with no value yet, does not refuse the row.
         false  | "Switch A(<span style='color:black'>null</span>) is off"
         false  | "Switch A(<span class='text-color'>null</span>) is off"
         false  | "Counter <span class='text-color'>(null)</span> is > 5"
