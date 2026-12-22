@@ -571,7 +571,7 @@ class ToolListDevicesSpec extends ToolSpecBase {
         given: 'the bypass authorizes a hand-built page: one entry never active, one with garbage activity'
         settingsMap.bypassDeviceAllowlist = true
         hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
-            [data: [id: 1, name: 'Full', disabled: false, roomName: 'Den', lastActivity: null, currentStates: [[key: 'switch', value: 'on']]]],
+            [data: [id: 1, name: 'Full', tags: 'Battery', disabled: false, roomName: 'Den', lastActivity: null, currentStates: [[key: 'switch', value: 'on']]]],
             [data: [id: 3, name: 'Odd', disabled: false, roomName: '', lastActivity: 'yesterday-ish', currentStates: []]]
         ]]) }
 
@@ -582,8 +582,10 @@ class ToolListDevicesSpec extends ToolSpecBase {
         script.toolListDevices([changedSince: 0]).partial == true
         script.toolListDevices([disabled: false]).with { devices*.id == ['1', '3'] && !containsKey('metadataUnavailableIds') && !containsKey('partial') }
 
-        and: 'the label filter runs first, so a device it excludes is not reported'
-        script.toolListDevices([labelFilter: 'Full', staleHours: 1]).with { devices*.id == ['1'] && !containsKey('metadataUnavailableIds') && !containsKey('partial') }
+        and: 'the label and tag filters run first, so a device they exclude is not reported'
+        [[labelFilter: 'Full'], [tagFilter: 'battery']].every { narrow ->
+            script.toolListDevices(narrow + [staleHours: 1]).with { devices*.id == ['1'] && !containsKey('metadataUnavailableIds') && !containsKey('partial') }
+        }
 
         and: 'an empty room reads as No room, and no record is marked'
         script.toolListDevices([format: 'context']).summary.contains('- Odd (3, No room)')
@@ -895,6 +897,7 @@ class ToolListDevicesSpec extends ToolSpecBase {
         'a false tagFilter'                | [tagFilter: false]                         || 'tagFilter must be a tag or an array of tags'
         'an object tagFilter'              | [tagFilter: [tag: 'a']]                    || 'tagFilter must be a tag or an array of tags'
         'a non-string tag in a list'       | [tagFilter: ['a', 7]]                      || 'tagFilter must be a tag or an array of tags'
+        'a blank tagFilter'                | [tagFilter: ' ']                           || 'tagFilter must be a tag or an array of tags'
         'a blank tag in a list'            | [tagFilter: ['a', ' ']]                    || 'tagFilter must be a tag or an array of tags'
         'a non-boolean disabled'           | [disabled: 'yes']                          || 'disabled must be a boolean'
         'a zero staleHours'                | [staleHours: 0]                            || 'staleHours'
@@ -912,7 +915,7 @@ class ToolListDevicesSpec extends ToolSpecBase {
         'fields on ids'                    | [format: 'ids', fields: ['id']]            || 'fields applies'
         'scope all with context'           | [scope: 'all', format: 'context']          || "scope='all' supports"
         'scope all with stateFilter'       | [scope: 'all', stateFilter: [switch: 'on']]|| "scope='all' lists identity only"
-        'scope all with tagFilter'         | [scope: 'all', tagFilter: 'a']             || "scope='all' lists identity only"
+        'scope all with tagFilter'         | [scope: 'all', tagFilter: 'a']             || "states and tags need scope='authorized'"
         'scope all with staleHours'        | [scope: 'all', staleHours: 1]              || "scope='all' lists identity only"
         'scope all with changedSince'      | [scope: 'all', changedSince: 0]            || "scope='all' lists identity only"
         'scope all with attributeNames'    | [scope: 'all', attributeNames: ['switch']] || "scope='all' lists identity only"

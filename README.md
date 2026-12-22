@@ -908,7 +908,7 @@ Requests use the fixed loopback address inside the hub, never the LAN or cloud e
 <details>
 <summary><b>Known Limits</b></summary>
 
-- **`hub_list_devices` with `format='detailed'`** — reads each listed device individually; page it with `limit`/`cursor` (20-30 per page). Summary, ids and context formats come from one Devices-page read and need no paging for speed; narrow with `labelFilter`/`capabilityFilter`/`roomFilter` and project with `fields=[...]` to keep responses small.
+- **`hub_list_devices` with `format='detailed'`** — reads each listed device individually; page it with `limit`/`cursor` (20-30 per page). Summary, ids and context formats come from one Devices-page read and need no paging for speed; narrow with `labelFilter`/`capabilityFilter`/`roomFilter`/`tagFilter` and project with `fields=[...]` to keep responses small.
 - **Duration triggers** — Maximum of 2 hours (7200 seconds)
 - **Captured states** — Default limit of 20 (configurable 1-100 in settings)
 - **Tool responses** — about 99KB maximum on the LAN and through Hubitat Cloud alike. Use pagination for large device lists.

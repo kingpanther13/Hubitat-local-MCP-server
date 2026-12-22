@@ -431,12 +431,12 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 ```json
 {
   "setup_prompt": "Create a virtual switch called 'BAT Tags Test'.",
-  "test_prompt": "Tag 'BAT Tags Test' with 'kitchen' and 'downstairs'.",
+  "test_prompt": "Tag 'BAT Tags Test' with 'kitchen' and 'downstairs'. Then list every device tagged both kitchen and downstairs.",
   "teardown_prompt": "Delete the virtual device 'BAT Tags Test'."
 }
 ```
 
-**Expected**: Calls `hub_update_device` with `fields.tags=["kitchen","downstairs"]`. The Device Info save keeps the device's label/name; the response confirms the tags were applied (read back from the device).
+**Expected**: Calls `hub_update_device` with `fields.tags=["kitchen","downstairs"]`. The Device Info save keeps the device's label/name; the response confirms the tags were applied (read back from the device). Then calls `hub_list_devices` with `tagFilter=["kitchen","downstairs"]` instead of listing every device and filtering the rows itself.
 
 ### T14 — hub_get_info
 
