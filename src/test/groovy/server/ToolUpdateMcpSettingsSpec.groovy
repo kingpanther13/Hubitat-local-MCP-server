@@ -1008,6 +1008,26 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "hub_update_mcp_settings via dispatch maps an unknown clientToken key to isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_update_mcp_settings', [
+            clientToken: [action: 'list', clientID: '1'], confirm: true
+        ])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('Unknown clientToken keys: [clientID]')
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
     def "hub_update_mcp_settings via dispatch maps null-value to isError validation result (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways

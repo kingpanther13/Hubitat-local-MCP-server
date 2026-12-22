@@ -1,10 +1,12 @@
-library(name: "McpDiscoveryLib", namespace: "mcp", author: "kingpanther13", description: "Tool discovery implementations (hub_search_tools BM25 search + the hub_get_tool_guide dispatcher) for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
+library(name: "McpDiscoveryLib", namespace: "mcp", author: "kingpanther13", description: "Tool discovery implementations (hub_search_tools + the hub_get_tool_guide dispatcher) for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
 def toolSearchTools(args) {
     def query = args.query
-    if (!query?.trim()) return [error: "query is required"]
+    if (!(query instanceof CharSequence) || !bm25Tokenize(query.toString())) {
+        throw new IllegalArgumentException("query must hold at least one word of two or more letters or digits, e.g. 'zigbee radio' or 'delete app'.")
+    }
+    int maxResults = _intArg(args, "maxResults", 5, 1, 1000)
     _cleanupRetiredToolState()
-    def maxResults = args.maxResults != null ? Math.max(0, args.maxResults as Integer) : 5
 
     // The index (full corpus + per-doc tokens, index-aligned) is a pure function of the static
     // tool surface (definitions, gateway config, display meta) and lives in a class static, not in
@@ -42,89 +44,90 @@ def toolSearchTools(args) {
         docTokensAll = TOOL_SEARCH_INDEX.tokens
     }
 
-    // Apply the SAME visibility filter that getToolDefinitions() uses so that
-    // hub_search_tools never surfaces tools the LLM cannot actually invoke. Both
-    // consume getHiddenToolNames() -- the single source of truth covering the
-    // Read/Write masters, the custom-engine mode, and the #114 advanced overrides --
-    // so the catalog and the search corpus cannot drift (this also closes the
-    // pre-#113 gap where built-in-app-gated tools leaked into search).
-    def searchHideByName = getHiddenToolNames()
-    // Filter corpus to only tools the current toggle state allows. Co-filter the cached
-    // full-corpus tokens in the SAME pass so docTokens[k] stays aligned with visibleCorpus[k]
-    // (docTokensAll[i] is the tokenization of corpus[i]; selecting both by the same surviving
-    // index i preserves the pairing). A plain findAll would drop the original index, so
-    // iterate with eachWithIndex and push both lists together.
-    def visibleCorpus = []
-    def docTokens = []
-    corpus.eachWithIndex { entry, i ->
-        if (searchHideByName.contains(entry.name)) return
-        visibleCorpus << entry
-        docTokens << docTokensAll[i]
-    }
-
-    // Tokenize the query (docs already tokenized from the cache above)
-    def queryTokens = bm25Tokenize(query)
-
-    if (!queryTokens) return [results: [], message: "No searchable terms in query"]
-
-    // BM25 scoring
-    def scores = bm25Score(docTokens, queryTokens)
-
-    // Rank and return top results
-    def ranked = []
-    scores.eachWithIndex { score, idx ->
-        if (score > 0) ranked << [index: idx, score: score]
-    }
-    ranked.sort { -it.score }
-    // Dedup by tool name: a tool listed in more than one gateway (multi-gateway
-    // membership) yields one corpus entry per membership and would otherwise
-    // occupy several result slots for the same tool. Keep the highest-scoring
-    // entry per tool (ranked is already sorted by descending score).
-    def seenSearchNames = [] as Set
-    ranked = ranked.findAll { r ->
-        def nm = visibleCorpus[r.index].name
-        if (seenSearchNames.contains(nm)) return false
-        seenSearchNames << nm
-        return true
-    }
-    if (ranked.size() > maxResults) ranked = ranked.take(maxResults)
-
-    def gatewayConfig = getGatewayConfig()
-    def displayMeta = getToolDisplayMeta()
-    def results = ranked.collect { r ->
-        def tool = visibleCorpus[r.index]
-        def entry = [
-            tool: _externalToolName(tool.name as String),
-            description: _withGuideFirst(tool.name as String, tool.description as String),
-            relevance: Math.round(r.score * 100) / 100.0
-        ]
-        // Defensive: a corpus entry can lack a title if a gateway lists a tool name
-        // with no display-meta entry (the rebuild guard above already self-heals the
-        // pre-title cached-corpus case).
-        if (tool.title) entry.title = tool.title
-        if (tool.gateway) {
-            // Keep cached ranking vocabulary stable, but disclose only currently available routing context.
-            def config = gatewayConfig.get(tool.gateway)
-            def intro = _visibleGatewayIntro(tool.gateway, gatewayConfig, searchHideByName, displayMeta)
-            entry.description = _withGuideFirst(tool.name as String, "${config.summaries.get(tool.name) ?: ''} [${intro}]".toString())
-            entry.gateway = _externalToolName(tool.gateway as String)
-            entry.callAs = "Call via ${_externalToolName(tool.gateway as String)}(tool=\"${_externalToolName(tool.name as String)}\", args={...})"
-        } else {
-            entry.callAs = "Call directly: ${_externalToolName(tool.name as String)}({...})"
+    // The rest runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        // Apply the SAME visibility filter that getToolDefinitions() uses so that
+        // hub_search_tools never surfaces tools the LLM cannot actually invoke. Both
+        // consume getHiddenToolNames() -- the single source of truth covering the
+        // Read/Write masters, the custom-engine mode, and the #114 advanced overrides --
+        // so the catalog and the search corpus cannot drift (this also closes the
+        // pre-#113 gap where built-in-app-gated tools leaked into search).
+        def searchHideByName = getHiddenToolNames()
+        // Filter corpus to only tools the current toggle state allows. Co-filter the cached
+        // full-corpus tokens in the SAME pass so docTokens[k] stays aligned with visibleCorpus[k]
+        // (docTokensAll[i] is the tokenization of corpus[i]; selecting both by the same surviving
+        // index i preserves the pairing). A plain findAll would drop the original index, so
+        // iterate with eachWithIndex and push both lists together.
+        def visibleCorpus = []
+        def docTokens = []
+        corpus.eachWithIndex { entry, i ->
+            if (searchHideByName.contains(entry.name)) return
+            visibleCorpus << entry
+            docTokens << docTokensAll[i]
         }
-        return entry
-    }
 
-    return [
-        query: query,
-        resultsCount: results.size(),
-        // Count DISTINCT tools, not corpus rows: a tool in N gateways (the
-        // read/write split lists every read in both a hub_read_* and a
-        // hub_manage_* gateway) yields N corpus entries, so visibleCorpus.size()
-        // over-reports the tool count. results is deduped by name the same way.
-        totalToolsSearched: visibleCorpus*.name.toSet().size(),
-        results: results
-    ]
+        // Tokenize the query (docs already tokenized from the cache above)
+        def queryTokens = bm25Tokenize(query.toString())
+
+        // BM25 scoring
+        def scores = bm25Score(docTokens, queryTokens)
+
+        // Rank and return top results
+        def ranked = []
+        scores.eachWithIndex { score, idx ->
+            if (score > 0) ranked << [index: idx, score: score]
+        }
+        ranked.sort { -it.score }
+        // Dedup by tool name: a tool listed in more than one gateway (multi-gateway
+        // membership) yields one corpus entry per membership and would otherwise
+        // occupy several result slots for the same tool. Keep the highest-scoring
+        // entry per tool (ranked is already sorted by descending score).
+        def seenSearchNames = [] as Set
+        ranked = ranked.findAll { r ->
+            def nm = visibleCorpus[r.index].name
+            if (seenSearchNames.contains(nm)) return false
+            seenSearchNames << nm
+            return true
+        }
+        if (ranked.size() > maxResults) ranked = ranked.take(maxResults)
+
+        def gatewayConfig = getGatewayConfig()
+        def displayMeta = getToolDisplayMeta()
+        def results = ranked.collect { r ->
+            def tool = visibleCorpus[r.index]
+            def entry = [
+                tool: _externalToolName(tool.name as String),
+                description: _withGuideFirst(tool.name as String, tool.description as String),
+                relevance: Math.round(r.score * 100) / 100.0
+            ]
+            // Defensive: a corpus entry can lack a title if a gateway lists a tool name
+            // with no display-meta entry (the rebuild guard above already self-heals the
+            // pre-title cached-corpus case).
+            if (tool.title) entry.title = tool.title
+            if (tool.gateway) {
+                // Keep cached ranking vocabulary stable, but disclose only currently available routing context.
+                def config = gatewayConfig.get(tool.gateway)
+                def intro = _visibleGatewayIntro(tool.gateway, gatewayConfig, searchHideByName, displayMeta)
+                entry.description = _withGuideFirst(tool.name as String, "${config.summaries.get(tool.name) ?: ''} [${intro}]".toString())
+                entry.gateway = _externalToolName(tool.gateway as String)
+                entry.callAs = "Call via ${_externalToolName(tool.gateway as String)}(tool=\"${_externalToolName(tool.name as String)}\", args={...})"
+            } else {
+                entry.callAs = "Call directly: ${_externalToolName(tool.name as String)}({...})"
+            }
+            return entry
+        }
+
+        return [
+            query: query,
+            resultsCount: results.size(),
+            // Count DISTINCT tools, not corpus rows: a tool in N gateways (the
+            // read/write split lists every read in both a hub_read_* and a
+            // hub_manage_* gateway) yields N corpus entries, so visibleCorpus.size()
+            // over-reports the tool count. results is deduped by name the same way.
+            totalToolsSearched: visibleCorpus*.name.toSet().size(),
+            results: results
+        ]
+    }.call(null)
 }
 
 // Content fingerprint of everything the BM25 corpus tokenizes -- tool names, descriptions,
@@ -328,12 +331,7 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
             ]
             return _withGuidePage(result, _guideSectionServed(key, sub.content), cursor)
         }
-        return [
-            success: false,
-            error: "Unknown section: ${section}",
-            availableSections: sections.keySet().toList(),
-            availableSubSections: subSections.collectEntries { k, v -> [(k): v.keySet().toList()] }
-        ]
+        throw new IllegalArgumentException("Unknown section: ${section}. Sections: ${sections.keySet().join(', ')}. Sub-sections: ${subSections.collect { k, v -> v.keySet().join(', ') }.join(', ')}.")
     }
 
     // Full guide. It does not fit one response and never has (issue #392), so this pages instead
@@ -461,35 +459,39 @@ private Map _withGuidePage(Map result, content, cursor, int pageChars = guidePag
 def _getAllToolDefinitions_partDiscovery() {
     // The list builds in a closure so its strings live in the closure's own class: the app class is
     // near the JVM 65,535 constant-pool limit.
-    def defs = { [
-        // Tool Guide
-        [
-            name: "hub_get_tool_guide",
-            description: "Get the deep-reference guide for an MCP tool topic[[FLAT_TRIM]] (exhaustive capability tables, wire formats, worked examples)[[/FLAT_TRIM]]. Read a write tool's section before calling that tool: the section publishes the acknowledgment key the best-practice gate requires, and best_practice_reference maps each write tool to its section. A `<parent>_<part>` key (e.g. hub_admin_write_devices) returns just that part of its parent section; the bare parent key returns all of it.[[FLAT_TRIM]] A parent's response lists its own sub-keys.[[/FLAT_TRIM]] Prefer a section: omitting it returns the key list plus the first page of the whole guide (30,000-character pages via nextCursor)[[FLAT_TRIM]], the largest response this tool produces, so on a timeout retry a specific section[[/FLAT_TRIM]].[[FLAT_TRIM]] platformApiSearch / platformApiPage read the hub's own Groovy API documentation instead.[[/FLAT_TRIM]]",
-            inputSchema: [
-                type: "object",
-                properties: [
-                    section: [type: "string", description: "One section key from the enum. Omit to get the key list plus the first page of the full guide.", enum: ["set_rule_reference", "set_native_app_reference", "device_authorization", "best_practice_reference", "tool_access", "hub_admin_write", "hub_admin_write_overview", "hub_admin_write_destructive", "hub_admin_write_radios", "hub_admin_write_devices", "hub_admin_write_code", "hub_admin_write_system", "virtual_devices", "update_device", "rules", "backup", "file_manager", "performance", "performance_overview", "performance_devices", "performance_diagnostics", "builtin_app_tools", "builtin_app_tools_overview", "builtin_app_tools_apps", "builtin_app_tools_rules", "builtin_app_tools_crud", "visual_rule_reference", "variables", "dashboards", "bundles", "rooms", "slow_ops"]],
-                    cursor: [type: "string", description: "Continue a paged payload: pass the prior call's nextCursor. Omit otherwise -- a cursor is rejected on a payload that fit one response."],
-                    platformApiSearch: [type: "string", description: "[[FLAT_TRIM]]Instead of a section: search the hub's Groovy API docs, e.g. 'eventsBetween'.[[/FLAT_TRIM]]"],
-                    platformApiPage: [type: "string", description: "[[FLAT_TRIM]]Instead of a section: one API docs class page by pageId.[[/FLAT_TRIM]]"]
+    def defs = {
+        // Every section key, each oversized parent followed by its sub-keys. The sections are literals, so this is cheap.
+        def guideSubs = getToolGuideSubSections()
+        def guideKeys = getToolGuideSections().keySet().collectMany { k -> [k] + (guideSubs.get(k)?.keySet() ?: []) }
+        return [
+            // Tool Guide
+            [
+                name: "hub_get_tool_guide",
+                description: "Get the deep-reference guide for an MCP tool topic[[FLAT_TRIM]] (exhaustive capability tables, wire formats, worked examples)[[/FLAT_TRIM]]. Read a write tool's section before calling it: it publishes the acknowledgment key the best-practice gate requires, and best_practice_reference maps each write tool to its section. A `<parent>_<part>` key (e.g. hub_admin_write_devices) returns that part of its parent section.[[FLAT_TRIM]] A parent's response lists its own sub-keys.[[/FLAT_TRIM]] Prefer a section: omitting it returns the key list and the first page of the whole guide (pages via nextCursor)[[FLAT_TRIM]], the largest response this tool produces, so on a timeout retry a specific section[[/FLAT_TRIM]].[[FLAT_TRIM]] platformApiSearch / platformApiPage read the hub's own Groovy API documentation instead.[[/FLAT_TRIM]]",
+                inputSchema: [
+                    type: "object",
+                    properties: [
+                        section: [type: "string", description: "A section or sub-section key.", enum: guideKeys],
+                        cursor: [type: "string", description: "Continue a paged payload: pass the prior call's nextCursor. Omit otherwise -- a cursor is rejected on a payload that fit one response."],
+                        platformApiSearch: [type: "string", description: "[[FLAT_TRIM]]Instead of a section: search the hub's Groovy API docs, e.g. 'eventsBetween'.[[/FLAT_TRIM]]"],
+                        platformApiPage: [type: "string", description: "[[FLAT_TRIM]]Instead of a section: one API docs class page by pageId.[[/FLAT_TRIM]]"]
+                    ]
                 ]
-            ]
-        ],
-        // Tool Search (BM25)
-        [
-            name: "hub_search_tools",
-            description: "Search all MCP tools by natural language query (BM25 ranking). Searches tool names, friendly titles, descriptions, and parameter names. Returns matching tools with their gateway location so you know how to call them. Use when unsure which gateway contains the tool you need.",
-            inputSchema: [
-                type: "object",
-                properties: [
-                    query: [type: "string", description: "Natural language search query (e.g. 'zigbee radio', 'delete app', 'memory leak', 'room management')"],
-                    maxResults: [type: "integer", description: "Max results to return. Default: 5.", default: 5]
-                ],
-                required: ["query"]
-            ]
-        ],
-    ] }
+            ],
+            [
+                name: "hub_search_tools",
+                description: "Search all MCP tools by keywords in their names, titles, descriptions and parameters. Each match says how to call it, through its gateway or directly. Use when unsure which gateway holds the tool you need.",
+                inputSchema: [
+                    type: "object",
+                    properties: [
+                        query: [type: "string", description: "Search words, e.g. 'zigbee radio', 'delete app', 'room management'."],
+                        maxResults: [type: "integer", minimum: 1, maximum: 1000, description: "Max results. Default: 5.", default: 5]
+                    ],
+                    required: ["query"]
+                ]
+            ],
+        ]
+    }
     return defs()
 }
 

@@ -167,6 +167,8 @@ private Map _mcpClientTokenOperation(op) {
 
 private Map _mcpClientTokenResult(op) {
     if (!(op instanceof Map)) throw new IllegalArgumentException("clientToken must be an object: {action: list|create|update|rotate|revoke|revokeUntracked, clientId?, label?, access?}")
+    def unknownKeys = op.keySet().findAll { !(it in ["action", "clientId", "label", "access"]) }
+    if (unknownKeys) throw new IllegalArgumentException("Unknown clientToken keys: ${unknownKeys.sort()}. Allowed: action, clientId, label, access.")
     String action = op.action?.toString()
     String id = op.clientId?.toString()
     if (action in ["update", "rotate", "revoke"]) {
@@ -242,6 +244,8 @@ private Map _validateMcpDeviceScope(scopeValue) {
     if (scopeValue instanceof List) {
         rawIds = scopeValue
     } else if (scopeValue instanceof Map) {
+        def unknownKeys = scopeValue.keySet().findAll { !(it in ["mode", "ids", "allowEmpty"]) }
+        if (unknownKeys) throw new IllegalArgumentException("Unknown selectedDevices keys: ${unknownKeys.sort()}. Allowed: mode, ids, allowEmpty. Nothing was changed.")
         mode = (scopeValue.mode == null) ? "replace" : scopeValue.mode.toString().trim()
         rawIds = scopeValue.ids
         allowEmpty = (scopeValue.allowEmpty == true)
@@ -996,7 +1000,7 @@ def _getAllToolDefinitions_partSelfAdmin() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"enableCustomRuleEngine\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key is refused with the list of settings. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]]. backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per native rule edit batch or form workflow. backupEveryRuleWrite (bool, default OFF): take a fresh snapshot before every edit instead of reusing the app's snapshot from the last hour.[[FLAT_TRIM]] backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
+                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"enableCustomRuleEngine\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key or bad value is refused with what is accepted. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices. selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings], allowEmpty?}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system')."],
                     clientToken: [type: "object", description: "Per-client tokens, instead of settings: see hub_get_tool_guide(section='hub_admin_write_system').[[FLAT_TRIM]] {action: list|create|update|rotate|revoke, ...}. Shape: clientId (update/rotate/revoke), label (create), access? {tools: [names]|\"all\", read, write, local, cloud, toolNumber: main|none|0-9}. create and rotate return the new token; a new client starts with every grantable tool on and access narrows it.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED: must be true to confirm the operation"]
                 ],

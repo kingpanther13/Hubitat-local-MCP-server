@@ -410,4 +410,90 @@ class ToolSearchToolsSpec extends ToolSpecBase {
         result.results != null
         result.results*.tool.contains('hub_list_devices')
     }
+
+    @Unroll
+    def "refuses an unusable query #query before searching"() {
+        when:
+        script.toolSearchTools(args)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('query must hold at least one word of two or more letters or digits')
+
+        where:
+        args << [[:], [query: ''], [query: '   '], [query: '?!'], [query: 'a'], [query: 42]]
+        query = args.query
+    }
+
+    @Unroll
+    def "refuses maxResults #value by name with its range"() {
+        when:
+        script.toolSearchTools([query: 'list rooms', maxResults: value])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "maxResults must be an integer from 1 to 1000; got ${value}."
+
+        where:
+        value << [0, -3, 'abc', 2.5, 1001]
+    }
+
+    def "accepts maxResults #value and returns at most that many results"() {
+        given:
+        searchEnabled()
+
+        when:
+        def result = script.toolSearchTools([query: 'list device room variable rule file', maxResults: value])
+
+        then:
+        result.resultsCount == expected
+        result.results.size() == expected
+
+        where:
+        value | expected
+        1     | 1
+        '2'   | 2
+        3.0   | 3
+    }
+
+    def "maxResults above the number of matches returns every match"() {
+        given:
+        searchEnabled()
+
+        when:
+        def result = script.toolSearchTools([query: 'list device room variable rule file', maxResults: 1000])
+
+        then:
+        result.resultsCount > 5
+        result.resultsCount <= result.totalToolsSearched
+    }
+
+    def "the inputSchema advertises the maxResults range the tool enforces"() {
+        when:
+        def maxResults = script.getAllToolDefinitions().find { it.name == 'hub_search_tools' }.inputSchema.properties.maxResults
+
+        then:
+        maxResults.minimum == 1
+        maxResults.maximum == 1000
+    }
+
+    @Unroll
+    def "hub_search_tools via dispatch maps #args to an isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_search_tools', args)
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains(expected)
+
+        where:
+        [useGateways, args, expected] << [[true, false], [
+            [[query: ''], 'query must hold at least one word'],
+            [[query: 'list rooms', maxResults: 0], 'maxResults must be an integer from 1 to 1000'],
+            [[query: 'list rooms', maxResults: 'abc'], 'maxResults must be an integer from 1 to 1000; got abc.']
+        ]].combinations().collect { gw, c -> [gw, c[0], c[1]] }
+    }
 }

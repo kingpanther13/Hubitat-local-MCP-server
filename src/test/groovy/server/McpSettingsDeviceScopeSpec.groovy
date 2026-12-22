@@ -582,6 +582,29 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         sharedAppStub.settingsStore.isEmpty()
     }
 
+    @spock.lang.Unroll
+    def "refuses an unknown selectedDevices key #scope by name before the missing-ids check, and writes nothing"() {
+        given: 'a typo for mode would otherwise read as the default replace'
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+
+        when:
+        setScopeStructured(scope, [debugLogging: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("Unknown selectedDevices keys: ${named}")
+        ex.message.contains('Allowed: mode, ids, allowEmpty')
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        scope                                     | named
+        [action: 'add', ids: ['81']]              | '[action]'
+        [mode: 'add', id: ['81']]                 | '[id]'
+        [mode: 'add', ids: ['81'], allowempty: 1] | '[allowempty]'
+    }
+
     def "a bare array passed as the selectedDevices value resolves to mode replace"() {
         // Equivalence proof for the bare-array shorthand routed through the same settings key as the
         // structured form: a plain array == {mode:'replace', ids:<array>}.
@@ -771,6 +794,28 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         then:
         response.result?.isError == true
         mcpDriver.parseInner(response).error.contains('777')
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_mcp_settings via dispatch maps an unknown selectedDevices key to isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+
+        when:
+        def response = mcpDriver.callTool('hub_update_mcp_settings', [
+            settings: [selectedDevices: [action: 'add', ids: ['81']]], confirm: true
+        ])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('Unknown selectedDevices keys: [action]')
         sharedAppStub.settingsStore.isEmpty()
 
         where:

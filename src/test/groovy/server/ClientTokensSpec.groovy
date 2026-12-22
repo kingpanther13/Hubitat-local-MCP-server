@@ -375,6 +375,8 @@ class ClientTokensSpec extends ToolSpecBase {
         'a bad tool number'      | [action: 'update', clientId: '1', access: [toolNumber: '12']]        | 'toolNumber must be'
         'a non-boolean switch'   | [action: 'update', clientId: '1', access: [read: 'maybe']]           | 'access.read must be true or false'
         'an unknown access key'  | [action: 'update', clientId: '1', access: [devices: ['5']]]          | 'Unknown clientToken.access keys'
+        'an unknown key'         | [action: 'list', clientID: '1']                                       | 'Unknown clientToken keys: [clientID]. Allowed: action, clientId, label, access.'
+        'an unknown key first'   | [action: 'revoke', clientID: '1']                                     | 'Unknown clientToken keys: [clientID]'
         'a missing clientId'     | [action: 'revoke']                                                    | 'clientId is required'
         'an unknown clientId'    | [action: 'rotate', clientId: '9']                                     | 'No client token with clientId 9'
         'an unknown action'      | [action: 'delete', clientId: '1']                                     | 'must be one of list, create, update, rotate, revoke'
