@@ -39,9 +39,13 @@ def _bash(script: str) -> subprocess.CompletedProcess:
     return subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], capture_output=True, text=True, timeout=60)
 
 
+SEEN: list[tuple[dict, dict]] = []
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        SEEN.append(({k.lower(): v for k, v in self.headers.items()}, json.loads(raw or b"{}")))
         if self.path == "/slow":
             time.sleep(3)
         status, ctype, body = {
@@ -68,11 +72,30 @@ def server():
     srv.shutdown()
 
 
-def _probe(url: str, max_time: int = 10) -> subprocess.CompletedProcess:
-    return _bash(_probe_function() + (
-        f"mcp_probe '{url}' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}}' {max_time}\n"
+MODERN = SCRIPT.parent / "mcp_modern.sh"
+
+
+def _probe(url: str, max_time: int = 10, method: str = "tools/list") -> subprocess.CompletedProcess:
+    # The script sources mcp_modern.sh through mcp_watchdog_lib.sh; the extracted function needs it too.
+    return _bash(f"source '{MODERN.as_posix()}'\n" + _probe_function() + (
+        f"mcp_probe '{url}' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{method}\"}}' {max_time}\n"
         'printf "BODY=%s\\nDIAG=%s\\n" "$PROBE_BODY" "$PROBE_DIAG"\n'
     ))
+
+
+def test_probe_sends_a_compliant_modern_request_and_a_headerless_initialize(server):
+    """The server refuses a request without MCP-Protocol-Version unless it is initialize, and a
+    2026-07-28 request without the required params._meta."""
+    SEEN.clear()
+    assert _probe(f"{server}/catalog").returncode == 0
+    assert _probe(f"{server}/catalog", method="initialize").returncode == 0
+    (modern_headers, modern_body), (init_headers, init_body) = SEEN
+    assert modern_headers.get("mcp-protocol-version") == "2026-07-28"
+    assert modern_headers.get("mcp-method") == "tools/list"
+    meta = modern_body["params"]["_meta"]
+    assert meta["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+    assert meta["io.modelcontextprotocol/clientCapabilities"] == {}
+    assert "mcp-protocol-version" not in init_headers and "params" not in init_body
 
 
 def test_bad_lib_grep_does_not_end_the_script_on_a_body_without_the_signature():

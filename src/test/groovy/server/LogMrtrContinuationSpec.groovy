@@ -88,8 +88,8 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         then:
         result.result.resultType == 'complete'
         mcpDriver.parseInner(result).entries[0].message == "app|42|Example|${text}"
-        atomicStateMap.mrtrRequests[stateId].terminalResult == [__slowReadReplay: true, tool: 'hub_get_logs']
-        atomicStateMap.mrtrRequests[stateId].expiresAt == fetchedAt + 30000L
+        mrtrRecords()[stateId].terminalResult == [__slowReadReplay: true, tool: 'hub_get_logs']
+        mrtrRecords()[stateId].expiresAt == fetchedAt + 30000L
 
         when:
         def replay = call('hub_read_diagnostics', args, stateId)
@@ -427,7 +427,7 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         hubGet.calls.size() == 1
         runInMillisCalls.size() == 1
         snapshots.size() == 8
-        atomicStateMap.mrtrRequests[stateId].expiresAt == fetchedAt + 30000L
+        mrtrRecords()[stateId].expiresAt == fetchedAt + 30000L
 
         when:
         NOW_OVERRIDE.set({ -> fetchedAt + 30000L })
@@ -466,6 +466,7 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
 
     def "MCP log history uses requestState, and a clear finishes at once and fences the pending recovery"() {
         given:
+        runBackgroundWorkersAtOnce()
         script.mcpLog('error', 'server', 'retained error')
         def nativeLine = script.log.messages.last()
         def rows = ["2026-09-06 12:00:00.000\tERROR\tapp|402|MCP|${nativeLine.substring(nativeLine.indexOf(':') + 1)}".toString()]

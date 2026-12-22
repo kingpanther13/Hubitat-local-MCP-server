@@ -2103,9 +2103,6 @@ _SNAP_SERVER_OK = """
 def _budgetAwareTools() {
     return ["hub_set_rule", "hub_get_jobs", "hub_get_performance_stats"] as Set
 }
-def _mrtrReadTools() {
-    return ["hub_get_jobs", "hub_get_performance_stats"] as Set
-}
 def executeTool(name, args) {
     switch (name) {
         case "hub_get_jobs": return toolGetHubJobs(args)
@@ -2156,14 +2153,6 @@ def test_logs_json_guard_flags_a_direct_fetch_outside_the_publisher(tmp_path, mo
     assert "_logsJsonSnapshot(args)" in findings[0]["message"]
 
 
-def test_logs_json_guard_flags_a_reader_missing_from_mrtr_read_tools(tmp_path, monkeypatch):
-    server = _SNAP_SERVER_OK.replace('return ["hub_get_jobs", "hub_get_performance_stats"] as Set\n}\ndef executeTool',
-                                     'return ["hub_get_performance_stats"] as Set\n}\ndef executeTool')
-    _write_snapshot_repo(tmp_path, monkeypatch, server=server)
-    findings = sl.check_logs_json_snapshot_guard()
-    assert [f["message"] for f in findings if "hub_get_jobs" in f["message"] and "_mrtrReadTools" in f["message"]]
-
-
 def test_logs_json_guard_flags_a_reader_missing_from_budget_aware_tools(tmp_path, monkeypatch):
     server = _SNAP_SERVER_OK.replace('return ["hub_set_rule", "hub_get_jobs", "hub_get_performance_stats"] as Set',
                                      'return ["hub_set_rule", "hub_get_jobs"] as Set')
@@ -2182,7 +2171,7 @@ def test_logs_json_guard_flags_an_undispatched_snapshot_reader(tmp_path, monkeyp
 
 
 def test_logs_json_guard_reports_unparseable_set_literals(tmp_path, monkeypatch):
-    _write_snapshot_repo(tmp_path, monkeypatch, server=_SNAP_SERVER_OK.replace("_mrtrReadTools", "_somethingElse"))
+    _write_snapshot_repo(tmp_path, monkeypatch, server=_SNAP_SERVER_OK.replace("_budgetAwareTools", "_somethingElse"))
     findings = sl.check_logs_json_snapshot_guard()
     assert len(findings) == 1 and "Could not parse" in findings[0]["message"]
 

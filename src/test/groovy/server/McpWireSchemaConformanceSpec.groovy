@@ -42,7 +42,7 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
     }
 
     // ---------------------------------------------------------------------
-    // Legacy era — the published 2025-06-18 schema
+    // Legacy era — the published 2025-11-25 schema
     // ---------------------------------------------------------------------
 
     def "a legacy initialize response conforms to InitializeResult and the JSONRPCResponse envelope"() {
@@ -169,6 +169,7 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
     def "a state-only modern tools/call continuation conforms to InputRequiredResult"() {
         given: 'a multi-rule write whose first slice pauses with a remainder'
+        runBackgroundWorkersAtOnce()
         settingsMap.enableWrite = true
         def ran = 0
         script.metaClass.toolRunRmRule = { Map a ->
@@ -196,6 +197,7 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
     def "a continuation-eligible write that finishes in its first request conforms to CallToolResult"() {
         given:
+        runBackgroundWorkersAtOnce()
         settingsMap.enableWrite = true
         def ran = 0
         script.metaClass.toolRunRmRule = { Map a ->
@@ -224,6 +226,7 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
     def "same-generation contention stays a schema-valid state-only continuation"() {
         given: 'a paused first slice whose next generation is then claimed by another leg'
+        runBackgroundWorkersAtOnce()
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = { Map a ->
             [success: false, partial: true, ruleIds: a.ruleId,
@@ -301,6 +304,40 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
         then:
         mcpDriver.lastRenderArgs.status == 400
         response.error.code == -32020
+
+        and:
+        McpSchemaValidator.modernErrors('HeaderMismatchError', response) == []
+    }
+
+    def "a modern request missing its _meta conforms to InvalidParamsError in a JSONRPCErrorResponse"() {
+        given:
+        mcpDriver.autoMeta = false
+
+        when:
+        def response = dispatch(
+            [jsonrpc: '2.0', id: 11, method: 'tools/list', params: [:]],
+            ['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list'])
+
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        response.error.code == -32602
+
+        and: 'InvalidParamsError types the error object; the envelope is a JSONRPCErrorResponse'
+        McpSchemaValidator.modernErrors('InvalidParamsError', response.error) == []
+        McpSchemaValidator.modernErrors('JSONRPCErrorResponse', response) == []
+    }
+
+    def "a request with no version header conforms to HeaderMismatchError and names the supported versions"() {
+        given:
+        mcpDriver.headers.clear()
+
+        when:
+        def response = dispatch([jsonrpc: '2.0', id: 12, method: 'tools/list', params: [:]])
+
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        response.error.code == -32020
+        response.error.data.supported == script.supportedProtocolVersions()
 
         and:
         McpSchemaValidator.modernErrors('HeaderMismatchError', response) == []
@@ -445,17 +482,15 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
     @Unroll
     def "a legacy ping result conforms to EmptyResult under a STRICT unknown-key parse (#era)"() {
-        // THE regression this leg exists for. The published draft-07 Result carries
+        // THE regression this leg exists for. The published Result carries
         // additionalProperties: {} and accepts anything, so plain conformance proves little
         // here -- but the MCP TypeScript SDK parses an empty result with
         // ResultSchema.strict(), which REJECTS unknown keys, so stamping the modern
         // resultType onto a legacy ping breaks every keepalive on a real client.
         // legacyStrictErrors reproduces that parse from the SAME vendored definitions.
         //
-        // Both header shapes, because the era gate keys on the header's VALUE: a headerless
-        // request is the pre-2025-06-18 client, but the clients #365 actually broke SEND
-        // MCP-Protocol-Version on every POST (required since 2025-06-18) -- so the
-        // header-bearing case is the deployed one and headerless alone would not cover it.
+        // The clients #365 actually broke SEND MCP-Protocol-Version on every POST, so the
+        // legacy-versioned request is the deployed case.
         when:
         def response = dispatch([jsonrpc: '2.0', id: 12, method: 'ping', params: [:]], headers)
 
@@ -467,7 +502,6 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
         where:
         era                            | headers
-        'headerless'                   | null
         'legacy MCP-Protocol-Version'  | ['MCP-Protocol-Version': '2025-11-25']
     }
 

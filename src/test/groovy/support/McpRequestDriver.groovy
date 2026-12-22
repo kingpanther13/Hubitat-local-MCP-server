@@ -102,11 +102,13 @@ class McpRequestDriver {
      *
      * Staging headers through {@link #pushHeaders} therefore exercises the
      * production case-insensitive lookup and List-unwrap rather than a
-     * convenient plain-map shape the hub never sends. Default is an empty map
-     * (headers exposed, none set) — which is what the headerless legacy path
-     * sees, so every spec that never calls {@code pushHeaders} is unaffected.
+     * convenient plain-map shape the hub never sends. Default (see {@link #reset})
+     * is the one header a negotiated 2025-11-25 client sends, so a spec that never
+     * calls {@code pushHeaders} drives the legacy path. The server refuses every
+     * request but {@code initialize} without a version header, so a headerless
+     * spec clears the map itself.
      */
-    final Map headers = [:]
+    final Map headers = [(hubHeaderName('MCP-Protocol-Version')): ['2025-11-25']]
 
     /**
      * When true, {@code request.headers} reads back {@code null} — firmware that
@@ -114,6 +116,15 @@ class McpRequestDriver {
      * headerless path rather than crash.
      */
     boolean nullHeaders = false
+
+    /**
+     * When true (the default), a single modern request -- staged headers carrying a
+     * 2026-07-28 or later MCP-Protocol-Version -- reads back with the params._meta every
+     * modern request must carry: the protocol version (the header's) and an empty
+     * clientCapabilities, added only where the staged body left them out. A spec that
+     * proves the missing-metadata refusal sets this false.
+     */
+    boolean autoMeta = true
 
     /**
      * If non-null, {@code request.headers} throws this — firmware that does not
@@ -190,9 +201,34 @@ class McpRequestDriver {
         nullHeaders = false
         throwingHeaders = null
         headers.clear()
+        // A set with no version header keeps the default legacy one: the server refuses every
+        // request but initialize without it. A headerless spec clears the map itself.
+        if (!raw?.keySet()?.any { it?.toString()?.equalsIgnoreCase('MCP-Protocol-Version') }) {
+            headers[hubHeaderName('MCP-Protocol-Version')] = ['2025-11-25']
+        }
         raw?.each { k, v ->
             headers[hubHeaderName(k as String)] = (v instanceof List) ? v : [v?.toString()]
         }
+    }
+
+    /** The staged body with the required modern params._meta added (see {@link #autoMeta}). */
+    Object withModernMeta(Object body) {
+        def version = headers.find { k, v -> k?.toString()?.equalsIgnoreCase('MCP-Protocol-Version') }?.value
+        if (version instanceof List) version = version.isEmpty() ? null : version[0]
+        version = version?.toString()?.trim()
+        if (!autoMeta || nullHeaders || throwingHeaders != null || !(body instanceof Map) || body.id == null
+                || !(version ==~ /\d{4}-\d{2}-\d{2}/) || version < '2026-07-28') {
+            return body
+        }
+        def params = (body.params instanceof Map) ? new LinkedHashMap(body.params as Map) : (body.params == null ? [:] : null)
+        if (params == null) return body
+        def meta = (params['_meta'] instanceof Map) ? new LinkedHashMap(params['_meta'] as Map) : [:]
+        if (!meta.containsKey('io.modelcontextprotocol/protocolVersion')) meta['io.modelcontextprotocol/protocolVersion'] = version
+        if (!meta.containsKey('io.modelcontextprotocol/clientCapabilities')) meta['io.modelcontextprotocol/clientCapabilities'] = [:]
+        params['_meta'] = meta
+        def copy = new LinkedHashMap(body as Map)
+        copy.params = params
+        return copy
     }
 
     /**
@@ -215,6 +251,8 @@ class McpRequestDriver {
         request.clear()
         request.JSON = null
         headers.clear()
+        headers[hubHeaderName('MCP-Protocol-Version')] = ['2025-11-25']
+        autoMeta = true
         nullHeaders = false
         throwingHeaders = null
         requestSource = null
@@ -349,7 +387,7 @@ class McpRequestDriver {
             if (driver.throwingRequest != null) {
                 throw driver.throwingRequest
             }
-            return driver.request.JSON
+            return driver.withModernMeta(driver.request.JSON)
         }
 
         /**
