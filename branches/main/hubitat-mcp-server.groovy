@@ -23,7 +23,8 @@
 @groovy.transform.Field static final Set LIVE_WRITE_EXECUTIONS = new java.util.HashSet()
 @groovy.transform.Field Map REQUEST_SETTINGS = null
 private Map _requestSettingsSnapshot() {
-    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString()]
+    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString(),
+     cloud: _isCloudRequest()]
 }
 private void _keepRequestSettings(Map snap) { REQUEST_SETTINGS = snap ?: null }
 private String _requestSetting(String key) { (REQUEST_SETTINGS ?: [:]).get(key)?.toString() }
@@ -58,8 +59,8 @@ private String _effectiveBackupSetting(String key) {
 @groovy.transform.Field static volatile String TOOL_SEARCH_CORPUS_FP = null
 @groovy.transform.Field static final Map TOOL_SEARCH_INDEX = new java.util.HashMap()
 @groovy.transform.Field static final Map TOOL_METADATA_CACHE = new java.util.HashMap()
-@groovy.transform.Field static final long WORKER_START_DELAY_MS = 50L
-@groovy.transform.Field static final long WORKER_POLL_MS = 50L
+@groovy.transform.Field static final long WORKER_START_DELAY_MS = 10L
+@groovy.transform.Field static final long WORKER_POLL_MS = 10L
 @groovy.transform.Field static final Map PROTECTED_APPS_LOCK = new java.util.HashMap()
 @groovy.transform.Field static final Set HUB_SECURITY_CHECKED = new java.util.HashSet()
 @groovy.transform.Field static final Map HUB_SECURITY_RETRY_AT = new java.util.HashMap()
@@ -6581,10 +6582,14 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     workArgs.remove("__reqT0")
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
-                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient]
+                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient, cloud: _isCloudRequest()]
     Map snapshot = _hubReadSnapshot(null, args, work)
     if (work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
+    }
+    if (snapshot.state == "unscheduled") {
+        mcpLog("warn", "mrtr", "Could not schedule the background read for ${tool}; running it in its request")
+        return _executeWithDeviceReadContext(tool, args, null)
     }
     if (snapshot.state == "pending") return [status: "in_progress", tool: tool]
     context.fetchedAt = snapshot.fetchedAt
@@ -6634,7 +6639,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 NATIVE_LOG_SNAPSHOTS[key].work = deviceRead
                 NATIVE_LOG_SNAPSHOTS[key].scope = deviceRead.scope
             }
-            job = [key: key, owner: owner, fetchId: fetchId, query: query]
+            job = [key: key, owner: owner, fetchId: fetchId, query: query, device: deviceRead != null]
         }
         def snapshot = NATIVE_LOG_SNAPSHOTS[key]
         fetchId = snapshot.fetchId
@@ -6659,6 +6664,7 @@ private Map _observeHubReadSnapshot(String key, String fetchId, Map job, Map arg
             synchronized (NATIVE_LOG_SNAPSHOTS) {
                 if (NATIVE_LOG_SNAPSHOTS[key]?.fetchId == job.fetchId) NATIVE_LOG_SNAPSHOTS.remove(key)
             }
+            if (job.device == true) return [state: "unscheduled"]
             throw scheduleError
         }
     }
@@ -6703,8 +6709,11 @@ def _runNativeLogFetchBody(Map job = [:]) {
     }
     Map result
     Map caller = callerClient
+    Long previousWorkerStart = mrtrWorkerSliceStartedAt
     try {
         if (work != null) {
+            _keepRequestSettings([cloud: work.cloud == true])
+            mrtrWorkerSliceStartedAt = now()
             if (work.scope != _deviceReadAccessScope()) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
@@ -6732,6 +6741,10 @@ def _runNativeLogFetchBody(Map job = [:]) {
         if (work != null) result.scope = work.scope
     } finally {
         callerClient = caller
+        if (work != null) {
+            _keepRequestSettings(null)
+            mrtrWorkerSliceStartedAt = previousWorkerStart
+        }
     }
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
@@ -29852,7 +29865,7 @@ def handleToolsCall(msg) {
                 }
             }
             claim = _mrtrClaimWithWait(stateId, toolName, reactiveToolName,
-                binding, reqT0, _mrtrBackgroundTools().contains(leafName))
+                binding, reqT0, !_mrtrRunsInRequest(leafName, _mrtrLeafArguments(toolName?.toString(), leafName, args as Map)))
             rec = claim.record as Map
             if (claim.outcome == "terminal") {
                 if (rec.terminalResult instanceof Map && rec.terminalResult.__slowReadReplay == true && rec.read == true) {
@@ -29897,8 +29910,7 @@ def handleToolsCall(msg) {
                     return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
                         "the background worker was still running when this request's wait budget ran out"))
                 }
-                return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
-                    _mrtrMarkRejoined(scheduled.failure, rejoined), true)
+                if (_budgetAwareTools().contains(reactiveToolName?.toString())) executionArgs.__reqT0 = reqT0
             }
             sliceResult = _mrtrExecuteSlice(stateId, rec, executionArgs)
             Map completion = _mrtrCommitSlice(stateId, rec, claim, executionArgs, sliceResult)
@@ -30162,7 +30174,7 @@ private Map _writeOutcome(result) {
     try {
         if (!(result instanceof Map)) return [outcome: "completed"]
         Map r = result as Map
-        if (r.__deviceValidation != null) return [outcome: "failed", error: "validation refused the call"]
+        if (r.__workerValidation != null) return [outcome: "failed", error: "validation refused the call"]
         if (r.status?.toString() == "in_progress") {
             return r.requestId != null ? [outcome: "accepted"]
                 : [outcome: "partial", error: "paused with remaining work in the result"]
@@ -30187,6 +30199,7 @@ private String _writeOutcomeCode(Map r, String fallback) {
     return fallback
 }
 def _isCloudRequest() {
+    if (REQUEST_SETTINGS instanceof Map && REQUEST_SETTINGS.containsKey("cloud")) return REQUEST_SETTINGS.cloud == true
     try { return request?.requestSource?.toString() == "cloud" }
     catch (Exception e) { return false }
 }
@@ -30228,24 +30241,31 @@ def _budgetAwareTools() {
             "hub_get_device", "hub_list_devices", "hub_get_device_health",
             "hub_list_rules", "hub_get_rule"] as Set
 }
-private Set _mrtrBackgroundTools() {
-    return ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule",
-            "hub_set_native_app", "hub_set_rule", "hub_create_driver", "hub_update_driver", "hub_delete_item",
-            "hub_manage_virtual_device", "hub_update_device", "hub_restore_backup", "hub_create_backup"] as Set
+def _mrtrInRequestTools() {
+    return { wrapped ->
+        ["hub_get_info", "hub_get_logs", "hub_report_issue", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package",
+         "hub_update_app", "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"] as Set
+    }.call(null)
+}
+private boolean _mrtrRunsInRequest(leaf, leafArgs) {
+    return { wrapped ->
+        String name = leaf?.toString()
+        Map a = leafArgs instanceof Map ? leafArgs as Map : [:]
+        if (_mrtrInRequestTools().contains(name)) return true
+        if (name == "hub_delete_item") return a.type?.toString() == "app"
+        if (name == "hub_restore_backup") {
+            return !((a.scope == null || a.scope.toString() == "source") &&
+                (a.backupKey?.toString()?.startsWith("rm-rule_") || a.containsKey('sourceFile')))
+        }
+        return false
+    }.call(null) as boolean
 }
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
-    String name = leaf?.toString()
-    return _mrtrBackgroundTools().contains(name) && getReadOnlyToolNames().contains(name) &&
+    return getReadOnlyToolNames().contains(leaf?.toString()) && !_mrtrRunsInRequest(leaf, leafArgs) &&
         !(leafArgs instanceof Map && leafArgs.waitFor != null)
 }
 private boolean _mrtrBackgroundWrite(String leaf, leafArgs) {
-    if (!_mrtrBackgroundTools().contains(leaf) || getReadOnlyToolNames().contains(leaf) || !(leafArgs instanceof Map)) return false
-    if (leaf == "hub_delete_item") return leafArgs.type?.toString() == "driver"
-    if (leaf == "hub_restore_backup") {
-        return (leafArgs.scope == null || leafArgs.scope.toString() == "source") &&
-            (leafArgs.backupKey?.toString()?.startsWith("rm-rule_") || leafArgs.containsKey('sourceFile'))
-    }
-    return true
+    return leafArgs instanceof Map && !_mrtrRunsInRequest(leaf, leafArgs)
 }
 private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean bpsChecked = false) {
     Map previous = deviceReadContext
@@ -30255,7 +30275,7 @@ private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean b
     finally { deviceReadContext = previous }
 }
 def _mrtrReadContinuationActive() {
-    return (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
+    return mrtrWorkerSliceStartedAt == null && (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
 }
 private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     String outer = outerToolName?.toString()
@@ -31189,7 +31209,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
             }
             break
     }
-    out.remove("status")
+    if (out.status == "in_progress") out.remove("status")
     out.remove("resume")
     out.mrtr = [continued: true, rounds: ((rec.rounds ?: 0) as Integer) + 1,
                 startedAt: rec.startedAt]
@@ -31271,15 +31291,8 @@ private Map _mrtrScheduleSlice(String stateId, Map rec, Map claim, Map execution
                 MRTR_WORK_ITEMS.remove(claimId)
             }
         }
-        mcpLog("error", "mrtr", "Could not schedule the write worker for ${rec.leafTool}: ${scheduleErr.message}")
-        def failure = [
-            success: false, isError: true, status: "schedule_failed",
-            tool: rec.leafTool,
-            error: "The Hubitat write worker could not be scheduled: ${scheduleErr.message}. Nothing was run.",
-            note: "This request state is terminal -- continuing it just replays this failure. Start a fresh call instead; if scheduling keeps failing the hub's job scheduler is saturated, so check hub_get_logs first."
-        ]
-        _mrtrStoreTerminal(stateId, rec, claim, failure, true)
-        return [accepted: false, failure: failure]
+        mcpLog("warn", "mrtr", "Could not schedule the worker for ${rec.leafTool} (${scheduleErr.message}); running this step without one")
+        return [accepted: false]
     }
 }
 def runMrtrSlice(Map job = [:]) { _loadGuardTimed { _runMrtrSliceBody(job) } }
@@ -31288,50 +31301,61 @@ def _runMrtrSliceBody(Map job = [:]) {
     String claimId = job?.claimId?.toString()
     def generationRaw = job?.generation
     Integer generation = (generationRaw instanceof Number) ? generationRaw.intValue() : null
-    Map work = null
-    Map rec = null
     Map claim = [outcome: "claimed", claimId: claimId, generation: generation]
-    synchronized (WRITE_RESERVATION_LOCK) {
-        def current = MRTR_WORK_ITEMS.get(claimId)
-        if (current instanceof Map && current.started != true
-                && current.stateId?.toString() == stateId
-                && current.generation == generation) {
-            rec = _mrtrOwnedRecordLocked(stateId, claim)
-            if (rec != null && rec.expiresAt != null && (rec.expiresAt as Long) > now()) {
+    Map work = { wrapped ->
+        synchronized (WRITE_RESERVATION_LOCK) {
+            def current = MRTR_WORK_ITEMS.get(claimId)
+            if (!(current instanceof Map && current.started != true
+                    && current.stateId?.toString() == stateId
+                    && current.generation == generation)) return null
+            Map owned = _mrtrOwnedRecordLocked(stateId, claim)
+            if (owned != null && owned.expiresAt != null && (owned.expiresAt as Long) > now()) {
                 LIVE_WRITE_EXECUTIONS.add(claimId)
                 current = [:] + (current as Map)
                 current.started = true
                 MRTR_WORK_ITEMS.put(claimId, current)
-                work = current
-                claim.record = rec
-            } else {
-                MRTR_WORK_ITEMS.remove(claimId)
-                _mrtrReleaseExecutionLocked(claimId)
+                claim.record = owned
+                return current
             }
+            MRTR_WORK_ITEMS.remove(claimId)
+            _mrtrReleaseExecutionLocked(claimId)
+            return null
         }
-    }
+    }.call(null) as Map
+    Map rec = claim.record as Map
     if (work == null || rec == null) return
     if (rec.client != null) callerClient = [id: rec.client.toString(), label: rec.clientLabel?.toString()]
     Long previousWorkerStart = mrtrWorkerSliceStartedAt
     mrtrWorkerSliceStartedAt = now()
     try {
-        Map executionArgs = _mrtrCopyMap(work.arguments as Map)
-        _keepRequestSettings(work.requestSettings as Map)
-        def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
-        _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
-    } catch (Exception workerErr) {
-        if (workerErr instanceof IllegalArgumentException &&
-                rec.leafTool in ["hub_manage_virtual_device", "hub_update_device"]) {
-            _mrtrStoreTerminalOrLog(stateId, rec, claim, [__deviceValidation: workerErr.message], rec.leafTool)
-            return
-        }
-        mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
-        def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
-        _mrtrCleanupRecord(rec)
-        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
+        return { wrapped ->
+            try {
+                Map executionArgs = _mrtrCopyMap(work.arguments as Map)
+                _keepRequestSettings(work.requestSettings as Map)
+                _mrtrValidateAccess(rec.outerTool, rec.leafTool, executionArgs, false)
+                def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
+                _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
+            } catch (Exception workerErr) {
+                if (workerErr instanceof IllegalArgumentException) {
+                    Map refusal = [__workerValidation: workerErr.message]
+                    _mrtrAttachLedger(refusal, rec, true)
+                    _mrtrCleanupRecord(rec)
+                    _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
+                    return
+                }
+                mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
+                def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
+                _mrtrCleanupRecord(rec)
+                _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
+            }
+        }.call(null)
+    } catch (Error fatal) {
+        synchronized (WRITE_RESERVATION_LOCK) { MRTR_WORK_ITEMS.remove(claimId) }
+        _mrtrSettleFatal(stateId, rec, claim, fatal)
+        throw fatal
     } finally {
-        _keepRequestSettings(null)
         mrtrWorkerSliceStartedAt = previousWorkerStart
+        _keepRequestSettings(null)
         synchronized (WRITE_RESERVATION_LOCK) {
             def current = MRTR_WORK_ITEMS.get(claimId)
             if (current instanceof Map && current.stateId?.toString() == stateId
@@ -31469,10 +31493,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     mcpLog("info", "mrtr", "Server-side continuation of ${leaf} at generation ${generation}: no client request resumed it")
     try {
         _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false)
-        if (rec.background == true) {
-            _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
-            return
-        }
+        if (rec.background == true && _mrtrScheduleSlice(stateId, rec, claim, executionArgs).accepted == true) return
         def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
         _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
     } catch (IllegalArgumentException e) {
@@ -31505,7 +31526,7 @@ private void _mrtrLogBackgroundCommit(String stateId, Map rec, Map completion) {
 private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map failure, leafTool, Map auditOutcome = null) {
     if (!_mrtrStoreTerminal(stateId, rec, claim, failure, true, auditOutcome)) {
         mcpLog("error", "mrtr", "${leafTool} failure could not be stored for its requestState; a continuation " +
-            "will report expiry instead: ${failure.error ?: failure.__deviceValidation}")
+            "will report expiry instead: ${failure.error ?: failure.__workerValidation}")
     }
 }
 private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String reason) {
@@ -31639,7 +31660,7 @@ private Map _toolLogDetails(reactiveToolName, toolName, args, Map extra = [:]) {
     return details + extra
 }
 private def _renderValidationError(id, toolName, reactiveToolName, args, String detail,
-                                   boolean rejoined = false, Map rec = null) {
+                                   boolean rejoined = false, Map rec = null, Map ledger = null) {
     if (_isProtocolValidation(detail)) {
         return jsonRpcError(id, -32602, "Invalid params: ${detail}")
     }
@@ -31656,7 +31677,8 @@ private def _renderValidationError(id, toolName, reactiveToolName, args, String 
     String joint = text =~ /[.!?]\s*$/ ? ' ' : '. '
     def failure = [success: false, isError: true, tool: _externalToolName(reactiveToolName as String),
                    error: hint ? "${text}${joint}${hint}".toString() : text, __validation: true]
-    _mrtrAttachLedger(failure, rec, true)
+    if (ledger) failure.putAll(ledger)
+    else _mrtrAttachLedger(failure, rec, true)
     return _renderToolResult(id, toolName, reactiveToolName, args,
         _mrtrMarkRejoined(failure, rejoined), true)
 }
@@ -31664,12 +31686,12 @@ private boolean _isFailureResult(result) {
     return result instanceof Map && (result.isError == true || result.success == false)
 }
 private def _renderToolResult(id, toolName, reactiveToolName, args, result, boolean isErrorOverride = false) {
-    if (result instanceof Map && result.__deviceValidation != null) {
-        String detail = result.__deviceValidation.toString()
+    if (result instanceof Map && result.__workerValidation != null) {
+        String detail = result.__workerValidation.toString()
         mcpLog("error", "server", "Validation error in ${reactiveToolName}: ${detail}", null,
             [details: _toolLogDetails(reactiveToolName, toolName, args, [error: detail])])
         return _renderValidationError(id, toolName, reactiveToolName, args, detail,
-            result.rejoined == true)
+            result.rejoined == true, null, (result as Map).findAll { k, v -> !(k in ["__workerValidation", "rejoined"]) })
     }
     def rendered = _publicToolResultValue(result)
     boolean validation = rendered instanceof Map && rendered.remove("__validation") == true
@@ -32802,7 +32824,7 @@ def getToolDefinitions() {
         ]]
     }
     def transformed = applyDescriptionTransform(baseTools + gatewayTools, false)
-    Set writeLeaves = _mrtrBackgroundTools() - readOnlyNames
+    Set writeLeaves = (getAllToolDefinitions()*.name as Set) - readOnlyNames - _mrtrInRequestTools()
     boolean modern = _modernEraRequest() as boolean
     return transformed.collect { tool ->
         String name = tool.name as String
@@ -36391,7 +36413,7 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 **`parameters` arg.** Omit for no-arg commands like on/off. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{\"hue\":0,\"saturation\":100,\"level\":50}"]`) and coerced hub-side.
 
-**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. BLOCKS the request up to timeoutMs and queues concurrent MCP calls.
+**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. It queues concurrent MCP calls until it ends. A 2026-07-28 client's command runs in the background, so the wait is not cut at the request deadline and the call continues until it ends. A 2025-11-25 client's wait, and one the hub could not schedule in the background (it refuses once this app holds more than 75 jobs), runs in its request and ends by the deadline the way hub_get_device's does: `budgetLimited: true` means the command was sent, so confirm the rest with a read instead of sending it again.
 
 A malformed `waitFor` spec is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`.
 
