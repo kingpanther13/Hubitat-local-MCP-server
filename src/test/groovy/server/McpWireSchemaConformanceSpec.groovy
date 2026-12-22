@@ -169,6 +169,7 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
     def "a state-only modern tools/call continuation conforms to InputRequiredResult"() {
         given: 'a multi-rule write whose first slice pauses with a remainder'
+        runBackgroundWorkersAtOnce()
         settingsMap.enableWrite = true
         def ran = 0
         script.metaClass.toolRunRmRule = { Map a ->
@@ -196,6 +197,7 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
     def "a continuation-eligible write that finishes in its first request conforms to CallToolResult"() {
         given:
+        runBackgroundWorkersAtOnce()
         settingsMap.enableWrite = true
         def ran = 0
         script.metaClass.toolRunRmRule = { Map a ->
@@ -224,6 +226,7 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
     def "same-generation contention stays a schema-valid state-only continuation"() {
         given: 'a paused first slice whose next generation is then claimed by another leg'
+        runBackgroundWorkersAtOnce()
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = { Map a ->
             [success: false, partial: true, ruleIds: a.ruleId,
