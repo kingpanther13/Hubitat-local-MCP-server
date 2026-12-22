@@ -67,7 +67,9 @@ def served_sections(server_src: str, lib_src: str) -> list:
         if remainder:
             raise ValueError(f"unsupported or unparsed guide section near: {remainder[:100]!r}")
 
-    for m in re.finditer(r"^ {8}([a-z_][a-z0-9_]*):\s*(?:" + _TRIPLE_SINGLE_LITERAL + r"|(_\w+)\(\))",
+    # A section may join literals with +: the JVM holds at most 65,535 bytes in one string constant.
+    one = _TRIPLE_SINGLE_LITERAL.replace("(", "(?:", 1)
+    for m in re.finditer(r"^ {8}([a-z_][a-z0-9_]*):\s*(?:(" + one + r"(?:\s*\+\s*" + one + r")*)|(_\w+)\(\))",
                          body, re.MULTILINE | re.DOTALL):
         require_separator(body[consumed:m.start()])
         consumed = m.end()
@@ -79,6 +81,8 @@ def served_sections(server_src: str, lib_src: str) -> list:
             if not mb:
                 raise ValueError(f"section '{key}' delegates to {method}(), whose ''' literal was not found")
             literal = mb.group(1)
+        else:
+            literal = "".join(re.findall(_TRIPLE_SINGLE_LITERAL, literal, re.DOTALL))
         sections.append((key, groovy_unescape(literal)))
     require_separator(body[consumed:])
     if not sections:

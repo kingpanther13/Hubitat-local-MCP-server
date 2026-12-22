@@ -12201,7 +12201,7 @@ Creates a device from a driver TYPE id (the `id` from `hub_list_drivers(include=
 - For MCP-managed virtual devices use `hub_manage_virtual_device` instead.
 
 
-### hub_get_info
+''' + '''### hub_get_info
 
 Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime, memory, temperature, DB size, MCP stats, security/toggle settings), it always returns three extra fields and supports two optional deep-dive flags. Use it for health checks, version lookups, or when triaging hub performance.
 

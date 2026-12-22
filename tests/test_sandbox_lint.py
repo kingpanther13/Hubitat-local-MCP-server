@@ -1879,6 +1879,13 @@ def test_guide_builder_preserves_escaped_quotes_and_section_boundaries(delegated
         "## Device Authorization", expected + "\n\n## Device Authorization", 1)
 
 
+def test_guide_builder_joins_a_section_split_into_several_literals():
+    source = _GENERATED_SERVER.replace("        device_authorization:",
+        "        joined: '''one\n''' + '''### two\n'''\n            + '''it\\'s three''',\n        device_authorization:")
+    sections = dict(sl._load_tool_guide_builder().served_sections(source, _GENERATED_LIB))
+    assert sections["joined"] == "one\n### two\nit's three"
+
+
 
 # ---------------------------------------------------------------------------
 # check_include_library_lockstep -- #include <-> libraries/ file, one-to-one
