@@ -243,7 +243,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def response = modernCall('hub_set_native_app', [:])
         then:
         response.result.isError != true
-        mcpDriver.parseInner(response).operations == ['create', 'update', 'form']
+        mcpDriver.parseInner(response).operations == ['create', 'update', 'form', 'group', 'set_type', 'config']
         mrtrRecords().isEmpty()
         runInMillisCalls.empty
     }

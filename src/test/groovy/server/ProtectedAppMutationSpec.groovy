@@ -62,6 +62,9 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
             ['toolCallAppForm', [appId: 42, steps: [[kind: 'open']]]],
             ['toolSetNativeApp', [operation: 'update', appId: 42, args: [fields: [comments: 'x']]]],
             ['toolSetNativeApp', [operation: 'form', appId: 42, args: [steps: [[kind: 'open']]]]],
+            ['toolSetNativeApp', [operation: 'group', appId: 42, args: [groups: []]]],
+            ['toolSetNativeApp', [operation: 'set_type', appId: 42, args: [appTypeId: 9]]],
+            ['toolSetNativeApp', [operation: 'config', appId: 42, args: [config: [season: 'off']]]],
             ['toolSetNativeApp', [operation: 'create', args: [appType: 'button_rule', controllerId: 42, buttonNumber: 1, event: 'pushed']]],
             ['toolSetNativeApp', [operation: 'create', args: [appType: 'notifier', name: 'x']]],
             ['toolUpdateRuleDocument', [ruleId: 42, changes: [[part: 'variable', value: [operation: 'create', name: 'Fixture', type: 'integer', value: 1]]]]],
@@ -83,6 +86,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
 
     def 'unprotected app disable still posts and verifies the requested flag'() {
         given:
+        script.metaClass.getAppByAppId = { Long id -> [id: id] }
         hubGet.register('/installedapp/json/43') { '{"id":43,"disabled":true}' }
 
         when:

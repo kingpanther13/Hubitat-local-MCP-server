@@ -42,8 +42,8 @@ def _getAllToolDefinitions_partNativeRM() {
         ],
         [
             name: "hub_set_native_app",
-            description: "Create, update or drive the native forms of classic Hubitat apps: Room Lighting, Button Controllers and Button Rules, Basic Rules, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, and user or community apps. Omit operation for help; select a write operation without confirm for its schema. create and update run the app's own pages and Done as the browser does. Writes require confirm=true and a recent backup; partial changes can remain. A reply too long for the response limit gives its defaults reports as counts. Rule Machine rules use hub_set_rule (create appType rule_machine makes only an empty rule); guide: set_native_app_reference.",
-            inputSchema: [type: "object", additionalProperties: false, properties: [operation: [type: "string", enum: ["create", "update", "form"]], appId: [type: "integer", minimum: 1], args: [type: "object"], confirm: [type: "boolean"], bestPracticeKey: [type: "string"]]]
+            description: "Create, update or drive the native forms of classic Hubitat apps: Room Lighting, Button Controllers and Button Rules, Basic Rules, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, and user or community apps. group sets a parent's child-app groups, set_type moves a user app to another user app type, and config writes Climate Scheduler or Room Occupancy Lighting settings. Omit operation for help; select a write operation without confirm for its schema. create and update run the app's own pages and Done as the browser does. Writes require confirm=true and a recent backup; partial changes can remain. A reply too long for the response limit gives its defaults reports as counts. Rule Machine rules use hub_set_rule (create appType rule_machine makes only an empty rule); guide: set_native_app_reference.",
+            inputSchema: [type: "object", additionalProperties: false, properties: [operation: [type: "string", enum: ["create", "update", "form", "group", "set_type", "config"]], appId: [type: "integer", minimum: 1], args: [type: "object"], confirm: [type: "boolean"], bestPracticeKey: [type: "string"]]]
         ],
         [
             name: "hub_get_rule",
@@ -97,16 +97,29 @@ Requires Write master + confirm=true + recent hub backup.""",
 // Vue admin wire format (red-X). Reversible (re-enable with disabled=false). A POST that doesn't
 // throw is NOT proof; the disabled flag is read back from /installedapp/json/<id>.
 def toolSetAppDisabled(args) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
     def id = args?.appId
     if (id == null || !id.toString().isInteger() || id.toString().toInteger() <= 0) {
         throw new IllegalArgumentException("appId must be a positive integer (got: '${id}')")
     }
     int appId = id.toString().toInteger()
-    _requireUnprotectedAppMutation(appId, "enable or disable")
     if (args?.disabled == null) {
         throw new IllegalArgumentException("disabled is required (true to disable the app, false to enable it)")
     }
-    boolean disable = (args.disabled == true || args.disabled?.toString() == "true")
+    if (!(args.disabled.toString() in ["true", "false"])) {
+        throw new IllegalArgumentException("disabled must be true or false (got '${args.disabled}'). Nothing was changed.")
+    }
+    boolean disable = args.disabled.toString() == "true"
+    // The call runs inside this app, so disabling it would cut off every client, from any token.
+    if (disable && _targetsThisApp([appId: appId])) {
+        throw new IllegalArgumentException("hub_set_app_disabled cannot disable the MCP Rule Server app itself: every client would lose its connection. Disable it on the Apps page of the hub's web UI.")
+    }
+    _requireUnprotectedAppMutation(appId, "enable or disable")
+    // The hub answers {"result":true} for an app that does not exist.
+    if (getAppByAppId(appId as Long)?.id?.toString() != appId.toString()) {
+        throw new IllegalArgumentException("No installed app has id ${appId}. Nothing was changed. hub_list_apps(scope='instances') lists the installed apps.")
+    }
     try {
         hubInternalPostJson("/installedapp/disable", groovy.json.JsonOutput.toJson([id: appId, disable: disable]))
     } catch (Exception e) {
@@ -141,6 +154,7 @@ def toolSetAppDisabled(args) {
         return [success: false, appId: appId, error: "POST /installedapp/disable was accepted but the disabled state could not be confirmed (${readErr ?: 'unparseable read-back'}).", note: "The change may already be applied -- re-check with hub_list_apps before retrying; do NOT blindly re-POST."]
     }
     return [success: false, appId: appId, disabled: observed, error: "POST accepted but read-back shows disabled=${observed} (wanted ${disable}).", note: "The hub may not have committed the flag; retry, or check the app in the hub UI."]
+    }.call(null)
 }
 
 // Enumerate Rule Machine rules via the official hubitat.helper.RMUtils API and ghost-filter them
@@ -2906,6 +2920,8 @@ private Map _rmBackupBeforeEditLocked(Integer ruleId, String reason) {
 
 private List _naCreateTypes() { _appTypeRegistry().keySet().findAll { it != 'visual_rule' }.toList() }
 
+private List _naOperations() { ['create', 'update', 'form', 'group', 'set_type', 'config'] }
+
 private Map _naOperationSchema(String operation) {
     if (operation == 'create') return [type: 'object', additionalProperties: false, properties: [
         appType: [type: 'string', enum: _naCreateTypes()], name: [type: 'string', minLength: 1, maxLength: 200], fields: [type: 'object'],
@@ -2913,16 +2929,22 @@ private Map _naOperationSchema(String operation) {
         event: [type: 'string', enum: ['pushed', 'held', 'doubleTapped', 'released']]], required: ['appType']]
     if (operation == 'update') return [type: 'object', additionalProperties: false, properties: [fields: [type: 'object'], page: [type: 'string']], required: ['fields']]
     if (operation == 'form') return _ndOperationSchema('form')
-    throw new IllegalArgumentException('Unknown native app operation; use create, update or form')
+    if (operation == 'group') return [type: 'object', additionalProperties: false, properties: [groups: [type: 'array', items: [type: 'object', additionalProperties: false,
+        properties: [id: [type: 'integer'], name: [type: 'string'], appIds: [type: 'array', items: [type: 'integer']]], required: ['name', 'appIds']]]], required: ['groups']]
+    if (operation == 'set_type') return [type: 'object', additionalProperties: false, properties: [appTypeId: [type: 'integer', minimum: 1]], required: ['appTypeId']]
+    if (operation == 'config') return [type: 'object', additionalProperties: false, properties: [config: [type: 'object'], roomId: [type: 'integer', minimum: 1]], required: ['config']]
+    throw new IllegalArgumentException("Unknown native app operation; use ${_naOperations().join(', ')}".toString())
 }
 
 Map toolSetNativeApp(Map request) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
     if (request.containsKey('confirm') && !(request.confirm instanceof Boolean)) throw new IllegalArgumentException('confirm must be boolean')
     if (request.containsKey('appId')) _ndValidateSchema(request.appId, [type: 'integer', minimum: 1], 'appId', true)
     if (request.containsKey('args') && !(request.args instanceof Map)) throw new IllegalArgumentException('args must be an object')
     if (!request.containsKey('operation')) {
         if (request.args) throw new IllegalArgumentException('Choose an operation before supplying args')
-        return [operations: ['create', 'update', 'form'], usage: 'Choose operation for its schema. Writes return schema until confirm=true. See set_native_app_reference.']
+        return [operations: _naOperations(), usage: 'Choose operation for its schema. Writes return schema until confirm=true. See set_native_app_reference.']
     }
     if (!(request.operation instanceof String)) throw new IllegalArgumentException('operation must be a string')
     String operation = request.operation
@@ -2932,12 +2954,23 @@ Map toolSetNativeApp(Map request) {
     boolean execute = request.confirm == true
     _ndValidateSchema(arguments, schema, 'args', execute)
     if (operation == 'create' && request.containsKey('appId')) throw new IllegalArgumentException('create takes no appId; the new app id is returned')
+    // It swaps the code an app runs, so it stays with the main token as the code tools do (_ungrantableToolNames).
+    if (operation == 'set_type' && callerClient != null) throw new IllegalArgumentException('set_type needs the main access token: a per-client token cannot change the code an app runs. Nothing was changed.')
+    if (operation == 'set_type' && _targetsThisApp(request)) throw new IllegalArgumentException('set_type cannot target the MCP Rule Server app itself')
     if (!execute) {
         Map properties = [operation: [type: 'string', enum: [operation]], args: schema, confirm: [type: 'boolean'], bestPracticeKey: [type: 'string']]
         List required = ['operation', 'args', 'confirm']
-        if (operation != 'create') { properties.appId = [type: 'integer', minimum: 1]; required << 'appId' }
+        if (operation != 'create') properties.appId = [type: 'integer', minimum: 1]
+        // config names its target by appId or by args.roomId.
+        if (!(operation in ['create', 'config'])) required << 'appId'
         return [operation: operation, confirmRequired: true, inputSchema: [type: 'object', additionalProperties: false, properties: properties, required: required],
             usage: 'Supply these arguments with confirm=true and a recent backup to execute. See set_native_app_reference.']
+    }
+    if (operation == 'config') {
+        if (request.containsKey('appId') == arguments.containsKey('roomId')) throw new IllegalArgumentException("config takes either appId (a Climate Scheduler) or args.roomId (a room's Room Occupancy Lighting), and not both")
+        if (!arguments.config) throw new IllegalArgumentException('config must name at least one setting')
+        requireDestructiveConfirm(true)
+        return _naFit(arguments.containsKey('roomId') ? _naRoomConfig(arguments.roomId, arguments.config) : _naClimateConfig(request.appId.toString().toLong(), arguments.config))
     }
     if (operation != 'create' && !request.containsKey('appId')) throw new IllegalArgumentException('appId is required')
     if (operation == 'form') return toolCallAppForm(arguments + [appId: request.appId, confirm: true], 'hub_set_native_app')
@@ -2946,9 +2979,13 @@ Map toolSetNativeApp(Map request) {
         requireDestructiveConfirm(true)
         return _naFit(arguments.appType == 'button_rule' ? _naCreateButtonRule(arguments) : _naCreate(arguments))
     }
-    _naValidateUpdate(arguments)
+    if (operation == 'update') _naValidateUpdate(arguments)
     requireDestructiveConfirm(true)
-    return _naFit(_naUpdate(request.appId.toString().toLong(), arguments))
+    Long id = request.appId.toString().toLong()
+    if (operation == 'group') return _naFit(_naGroup(id, arguments.groups))
+    if (operation == 'set_type') return _naFit(_naSetType(id, arguments.appTypeId.toString().toLong()))
+    return _naFit(_naUpdate(id, arguments))
+    }.call(null)
 }
 
 // A page's defaults reports are the one part of a create or update reply that grows with the page, so past the response
@@ -3450,6 +3487,269 @@ private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean att
     [success: false, appId: id, partial: attempted, error: masked.error, backup: backup, note: (recovery + guide + (masked.unchecked ? ' ' + masked.unchecked : '')).toString()]
 }
 
+// The JSON object one of the hub's own app pages answers: a GET without a body, a POST with one.
+Map _naJson(String path, Map body = null) {
+    def answer
+    if (body == null) {
+        String text = hubInternalGet(path)
+        try { answer = text ? new groovy.json.JsonSlurper().parseText(text) : null }
+        catch (Exception unparsed) { answer = null }
+    } else answer = hubInternalPostJson(path, groovy.json.JsonOutput.toJson(body))
+    if (!(answer instanceof Map) || answer._unparseable) throw new IllegalStateException("the hub's answer from ${path} was not a JSON object".toString())
+    answer
+}
+
+// A parent's child-app groups in the shape operation 'group' takes them, from the hub's grouping answer.
+List _naChildGroups(Map answer) {
+    if (!(answer.grouping instanceof Map) || !(answer.grouping.groups instanceof List)) throw new IllegalStateException((answer.message ?: 'the hub returned no group list').toString())
+    answer.grouping.groups.collect { group -> [id: group.id, name: group.name, appIds: (group.apps ?: []).collect { it.id }] }
+}
+
+// A setting as comparable text: map keys sorted, nulls left out, a number or its text alike, and a list of plain values
+// (ids) in any order.
+private String _naPlainValue(Object value) {
+    if (value instanceof Map) return groovy.json.JsonOutput.toJson(value.findAll { k, v -> v != null }.collect { k, v -> [k.toString(), _naPlainValue(v)] }.sort { it[0] })
+    if (value instanceof Collection) {
+        List items = value.collect { _naPlainValue(it) }
+        return groovy.json.JsonOutput.toJson([list: value.any { it instanceof Map || it instanceof Collection } ? items : items.sort()])
+    }
+    value instanceof Number ? new BigDecimal(value.toString()).stripTrailingZeros().toPlainString() : value.toString()
+}
+
+// Replaces a parent app's whole list of child-app groups, as the group editor on the hub's Apps page does. The hub
+// checks the groups itself; its refusal is relayed.
+private Map _naGroup(Long id, List groups) {
+    return { wrapped ->
+        _requireUnprotectedAppMutation(id, 'group the child apps of')
+        String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
+        String path = "/installedapp/grouping/${id}"
+        Map base = [success: false, appId: id]
+        List previous
+        try { previous = _naChildGroups(_naJson(path)) }
+        catch (Exception unread) {
+            return base + [error: "The child-app groups of app ${id} could not be read: ${unread.message}".toString(),
+                note: "Nothing was changed. Check the id with hub_list_apps(scope='instances', filter='parents').${guide}".toString()]
+        }
+        base.previousGroups = previous
+        Map answer
+        List saved
+        try {
+            answer = _naJson(path, [groups: groups.collect { [id: it.id, name: it.name, appIds: it.appIds] }])
+            if (answer.success == true) saved = _naChildGroups(answer)
+        } catch (Exception lost) {
+            mcpLogError('rm-native', "hub_set_native_app group: saving the groups of app ${id} failed", lost)
+            return base + [partial: true, error: "Saving the groups of app ${id} got no usable answer: ${lost.message}".toString(),
+                note: "The hub may have saved them. Read childAppGroups with hub_get_app_config(appId=${id}) before sending them again.${guide}".toString()]
+        }
+        if (answer.success != true) return base + [error: "The hub refused the groups: ${answer.message ?: 'it gave no reason'}".toString(),
+            note: "Nothing was changed. Send the whole list: childAppGroups from hub_get_app_config(appId=${id}) has the current one.${guide}".toString()]
+        Set known = groups.findAll { it.id != null }.collect { it.id.toString() } as Set
+        Closure plain = { List list -> list.collect { [known.contains(it.id?.toString()) ? it.id.toString() : 'new', it.name?.toString()?.trim(), it.appIds.collect { child -> child.toString() }.sort()].toString() }.sort() }
+        if (plain(groups) != plain(saved)) return base + [partial: true, groups: saved, error: "The hub saved other groups for app ${id} than the ones sent.".toString(),
+            note: "groups is what the hub holds now; previousGroups is what it held before.${guide}".toString()]
+        [success: true, appId: id, groups: saved, previousGroups: previous]
+    }.call(null)
+}
+
+// Moves a user app to another user app type. The hub's own answers cannot be trusted twice over: it says done for a
+// built-in app too, and a done one is only stored until a save of app code makes the hub read it again.
+private Map _naSetType(Long id, Long typeId) {
+    return { wrapped ->
+        _requireUnprotectedAppMutation(id, 'change the type of')
+        def own = _resolveSelfAppClassId()
+        if (own == null) throw new IllegalArgumentException("set_type cannot check appTypeId: this server's own app type could not be read from the hub's Apps Code list. Nothing was changed; retry.")
+        if (own.toString() == typeId.toString()) throw new IllegalArgumentException("appTypeId ${typeId} is the MCP Rule Server's own app type, which no other app can be moved to".toString())
+        String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
+        Map base = [success: false, appId: id, appTypeId: typeId]
+        Closure types = { ignored ->
+            String text = hubInternalGet('/hub2/userAppTypes')
+            def rows = text ? new groovy.json.JsonSlurper().parseText(text) : null
+            if (!(rows instanceof List)) throw new IllegalStateException("the hub's Apps Code list was not readable")
+            rows.findAll { it instanceof Map }
+        }
+        Closure target = { List rows -> rows.find { it.id?.toString() == typeId.toString() } }
+        Closure stored = { List rows -> target(rows)?.usedBy?.any { it.id?.toString() == id.toString() } == true }
+        // The app record names its type without an id, so types that share a name are told apart by the page's type id.
+        Closure inEffect = { List rows, Map record ->
+            String name = target(rows)?.name?.toString()
+            if (name == null || record.type?.toString() != name) return false
+            rows.count { it.name?.toString() == name } == 1 || _naJson("/installedapp/configure/json/${id}").app?.appTypeId?.toString() == typeId.toString()
+        }
+        Map record
+        List rows
+        boolean already
+        boolean pending
+        try {
+            record = _naJson("/installedapp/json/${id}")
+            rows = types(null)
+            pending = record.user == true && stored(rows)
+            already = pending && inEffect(rows, record)
+        } catch (Exception unread) {
+            if (_naNotFound(unread)) throw new IllegalArgumentException('appId must identify an installed app')
+            return base + [error: "App ${id} and its type could not be read: ${unread.message}".toString(), note: "Nothing was changed. Retry.${guide}".toString()]
+        }
+        if (record.id?.toString() != id.toString()) throw new IllegalArgumentException('appId must identify an installed app')
+        if (record.user != true) throw new IllegalArgumentException("App ${id} is a built-in app (${record.type}); only a user app can change its type. Nothing was changed.".toString())
+        base.previousType = record.type
+        if (already) return base + [success: true, type: record.type, changed: false, note: "App ${id} already has this type; nothing was changed.".toString()]
+        if (!pending) {
+            String answer
+            try { answer = hubInternalGet("/hub/advanced/setAppType/${id}/${typeId}")?.toString()?.trim() }
+            catch (Exception lost) {
+                return base + [partial: true, error: "The hub gave no answer to the type change: ${lost.message}".toString(),
+                    note: "The new type may be stored without being in effect. Call set_type again with the same arguments: it finishes a stored change.${guide}".toString()]
+            }
+            if (answer != 'done') return base + [error: "The hub refused the type change: ${answer ? answer.take(200) : 'it gave no reason'}".toString(),
+                note: "Nothing was changed. hub_list_apps(scope='types') lists the user app types (isBuiltIn:false).${guide}".toString()]
+        }
+        try {
+            rows = types(null)
+            if (!stored(rows)) throw new IllegalStateException("the hub's Apps Code list does not show the app under type ${typeId}".toString())
+            Map save = toolUpdateItemCodeInner('app', 'appId', [appId: typeId, resave: true, backup: false])
+            if (save.success != true) throw new IllegalStateException("saving the type's code again failed: ${save.error}".toString())
+            record = _naJson("/installedapp/json/${id}")
+            if (!inEffect(rows, record)) throw new IllegalStateException("the hub still runs the app as ${record.type}".toString())
+        } catch (Exception failure) {
+            mcpLogError('rm-native', "hub_set_native_app set_type: app ${id} to type ${typeId} is not confirmed in effect", failure)
+            return base + [partial: true, error: "The hub stored the new type of app ${id}, but it is not confirmed in effect: ${failure.message}".toString(),
+                note: "The app can keep running its old code until the new type's code is saved. Call set_type again with the same arguments, or save that code unchanged with hub_update_app(appId=${typeId}, resave=true, confirm=true).${guide}".toString()]
+        } finally { _nfForgetApp(id, true) }
+        base + [success: true, type: record.type,
+            note: "The app kept its settings and state. The new code's updated() has not run yet: set any field of the app's page with operation:'update', which presses its Done.${guide}".toString()]
+    }.call(null)
+}
+
+// Climate Scheduler's page is only a redirect to its own editor, so its settings are written as the document that editor saves.
+private Map _naClimateConfig(Long id, Map config) {
+    return { wrapped ->
+        _requireUnprotectedAppMutation(id, 'edit')
+        String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
+        String path = "/app/climateSchedulerJson/${id}"
+        Map base = [success: false, appId: id]
+        Map current
+        try { current = _naJson(path) }
+        catch (Exception unread) {
+            return base + [error: "The settings of app ${id} could not be read: ${unread.message}".toString(), note: "Nothing was changed. Retry.${guide}".toString()]
+        }
+        if (!(current.document instanceof Map)) throw new IllegalArgumentException("App ${id} has no config to write: the hub answered '${current.message}'. config takes the appId of a Climate Scheduler, or args.roomId for a room's Room Occupancy Lighting; other apps use update or form.".toString())
+        // The hub keeps a key it does not know without a word; ceilingFans can be absent from an older document.
+        List valid = (current.document.keySet().collect { it.toString() } + ['ceilingFans']).unique()
+        List unknown = config.keySet().collect { it.toString() } - valid
+        if (unknown) throw new IllegalArgumentException("Unknown config key: ${unknown.join(', ')}. Valid: ${valid.join(', ')}. Nothing was changed.".toString())
+        Map answer
+        try { answer = _naJson(path, [document: [:] + current.document + config, revision: current.revision]) }
+        catch (Exception lost) {
+            mcpLogError('rm-native', "hub_set_native_app config: saving Climate Scheduler ${id} failed", lost)
+            return base + [partial: true, error: "Saving the settings of app ${id} got no usable answer: ${lost.message}".toString(),
+                note: "The hub may have saved them. Read config with hub_get_app_config(appId=${id}) before sending them again.${guide}".toString()]
+        }
+        if (answer.success != true) return base + [error: "The hub refused the settings: ${(answer.errors instanceof List ? answer.errors.join(' ') : null) ?: answer.message ?: 'it gave no reason'}".toString(),
+            note: "Nothing was changed. Read config with hub_get_app_config(appId=${id}), correct the settings and send them again.${guide}".toString()]
+        List lost = config.keySet().findAll { key -> !(answer.document instanceof Map) || _naPlainValue(answer.document.get(key)) != _naPlainValue(config.get(key)) }.collect { it.toString() }
+        List landed = config.keySet().collect { it.toString() } - lost
+        if (lost) return base + [partial: true, configApplied: landed, configNotLanded: lost, revision: answer.revision,
+            error: "The hub saved the settings, but not as sent: ${lost.join(', ')}".toString(), note: "Read what it holds with hub_get_app_config(appId=${id}).${guide}".toString()]
+        [success: true, appId: id, configApplied: landed, revision: answer.revision]
+    }.call(null)
+}
+
+// Room Occupancy Lighting is kept per room: turning it on makes the room's child app, turning it off deletes that app.
+// The hub can answer an error to a write that landed and drop part of one, so only the config read back counts.
+private Map _naRoomConfig(Object roomId, Map config) {
+    return { wrapped ->
+        String room = _requireRoom(roomId).room.id.toString()
+        List sent = config.keySet().collect { it.toString() }
+        if (config.containsKey('enabled') && !(config.enabled instanceof Boolean)) throw new IllegalArgumentException('config.enabled must be true or false. Nothing was changed.')
+        List fixed = sent.findAll { it in ['appId', 'roomId', 'state'] }
+        if (fixed) throw new IllegalArgumentException("Read-only config key: ${fixed.join(', ')}. Nothing was changed.".toString())
+        boolean off = config.enabled == false
+        if (off && sent.size() > 1) throw new IllegalArgumentException("config.enabled:false deletes the room's Room Occupancy Lighting with its settings, so send it alone. Nothing was changed.")
+        String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
+        String path = "/app/roomOccupancyLighting/${room}/config"
+        Map base = [success: false, roomId: room]
+        Closure read = { ignored ->
+            Map answer = _naJson(path)
+            if (answer.success != true || !(answer.config instanceof Map)) throw new IllegalStateException((answer.message ?: 'the hub returned no config').toString())
+            answer.config
+        }
+        Closure unknownKeys = { Map held ->
+            List unknown = sent.findAll { !held.containsKey(it) }
+            unknown ? "Unknown config key: ${unknown.join(', ')}. Valid: ${held.keySet().findAll { !(it in ['appId', 'roomId', 'state']) }.join(', ')}.".toString() : null
+        }
+        Map before
+        List parents = []
+        try {
+            before = read(null)
+            if (before.enabled != true && config.enabled == true) {
+                Map installed = _collectLiveApps()
+                if (installed == null) throw new IllegalStateException("the hub's app list was not readable, so Protected apps could not be checked")
+                parents = installed.findAll { key, entry -> entry.type == 'Room Occupancy Lighting Parent' }.keySet().toList()
+            }
+        } catch (Exception unread) {
+            return base + [error: "Room Occupancy Lighting of room ${room} could not be read: ${unread.message}".toString(), note: "Nothing was changed. Retry.${guide}".toString()]
+        }
+        boolean on = before.enabled == true
+        if (on) {
+            _requireUnprotectedAppMutation(before.appId, off ? 'delete' : 'edit')
+            String unknown = unknownKeys(before)
+            if (unknown) throw new IllegalArgumentException("${unknown} Nothing was changed.".toString())
+        } else if (!off && config.enabled != true) {
+            throw new IllegalArgumentException("Room Occupancy Lighting is off in room ${room}, and its settings exist only while it is on: add enabled:true. Nothing was changed.".toString())
+        }
+        if (sent == ['enabled'] && config.enabled == on) return base + [success: true, changed: false, config: before,
+            note: "Room Occupancy Lighting is already ${on ? 'on' : 'off'} in room ${room}; nothing was changed.".toString()]
+        parents.each { _requireUnprotectedAppMutation(it, 'create a child app under') }
+        // The hub stores the id of a device that does not exist.
+        List picked = (['selectedLightIds', 'manualPresenceButtons'].collect { config.get(it) } + [config.triggerDevice instanceof Map ? config.triggerDevice.keySet() : []])
+            .findAll { it instanceof Collection }.flatten().collect { it.toString() }.unique()
+        if (picked) {
+            Set present = _roomIdsOnHub(picked)
+            if (present == null) return base + [error: "The hub's device list could not be read to check the devices.", note: "Nothing was changed. Retry.${guide}".toString()]
+            List missing = picked - present
+            if (missing) throw new IllegalArgumentException("No device has id ${missing.join(', ')}. Nothing was changed. Call hub_list_devices for device ids.".toString())
+        }
+        List refusals = []
+        Closure send = { Map body ->
+            try {
+                Map answer = _naJson(path, body)
+                if (answer.success != true) refusals << (answer.message ?: 'success:false without a reason').toString().take(300)
+            } catch (Exception failure) { refusals << (failure.message ?: failure.toString()).take(300) }
+        }
+        Map after
+        String unknown = null
+        try {
+            if (off || !on) {
+                send([enabled: !off])
+                after = read(null)
+                // The hub can answer HTTP 500 to every save of a new app and drop it, until the app's own page has rendered once.
+                if (!off && after.enabled == true && sent.size() > 1) {
+                    try { _rmFetchConfigJson(after.appId.toString().toInteger()) }
+                    catch (Exception unrendered) { mcpLog('warn', 'rm-native', "hub_set_native_app config: page of app ${after.appId} not rendered: ${unrendered.message}") }
+                    after = read(null)
+                }
+            } else after = before
+            if (!off && after.enabled == true && sent.size() > (on ? 0 : 1)) {
+                unknown = unknownKeys(after)
+                if (!unknown) {
+                    // The room page sends its whole current config back.
+                    send([:] + after + config + [enabled: true])
+                    after = read(null)
+                }
+            }
+        } catch (Exception unread) {
+            mcpLogError('rm-native', "hub_set_native_app config: reading back Room Occupancy Lighting of room ${room} failed", unread)
+            return base + [partial: true, error: "The settings were sent, but reading them back failed: ${unread.message}".toString(),
+                note: "Some may be saved. Call config again with the same arguments: it reads what the room holds first.${guide}".toString()]
+        } finally { if (on) _nfForgetApp(before.appId, true) }
+        List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : _naPlainValue(after.get(key)) != _naPlainValue(config.get(key)) || !after.containsKey(key) }
+        String said = refusals ? "The hub answered: ${refusals.join('; ')}.".toString() : null
+        Map result = base + [configApplied: sent - lost, config: after]
+        if (!lost) return result + [success: true] + (said ? [note: "${said} The config read back holds everything sent, so the change landed.".toString()] : [:])
+        result + (on || after.enabled == true ? [partial: true] : [:]) + [configNotLanded: lost,
+            error: (unknown ? "${unknown} Room Occupancy Lighting is now on in room ${room} with its default settings.".toString() : "The hub did not store ${lost.join(', ')}.${said ? ' ' + said : ''}".toString()),
+            note: "config is what the room holds now. Correct the settings and send them again, or finish them on the room's page in the hub's web UI; config {enabled:false} turns it off.${guide}".toString()]
+    }.call(null)
+}
 
 def _readOnlyToolNames_partNativeRM() {
     // Read-only classification for this library's tools (issue #209: per-tool metadata lives
@@ -3478,7 +3778,7 @@ def _toolDisplayMeta_partNativeRM() {
         hub_call_rule: [title: "Run or Control Rule", summary: "Run the actions of one or more rules, or stop, start, pause or resume them."],
         hub_set_rule_private_boolean: [title: "Set Rule Private Boolean", summary: "Set the private boolean of one or more Rule Machine rules."],
         hub_get_rule: [title: "Get Rule", summary: "Read a rule's health, actions, conditions, triggers, settings and local variables."],
-        hub_set_native_app: [title: "Set Native App", summary: "Create, update or drive the native forms of classic apps (Room Lighting, Thermostat Scheduler and Controller, user apps)."],
+        hub_set_native_app: [title: "Set Native App", summary: "Create, update or drive the forms of classic apps, group child apps, change a user app's type, or write an app's config."],
         hub_delete_native_app: [title: "Delete Native App", summary: "Delete a classic native app, or clear only its stored state (auto-snapshot first)."],
         hub_set_app_disabled: [title: "Enable or Disable App", summary: "Enable or disable any installed app without deleting it (reversible)."]
     ]
@@ -3487,7 +3787,7 @@ def _toolDisplayMeta_partNativeRM() {
 String _naGuide() {
     return '''## Set Native App Reference
 
-hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and community apps included; Rule Machine rules use hub_set_rule and Visual Rules hub_set_visual_rule. With write access, call it without operation for help; a write operation without confirm returns its schema. Without write access the tool is hidden and this reference is its full description. Top-level appId names the app for update and form. Writes need confirm=true and a recent hub backup. When mandatory guide acknowledgment is enabled, pass this section's key as top-level bestPracticeKey.
+hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and community apps included; Rule Machine rules use hub_set_rule and Visual Rules hub_set_visual_rule. With write access, call it without operation for help; a write operation without confirm returns its schema. Without write access the tool is hidden and this reference is its full description. Top-level appId names the app for every operation but create, and but config with args.roomId. Writes need confirm=true and a recent hub backup. When mandatory guide acknowledgment is enabled, pass this section's key as top-level bestPracticeKey.
 
 ### create
 
@@ -3504,6 +3804,22 @@ Each update first takes a recovery point, before it renders any page: an exact e
 ### form
 
 operation:"form" with args:{steps:[...],optionsFor?,controlsFor?} runs the native form engine on any enabled classic app. Steps, control IDs, validation, limits and result keys are those of Native Rule Forms in set_rule_reference, with appId in place of ruleId. While pre-edit backups are on (the default), a workflow takes the same recovery point as update before its first render. Protected and disabled apps are refused. A create_child control works only for built-in child app types.
+
+### group
+
+operation:"group" with appId (the parent) and args:{groups:[{id?,name,appIds}]} saves the parent's child-app groups, as the group editor on the hub's Apps page does. It replaces the whole list: a group left out is removed and its apps become ungrouped, and groups:[] removes every group. Take childAppGroups from hub_get_app_config(appId), which has exactly this shape, change it and send all of it back; leave id out for a new group. The hub checks the groups and its refusal is relayed: a child of another app, an app in two groups, a blank name, or a group id of another parent. The result gives groups as the hub now holds them and previousGroups.
+
+### set_type
+
+operation:"set_type" with appId and args:{appTypeId} makes an installed user or community app run another user app type's code, such as a fork of it. hub_list_apps(scope='types') lists the type ids. Only a user app can move, and only to a user type; a built-in app, this server's own app and its type are refused, and so is a per-client token. Settings and state are kept, and they may not suit the other code. The hub stores the new type but keeps running the old code until app code is saved, so the tool also saves the new type's code again, unchanged, and reports success only once the app reads back as the new type. success:false with partial:true means the type may be stored but is not confirmed in effect: repeat the call to finish it. The new code's updated() has not run: set any field of the page with update, which presses its Done. An app that already has the type is left alone (changed:false).
+
+### config
+
+operation:"config" writes the settings of two built-in apps whose settings are not on a classic page. args.config holds only the settings to change, each replaced whole; the rest are kept.
+
+Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused, and the hub's own check of the values is relayed. configApplied lists what was saved. Add the scheduler itself on the hub's Apps page; create does not make one.
+
+Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too.
 
 ### Room Lighting
 

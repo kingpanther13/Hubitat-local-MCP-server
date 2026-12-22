@@ -2685,7 +2685,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def response = mcpDriver.callTool('hub_set_native_app', [:])
         then:
         response.result.isError != true
-        mcpDriver.parseInner(response).operations == ['create', 'update', 'form']
+        mcpDriver.parseInner(response).operations == ['create', 'update', 'form', 'group', 'set_type', 'config']
         where:
         useGateways << [true, false]
     }
@@ -3133,7 +3133,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def createSchema = script.toolSetNativeApp([operation: 'create'])
 
         then:
-        help.operations == ['create', 'update', 'form']
+        help.operations == ['create', 'update', 'form', 'group', 'set_type', 'config']
         help.usage.contains('set_native_app_reference')
         schema.confirmRequired == true
         schema.inputSchema.required == ['operation', 'args', 'confirm', 'appId']
@@ -3179,7 +3179,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         then:
         def_.inputSchema.properties.keySet() == (['operation', 'appId', 'args', 'confirm', 'bestPracticeKey'] as Set)
-        def_.inputSchema.properties.operation.enum == ['create', 'update', 'form']
+        def_.inputSchema.properties.operation.enum == ['create', 'update', 'form', 'group', 'set_type', 'config']
         def_.inputSchema.additionalProperties == false
         !def_.inputSchema.containsKey('required')
         def_.description.contains('set_native_app_reference')

@@ -40,7 +40,7 @@ class NativeAppRestorationSpec extends ToolSpecBase {
         def result = script.executeTool('hub_set_native_app', [:])
         def guide = script.getToolGuideSections().set_native_app_reference
         then:
-        result.operations == ['create', 'update', 'form']
+        result.operations == ['create', 'update', 'form', 'group', 'set_type', 'config']
         result.usage.contains('set_native_app_reference')
         guide.contains('set_rule_reference')
         guide.contains('button_rule')

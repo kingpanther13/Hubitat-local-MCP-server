@@ -3950,11 +3950,18 @@ class TestRunner:
             return self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": args})
 
         help_result = call({})
-        assert help_result.get("operations") == ["create", "update", "form"] and help_result.get("usage"), \
+        assert help_result.get("operations") == ["create", "update", "form", "group", "set_type", "config"] and help_result.get("usage"), \
             f"hub_set_native_app help is missing its operations: {help_result}"
         schema = call({"operation": "update", "appId": 999999999})
         assert schema.get("confirmRequired") is True and (schema.get("inputSchema") or {}).get("properties", {}).get("args"), \
             f"update without confirm should return its schema, not touch app 999999999: {schema}"
+        for operation, key in (("group", "groups"), ("set_type", "appTypeId"), ("config", "config")):
+            schema = call({"operation": operation})
+            assert schema.get("confirmRequired") is True and schema["inputSchema"]["properties"]["args"]["required"] == [key], \
+                f"{operation} without confirm should return its schema: {schema}"
+        # This server's own app is refused before the confirm check. confirm=false, so a broken refusal still changes nothing.
+        self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": int(self.client.app_id),
+                                                         "args": {"appTypeId": 1}, "confirm": False}, "cannot target the MCP Rule Server app itself")
         # An old snake_case key inside args is refused, before anything runs, with the valid keys listed.
         refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "notifier"}},
                                             "Unknown args property: app_type")
@@ -3973,8 +3980,161 @@ class TestRunner:
                 assert result.get("disabled") is disabled, f"disable read-back wrong: {result}"
                 status = self._rm_rule_status_when(app_id, lambda row, expected=disabled: row.get("disabled") is expected)
                 assert status.get("disabled") is disabled, f"rule listing has wrong disabled state: {status}"
+            # Refused before any write. Disabling this server's own app is refused too; only the unit specs try that,
+            # because the tool has no confirm and a broken refusal would cut this hub off.
+            self._expect_tool_refusal("hub_set_app_disabled", {"appId": app_id, "disabled": "yes"}, "disabled must be true or false")
+            self._expect_tool_refusal("hub_set_app_disabled", {"appId": 999999999, "disabled": True}, "No installed app has id 999999999")
         finally:
             self._delete_native(app_id)
+
+    @test("native_apps")
+    def test_set_native_app_group_child_apps(self) -> None:
+        """group saves the Rule Machine parent's child-app groups as read from childAppGroups plus one, relays the hub's refusals,
+        and the finally puts the original list back."""
+        app_id = self._create_native_rule("GroupChild", [native_log("group fixture")])
+        parent = original = None
+        try:
+            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(app_id))
+            parent = int(row["parentId"])
+            config = self.client.call_tool("hub_get_app_config", {"appId": parent})
+            assert isinstance(config.get("childAppGroups"), list), f"the parent's read carries no childAppGroups: {config.get('childAppGroupsNote') or config.get('responseLimitNote')}"
+            original = config["childAppGroups"]
+            name = f"{PREFIX}Group"
+            keep = [g for g in original if g["name"] != name]
+            result = self._native_app("group", {"groups": [*keep, {"name": name, "appIds": [app_id]}]}, parent)
+            assert result.get("success") is True and result.get("previousGroups") == original, result
+            made = next(g for g in result["groups"] if g["name"] == name)
+            assert made["appIds"] == [int(app_id)] and made.get("id"), result
+            stored = self.client.call_tool("hub_get_app_config", {"appId": parent})["childAppGroups"]
+            assert made in stored and len(stored) == len(keep) + 1, stored
+            for bad, reason in (([{"name": "A", "appIds": [parent]}], "App is not a direct child of this parent"),
+                                ([{"name": "A", "appIds": [app_id]}, {"name": "B", "appIds": [app_id]}], "An app can only appear in one group"),
+                                ([{"name": "", "appIds": []}], "Every group needs a name"),
+                                ([{"id": 2147483000, "name": "A", "appIds": []}], "App collection does not belong to this parent")):
+                refused = self._native_app("group", {"groups": bad}, parent, refused=True)
+                assert reason in refused["error"] and not refused.get("partial"), refused
+            assert self.client.call_tool("hub_get_app_config", {"appId": parent})["childAppGroups"] == stored, "a refused list changed the groups"
+            missing = self._native_app("group", {"groups": []}, 999999999, refused=True)
+            assert "could not be read: Installed app not found" in missing["error"], missing
+        finally:
+            if original is not None:
+                restored = self._native_app("group", {"groups": [g for g in original if g["name"] != f"{PREFIX}Group"]}, parent, tolerant=True)
+                if restored.get("success") is not True:
+                    print(f"  [WARN] the child-app groups of app {parent} were not restored: {restored}")
+            self._delete_native(app_id)
+
+    SET_TYPE_APP = """definition(name: "BAT_E2E_SetType", namespace: "mcptest", author: "ci",
+    description: "Throwaway app code for the app type change", category: "Utility", iconUrl: "", iconX2Url: "")
+
+preferences {
+    page(name: "mainPage", title: "VARIANT", install: true, uninstall: true) { section { input "keepMe", "text", title: "Kept" } }
+}
+
+def installed() {}
+def updated() {}
+"""
+
+    @test("native_apps")
+    def test_set_native_app_set_type_and_config_refusals(self) -> None:
+        """set_type moves a throwaway user app to a second throwaway type: the new code's page renders, the setting is kept, and a
+        repeat changes nothing. Its refusals, and config's on an app without one, run on the same fixture."""
+        made: dict = {}
+        target = None
+        try:
+            app_id = self._create_throwaway_app(self.SET_TYPE_APP.replace("VARIANT", "Old code"), made)
+            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {
+                "source": self.SET_TYPE_APP.replace("VARIANT", "New code").replace("SetType", f"SetType2-{time.time_ns()}"), "confirm": True}})
+            target = created.get("appId")
+            assert target, f"creating the target app code failed: {created}"
+            assert self._native_app("update", {"fields": {"keepMe": "kept"}}, app_id).get("success") is True
+
+            rows = self._installed_app_rows()
+            own_type = next(r["appTypeId"] for r in rows if str(r.get("id")) == str(self.client.app_id))
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": int(app_id), "args": {"appTypeId": int(own_type)}, "confirm": True},
+                                      "is the MCP Rule Server's own app type")
+            built_in = next(r for r in rows if r.get("user") is False)
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": int(built_in["id"]), "args": {"appTypeId": int(target)}, "confirm": True},
+                                      "only a user app can change its type")
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": 999999999, "args": {"appTypeId": int(target)}, "confirm": True},
+                                      "appId must identify an installed app")
+            refused = self._native_app("set_type", {"appTypeId": 2147483000}, app_id, refused=True)
+            assert "App type 2147483000 not found" in refused["error"] and not refused.get("partial"), refused
+
+            moved = self._native_app("set_type", {"appTypeId": int(target)}, app_id)
+            assert moved.get("success") is True and "SetType2-" in moved["type"] and "SetType-" in moved["previousType"], moved
+            read = self.client.call_tool("hub_get_app_config", {"appId": app_id, "includeSettings": True})
+            assert read["page"].get("title") == "New code" and read["settings"].get("keepMe") == "kept", read
+            again = self._native_app("set_type", {"appTypeId": int(target)}, app_id)
+            assert again.get("success") is True and again.get("changed") is False, again
+
+            for payload, needle in (({"appId": int(app_id), "args": {"config": {"season": "off"}}}, "has no config to write"),
+                                    ({"appId": int(app_id), "args": {"config": {}}}, "config must name at least one setting"),
+                                    ({"args": {"config": {"season": "off"}}}, "config takes either appId"),
+                                    ({"args": {"config": {"enabled": True}, "roomId": 999999999}}, "No room has id")):
+                self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "confirm": True, **payload}, needle)
+        finally:
+            self._delete_throwaway_app(made)
+            if target:
+                try:
+                    self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {"type": "app", "itemId": target, "confirm": True}})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] set_type cleanup: delete code {target} failed: {exc}")
+
+    @test("native_apps")
+    def test_set_native_app_config_room_occupancy(self) -> None:
+        """Room Occupancy Lighting on a throwaway room: on, one setting, the refusals, off. A hub may answer an error to a write
+        that landed and drop the other settings, so either outcome of the setting is accepted as long as the reply is truthful."""
+        parent_type = "Room Occupancy Lighting Parent"
+        name = f"{PREFIX}RoomOccupancy"
+        for stale in self.client.call_tool("hub_list_rooms").get("rooms", []):
+            if stale.get("name") == name:
+                self._native_app("config", {"roomId": int(stale["id"]), "config": {"enabled": False}}, tolerant=True)
+                self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(stale["id"]), "confirm": True}})
+        had_parent = any(r.get("type") == parent_type for r in self._installed_app_rows())
+        room = self.client.call_tool("hub_manage_rooms", {"tool": "hub_create_room", "args": {"name": name, "confirm": True}})["room"]
+        room_id = int(room["id"])
+
+        def refusal(config: dict, needle: str) -> None:
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "args": {"roomId": room_id, "config": config}, "confirm": True}, needle)
+
+        try:
+            refusal({"offDelayMinutes": 7}, "Room Occupancy Lighting is off in room")
+            refusal({"enabled": "yes"}, "config.enabled must be true or false")
+            idle = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
+            assert idle.get("success") is True and idle.get("changed") is False, idle
+
+            on = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
+            assert on.get("success") is True and on["config"].get("enabled") is True and on["config"].get("appId"), on
+            app_id = on["config"]["appId"]
+            read = self.client.call_tool("hub_get_app_config", {"appId": app_id})
+            assert (read.get("config") or {}).get("appId") == app_id, f"the room app's read carries no config: {read}"
+            refusal({"roomId": 1}, "Read-only config key: roomId")
+            refusal({"bogus": 1}, "Unknown config key: bogus")
+            refusal({"enabled": False, "logging": False}, "send it alone")
+            refusal({"selectedLightIds": [999999999]}, "No device has id 999999999")
+
+            wanted = 7 if on["config"].get("offDelayMinutes") != 7 else 8
+            written = self._native_app("config", {"roomId": room_id, "config": {"offDelayMinutes": wanted}}, tolerant=True)
+            held = self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"].get("offDelayMinutes")
+            if written.get("success") is True:
+                assert written.get("configApplied") == ["offDelayMinutes"] and held == wanted, f"{written} but the room holds {held}"
+            else:
+                assert written.get("partial") is True and written.get("configNotLanded") == ["offDelayMinutes"] and held != wanted, \
+                    f"{written} but the room holds {held}"
+            print(f"    ROOM_OCCUPANCY setting stored={written.get('success')}")
+
+            off = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
+            assert off.get("success") is True and off.get("config") == {}, off
+            assert not self._app_still_present(app_id), f"app {app_id} outlived turning the room off"
+        finally:
+            reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
+            if reset.get("success") is not True:
+                print(f"  [WARN] Room Occupancy Lighting of room {room_id} was not turned off: {reset}")
+            self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
+            # Turning a room on installs the parent app on a hub that had none.
+            parent = None if had_parent else next((r for r in self._installed_app_rows() if r.get("type") == parent_type), None)
+            if parent:
+                self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": int(parent["id"]), "confirm": True}})
 
     @test("devices")
     def test_get_device(self) -> None:
@@ -20480,16 +20640,14 @@ def updated() {}
 
     @test("best_practice_gating")
     def test_reactive_bps_gateway_returned_map_carries_bpwarning_field(self) -> None:
-        """Gateway-routed RETURNED-[success:false] path: hub_set_app_disabled via its gateway with a
-        numeric-but-nonexistent appId RETURNS a success:false Map (no throw; isError on the envelope);
-        the bpWarning FIELD rides the result and names the sub-tool's own sub-section
-        (builtin_app_tools_rules). Proves the returned-Map path."""
+        """Gateway-routed RETURNED-[success:false] path: hub_set_native_app group via its gateway on an app the hub does not
+        have RETURNS a success:false Map (no throw; isError on the envelope); the bpWarning FIELD rides the result and
+        names the sub-tool's own section. Proves the returned-Map path."""
         self._set_bps(enableMandatoryBPS=False)
-        res = self.client.call_tool_failure("hub_manage_native_rules_and_apps", {
-            "tool": "hub_set_app_disabled", "args": {"appId": "999999999", "disabled": True}})
+        res = self._native_app("group", {"groups": []}, 999999999, refused=True)
         assert "bpWarning" in res, f"returned-error result missing the bpWarning field: {res}"
-        assert 'section="builtin_app_tools_rules"' in res["bpWarning"], f"bpWarning wrong section: {res.get('bpWarning')}"
-        assert "hub_set_app_disabled" in res["bpWarning"], f"bpWarning should name the sub-tool: {res.get('bpWarning')}"
+        assert 'section="set_native_app_reference"' in res["bpWarning"], f"bpWarning wrong section: {res.get('bpWarning')}"
+        assert "hub_set_native_app" in res["bpWarning"], f"bpWarning should name the sub-tool: {res.get('bpWarning')}"
 
     @test("best_practice_gating")
     def test_reactive_bps_gateway_destructive_links_to_hub_admin_write(self) -> None:

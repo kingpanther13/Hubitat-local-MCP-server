@@ -82,7 +82,7 @@ VERSION_SOURCES = {
 # and the device-tool access gate's endpoint match), and check_native_request_wrappers derives
 # the wrapper inventory from the source so a new wrapper cannot silently fall outside either.
 NATIVE_REQUEST_PATH_CALL = (
-    r"(?:(?:hubInternal\w*|_radioGet(?:Safe)?|_radioPost|_modePost|_nfPost)\(\s*"
+    r"(?:(?:hubInternal\w*|_radioGet(?:Safe)?|_radioPost|_modePost|_nfPost|_naJson)\(\s*"
     r"|_hubRequest\(\s*['\"][A-Z]+['\"]\s*,\s*)"
 )
 

@@ -68,18 +68,6 @@ private Map _listRoomSummaries(cursor) {
     return result
 }
 
-private Map _requireRoom(roomId) {
-    // getRooms() is the in-process room list, not a hub request. An unknown id must be refused before
-    // any request: GET /room/delete/<id> answers 200 for one, and /room/save answers success without
-    // changing anything.
-    String rid = roomId?.toString()?.trim()
-    if (!rid) throw new IllegalArgumentException("roomId is required: the room id from hub_list_rooms.")
-    def rooms = (getRooms() ?: []).findAll { it != null }
-    def room = rooms.find { it.id?.toString() == rid }
-    if (!room) throw new IllegalArgumentException("No room has id '${rid}'. Call hub_list_rooms for room ids.")
-    return [room: room, rooms: rooms]
-}
-
 private List _roomDeviceIds(deviceIds) {
     if (!(deviceIds instanceof List)) {
         throw new IllegalArgumentException("deviceIds must be an array of device ids, e.g. [\"12\",\"34\"].")

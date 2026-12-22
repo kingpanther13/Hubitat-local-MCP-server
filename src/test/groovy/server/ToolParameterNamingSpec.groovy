@@ -40,7 +40,7 @@ class ToolParameterNamingSpec extends ToolSpecBase {
         ['read', 'create', 'update', 'form'].each { op ->
             offenders.addAll(snakeKeys("hub_set_rule(${op}).args", script._ndOperationSchema(op)))
         }
-        ['create', 'update', 'form'].each { op ->
+        script._naOperations().each { op ->
             offenders.addAll(snakeKeys("hub_set_native_app(${op}).args", script._naOperationSchema(op)))
         }
 

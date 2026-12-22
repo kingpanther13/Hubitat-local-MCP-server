@@ -756,9 +756,49 @@ def toolGetAppConfig(args) {
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
         // Everything but the parts already masked and the server's own notes, whose words a hidden value can equal.
         if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
+        // Last, so a write can take them back as read: no masked text, and never at the page's cost.
+        _appConfigAttachHubSettings(result, appIdStr, appTypeNamespace == 'hubitat' ? appTypeRaw.name?.toString() : null, fetched.status)
 
         return result
     }.call(null)
+}
+
+// What the hub keeps beside an app's classic page, in the shape hub_set_native_app takes it: a parent's child-app groups
+// (operation 'group') and the config of an app with its own editor (operation 'config'). A failed read leaves a note.
+private void _appConfigAttachHubSettings(Map result, String id, String builtInType, Object status) {
+    def attach = { wrapped ->
+        Closure read = { String key, Closure reader ->
+            try { reader(null) }
+            catch (Exception unread) {
+                mcpLog("warn", "hub-admin", "hub_get_app_config app ${id}: ${key} unreadable: ${unread.message}")
+                result.put(key + 'Note', "${key} could not be read (${unread.message}); the rest of this read is unaffected. Retry to get it.".toString())
+            }
+        }
+        if (builtInType == 'Climate scheduler') read('config') { ignored ->
+            Map answer = _naJson("/app/climateSchedulerJson/${id}")
+            if (!(answer.document instanceof Map)) throw new IllegalStateException((answer.message ?: 'the hub returned no document').toString())
+            result.config = answer.document
+            result.configStatus = answer.status
+        }
+        // The hub keys these settings by room, and only the app's own state names its room.
+        if (builtInType == 'Room Occupancy Lighting') read('config') { ignored ->
+            def state = (status instanceof Map ? status : _rmFetchStatusJson(id as Integer)).appState
+            def room = state instanceof Map ? state.roomId : state?.find { it?.name == 'roomId' }?.value
+            Map config = room == null ? null : _naJson("/app/roomOccupancyLighting/${room}/config").config
+            if (config?.appId?.toString() != id) throw new IllegalStateException("the app's state does not name its room")
+            result.config = config
+        }
+        if (result.childApps) read('childAppGroups') { ignored -> result.childAppGroups = _naChildGroups(_naJson("/installedapp/grouping/${id}")) }
+        Closure over = { ignored -> _toolResultEnvelopeBytes(result) > _responseSizeLimitBytes() - 1024 }
+        List dropped = []
+        Closure drop = { String key -> if (result.containsKey(key) && over(null)) { result.remove(key); dropped << key } }
+        drop('childAppGroups')
+        drop('configStatus')
+        if (result.containsKey('config') && result.appState && over(null)) _appConfigFitStatus(result)
+        drop('config')
+        if (dropped) result.responseLimitNote = "Left out to fit the response limit: ${dropped.join(', ')}. Read it on the app's page in the hub's web UI.".toString()
+    }
+    attach.call(null)
 }
 
 // Only display text gets the values masked elsewhere: an id or control id, name, type, kind, page name, state
@@ -3031,7 +3071,7 @@ A transport drop can lose the response while the hub still commits this write; v
         // Hub Admin App Configuration Read (grouped with installed-apps peers)
         [
             name: "hub_get_app_config",
-            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
+            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. A parent's childAppGroups, and config for Climate Scheduler or Room Occupancy Lighting, read as hub_set_native_app takes them. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
             inputSchema: [
                 type: "object",
                 properties: [

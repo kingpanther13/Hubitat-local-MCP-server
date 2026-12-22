@@ -15,6 +15,8 @@ import support.ToolSpecBase
  * returns success:false. An update input whose own save reveals a required one stops before the
  * Done and reports partial. The hub answers an accepted Done with a location; a Done it answers by
  * rendering a page again fails the call. One read-back after the Done reports what the hub stored.
+ * group, set_type and config use the hub's own endpoints instead of a page; their stubs return the
+ * answers a hub gave.
  */
 class NativeAppOperationsSpec extends ToolSpecBase {
     @Shared TestChildApp serverApp = new TestChildApp(id: 1L, label: 'MCP')
@@ -70,7 +72,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             if (page instanceof List) page = page.size() > 1 ? page.remove(0) : page[0]
             if (page instanceof Closure) page = page.call()
             if (page == null) throw new IllegalStateException("status code: 404, unexpected GET ${path}")
-            JsonOutput.toJson(page)
+            page instanceof CharSequence ? page.toString() : JsonOutput.toJson(page)
         }
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
             raws << path
@@ -1954,5 +1956,663 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         where:
         useGateways << [true, false]
+    }
+
+    // ---- group, set_type and config: the hub's own app endpoints ----
+
+    private List jsonPosts = []
+
+    // Answers each JSON POST from a queue per path, or from a closure given the body; an exception is thrown.
+    private void hubPosts(Map answers) {
+        jsonPosts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420, boolean retry = false, Map query = null ->
+            Map sent = new groovy.json.JsonSlurper().parseText(body) as Map
+            jsonPosts << [path: path, body: sent]
+            def answer = answers[path]
+            if (answer instanceof List) answer = answer.size() > 1 ? answer.remove(0) : answer[0]
+            if (answer instanceof Closure) answer = answer.call(sent)
+            if (answer instanceof Exception) throw answer
+            if (answer == null) throw new IllegalStateException("unexpected POST ${path}")
+            new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(answer))
+        }
+    }
+
+    private Map run(String operation, Map args, Object appId = null) {
+        script.toolSetNativeApp([operation: operation, args: args, confirm: true] + (appId == null ? [:] : [appId: appId]))
+    }
+
+    private Map dispatched(Map arguments) {
+        settingsMap.enableWrite = true
+        mcpDriver.parseInner(mcpDriver.callTool('hub_manage_native_rules_and_apps', [tool: 'hub_set_native_app', args: arguments]))
+    }
+
+    private static Map grouping(List groups, List ungrouped = []) {
+        [success: true, message: null, grouping: [parent: [id: 15, name: 'Rule Machine'], groups: groups, ungroupedApps: ungrouped, childCount: 2]]
+    }
+
+    @Unroll
+    def 'without confirm #operation returns its schema and reaches no hub'() {
+        when:
+        Map result = script.toolSetNativeApp([operation: operation])
+
+        then:
+        result.confirmRequired
+        result.inputSchema.properties.args.properties.keySet() == keys as Set
+        result.inputSchema.properties.args.required == required
+        result.inputSchema.required.contains('appId') == needsAppId
+        result.inputSchema.properties.containsKey('appId')
+        gets.isEmpty()
+
+        where:
+        operation  | keys                 | required      | needsAppId
+        'group'    | ['groups']           | ['groups']    | true
+        'set_type' | ['appTypeId']        | ['appTypeId'] | true
+        'config'   | ['config', 'roomId'] | ['config']    | false
+    }
+
+    def 'set_type is refused for a per-client token before any hub request (confirm=#confirm)'() {
+        given:
+        script.callerClient = [id: '2', label: 'phone']
+
+        when:
+        script.toolSetNativeApp([operation: 'set_type', appId: 23, args: [appTypeId: 175]] + (confirm ? [confirm: true] : [:]))
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'set_type needs the main access token: a per-client token cannot change the code an app runs. Nothing was changed.'
+        hubGet.calls.empty
+
+        cleanup:
+        script.callerClient = null
+
+        where:
+        confirm << [false, true]
+    }
+
+    def 'set_type on this server is refused even without confirm'() {
+        when:
+        script.toolSetNativeApp([operation: 'set_type', appId: 1, args: [appTypeId: 175]])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'set_type cannot target the MCP Rule Server app itself'
+    }
+
+    def 'the help lists every operation, and so does the refusal of an unknown one'() {
+        when:
+        List listed = script.toolSetNativeApp([:]).operations
+        script.toolSetNativeApp([operation: 'rename'])
+
+        then:
+        listed == ['create', 'update', 'form', 'group', 'set_type', 'config']
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'Unknown native app operation; use create, update, form, group, set_type, config'
+    }
+
+    @Unroll
+    def 'a bad argument is refused before any read or write: #label'() {
+        given:
+        hubPosts([:])
+
+        when:
+        script.toolSetNativeApp([operation: operation, args: args, confirm: true] + extra)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        gets.isEmpty()
+        jsonPosts.isEmpty()
+
+        where:
+        label                | operation  | args                                             | extra       || text
+        'groups missing'     | 'group'    | [:]                                              | [appId: 15] || 'Missing required args.groups property'
+        'group key unknown'  | 'group'    | [groups: [[name: 'A', appIds: [], apps: []]]]    | [appId: 15] || 'Unknown args.groups[0] property: apps'
+        'group no appIds'    | 'group'    | [groups: [[name: 'A']]]                          | [appId: 15] || 'Missing required args.groups[0].appIds property'
+        'app id as text'     | 'group'    | [groups: [[name: 'A', appIds: ['16']]]]          | [appId: 15] || 'Invalid args.groups[0].appIds[0]'
+        'group no appId'     | 'group'    | [groups: []]                                     | [:]         || 'appId is required'
+        'type missing'       | 'set_type' | [:]                                              | [appId: 23] || 'Missing required args.appTypeId property'
+        'type as text'       | 'set_type' | [appTypeId: '175']                               | [appId: 23] || 'Invalid args.appTypeId'
+        'config missing'     | 'config'   | [:]                                              | [appId: 19] || 'Missing required args.config property'
+        'config empty'       | 'config'   | [config: [:]]                                    | [appId: 19] || 'config must name at least one setting'
+        'config no target'   | 'config'   | [config: [season: 'off']]                        | [:]         || 'config takes either appId'
+        'config two targets' | 'config'   | [config: [season: 'off'], roomId: 1]             | [appId: 19] || 'config takes either appId'
+    }
+
+    @Unroll
+    def '#operation without a recent backup, on a protected app or on this app reads and writes nothing: #label'() {
+        given:
+        hubPosts([:])
+        if (noBackup) stateMap.lastBackupTimestamp = null
+        settingsMap.protectedAppIds = ['19']
+
+        when:
+        run(operation, args, appId)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        gets.findAll { it != '/hub2/localBackups' }.isEmpty()
+        jsonPosts.isEmpty()
+
+        where:
+        label               | operation  | args                      | appId | noBackup || text
+        'group backup'      | 'group'    | [groups: []]              | 15    | true     || 'BACKUP REQUIRED'
+        'type backup'       | 'set_type' | [appTypeId: 175]          | 23    | true     || 'BACKUP REQUIRED'
+        'config backup'     | 'config'   | [config: [season: 'off']] | 15    | true     || 'BACKUP REQUIRED'
+        'group protected'   | 'group'    | [groups: []]              | 19    | false    || 'App 19 is protected: cannot group the child apps of'
+        'type protected'    | 'set_type' | [appTypeId: 175]          | 19    | false    || 'App 19 is protected: cannot change the type of'
+        'config protected'  | 'config'   | [config: [season: 'off']] | 19    | false    || 'App 19 is protected: cannot edit'
+        'type of this app'  | 'set_type' | [appTypeId: 175]          | 1     | false    || 'set_type cannot target the MCP Rule Server app itself'
+    }
+
+    @Unroll
+    def 'group replaces the whole list and returns the groups before and after (dispatch=#viaDispatch)'() {
+        given:
+        pages['/installedapp/grouping/15'] = grouping([[id: 1, name: 'Lights', apps: [[id: 16, name: 'G one']]], [id: 2, name: 'Old', apps: []]], [[id: 17, name: 'G two']])
+        hubPosts(['/installedapp/grouping/15': grouping([[id: 1, name: 'Lights', apps: [[id: 17, name: 'G two'], [id: 16, name: 'G one']]], [id: 3, name: 'New', apps: []]])])
+        Map args = [groups: [[id: 1, name: 'Lights', appIds: [16, 17]], [name: 'New', appIds: []]]]
+
+        when:
+        Map result = viaDispatch ? dispatched([operation: 'group', appId: 15, args: args, confirm: true]) : run('group', args, 15)
+
+        then:
+        result.success
+        result.groups == [[id: 1, name: 'Lights', appIds: [17, 16]], [id: 3, name: 'New', appIds: []]]
+        result.previousGroups == [[id: 1, name: 'Lights', appIds: [16]], [id: 2, name: 'Old', appIds: []]]
+        jsonPosts == [[path: '/installedapp/grouping/15', body: [groups: [[id: 1, name: 'Lights', appIds: [16, 17]], [id: null, name: 'New', appIds: []]]]]]
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    @Unroll
+    def 'the hub refusal of a group list is relayed: #message'() {
+        given:
+        pages['/installedapp/grouping/15'] = grouping([])
+        hubPosts(['/installedapp/grouping/15': [success: false, message: message]])
+
+        when:
+        Map result = run('group', [groups: [[name: 'Lights', appIds: [16]]]], 15)
+
+        then:
+        !result.success
+        !result.partial
+        result.error == "The hub refused the groups: ${message}"
+        result.note.startsWith('Nothing was changed.')
+
+        where:
+        message << ['App is not a direct child of this parent', 'An app can only appear in one group', 'Every group needs a name',
+                    'App collection does not belong to this parent', 'Invalid child app id']
+    }
+
+    def 'a group call for an app the hub does not have relays that and posts nothing'() {
+        given:
+        pages['/installedapp/grouping/999'] = [success: false, message: 'Installed app not found']
+        hubPosts([:])
+
+        when:
+        Map result = run('group', [groups: []], 999)
+
+        then:
+        !result.success
+        result.error == 'The child-app groups of app 999 could not be read: Installed app not found'
+        jsonPosts.isEmpty()
+    }
+
+    @Unroll
+    def 'a group save that is not confirmed fails: #label'() {
+        given:
+        pages['/installedapp/grouping/15'] = grouping([])
+        hubPosts(['/installedapp/grouping/15': answer])
+
+        when:
+        Map result = run('group', [groups: [[name: 'Lights', appIds: [16]]]], 15)
+
+        then:
+        !result.success
+        result.partial
+        result.previousGroups == []
+        result.error.contains(text)
+
+        where:
+        label         | answer                                                                 || text
+        'lost reply'  | new RuntimeException('Read timed out')                                 || 'got no usable answer: Read timed out'
+        'other apps'  | grouping([[id: 1, name: 'Lights', apps: []]])                          || 'saved other groups for app 15'
+        'other name'  | grouping([[id: 1, name: 'Light', apps: [[id: 16, name: 'G one']]]])    || 'saved other groups for app 15'
+        'extra group' | grouping([[id: 1, name: 'Lights', apps: [[id: 16]]], [id: 2, name: 'B', apps: []]]) || 'saved other groups for app 15'
+    }
+
+    // Two user app types; app 23 runs type 174 until the hub reads the stored type again on a code save.
+    private Map typeHub(Map opts = [:]) {
+        Map hub = [stored: 174L, live: 174L, saves: []]
+        Map names = [174L: 'NA561 A', 175L: opts.targetName ?: 'NA561 B']
+        pages['/hub2/userAppTypes'] = { ->
+            [[id: 2, name: 'MCP Rule Server', namespace: 'mcp', usedBy: [[id: 1, name: 'MCP']]]] + names.collect { id, name ->
+                [id: id, name: name, namespace: id == 174L ? 'e2e' : 'fork', usedBy: hub.stored == id ? [[id: 23, name: name]] : []]
+            }
+        }
+        pages['/installedapp/json/23'] = { -> [id: 23, name: '', type: names[hub.live], disabled: false, user: true] }
+        pages['/installedapp/configure/json/23'] = { -> [app: [id: 23, appTypeId: hub.live]] }
+        pages['/hub/advanced/setAppType/23/175'] = { -> hub.stored = 175L; 'done' }
+        pages['/app/ajax/code'] = [id: 175, version: 4, source: 'definition(name: "NA561 B")', status: 'success']
+        hubPosts(['/app/saveOrUpdateJson': { Map body -> hub.saves << body; hub.live = hub.stored; [success: true, id: 175, message: '', version: 5] }])
+        hub
+    }
+
+    @Unroll
+    def 'set_type stores the type, saves its unchanged code and succeeds only once the app reads as it (dispatch=#viaDispatch)'() {
+        given:
+        Map hub = typeHub()
+
+        when:
+        Map result = viaDispatch ? dispatched([operation: 'set_type', appId: 23, args: [appTypeId: 175], confirm: true]) : run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success
+        result.type == 'NA561 B'
+        result.previousType == 'NA561 A'
+        result.note.contains("updated() has not run")
+        gets.count('/hub/advanced/setAppType/23/175') == 1
+        hub.saves == [[id: 175, source: 'definition(name: "NA561 B")', version: 4]]
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    def 'types that share a name are told apart by the type id the app page carries'() {
+        given:
+        typeHub(targetName: 'NA561 A')
+
+        when:
+        Map moved = run('set_type', [appTypeId: 175], 23)
+        Map again = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        moved.success && moved.changed == null
+        again.success && again.changed == false
+        gets.count('/hub/advanced/setAppType/23/175') == 1
+    }
+
+    def 'an app that already has the type is left alone'() {
+        given:
+        Map hub = typeHub()
+        hub.stored = hub.live = 175L
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success && result.changed == false
+        result.note == 'App 23 already has this type; nothing was changed.'
+        !gets.contains('/hub/advanced/setAppType/23/175')
+        jsonPosts.isEmpty()
+    }
+
+    def 'a stored type that is not in effect is finished without sending the change again'() {
+        given:
+        Map hub = typeHub()
+        hub.stored = 175L
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success && result.type == 'NA561 B'
+        !gets.contains('/hub/advanced/setAppType/23/175')
+        hub.saves.size() == 1
+    }
+
+    @Unroll
+    def 'the hub refusal of a type change is relayed: #answer'() {
+        given:
+        Map hub = typeHub()
+        pages['/hub/advanced/setAppType/23/175'] = answer
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        !result.success && !result.partial
+        result.error == "The hub refused the type change: ${answer}"
+        hub.saves.isEmpty()
+
+        where:
+        answer << ['App 23 not found', 'App type 175 not found', 'App type 175 is not a user app type']
+    }
+
+    @Unroll
+    def 'set_type refuses before it sends the change: #label'() {
+        given:
+        typeHub()
+        if (record) pages["/installedapp/json/${appId}".toString()] = record
+        if (noTypes) pages['/hub2/userAppTypes'] = []
+
+        when:
+        run('set_type', [appTypeId: typeId], appId)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        !gets.any { it.startsWith('/hub/advanced/') }
+        jsonPosts.isEmpty()
+
+        where:
+        label                | appId | typeId | record                                                   | noTypes || text
+        'a built-in app'     | 16    | 175    | [id: 16, name: 'G one', type: 'Rule-5.1', disabled: false, user: false] | false || 'App 16 is a built-in app (Rule-5.1); only a user app can change its type'
+        'this server type'   | 23    | 2      | null                                                     | false   || "appTypeId 2 is the MCP Rule Server's own app type"
+        'own type unknown'   | 23    | 175    | null                                                     | true    || "this server's own app type could not be read"
+        'no such app'        | 99    | 175    | null                                                     | false   || 'appId must identify an installed app'
+    }
+
+    @Unroll
+    def 'a type change whose later step fails is partial and says how to finish: #label'() {
+        given:
+        Map hub = typeHub()
+        if (label == 'not listed') pages['/hub/advanced/setAppType/23/175'] = 'done'
+        if (label == 'save refused') hubPosts(['/app/saveOrUpdateJson': [success: false, message: 'compile failed']])
+        if (label == 'still old') hubPosts(['/app/saveOrUpdateJson': [success: true, id: 175]])
+        if (label == 'no answer') pages['/hub/advanced/setAppType/23/175'] = { -> throw new RuntimeException('Read timed out') }
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        !result.success
+        result.partial
+        result.previousType == 'NA561 A'
+        result.error.contains(text)
+        result.note.contains('Call set_type again with the same arguments')
+
+        where:
+        label          || text
+        'not listed'   || 'does not show the app under type 175'
+        'save refused' || "saving the type's code again failed: compile failed"
+        'still old'    || 'the hub still runs the app as NA561 A'
+        'no answer'    || 'The hub gave no answer to the type change: Read timed out'
+    }
+
+    private static Map climateDocument() {
+        [version: 1, unit: 'F', season: 'off', areas: [[id: 'house', name: 'House', scheduleId: 'home', thermostats: [], limits: [enabled: false, heatMax: 68]]], schedules: [], fanGroups: []]
+    }
+
+    private void climateHub(Object answer = null) {
+        pages['/app/climateSchedulerJson/19'] = [document: climateDocument(), revision: 4, status: [errors: []]]
+        hubPosts(['/app/climateSchedulerJson/19': answer ?: { Map body -> [success: true, document: body.document, revision: 5, status: [errors: []]] }])
+    }
+
+    @Unroll
+    def 'config merges the supplied keys into the Climate Scheduler document at its revision (dispatch=#viaDispatch)'() {
+        given:
+        climateHub()
+        Map config = [season: 'heat', ceilingFans: []]
+
+        when:
+        Map result = viaDispatch ? dispatched([operation: 'config', appId: 19, args: [config: config], confirm: true]) : run('config', [config: config], 19)
+
+        then:
+        result.success
+        result.configApplied == ['season', 'ceilingFans']
+        result.revision == 5
+        jsonPosts == [[path: '/app/climateSchedulerJson/19', body: [document: climateDocument() + config, revision: 4]]]
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    @Unroll
+    def 'the Climate Scheduler refusal is relayed: #errors'() {
+        given:
+        climateHub([success: false, errors: errors])
+
+        when:
+        Map result = run('config', [config: [season: 'bananas']], 19)
+
+        then:
+        !result.success && !result.partial
+        result.error == "The hub refused the settings: ${errors.join(' ')}"
+        result.note.startsWith('Nothing was changed.')
+
+        where:
+        errors << [['Settings changed. Reload before saving.'], ['Configuration must be an object under 100 KB.'], ['Invalid version, temperature unit, or season.'],
+                   ['Thermostat 99999 is missing or does not support the selected controls.']]
+    }
+
+    @Unroll
+    def 'config refuses #label before it writes'() {
+        given:
+        climateHub()
+        pages['/app/climateSchedulerJson/16'] = [success: false, message: 'Climate scheduler not found']
+
+        when:
+        run('config', [config: config], appId)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        jsonPosts.isEmpty()
+
+        where:
+        label                          | appId | config                      || text
+        'a key the document lacks'     | 19    | [bogus: 1, season: 'off']   || 'Unknown config key: bogus. Valid: version, unit, season, areas, schedules, fanGroups, ceilingFans.'
+        'an app that is no scheduler'  | 16    | [season: 'off']             || "App 16 has no config to write: the hub answered 'Climate scheduler not found'"
+    }
+
+    @Unroll
+    def 'a Climate Scheduler save that did not land as sent is partial: #label'() {
+        given:
+        climateHub(answer)
+
+        when:
+        Map result = run('config', [config: [season: 'heat', unit: 'C']], 19)
+
+        then:
+        !result.success && result.partial
+        result.configNotLanded == lost
+        result.error.contains(text)
+
+        where:
+        label        | answer                                                                                  || lost       | text
+        'one key'    | [success: true, document: climateDocument() + [unit: 'C'], revision: 5]                  || ['season'] | 'but not as sent: season'
+        'lost reply' | new RuntimeException('Read timed out')                                                  || null       | 'got no usable answer: Read timed out'
+    }
+
+    // Room Occupancy Lighting: turning it on answers HTTP 500 yet lands. stores=false drops every other value; stores='rendered' keeps them once the app's page was read.
+    private Map roomHub(Map opts = [:]) {
+        Map on = [enabled: true, appId: 25, roomId: 1, selectedLightIds: [], targetLevel: null, dimBeforeOff: false, dimLevelBeforeOff: 25, offDelayMinutes: 5,
+                  manualPresenceButtons: [], manualPresenceButtonNumber: null, triggerDevice: [:], logging: true, debugLogging: false,
+                  state: [roomId: 1, lastActivityTs: null, verificationActiveUntil: null]]
+        Map hub = [config: opts.on ? on : [:], rendered: false]
+        pages['/hub2/devicesList'] = [devices: [[key: 'DEV-9', data: [id: 9, name: 'NA561 dim'], children: []]]]
+        pages['/installedapp/configure/json/25'] = { -> hub.rendered = true; [app: [id: 25], configPage: [name: 'mainPage', sections: []]] }
+        script.metaClass.getRooms = { -> [[id: 1, name: 'NA561 room', deviceIds: []]] }
+        pages['/hub2/appsList'] = [apps: [[id: 24, data: [id: 24, name: 'Room Occupancy Lighting Parent', type: 'Room Occupancy Lighting Parent'], children: []]]]
+        pages['/app/roomOccupancyLighting/1/config'] = { -> [success: true, message: '', config: hub.config] }
+        hubPosts(['/app/roomOccupancyLighting/1/config': { Map body ->
+            if (opts.dead) return [success: false, message: null]
+            if (body.enabled != true) { hub.config = [:]; return [success: true, message: '', config: [:]] }
+            boolean keeps = opts.stores == true || (opts.stores == 'rendered' && hub.rendered)
+            hub.config = (hub.config ?: on) + (keeps ? body : [:])
+            keeps ? [success: true, message: '', config: hub.config] : new RuntimeException('status code: 500, reason phrase: java.lang.StackOverflowError')
+        }])
+        hub
+    }
+
+    @Unroll
+    def 'config turns Room Occupancy Lighting on, then sends the rest over what the room holds (dispatch=#viaDispatch)'() {
+        given:
+        roomHub(stores: true)
+        Map args = [roomId: 1, config: [enabled: true, targetLevel: 40, selectedLightIds: [9]]]
+
+        when:
+        Map result = viaDispatch ? dispatched([operation: 'config', args: args, confirm: true]) : run('config', args)
+
+        then:
+        result.success
+        result.roomId == '1'
+        result.configApplied == ['enabled', 'targetLevel', 'selectedLightIds']
+        result.config.targetLevel == 40
+        jsonPosts*.body*.keySet()*.size() == [1, 14]
+        jsonPosts[1].body.offDelayMinutes == 5
+        jsonPosts[1].body.state.roomId == 1
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    def 'the page of a room app just turned on is read before its settings are sent'() {
+        given:
+        Map hub = roomHub(stores: 'rendered')
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: true, targetLevel: 40]])
+
+        then:
+        hub.rendered
+        result.success
+        result.config.targetLevel == 40
+        jsonPosts.size() == 2
+    }
+
+    @Unroll
+    def 'a device the hub does not have is refused before any write: #config'() {
+        given:
+        roomHub(on: true, stores: true)
+
+        when:
+        run('config', [roomId: 1, config: config])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'No device has id 999999. Nothing was changed. Call hub_list_devices for device ids.'
+        jsonPosts.isEmpty()
+
+        where:
+        config << [[selectedLightIds: [9, 999999]], [manualPresenceButtons: [999999]], [triggerDevice: ['999999': true]]]
+    }
+
+    def 'an unreadable device list stops the write'() {
+        given:
+        roomHub(on: true, stores: true)
+        pages['/hub2/devicesList'] = [oops: true]
+
+        when:
+        Map result = run('config', [roomId: 1, config: [selectedLightIds: [9]]])
+
+        then:
+        !result.success && !result.partial
+        result.error.contains("device list could not be read")
+        jsonPosts.isEmpty()
+    }
+
+    def 'an answer of HTTP 500 to a change that landed is a success that says so'() {
+        given:
+        roomHub()
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: true]])
+
+        then:
+        result.success
+        result.config.appId == 25
+        result.note.contains('StackOverflowError')
+        result.note.contains('so the change landed')
+        jsonPosts*.body == [[enabled: true]]
+    }
+
+    @Unroll
+    def 'settings the hub did not keep are named, never claimed: #label'() {
+        given:
+        roomHub(opts)
+
+        when:
+        Map result = run('config', [roomId: 1, config: config])
+
+        then:
+        !result.success
+        result.partial == partial
+        result.configNotLanded == lost
+        result.configApplied == applied
+        result.error.contains(text)
+
+        where:
+        label                | opts                     | config                             || partial | lost                       | applied     | text
+        'values dropped'     | [on: true]               | [targetLevel: 40, logging: true]   || true    | ['targetLevel']            | ['logging'] | 'The hub did not store targetLevel. The hub answered: status code: 500'
+        'on, then dropped'   | [:]                      | [enabled: true, targetLevel: 40]   || true    | ['targetLevel']            | ['enabled'] | 'The hub did not store targetLevel.'
+        'unknown once on'    | [:]                      | [enabled: true, bogus: 1]          || true    | ['bogus']                  | ['enabled'] | 'Unknown config key: bogus. Valid: enabled, selectedLightIds,'
+        'never turned on'    | [dead: true]             | [enabled: true, targetLevel: 40]   || null    | ['enabled', 'targetLevel'] | []          | 'The hub answered: success:false without a reason'
+        'never turned off'   | [on: true, dead: true]   | [enabled: false]                   || true    | ['enabled']                | []          | 'The hub did not store enabled.'
+    }
+
+    def 'enabled false turns the room off and is confirmed by the read-back'() {
+        given:
+        roomHub(on: true)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: false]])
+
+        then:
+        result.success
+        result.config == [:]
+        jsonPosts*.body == [[enabled: false]]
+    }
+
+    @Unroll
+    def 'a room already #word is left alone'() {
+        given:
+        roomHub(on: on)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: on]])
+
+        then:
+        result.success && result.changed == false
+        result.note == "Room Occupancy Lighting is already ${word} in room 1; nothing was changed."
+        jsonPosts.isEmpty()
+
+        where:
+        on << [true, false]
+        word = on ? 'on' : 'off'
+    }
+
+    @Unroll
+    def 'a Room Occupancy Lighting change is refused before any write: #label'() {
+        given:
+        roomHub(on: on)
+        settingsMap.protectedAppIds = guarded
+
+        when:
+        run('config', [roomId: roomId, config: config])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        jsonPosts.isEmpty()
+
+        where:
+        label                 | on    | roomId | guarded | config                           || text
+        'no such room'        | true  | 7      | []      | [enabled: true]                  || "No room has id '7'"
+        'enabled as text'     | true  | 1      | []      | [enabled: 'yes']                 || 'config.enabled must be true or false'
+        'a read-only key'     | true  | 1      | []      | [appId: 3, logging: true]        || 'Read-only config key: appId'
+        'off with settings'   | true  | 1      | []      | [enabled: false, logging: true]  || 'so send it alone'
+        'an unknown key'      | true  | 1      | []      | [bogus: 1]                       || 'Unknown config key: bogus. Valid: enabled, selectedLightIds,'
+        'settings while off'  | false | 1      | []      | [targetLevel: 40]                || 'Room Occupancy Lighting is off in room 1'
+        'protected child'     | true  | 1      | ['25']  | [logging: false]                 || 'App 25 is protected: cannot edit'
+        'protected, off'      | true  | 1      | ['25']  | [enabled: false]                 || 'App 25 is protected: cannot delete'
+        'protected parent'    | false | 1      | ['24']  | [enabled: true]                  || 'App 24 is protected: cannot create a child app under'
+    }
+
+    def 'a room whose settings cannot be read back after the write is partial'() {
+        given:
+        roomHub(on: true)
+        int reads = 0
+        def page = pages['/app/roomOccupancyLighting/1/config']
+        pages['/app/roomOccupancyLighting/1/config'] = { -> if (reads++) throw new RuntimeException('Read timed out'); page.call() }
+
+        when:
+        Map result = run('config', [roomId: 1, config: [targetLevel: 40]])
+
+        then:
+        !result.success && result.partial
+        result.error == 'The settings were sent, but reading them back failed: Read timed out'
     }
 }

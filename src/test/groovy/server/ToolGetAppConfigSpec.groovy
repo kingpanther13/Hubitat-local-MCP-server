@@ -4474,4 +4474,147 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         where:
         useGateways << [true, false]
     }
+
+    // ---- what the hub keeps beside the page: child-app groups, and the config of apps with their own editor ----
+
+    private static String builtInAppJson(int id, String type) {
+        makeAppConfigJson([app: [id: id, trueLabel: null, label: type, name: type, disabled: false, installed: true, parentAppId: null,
+                                 appType: [name: type, namespace: 'hubitat', system: true]], settings: [:], childApps: []])
+    }
+
+    @spock.lang.Unroll
+    def "an app with child apps lists its groups in the shape the group operation takes (dispatch=#viaDispatch)"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        hubGet.register('/installedapp/grouping/35') { params ->
+            '{"success":true,"message":null,"grouping":{"parent":{"id":35,"name":"Rule Machine"},"groups":[{"id":1,"name":"Lights","apps":[{"id":101,"name":"Sub Rule"}]},{"id":2,"name":"Empty","apps":[]}],"ungroupedApps":[],"childCount":1}}'
+        }
+
+        when:
+        def result = viaDispatch ? mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: '35'])) : script.toolGetAppConfig([appId: '35'])
+
+        then:
+        result.success == true
+        result.childAppGroups == [[id: 1, name: 'Lights', appIds: [101]], [id: 2, name: 'Empty', appIds: []]]
+        !result.containsKey('childAppGroupsNote')
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    @spock.lang.Unroll
+    def "a failed group read leaves a note and the rest of the answer: #label"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        hubGet.register('/installedapp/grouping/35') { params -> if (!body) throw new RuntimeException('Read timed out'); body }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '35'])
+
+        then:
+        result.success == true
+        result.childApps*.id == [101]
+        !result.containsKey('childAppGroups')
+        result.childAppGroupsNote.contains(text)
+
+        where:
+        label         | body                                                    || text
+        'the read'    | null                                                    || 'Read timed out'
+        'the hub'     | '{"success":false,"message":"Installed app not found"}' || 'Installed app not found'
+        'not JSON'    | '<html></html>'                                         || 'was not a JSON object'
+    }
+
+    def "an app without child apps costs no group read"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson([childApps: []]) }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '35'])
+
+        then:
+        !result.containsKey('childAppGroups') && !result.containsKey('childAppGroupsNote')
+        !hubGet.calls.any { it.path.toString().startsWith('/installedapp/grouping/') }
+    }
+
+    def "groups that would pass the response limit are left out, and the page still comes back"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        hubGet.register('/installedapp/grouping/35') { params ->
+            JsonOutput.toJson([success: true, grouping: [groups: [[id: 1, name: 'x' * 99000, apps: []]]]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '35'])
+
+        then:
+        result.success == true
+        result.page.sections
+        !result.containsKey('childAppGroups')
+        result.responseLimitNote.contains('childAppGroups')
+    }
+
+    @spock.lang.Unroll
+    def "a Climate Scheduler read carries its config and status (dispatch=#viaDispatch)"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/19') { params -> builtInAppJson(19, 'Climate scheduler') }
+        hubGet.register('/app/climateSchedulerJson/19') { params ->
+            '{"document":{"version":1,"unit":"F","season":"off","areas":[],"schedules":[],"fanGroups":[],"ceilingFans":[]},"revision":0,"status":{"lastRun":1,"errors":[],"devices":[]}}'
+        }
+
+        when:
+        def result = viaDispatch ? mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: '19'])) : script.toolGetAppConfig([appId: '19'])
+
+        then:
+        result.success == true
+        result.config.season == 'off'
+        result.configStatus.errors == []
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    def "a Climate Scheduler whose config cannot be read still returns its page, with a note"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/19') { params -> builtInAppJson(19, 'Climate scheduler') }
+        hubGet.register('/app/climateSchedulerJson/19') { params -> '{"success":false,"message":"Climate scheduler not found"}' }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '19'])
+
+        then:
+        result.success == true
+        !result.containsKey('config')
+        result.configNote.contains('Climate scheduler not found')
+    }
+
+    @spock.lang.Unroll
+    def "a Room Occupancy Lighting read takes the room from the app's state: #label"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/25') { params -> builtInAppJson(25, 'Room Occupancy Lighting') }
+        hubGet.register('/installedapp/statusJson/25') { params -> JsonOutput.toJson([installedApp: [id: 25], appSettings: [], appState: state]) }
+        hubGet.register('/app/roomOccupancyLighting/1/config') { params ->
+            JsonOutput.toJson([success: true, message: '', config: [enabled: true, appId: owner, roomId: 1, offDelayMinutes: 5]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '25'])
+
+        then:
+        result.success == true
+        result.config?.offDelayMinutes == delay
+        (result.configNote != null) == (delay == null)
+
+        where:
+        label                      | state                         | owner || delay
+        'named'                    | [[name: 'roomId', value: 1]]  | 25    || 5
+        'not in the state'         | []                            | 25    || null
+        'a room of another app'    | [[name: 'roomId', value: 1]]  | 26    || null
+    }
 }

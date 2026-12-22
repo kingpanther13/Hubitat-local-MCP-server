@@ -141,7 +141,7 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
         script.getToolGuideSubSections().values().each { keys.addAll(it.keySet()*.toString()) }
         keys.addAll(script._appTypeRegistry().keySet()*.toString())
         tools.each { enumValues(it.inputSchema, keys) }
-        ['create', 'update', 'form'].each { enumValues(script._naOperationSchema(it), keys) }
+        ['create', 'update', 'form', 'group', 'set_type', 'config'].each { enumValues(script._naOperationSchema(it), keys) }
         ['read', 'create', 'update', 'form'].each { enumValues(script._ndOperationSchema(it), keys) }
         keys + HUB_REQUEST_KEYS
     }
