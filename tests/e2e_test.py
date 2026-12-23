@@ -21679,14 +21679,15 @@ def updated() {}
 
     @test("best_practice_gating")
     def test_reactive_bps_gateway_returned_map_carries_bpwarning_field(self) -> None:
-        """Gateway-routed RETURNED-[success:false] path: hub_set_native_app group via its gateway on an app the hub does not
-        have RETURNS a success:false Map (no throw; isError on the envelope); the bpWarning FIELD rides the result and
-        names the sub-tool's own section. Proves the returned-Map path."""
+        """Gateway-routed RETURNED-[success:false] path: hub_delete_item via its gateway on an app code id the hub does
+        not have RETURNS a success:false Map (no throw; isError on the envelope) that names no guide section itself, so
+        the bpWarning FIELD rides the result and names the sub-tool's own section. Proves the returned-Map path."""
         self._set_bps(enableMandatoryBPS=False)
-        res = self._native_app("group", {"groups": []}, 999999999, refused=True)
+        res = self.client.call_tool_failure("hub_manage_code", {
+            "tool": "hub_delete_item", "args": {"type": "app", "itemId": "2147483000", "confirm": True}})
         assert "bpWarning" in res, f"returned-error result missing the bpWarning field: {res}"
-        assert 'section="set_native_app_reference"' in res["bpWarning"], f"bpWarning wrong section: {res.get('bpWarning')}"
-        assert "hub_set_native_app" in res["bpWarning"], f"bpWarning should name the sub-tool: {res.get('bpWarning')}"
+        assert 'section="hub_admin_write_destructive"' in res["bpWarning"], f"bpWarning wrong section: {res.get('bpWarning')}"
+        assert "hub_delete_item" in res["bpWarning"], f"bpWarning should name the sub-tool: {res.get('bpWarning')}"
 
     @test("best_practice_gating")
     def test_reactive_bps_gateway_destructive_links_to_hub_admin_write(self) -> None:
