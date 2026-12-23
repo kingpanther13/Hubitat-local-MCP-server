@@ -2,8 +2,7 @@ library(name: "McpItemBackupsLib", namespace: "mcp", author: "kingpanther13", de
 
 def toolListItemBackups(args = null) {
     args = args ?: [:]
-    // `scope` folds the WHOLE-HUB database backups (issue #259 item #1) into this source-backup list
-    // tool, so callers don't juggle two "list backups" tools.
+    // `scope` selects source backups, whole-hub database backups (issue #259 item #1) or both.
     def scope = (args.scope ?: "source").toString()
     if (!(scope in ["source", "hub_local", "hub_cloud", "hub", "all"])) {
         throw new IllegalArgumentException("scope must be one of: source, hub_local, hub_cloud, hub, all")
@@ -708,14 +707,9 @@ def toolCreateHubBackup(args) {
         mcpLog("info", "hub-admin", "Creating hub backup (async trigger; the backup file is never downloaded through this app)...")
 
         try {
-            // GET /hub/backupDB?fileName=latest makes the hub CREATE a fresh backup and stream the
-            // .lzf back. The old implementation read that multi-MB binary through this app's
-            // execution just to confirm success -- a one-off load spike the platform's per-app
-            // limiter punishes with a STICKY device-dispatch block ~13 minutes later (verified A/B
-            // on fw 2.5.0.157: every slurping backup wedged the hub; async-triggered backups never
-            // did). So: fire the request asynchronously (the hub still creates the backup; the
-            // async client's truncated body is discarded) and confirm completion from the hub's own
-            // backup list instead of the binary response.
+            // GET /hub/backupDB?fileName=latest makes the hub create a backup and stream the .lzf back.
+            // Never read that body here: the load makes the platform block this app's device calls
+            // about 13 minutes later. So it is fired asynchronously and confirmed from the hub's list.
             // Only a NEWER entry in the hub's own list proves a backup. An idle statusJson does not:
             // it reads the same before the backup starts and after one that failed (on a hub that
             // could not write the file it went idle with nothing listed). The entry is listed while
@@ -760,12 +754,13 @@ def toolCreateHubBackup(args) {
                 return settingsDone + [
                     success: false,
                     confirmed: false,
+                    outcome: "unknown",
                     error: statusUnreadable
                         ? "Hub backup was triggered but completion could not be confirmed (/hub/backup/statusJson and the hub's backup list were both unreadable)."
                         : "Hub backup was triggered but did not confirm complete within ~60s (no finished new entry in the hub's local backup list; it may still be running or have failed).",
                     note: "The 24h destructive-confirm gate was NOT satisfied -- do NOT run destructive ops yet. " +
                           "A large backup can still be completing; verify with hub_list_backups (scope=hub_local) or in the Hubitat UI (Settings -> Backup and Restore). " +
-                          "Once the backup file exists, destructive tools accept it directly from the hub's backup list -- no re-run of hub_create_backup needed."
+                          "Once the backup has finished, destructive tools accept it directly from the hub's backup list -- no re-run of hub_create_backup needed."
                 ]
             }
 
@@ -961,6 +956,8 @@ private void _validateCloudDownloadArgs(spec) {
     if (!spec.path) {
         throw new IllegalArgumentException("cloudDownload needs a path from hub_list_backups(scope='hub_cloud'); cloudBackupPassword and part ('database' or 'files') are optional.")
     }
+    def notText = ["path", "cloudBackupPassword"].findAll { spec.get(it) != null && !(spec.get(it) instanceof String) }
+    if (notText) throw new IllegalArgumentException("cloudDownload ${notText.join(', ')} must be a string.")
     if (spec.part != null && !(spec.part.toString() in ["database", "files"])) throw new IllegalArgumentException("cloudDownload.part must be 'database' or 'files'.")
 }
 
@@ -1109,7 +1106,7 @@ private Map _createFullLocalBackup(boolean scheduleUpdated, networkBackup) {
     def out = [full: true, scheduleUpdated: scheduleUpdated]
     if (networkBackup) out.networkBackup = networkBackup
     if (!confirmed) {
-        return out + [success: false, confirmed: false,
+        return out + [success: false, confirmed: false, outcome: "unknown",
                 error: "The full backup was requested but no new full backup appeared within ~60s.",
                 note: "A full backup with many File Manager files can take minutes. Check hub_list_backups(scope='hub_local') for a fullBackup:true entry before relying on it; a hub refusal shows in hub_get_logs(mode='mcp'). The 24h destructive-confirm gate was not stamped."]
     }
@@ -1155,7 +1152,7 @@ private Map _downloadCloudBackup(Map spec) {
     } catch (Exception e) {
         mcpLogError("hub-admin", "cloud backup download failed", e)
         return [success: false, cloudDownload: true, error: "Cloud backup download failed: ${e.message}",
-                note: "Check the path and the cloud backup password (hub_list_backups(scope='hub_cloud'))."]
+                note: "Check the path and the cloud backup password (hub_list_backups(scope='hub_cloud')), and that File Manager has room for the file."]
     }
 }
 
@@ -1535,7 +1532,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     confirm: [type: "boolean", description: "true to create a backup now (omit with scheduleOnly)."],
                     mock: [type: "boolean", description: "Developer Mode only: stamp the 24h gate record; no real backup (test envs)."],
                     mockEpoch: [type: "integer", description: "Developer Mode only, with mock=true: epoch-millis to stamp instead of now (test envs)."],
-                    cloud: [type: "boolean", description: "Back up to the Hubitat cloud now (cloud backup subscription); send alone with confirm. Does not count as the recent backup destructive tools need."],
+                    cloud: [type: "boolean", description: "Back up to the Hubitat cloud now (cloud backup subscription); send alone with confirm. Does not update the 24h backup record; destructive tools need a local backup."],
                     schedule: [type: "object", description: "Optional: set the automatic-backup schedule; omitted fields keep their value.[[FLAT_TRIM]] Without cloudBackupPassword the stored one is kept.[[/FLAT_TRIM]]", properties: [
                         hour: [type: "integer", description: "[[FLAT_TRIM]]0-23[[/FLAT_TRIM]]"],
                         minute: [type: "integer", description: "[[FLAT_TRIM]]0-59[[/FLAT_TRIM]]"],

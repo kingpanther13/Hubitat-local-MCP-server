@@ -276,7 +276,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         asyncCalls.clear()
         stateMap.remove('lastBackupTimestamp')
-        // No statusJson registration -> hubInternalGet returns null -> never confirmed. An unverified
+        // Neither statusJson nor the backup list is readable here -> never confirmed. An unverified
         // backup must report failure and leave the 24h gate UNSTAMPED (else destructive ops could run
         // believing a recovery point exists when it may not -- a silent failure).
 

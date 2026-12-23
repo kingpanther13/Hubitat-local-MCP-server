@@ -1127,7 +1127,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def "a database backup is not confirmed by a full backup that lands meanwhile"() {
         given:
         backupStubs()
-        hubGet.register('/hub/backup/statusJson') { p -> '{"backupInProgress":true,"cloudBackupInProgress":false}' }
+        stateMap.remove('lastBackupTimestamp')
         int reads = 0
         hubGet.register('/hub2/localBackups') { p ->
             reads++
@@ -1141,6 +1141,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.confirmed == false
+        stateMap.lastBackupTimestamp == null
     }
 
     def "networkBackup read-merges and keeps the saved password; testNetworkBackup tests the share"() {

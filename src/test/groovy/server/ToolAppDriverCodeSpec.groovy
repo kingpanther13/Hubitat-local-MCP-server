@@ -23,9 +23,9 @@ import support.ToolSpecBase
  *   args.confirm                 = true
  *
  * Mocking strategy (see docs/testing.md):
- *   - hubInternalGet       -- routed by HarnessSpec via hubGet.register(path) closures.
- *   - hubInternalPostJson  -- create/update/restore POST helper (POST /app|driver|library/saveOrUpdateJson;
- *                            a library restore reads /library/list/single/data/<id> first),
+ *   - hubInternalGet       -- routed by HarnessSpec via hubGet.register(path) closures;
+ *                            a library restore reads /library/list/single/data/<id> before it saves.
+ *   - hubInternalPostJson  -- create/update/restore POST helper (POST /app|driver|library/saveOrUpdateJson),
  *                            stubbed per-test on script.metaClass; takes (String path,
  *                            String body) and returns the PARSED response Map ({success, id, ...}),
  *                            null for an EMPTY body, or the [_unparseable: true, message: ...]

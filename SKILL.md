@@ -306,7 +306,7 @@ Exception: `toolCreateHubBackup` checks `confirm` directly without requiring a p
 
 **Item Backup Tools** (3 tools — reads available under the Read master, restore under the Write master):
 - `hub_list_backups` — lists all backups with metadata (type, id, version, age, size) and direct download URLs
-- `hub_get_backup` — retrieves full source code from a backup via `downloadHubFile()` by key (e.g., `app_123`); returns source inline for files ≤60KB, otherwise provides download URL
+- `hub_get_backup` — retrieves full source code from a backup via `downloadHubFile()` by key (e.g., `app_123`); returns source inline up to 60,000 characters when the escaped result fits the response limit, otherwise a download URL
 - `hub_restore_backup` — reads backup via `downloadHubFile()` and writes the source through the hub's save endpoint directly (requires the Write master); for app/driver/library restores, first captures the current source under a distinct pre-restore key (returned as `preRestoreBackup` / `undoHint`). A failed required capture aborts before saving. Only an already-matching retry may succeed without verified undo, with `undoAvailable=false` and a warning. Libraries are saved through `/library/saveOrUpdateJson`. Rule snapshots use their own replay path
 - `hub_list_backups` and `hub_get_backup` results say how to restore, with and without MCP
 - Code and rule backups stay on the hub; only the whole-hub scopes reach the Hubitat cloud or a `backupUrl`

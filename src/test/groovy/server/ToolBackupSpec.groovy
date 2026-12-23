@@ -28,7 +28,7 @@ class ToolBackupSpec extends ToolSpecBase {
 
     def setup() {
         posted = [:]
-        // As on the hub, a triggered backup is listed once it is written.
+        // A triggered backup adds a list entry. The hub lists it while still writing; the idle statusJson stub means finished.
         triggers.clear()
         backupLands = true
         hubGet.register('/hub2/localBackups') { params ->
@@ -425,6 +425,8 @@ class ToolBackupSpec extends ToolSpecBase {
         label               | spec                                                  | extra                                      | expected
         'a missing path'    | [cloudBackupPassword: 'pw']                           | [:]                                        | 'cloudDownload needs a path'
         'a bad part'        | [path: 'p', cloudBackupPassword: 'pw', part: 'zwave'] | [:]                                        | "cloudDownload.part must be 'database' or 'files'"
+        'a non-text path'   | [path: ['a']]                                         | [:]                                        | 'cloudDownload path must be a string'
+        'a number password' | [path: 'p', cloudBackupPassword: 5]                   | [:]                                        | 'cloudDownload cloudBackupPassword must be a string'
         'a non-object'      | 'cloud/abc.lzf'                                       | [:]                                        | 'cloudDownload must be an object'
         'with mock'         | [path: 'p', cloudBackupPassword: 'pw']                | [mock: true]                               | 'cloudDownload runs on its own; send mock'
         'with scheduleOnly' | [path: 'p', cloudBackupPassword: 'pw']                | [scheduleOnly: true, schedule: [hour: 3]]  | 'cloudDownload runs on its own; send scheduleOnly, schedule'
@@ -1238,6 +1240,7 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         r.success == false
         r.confirmed == false
+        r.outcome == 'unknown'                    // it may still be running, so the write log must not say failed
         stateMap.lastBackupTimestamp == null      // the 24h gate is NOT satisfied by an unverified backup
         r.note.toLowerCase().contains('not')
         triggers.size() == 1
@@ -1272,12 +1275,14 @@ class ToolBackupSpec extends ToolSpecBase {
 
     // -------- issue #361: list-based completion + mockEpoch lever --------
 
-    def "a create confirms via a NEW entry in the hub's backup list even while cloudBackupInProgress stays true (issue #361)"() {
+    @spock.lang.Unroll
+    def "a create confirms via a NEW entry in the hub's backup list during a cloud upload (issue #361, backupInProgress=#local)"() {
         given:
         settingsMap.enableWrite = true
         stateMap.remove('lastBackupTimestamp')
-        // Hub Protect upload in progress: statusJson never settles (the pre-#361 wedge)
-        hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":true}' }
+        // Hub Protect upload in progress: statusJson never settles (the pre-#361 wedge). The hub's own page
+        // counts a local backup as running only when backupInProgress is true without cloudBackupInProgress.
+        hubGet.register('/hub/backup/statusJson') { params -> "{\"backupInProgress\":${local},\"cloudBackupInProgress\":true}".toString() }
         // First read = pre-trigger snapshot (old entry only); later reads show the new backup file
         int listReads = 0
         hubGet.register('/hub2/localBackups') { params ->
@@ -1293,6 +1298,9 @@ class ToolBackupSpec extends ToolSpecBase {
         r.success == true
         r.confirmed == true
         stateMap.lastBackupTimestamp != null      // the 24h gate IS satisfied: the backup file exists
+
+        where:
+        local << [false, true]
     }
 
     def "a create with an unsettled cloud upload and NO new list entry stays unconfirmed and unstamped"() {
@@ -1359,7 +1367,8 @@ class ToolBackupSpec extends ToolSpecBase {
         hubGet.calls.count { it.path == '/hub/backup/statusJson' } == 2
     }
 
-    def "a create whose PRE-trigger list read failed only confirms on an entry newer than the trigger window"() {
+    @spock.lang.Unroll
+    def "a create whose PRE-trigger list read failed only confirms on an entry newer than the trigger window (#label)"() {
         given: 'preEpoch is null (unreadable pre-trigger list), so only a fresh-looking entry may confirm'
         settingsMap.enableWrite = true
         stateMap.remove('lastBackupTimestamp')
@@ -1367,19 +1376,23 @@ class ToolBackupSpec extends ToolSpecBase {
         int listReads = 0
         hubGet.register('/hub2/localBackups') { params ->
             listReads++
-            // fixed harness now() = 1234567890000 (2009-02-13T23:31:30Z); this entry is 30s old --
-            // inside the confirmT0-60s window, so it confirms even with no pre-trigger baseline
+            // fixed harness now() = 1234567890000 (2009-02-13T23:31:30Z); the window is confirmT0-60s
             listReads == 1 ? '<html>login</html>'
-                           : '[{"name":"new.lzf","createTimeOrig":"2009-02-13T23:31:00+0000"}]'
+                           : """[{"name":"new.lzf","createTimeOrig":"${listedAt}"}]""".toString()
         }
 
         when:
         def r = script.toolCreateHubBackup([confirm: true])
 
         then:
-        r.success == true
-        r.confirmed == true
-        stateMap.lastBackupTimestamp != null
+        r.success == confirms
+        r.confirmed == confirms
+        (stateMap.lastBackupTimestamp != null) == confirms
+
+        where:
+        label          | listedAt                   || confirms
+        '30 s old'     | '2009-02-13T23:31:00+0000' || true
+        'an hour old'  | '2009-02-13T22:31:00+0000' || false
     }
 
     def "mock=true with mockEpoch stamps the given epoch (developer-mode test lever)"() {

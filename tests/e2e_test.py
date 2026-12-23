@@ -2873,6 +2873,12 @@ class TestRunner:
         self._expect_tool_refusal("hub_create_backup", {"cloudDownload": "p"}, "cloudDownload must be an object")
         self._expect_tool_refusal("hub_create_backup", {"schedule": {"cloudBackupPassword": 5}, "scheduleOnly": True},
                                   "schedule.cloudBackupPassword must be a string")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"cloudBackupPassword": " "}, "scheduleOnly": True},
+                                  "schedule.cloudBackupPassword is blank")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": ["p"]}, "confirm": True},
+                                  "cloudDownload path must be a string")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p"}},
+                                  "cloudDownload writes the backup to File Manager")
         self._expect_tool_refusal("hub_create_backup", {"mockEpoch": 1}, "mockEpoch applies only with mock=true")
         self._expect_tool_refusal("hub_create_backup", {"mock": True, "mockEpoch": "soon"}, "mockEpoch must be a whole number")
         self._expect_tool_refusal("hub_create_backup", {"cloud": True}, "cloud=true uploads a new backup")
