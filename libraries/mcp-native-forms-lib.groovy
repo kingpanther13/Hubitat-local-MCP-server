@@ -448,6 +448,7 @@ private String _nfValue(Map field, Object value) {
     List values = value instanceof List ? value : [value]
     if (field.device) return values.collect { it.toString() }.join(',')
     if (field.multiple) return groovy.json.JsonOutput.toJson(values.collect { it.toString() })
+    if (field.type == 'time') return _nrClock(value)
     // The classic browser removes markup from visible scalar inputs and escapes any remaining '<'; selects
     // and the hidden inputs behind menu and file-text post their value as is.
     if (!(field.type in ['bool', 'enum', 'mode', 'menu', 'file-text'])) {

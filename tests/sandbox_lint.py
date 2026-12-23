@@ -12,6 +12,7 @@ Outputs GitHub Actions annotations when running in CI.
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -654,19 +655,189 @@ def _block_comment_mask(source_lines):
     `raw: True` rules match ORIGINAL source, so documentation that spells out the very
     anti-pattern being detected would fire the rule -- _hubRequest's docblock does exactly that.
     A line that merely opens or closes a block is masked too; code sharing a line with a comment
-    delimiter is not worth the extra precision.
+    delimiter is not worth the extra precision. A `/*` inside a `//` comment or a quoted string
+    (a path such as '/app/*') opens nothing: treating it as an opener once hid thousands of lines.
     """
     inside = False
     mask = []
     for line in source_lines:
-        opens = "/*" in line
-        closes = "*/" in line
-        mask.append(inside or opens)
-        if opens and not closes:
-            inside = True
-        elif closes:
-            inside = False
+        masked, quote, i = inside, None, 0
+        while i < len(line):
+            two = line[i:i + 2]
+            if inside:
+                if two == "*/":
+                    inside = False
+                    i += 1
+            elif quote:
+                if line[i] == "\\":
+                    i += 1
+                elif line[i] == quote:
+                    quote = None
+            elif two == "//":
+                break
+            elif two == "/*":
+                inside = masked = True
+                i += 1
+            elif line[i] in "'\"":
+                quote = line[i]
+            i += 1
+        mask.append(masked)
     return mask
+
+
+# Hand-written checks (issue #561). The hub already knows what its inputs accept, and a copy of ours
+# goes stale or was never right. A regex match (==~, =~, .matches), an `in [...]` list of two or more
+# quoted values and a date format (Date.parse, SimpleDateFormat) in tool code is each one site. Other
+# regex uses (replaceAll, find, split) and number lists are not scanned. tests/handwritten_checks.json
+# gives each site a class:
+#   arg         checks the tool's own arguments or our own data
+#   reads-hub   takes apart text the hub returned, where it gives no structured field
+#   copies-hub  our copy of something the hub defines: to be replaced with the hub's own answer
+#   frozen      the closed custom rule engine
+# A site missing from the file fails the lint, so new code uses the hub or says which class it is. New
+# copies-hub entries are not accepted in review; the existing ones print as warnings to work through.
+HANDWRITTEN_FILE = Path(__file__).resolve().parent / "handwritten_checks.json"
+HANDWRITTEN_CLASSES = ("arg", "reads-hub", "copies-hub", "frozen")
+_HW_STRING = r"""(?:'[^'\n]*'|"[^"\n]*")"""
+_HW_REGEX = r"""(?:/(?:[^/\\\n]|\\.)+/|'[^'\n]+'|"[^"\n]+")"""
+_HANDWRITTEN_SITES = (
+    ("value list", re.compile(r"(?P<text>\S+\s+(?P<op>in)\s+\[\s*" + _HW_STRING + r"(?:\s*,\s*" + _HW_STRING + r")+\s*\])")),
+    ("pattern", re.compile(r"(?P<op>==~|=~)\s*(?P<text>" + _HW_REGEX + ")")),
+    ("pattern", re.compile(r"(?P<op>\.matches)\(\s*(?P<text>" + _HW_REGEX + ")")),
+    ("date format", re.compile(r"""(?P<text>(?P<op>Date\.parse|SimpleDateFormat)\(\s*(?P<q>['"])(?:\\.|(?!(?P=q))[^\n])*(?P=q))""")),
+)
+_GROOVY_METHOD = re.compile(r"^(?!return\b|else\b|new\b)(?:[A-Za-z][\w.]*(?:<[^>]*>|\[\])?\s+)+(\w+)\s*\(")
+
+
+def _blank_strings_and_comments(source: str) -> str:
+    """The source with every comment and string body replaced by spaces, position for position.
+
+    strip_comments_and_strings changes line lengths, so its output cannot say whether a match found
+    in the original text sits in code. A slashy regex is left as it is.
+    """
+    out = list(source)
+    i, n, prev = 0, len(source), ""
+
+    def blank(start, stop, gstring=False):
+        k, stop = start, min(stop, n)
+        while k < stop:
+            if gstring and source[k:k + 2] == "${":
+                # a GString's ${...} is code: leave it as it is
+                depth, k = 1, k + 2
+                while k < stop and depth:
+                    depth += {"{": 1, "}": -1}.get(source[k], 0)
+                    k += 1
+                continue
+            if out[k] != "\n":
+                out[k] = " "
+            k += 1
+
+    while i < n:
+        ch, two, three = source[i], source[i:i + 2], source[i:i + 3]
+        if two == "//":
+            j = source.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+        elif two == "/*":
+            j = source.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            blank(i, j)
+            i = j
+        elif three in ("\'\'\'", '"""'):
+            j = source.find(three, i + 3)
+            j = n if j < 0 else j
+            blank(i + 3, j, gstring=three == '"""')
+            i, prev = j + 3, '"'
+        elif ch in "'\"":
+            j = i + 1
+            while j < n and source[j] not in (ch, "\n"):
+                j += 2 if source[j] == "\\" else 1
+            blank(i + 1, j, gstring=ch == '"')
+            i, prev = j + 1, '"'
+        elif ch == "/" and prev in ("", "~", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", ";"):
+            j = i + 1
+            while j < n and source[j] not in ("/", "\n"):
+                j += 2 if source[j] == "\\" else 1
+            i, prev = j + 1, "/"
+        else:
+            if not ch.isspace():
+                prev = ch
+            i += 1
+    return "".join(out)
+
+
+def handwritten_sites(source: str) -> list[tuple[int, str, str, str]]:
+    """Every hand-written check in a source: (line, kind, key, source line). The key is `method | text`.
+
+    A site counts only where its operator is code: the same text inside a string or a comment (a
+    guide's example) is not a check. Lists are matched across lines.
+    """
+    lines = source.split("\n")
+    code = _blank_strings_and_comments(source)
+    methods, method = [], ""
+    # From the blanked text: prose at column 0 of a guide string is not a method declaration.
+    for original in code.split("\n"):
+        declared = _GROOVY_METHOD.match(original)
+        if declared:
+            method = declared.group(1)
+        methods.append(method)
+    sites = []
+    for kind, pattern in _HANDWRITTEN_SITES:
+        for match in pattern.finditer(source):
+            if not code[match.start("op"):match.end("op")].strip():
+                continue
+            line_num = source.count("\n", 0, match.start("op")) + 1
+            key = f"{methods[line_num - 1]} | {' '.join(match.group('text').split())}"
+            sites.append((line_num, kind, key, lines[line_num - 1].strip()))
+    return sorted(sites)
+
+
+def _scan_handwritten_checks(display_path: str, source: str, inventory: dict | None = None) -> list[dict]:
+    path = display_path.replace("\\", "/")
+    if path != "hubitat-mcp-server.groovy" and not path.startswith("libraries/"):
+        return []
+    if inventory is None:
+        inventory = json.loads(HANDWRITTEN_FILE.read_text(encoding="utf-8"))
+    known = inventory.get(path, {})
+    findings, seen = [], set()
+    for line_num, kind, key, original in handwritten_sites(source):
+        seen.add(key)
+        cls = known.get(key)
+        if cls in ("arg", "reads-hub", "frozen"):
+            continue
+        if cls is not None and cls not in HANDWRITTEN_CLASSES:
+            findings.append({
+                "file": display_path, "line": line_num, "rule": "HANDWRITTEN_CHECK", "severity": "error", "source": original,
+                "message": f"tests/handwritten_checks.json gives {key} the class '{cls}', which is not one of "
+                           f"{', '.join(HANDWRITTEN_CLASSES)}.",
+            })
+            continue
+        findings.append({
+            "file": display_path, "line": line_num, "rule": "HANDWRITTEN_CHECK", "source": original,
+            "severity": "warning" if cls == "copies-hub" else "error",
+            "message": f"Hand-written {kind} that copies the hub ({key}): replace it with the hub's own answer (issue #561)."
+            if cls == "copies-hub" else
+            f"New hand-written {kind} ({key}). Let the hub validate, call the hub's own function, or read the "
+            f"page's own descriptor. If it only checks the tool's own arguments or reads hub text, add it to "
+            f"tests/handwritten_checks.json as one of {', '.join(HANDWRITTEN_CLASSES[:2])}.",
+        })
+    for key in sorted(set(known) - seen):
+        findings.append({
+            "file": display_path, "line": 1, "rule": "HANDWRITTEN_CHECK", "severity": "error", "source": key,
+            "message": f"tests/handwritten_checks.json lists a check that is gone ({key}): remove its entry.",
+        })
+    return findings
+
+
+def check_handwritten_inventory() -> list[dict]:
+    """A listed file that is not scanned (a deleted or renamed library) would keep dead entries."""
+    listed = json.loads(HANDWRITTEN_FILE.read_text(encoding="utf-8"))
+    scanned = {str(path.relative_to(REPO_ROOT)).replace("\\", "/") for path in GROOVY_FILES if path.exists()}
+    return [{
+        "file": "tests/handwritten_checks.json", "line": 1, "rule": "HANDWRITTEN_CHECK", "severity": "error", "source": path,
+        "message": f"tests/handwritten_checks.json lists {path}, which is not a scanned file: remove its entries.",
+    } for path in sorted(set(listed) - scanned)]
 
 
 def scan_source(source: str, display_path: str) -> list[dict]:
@@ -712,7 +883,8 @@ def scan_file(filepath: Path) -> list[dict]:
     """Scan a single groovy file for sandbox anti-patterns."""
     source = filepath.read_text(encoding="utf-8", errors="replace")
     rel_path = str(filepath.relative_to(REPO_ROOT))
-    return scan_source(source, rel_path)
+    # The inventory counts whole files, so it is checked here and not on scan_source's fragments.
+    return scan_source(source, rel_path) + _scan_handwritten_checks(rel_path, source)
 
 
 # ---------------------------------------------------------------------------
@@ -5309,6 +5481,8 @@ def main() -> int:
             all_findings.extend(scan_file(gf))
         else:
             print(f"WARNING: Expected file not found: {gf}")
+
+    all_findings.extend(check_handwritten_inventory())
 
     # Check version consistency
     all_findings.extend(check_versions())
