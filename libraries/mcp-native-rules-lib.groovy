@@ -2987,10 +2987,11 @@ private Map _naSave(Long id, Map context, Map supplied, String from, boolean exi
             catch (Exception broken) {
                 // The hub saved the fields and an update's Done still runs, as in the browser. The page that failed shows no
                 // Done, so the first page's is sent, without its fields: they hold the values from before the save.
+                // Nothing is checked again: the save can have removed a device the fields name.
                 if (!existing || !change.posted) throw broken
                 _nfPageError(id, broken, change)
-                Map finish = _nfPrepare(id, context, supplied, _naDone(context), 'hub_set_native_app')
-                answer = _nfRun(id, finish + [body: [:] + finish.envelope, relabel: null, labelSeen: labelSeen], posted, rejected)
+                Map finish = change + [control: context.controls.get(_naDone(context)), body: [:] + change.envelope, relabel: null, defaults: [], rejected: [], posted: false]
+                answer = _nfRun(id, finish, posted, rejected)
                 return [answer: answer, done: _naDone(context), page: context.page.name?.toString(), committed: _naDone(context) == '_action_update|Done|' && answer.model?.location != null,
                         wrote: true] + labelSeen.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
             }

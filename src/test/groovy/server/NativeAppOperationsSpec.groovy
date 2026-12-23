@@ -482,6 +482,24 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'a post the hub rejects'         | 'update'  | [null]         | false    | 'Native form rejected the request' | [[status: 'error', message: 'page boom at http://u:PW77@h.example/']]
     }
 
+    def 'the Done after a failed page is sent also when that save removed the device it names'() {
+        given:
+        List first = [input('therm', 'capability.switch', [multiple: true, submitOnChange: true]), input('lux', 'number', [defaultValue: 10])]
+        existing(93L)
+        pages['/installedapp/configure/json/93'] = [page(93L, first), page(93L, first, [settings: [therm: ['7': 'Lamp']]])]
+        replies['/installedapp/update/json'] = [erroredPage(93L, 'page boom'), DONE]
+        postFailure = { String path, Map body -> devices.clear() }
+
+        when:
+        def result = update(93L, [fields: [therm: ['7']]])
+
+        then:
+        posts.findAll { it.path == '/installedapp/update/json' }*.body*._action_update == [null, 'Done']
+        result.success
+        result.defaultsPosted == ['lux']
+        result.note.contains('page boom')
+    }
+
     def 'a create refused after the first post reports that post\'s defaults only when the new app could not be removed: #label'() {
         given:
         parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')

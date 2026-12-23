@@ -8056,11 +8056,15 @@ def mainPage() {
     // Renaming itself on every render undoes each label posted, so the server's two repairs both fail.
     if (note == "keep") app.updateLabel("Kept ${state.spentLogin}")
     // Shown before the Done that saves it, note "unsaved" throws.
-    if (note == "unsaved" && state.saved != note) throw new IllegalStateException("unsaved page broke")
+    if (note == "unsaved" && state.saved != note) {
+        if (lamp) getChildDevices().each { deleteChildDevice(it.deviceNetworkId) }
+        throw new IllegalStateException("unsaved page broke")
+    }
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
             input "note", "text", title: "Note", required: false
             input "reveal", "text", title: "Reveal", required: false, submitOnChange: true
+            input "lamp", "capability.switch", title: "Lamp", required: false, submitOnChange: true
             input "cCmd.1", "text", title: "Command", required: false
             input "cpVal1.1", "text", title: "Code", required: false
             input "brokerPw", "password", title: "Login", required: false
@@ -8078,7 +8082,7 @@ def second() {
     dynamicPage(name: "second", title: "Second") { section { paragraph "second" } }
 }
 
-def installed() {}
+def installed() { addChildDevice("hubitat", "Virtual Switch", "BAT_E2E_Lamp_${app.id}", null, [name: "BAT_E2E_Lamp_${app.id}"]) }
 def updated() {
     state.saved = note
     if (note == "self") app.updateLabel("Named self")
@@ -8229,6 +8233,16 @@ def updated() {
             form = self._native_app_form(own_name, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == "Own Name Revealed" \
                 and self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the page error lost the name or the modes: {form['fields']}"
+            # And one whose save removes the device it names. The page opens again only once updated() has run.
+            cleared = self._native_app("update", {"fields": {"note": ""}}, own_name)
+            assert cleared.get("success") is True, cleared
+            form = self._native_app("form", {"steps": [{"kind": "open"}], "optionsFor": ["lamp"]}, own_name)
+            lamp = next(row["value"] for row in self._native_app_field(form, "lamp")["options"] if row["label"] == f"BAT_E2E_Lamp_{own_name}")
+            removed = self._native_app("update", {"fields": {"note": "unsaved", "lamp": lamp}}, own_name, tolerant=True)
+            assert "unsaved page broke" in str(removed.get("note")) and "did not store the value written for lamp" in str(removed), \
+                f"the save should remove the device and still get its Done: {removed}"
+            form = self._native_app_form(own_name, {"kind": "open"})
+            assert self._native_app_field(form, "note").get("value") == "unsaved", f"the Done did not run: {form['fields']}"
             # Neither the reply nor the repair log shows a URL password in a name, or a name that is a lock code.
             saved = self._native_app("update", {"fields": {"note": "", "label": "http://u:E2EURLPW@h.example/", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True and "E2EURLPW" not in str(saved), f"a label holding a URL password: {saved}"
