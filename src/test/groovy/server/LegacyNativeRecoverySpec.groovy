@@ -93,7 +93,7 @@ class LegacyNativeRecoverySpec extends ToolSpecBase {
         new JsonSlurper().parseText(adapted.nativeExport).appData['42'].subscriptions == []
     }
 
-    def 'an unfinished rule is told of a new id only when its backup holds an exact copy (#type, copy #copy, preserveRuleId #preserve)'() {
+    def 'an unfinished backup is refused while its rule exists (#type, copy #copy, preserveRuleId #preserve)'() {
         given: 'without a copy a settings replay would report success and bring no actions back'
         snapshot.statusJson.appState = [[name: 'actionList', value: ['1']], [name: 'actions', value: ['1': [method: 'getIfThen', rule: null]]]]
         snapshot.configJson.app.appType.name = type
@@ -106,13 +106,13 @@ class LegacyNativeRecoverySpec extends ToolSpecBase {
         then:
         def refused = thrown(IllegalArgumentException)
         refused.message.contains('unfinished native rule model')
-        refused.message.contains(advice)
+        refused.message.contains('nothing was restored')
         where:
-        type              | copy  | preserve || advice
-        'Rule-5.1'        | true  | true     || 'Pass preserveRuleId=false'
-        'Rule-5.1'        | false | true     || 'Nothing was restored'
-        'Rule-5.1'        | false | false    || 'Nothing was restored'
-        'Button Rule-5.1' | false | false    || 'Nothing was restored'
+        type              | copy  | preserve
+        'Rule-5.1'        | true  | true
+        'Rule-5.1'        | false | true
+        'Rule-5.1'        | false | false
+        'Button Rule-5.1' | false | false
     }
 
     def 'a device row without a deviceList map plans its devices from deviceIdsForDeviceList'() {

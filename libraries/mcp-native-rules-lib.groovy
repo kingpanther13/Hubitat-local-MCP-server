@@ -1851,7 +1851,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
             if (e.message?.contains("404")) {
                 throw new IllegalArgumentException("No rule/app with id ${ruleId} exists on this hub (configure/json returned 404). Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='set_rule_reference').")
             }
-            throw new IllegalArgumentException("Cannot back up rule ${ruleId}: configure/json failed -- ${e.message}")
+            throw new IllegalArgumentException("Cannot back up rule/app ${ruleId}: configure/json failed -- ${e.message}")
         }
         config = null
     }
@@ -1861,7 +1861,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         // Tolerated only for an app with no settings or no page data (Visual Rules; the guard below):
         // statusJson is the one read that types every setting, so without it a password could not be told apart.
         // Record the failure in the snapshot so post-mortem sees why status was absent.
-        mcpLog("warn", "rm-native", "Backup for rule ${ruleId}: statusJson failed -- ${e.message}")
+        mcpLog("warn", "rm-native", "Backup for rule/app ${ruleId}: statusJson failed -- ${e.message}")
         status = [error: e.message ?: e.toString()]
     }
     // Only statusJson types every setting, so without it a password on another page could not be
@@ -2004,7 +2004,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     try {
         jsonBytes = groovy.json.JsonOutput.toJson(snapshot).getBytes("UTF-8")
     } catch (Exception e) {
-        throw new IllegalArgumentException("Cannot serialize backup for rule ${ruleId}: ${e.message}")
+        throw new IllegalArgumentException("Cannot serialize backup for rule/app ${ruleId}: ${e.message}")
     }
     try {
         uploadHubFile(fileName, jsonBytes)
@@ -2022,7 +2022,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
         if (snapshot.captureFormat == 'native-rule-edit-v1') {
             try { deleteHubFile(fileName) } catch (Exception ignored) { }
         }
-        throw new IllegalArgumentException("Cannot save backup file '${fileName}' for rule ${ruleId}: ${e.message}")
+        throw new IllegalArgumentException("Cannot save backup file '${fileName}' for rule/app ${ruleId}: ${e.message}")
     }
 
     def suffix = fileName.substring(namePrefix.length(), fileName.length() - nameExt.length())
@@ -2040,8 +2040,9 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     ]
     _publishUploadedItemBackup(backupKey, entry, protectedKey)
 
-    mcpLog("info", "rm-native", "Backed up rule ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
-    return (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
+    boolean rule = snapshot.appType in ['rule_machine', 'button_rule', 'visual_rule']
+    mcpLog("info", "rm-native", "Backed up ${rule ? 'rule' : 'app'} ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
+    Map reply = (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
         (snapshot.appType == 'visual_rule' && !snapshot.vrbDefinition && !snapshot.vrbRuleJson ? [definitionMissing: true] : [:]) +
         (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
         (snapshot.nativeExportSkipped ? [nativeExportSkipped: snapshot.nativeExportSkipped] : [:]) +
@@ -2049,6 +2050,17 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
             baselineReused: false,
             rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
         entry + [retentionNote: _itemBackupRetentionNote()]
+    return rule ? reply : _rmAppBackup(reply, ruleId)
+}
+
+// A backup reply for an app that is not a rule: appId and app wording. The stored entry and the type the reply echoes
+// keep the rm-rule key and type that listing, restore, retention and reuse go by.
+private Map _rmAppBackup(Map backup, Integer appId) {
+    String at = formatTimestamp(backup.timestamp as Long)
+    Map named = backup + [appId: appId, rollbackScope: (backup.baselineReused ? "Restoring this baseline reverts every edit to app ${appId} since ${at}." :
+        "Restoring this baseline returns app ${appId} to its state at ${at}.").toString()]
+    named.remove('ruleId')
+    named
 }
 
 // Soft delete via /installedapp/delete/<id>. Refuses if the app has
@@ -2232,8 +2244,7 @@ private Map _rmTokSetExpression(Integer appId, List target) {
     }
 }
 
-// Roll a replaced Required Expression back to `origTokens` and report it in the replace envelope's
-// terms: a failure while switching, a post-commit failure, and the patches[] batch end.
+// The rule's condition texts by id, without markup or the live value shown in parentheses.
 private Map _rmConditionTexts(Map state) {
     def out = [:]
     if (state?.get("capabsfalse") instanceof Map) (state.get("capabsfalse") as Map).each { id, txt ->
@@ -2260,6 +2271,7 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
 
     def removed = [triggers: [], actions: [], conditions: []]
     def failures = []
+    List unbound = []
     (trigs(live) - trigs(snap)).each { idx ->
         try { _rmRemoveTrigger(appId, idx as Integer); removed.triggers << idx }
         catch (Exception e) { failures << "trigger ${idx} (${e.message})".toString() }
@@ -2286,8 +2298,28 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
     }
     boolean actionDeleteFailed = false
     extraActs.reverse().each { idx ->
-        try { _rmDeleteAction(appId, idx as Integer, setBalanced); removed.actions << idx }
-        catch (Exception e) { failures << "action ${idx} (${e.message})".toString(); actionDeleteFailed = true }
+        Map held = [:]
+        List binding = []
+        try {
+            if (idx in trigs(live) && !(idx in removed.triggers)) {
+                held = _nmSettingsInventory(appId as Long)
+                binding = _nmTriggerBinding(live.capabstrue, held, idx)
+            }
+            _rmDeleteAction(appId, idx as Integer, setBalanced)
+            removed.actions << idx
+        } catch (Exception e) { failures << "action ${idx} (${e.message})".toString(); actionDeleteFailed = true }
+        // Also after a delete that did not verify: Rule Machine may have dropped the settings all the same.
+        String lost
+        try {
+            // The click leaves delAct set, and the next render of the Actions page removes the row's settings again (live),
+            // so that render runs before anything is written back.
+            _rmFetchConfigJson(appId, "selectActions")
+            lost = _nmKeepBinding(appId as Long, binding, held)
+        } catch (Exception e) {
+            lost = e.message ?: e.toString()
+            if (!binding) mcpLog("warn", "rm-native", "restore: the Actions page of app ${appId} did not open after removing action ${idx} (${lost})")
+        }
+        if (binding && lost) unbound << "removing action ${idx} also removed the condition of trigger ${idx}, which has the same number, and it could not be put back: ${lost}".toString()
     }
     // Rows removed as a balanced set without the per-row check: a set left half done can leave an open block.
     def blockIssues = []
@@ -2361,6 +2393,7 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
         out.actionOrder = [live: acts(after), backup: wantOrder]
         problems << "the actions run in the order ${acts(after)}, not the backup's ${wantOrder}${orderError ? ' (' + orderError + ')' : ''}".toString()
     }
+    problems.addAll(unbound)
     if (blockIssues) {
         out.structuralIssues = blockIssues
         problems << "removing the extra rows stopped part way, leaving the rule's blocks unbalanced: ${blockIssues.join('; ')} -- inspect and repair them in the native editor or with supported native document changes".toString()
@@ -2744,7 +2777,7 @@ def toolDeleteNativeApp(args) {
                 }
                 return [success: true, appId: appId, mode: "clearState", backup: backup,
                     note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
-                        "hub_restore_backup with backup.backupKey brings the state back." + (app?.disabled == true ? " The rule is disabled: enable it with hub_set_app_disabled(disabled=false) before the restore, then disable it again." : "") + (backup.inPlaceOnly ? "" : " If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id.") :
+                        "hub_restore_backup with backup.backupKey brings the state back." + (app?.disabled == true ? " The rule is disabled: enable it with hub_set_app_disabled(disabled=false) before the restore, then disable it again." : "") + (backup.inPlaceOnly ? "" : " If it refuses because the rule was left unfinished, delete the rule and restore again: it comes back under a new id.") :
                         _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
                         "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
             }
@@ -2908,28 +2941,29 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
 }
 
 
-Map _rmBackupBeforeEdit(Integer ruleId, String reason, String activePage = null) {
-    def reused = _withBackupLock("rule ${ruleId} baseline (${reason})") { _rmBackupBeforeEditLocked(ruleId, reason) }
-    return reused ?: _rmBackupRuleSnapshot(ruleId, reason, false, null, activePage)
+// An app's File Manager baseline. A reused one keeps the reason it was first taken under.
+Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) {
+    Map reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) }
+    _rmAppBackup(reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage), appId)
 }
 
 
-private Map _rmBackupBeforeEditLocked(Integer ruleId, String reason) {
+private Map _rmBackupBeforeEditLocked(Integer appId, String reason) {
     if (_effectiveBackupSetting('backupEveryRuleWrite') == 'true') return null
 
     def mfst = _itemBackupManifest()
-    def recent = _rmRecentRuleBackup(mfst, ruleId, now())
+    def recent = _rmRecentRuleBackup(mfst, appId, now())
     // Checked before any manifest repair or unlink, so the refusal's "Nothing was changed" holds.
-    if (recent != null && getAppByAppId(ruleId as Long) == null) {
-        throw new IllegalArgumentException("No rule/app with id ${ruleId} exists on this hub. Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='builtin_app_tools_crud').")
+    if (recent != null && getAppByAppId(appId as Long) == null) {
+        throw new IllegalArgumentException("No rule/app with id ${appId} exists on this hub. Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='builtin_app_tools_crud').")
     }
 
-    boolean staleRecent = recent != null && !_rmReusableBackupFileMatches(recent.value as Map, ruleId)
+    boolean staleRecent = recent != null && !_rmReusableBackupFileMatches(recent.value as Map, appId)
     if (staleRecent) {
         def staleFile = recent.value?.fileName?.toString()
-        mcpLog("warn", "rm-native", "Recent backup ${recent.key} for rule ${ruleId} is missing or does not match its manifest; discarding the stale handle and taking a fresh baseline")
+        mcpLog("warn", "rm-native", "Recent backup ${recent.key} for app ${appId} is missing or does not match its manifest; discarding the stale handle and taking a fresh baseline")
         try { unlinkItemBackupManifestFile(staleFile, recent.key?.toString()) }
-        catch (Exception unlinkErr) { mcpLog("warn", "rm-native", "Could not unlink the stale backup handle ${recent.key} for rule ${ruleId}: ${unlinkErr.message}; a fresh baseline is taken but the stale entry remains in the manifest") }
+        catch (Exception unlinkErr) { mcpLog("warn", "rm-native", "Could not unlink the stale backup handle ${recent.key} for app ${appId}: ${unlinkErr.message}; a fresh baseline is taken but the stale entry remains in the manifest") }
         recent = null
     }
 
@@ -2937,11 +2971,8 @@ private Map _rmBackupBeforeEditLocked(Integer ruleId, String reason) {
         // Repair only a validated handle: trimming to protect a handle that is then
         // discarded would evict one live rollback point for nothing.
         _repairItemBackupRetention(mfst, recent.key.toString(), recent.value as Map, null)
-        mcpLog("info", "rm-native", "Reusing recent backup ${recent.key} for rule ${ruleId} (${reason}); restoring it reverts every edit since ${formatTimestamp(recent.value.timestamp as Long)}")
-        return [backupKey: recent.key,
-                baselineReused: true,
-                rollbackScope: "Restoring this baseline reverts every edit to rule ${ruleId} since ${formatTimestamp(recent.value.timestamp as Long)}."] +
-            new LinkedHashMap(recent.value as Map)
+        mcpLog("info", "rm-native", "Reusing recent backup ${recent.key} for app ${appId} (${reason}); restoring it reverts every edit since ${formatTimestamp(recent.value.timestamp as Long)}")
+        return [backupKey: recent.key, baselineReused: true] + new LinkedHashMap(recent.value as Map)
     }
 
     return null
@@ -3059,37 +3090,54 @@ private String _naDone(Map context) { ['_action_update|Done|', '_action_previous
 // reveals save their defaults too. The fields were already checked against the first page.
 // committed: the hub accepted the page's install Done, which it answers with a location; a page it
 // renders again instead means the app's update did not run. posted and rejected collect the defaults reports of each
-// post as it returns, so a caller still has them when a later step throws.
-Map _naSave(Long id, Map context, Map supplied, String from, boolean existing, List posted, List rejected) {
-    Map label = [:]
-    Map page = context
-    Map pending = supplied
-    boolean changed = false
-    List revealing = supplied.keySet().findAll { context.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
-    if (_naDone(context) && revealing) {
-        Map change = _nfPrepare(id, page, pending, null, 'hub_set_native_app')
-        Map answer = _nfRun(id, change, posted, rejected)
-        label = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
-        changed = true
-        page = _nfContext(id, answer.model, from)
-        pending = [:]
-    }
-    String done = _naDone(page)
-    Map plan
-    try { plan = _nfPrepare(id, page, pending, done, 'hub_set_native_app') }
-    catch (IllegalArgumentException refused) {
-        if (!changed) throw refused
-        if (!existing) throw new IllegalArgumentException("The first page accepted ${revealing.join(', ')}, but the page that save rendered needs more before its Done (${refused.message})".toString())
-        throw new IllegalArgumentException("${supplied.keySet().join(', ')} saved, but the page that save rendered refused its Done (${refused.message}); its Done was not pressed. Set what it now asks for in another call.".toString())
-    }
-    Map answer = (pending || done) ? _nfRun(id, plan, posted, rejected) : null
-    if (answer?.labelRestored || answer?.labelLost) label = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
-    [answer: answer, done: done, page: page.page.name?.toString(), committed: done == '_action_update|Done|' && answer?.model?.location != null,
-     wrote: changed || answer?.posted == true] + label
+// post as it returns, so a caller still has them when a later step throws. labelSeen gets the label check of a mode
+// write before the Done is sent, and a page error the save went past, for the caller's reply.
+Map _naSave(Long id, Map context, Map supplied, String from, boolean existing, List posted, List rejected, Map labelSeen) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map label = [:]
+        Map page = context
+        Map pending = supplied
+        boolean changed = false
+        List revealing = supplied.keySet().findAll { context.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
+        if (_naDone(context) && revealing) {
+            Map change = _nfPrepare(id, page, pending, null, 'hub_set_native_app') + [labelSeen: labelSeen]
+            Map answer
+            try { answer = _nfRun(id, change, posted, rejected) }
+            catch (Exception broken) {
+                // The hub saved the fields and an update's Done still runs, as in the browser. The page that failed shows no
+                // Done, so the first page's is sent, without its fields: they hold the values from before the save.
+                // Nothing is checked again: the save can have removed a device the fields name.
+                if (!existing || !change.posted) throw broken
+                _nfPageError(id, broken, change)
+                Map finish = change + [control: context.controls.get(_naDone(context)), body: [:] + change.envelope, relabel: null, defaults: [], rejected: [], posted: false]
+                answer = _nfRun(id, finish, posted, rejected)
+                return [answer: answer, done: _naDone(context), page: context.page.name?.toString(), committed: _naDone(context) == '_action_update|Done|' && answer.model?.location != null,
+                        wrote: true] + labelSeen.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
+            }
+            label = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
+            changed = true
+            page = _nfContext(id, answer.model, from, context.lock)
+            pending = [:]
+        }
+        String done = _naDone(page)
+        Map plan
+        try { plan = _nfPrepare(id, page, pending, done, 'hub_set_native_app') }
+        catch (IllegalArgumentException refused) {
+            if (!changed) throw refused
+            if (!existing) throw new IllegalArgumentException("The first page accepted ${revealing.join(', ')}, but the page that save rendered needs more before its Done (${refused.message})".toString())
+            throw new IllegalArgumentException("${supplied.keySet().join(', ')} saved, but the page that save rendered refused its Done (${refused.message}); its Done was not pressed. Set what it now asks for in another call.".toString())
+        }
+        Map answer = (pending || done) ? _nfRun(id, plan + [labelSeen: labelSeen], posted, rejected) : null
+        if (answer?.labelRestored || answer?.labelLost) label = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
+        [answer: answer, done: done, page: page.page.name?.toString(), committed: done == '_action_update|Done|' && answer?.model?.location != null,
+         wrote: changed || answer?.posted == true] + label
+    }.call(null)
 }
 
 // Folds the label repair of a mode write into a create or update result.
-private void _naLabelResult(Map result, Map saved, List notes) {
+private void _naLabelResult(Map result, Map saved, List notes, Map seen) {
+    if (seen.pageError) notes << seen.pageError
     if (saved.labelRestored) {
         result.labelRestored = true
         notes << _nfLabelRestoredNote()
@@ -3099,6 +3147,15 @@ private void _naLabelResult(Map result, Map saved, List notes) {
     result.fieldsNotLanded = ((result.fieldsNotLanded ?: []) + ['label']).unique()
     result.fieldsApplied = result.fieldsApplied - ['label']
     result.error = ([result.error, _nfLabelLostError(saved.labelLost)] - null).join(' ')
+}
+
+// A create or update that failed after its mode write keeps that write's label check, as a form failure does.
+private Map _naFailureLabel(Map failed, Map seen) {
+    Map labelled = _nfLabelReport(seen)
+    if (labelled.error) failed.error = ([failed.error, labelled.error] - null).join(' ')
+    String note = ([labelled.note, seen.pageError] - null).join(' ')
+    if (note) failed.note = "${note} ${failed.note}".toString()
+    failed + labelled.findAll { k, v -> k in ['fieldsNotLanded', 'labelRestored'] }
 }
 
 // A written value as the hub stores it: device ids, sorted lists, and the browser's text cleanup.
@@ -3166,7 +3223,8 @@ private String _naRemoveUnfinished(Long id) {
 // A create refused once its child exists: the hub was already written, so the refusal is a result
 // and the child is removed.
 // report: the defaults reports of the app's posts, returned only when the app could not be removed.
-private Map _naRefusedCreate(String type, Long childId, String message, String guide, String advice = null, String note = null, Map report = [:]) {
+private Map _naRefusedCreate(String type, Long childId, String message, String guide, String advice = null, String note = null, Map report = [:], String pageError = null) {
+    if (pageError) guide = " ${pageError}${guide}".toString()
     String reason = message?.toString()?.replaceFirst(/\.?$/, '.')
     String cleanup = _naRemoveUnfinished(childId)
     if (cleanup == null) return [success: false, appType: type, error: "${reason} The new app was removed, so no ${type} was created${advice ? '; ' + advice : ''}.".toString(),
@@ -3249,17 +3307,18 @@ private Map _naCreate(Map args) {
         }
         Map saved
         List posted = [], rejected = []
-        try { saved = _naSave(childId, child, supplied, null, false, posted, rejected) }
+        Map seen = [:]
+        try { saved = _naSave(childId, child, supplied, null, false, posted, rejected, seen) }
         catch (IllegalArgumentException refused) {
             // Only an input the first post revealed can be refused here: that post saved the page, but
             // the Done never ran, so the app is removed like any other refused create.
             List revealing = supplied.keySet().findAll { child.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
             return _naRefusedCreate(type, childId, refused.message, guide,
-                "create without ${revealing.join(', ')} and finish it with update or form".toString(), null, _nfDefaultsReport(posted, rejected))
+                "create without ${revealing.join(', ')} and finish it with update or form".toString(), null, _nfDefaultsReport(posted, rejected), seen.pageError)
         } catch (Exception failure) {
             Map masked = _nfFailureLogged(childId, "hub_set_native_app create: saving the first page of new app ${childId} failed".toString(), failure)
-            return [success: false, partial: true, appType: type, appId: childId, error: masked.error,
-                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()] + _nfDefaultsReport(posted, rejected)
+            return _naFailureLabel([success: false, partial: true, appType: type, appId: childId, error: masked.error,
+                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + _nfDefaultsReport(posted, rejected)
         }
         boolean refusedDone = saved.done && !saved.committed && saved.done != '_action_done|Done|'
         if (refusedDone) {
@@ -3269,22 +3328,22 @@ private Map _naCreate(Map args) {
                 Map model = saved.answer?.model?.configPage instanceof Map ? saved.answer.model : _nfPage(childId)
                 asks = _nfContext(childId, model).get('fields').values().findAll { it.required && !it.present && !it.disabled }*.name
             } catch (Exception unreadable) {
-                mcpLog('warn', 'rm-native', "hub_set_native_app create: reading what the refused page of app ${childId} asks for failed: ${unreadable.message}")
+                _nfFailureLogged(childId, "hub_set_native_app create: reading what the refused page of app ${childId} asks for failed".toString(), unreadable)
             }
             return _naRefusedCreate(type, childId, "The hub rendered the first page again instead of accepting its Done, so the app was not installed" +
                 (asks ? "; the page asks for ${asks.join(', ')}" : ''), guide, null,
-                "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected))
+                "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected), seen.pageError)
         }
         Map written = saved.wrote ? supplied : [:]
         Map report = _nfDefaultsReport(posted, rejected)
         Map back
         try { back = _naReadBack(childId, child, written) }
         catch (Exception failure) {
-            mcpLogError('rm-native', "hub_set_native_app create: reading back new app ${childId} failed", failure)
-            return [success: false, appType: type, appId: childId, fieldsUnverified: written.keySet().collect { it.toString() }] +
+            Map masked = _nfFailureLogged(childId, "hub_set_native_app create: reading back new app ${childId} failed".toString(), failure)
+            return _naFailureLabel([success: false, appType: type, appId: childId, fieldsUnverified: written.keySet().collect { it.toString() }] +
                    (saved.done && !saved.committed ? [committed: false] : [:]) +
-                   [error: "App ${childId} was saved, but reading it back failed: ${failure.message}".toString(),
-                    note: "Check it with hub_get_app_config(appId=${childId}, includeSettings=true) before changing it; do not create it again.${guide}".toString()] + report
+                   [error: "App ${childId} was saved, but reading it back failed: ${masked.error}".toString(),
+                    note: "Check it with hub_get_app_config(appId=${childId}, includeSettings=true) before changing it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + report
         }
         Map result = [success: back.notLanded.isEmpty(), appId: childId, appType: type, label: back.model.app?.label?.toString(),
                       fieldsApplied: written.keySet().collect { it.toString() } - back.notLanded - back.consumed] + report
@@ -3297,7 +3356,7 @@ private Map _naCreate(Map args) {
             notes << "The hub did not store the value written for ${back.notLanded.join(', ')}; inspect the page with operation:'form' before retrying."
         }
         if (back.consumed) notes << _naConsumedNote(back.consumed)
-        _naLabelResult(result, saved, notes)
+        _naLabelResult(result, saved, notes, seen)
         boolean doneSaves = saved.done == '_action_done|Done|' && !saved.committed
         if (doneSaves) {
             result.committed = false
@@ -3353,7 +3412,7 @@ Map _naCreateButtonRule(Map args) {
     List posted = [], rejected = []
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
-        backup = _nfBackup(controllerId, controller, null)
+        backup = _nfBackup(controllerId, controller, null, 'pre-native-create')
         Map context = _nfContext(controllerId, _nfPage(controllerId))
         Map setBut = _naSetBut(context, wanted)
         Map dead = setBut ? null : _naDeadButtonRule(controller, "${number}.${event}".toString())
@@ -3369,8 +3428,9 @@ Map _naCreateButtonRule(Map args) {
             if (defined) throw new IllegalArgumentException("Button ${number} on controller ${controllerId} offers no rule to create for ${event}; it offers ${defined}. That event may already have a rule.".toString())
             Map add = context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'addBut' }
             if (!add) throw new IllegalArgumentException("Button Controller ${controllerId} renders no Add Button control. Assign its button device first: hub_set_native_app(operation:'update', appId:${controllerId}, args:{fields:{buttonDev:['<device id>']}}, confirm:true).".toString())
+            Map addPlan = _nfPrepare(controllerId, context, [:], add.controlId, 'hub_set_native_app')
             attempted = true
-            context = _nfContext(controllerId, _nfRun(controllerId, _nfPrepare(controllerId, context, [:], add.controlId, 'hub_set_native_app'), posted, rejected).model)
+            context = _nfContext(controllerId, _nfRun(controllerId, addPlan, posted, rejected).model)
             List offered = context.get('fields').newBut?.options*.value
             if (!(number.toString() in offered)) {
                 // The page's own Cancel leaves add-button mode; a fresh render confirms the controller is as before.
@@ -3393,8 +3453,9 @@ Map _naCreateButtonRule(Map args) {
             setBut = _naSetBut(context, wanted)
             if (!setBut) throw new IllegalStateException("Button ${number} was added, but the controller offers no rule to create for ${event}".toString())
         }
+        Map rulePlan = _nfPrepare(controllerId, context, [:], setBut.controlId, 'hub_set_native_app')
         attempted = true
-        Map answer = _nfRun(controllerId, _nfPrepare(controllerId, context, [:], setBut.controlId, 'hub_set_native_app'), posted, rejected)
+        Map answer = _nfRun(controllerId, rulePlan, posted, rejected)
         Map opened = answer.navigation ?: _nfNavigation(controllerId, answer.model)
         Long ruleId = opened?.appId == controllerId ? null : opened?.appId
         openedId = ruleId
@@ -3406,13 +3467,14 @@ Map _naCreateButtonRule(Map args) {
          note: "Created button rule ${ruleId}; the controller seeded its trigger (button ${number} ${event}). Author its actions with hub_set_rule(operation:'update', ruleId:${ruleId}, args:{changes:[...]}, confirm:true); it shows as not installed until it has one.${guide}".toString()] + _nfDefaultsReport(posted, rejected)
     } catch (Exception failure) {
         if (failure instanceof IllegalArgumentException && !attempted) throw failure
-        mcpLogError('rm-native', "hub_set_native_app create: button rule under controller ${controllerId} failed", failure)
-        if (!attempted) return [success: false, appType: 'button_rule', controllerId: controllerId, error: failure.message?.toString(), backup: backup, note: "Nothing was changed.${guide}".toString()]
-        Map partial = [success: false, partial: true, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, error: failure.message?.toString(), backup: backup]
+        Map masked = _nfFailureLogged(controllerId, "hub_set_native_app create: button rule under controller ${controllerId} failed".toString(), failure)
+        String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
+        if (!attempted) return [success: false, appType: 'button_rule', controllerId: controllerId, error: masked.error, backup: backup, note: "Nothing was changed.${guide}${unchecked}".toString()]
+        Map partial = [success: false, partial: true, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, error: masked.error, backup: backup]
         if (openedId != null) partial.openedAppId = openedId
         partial.note = ("The controller may now hold button ${number} or a new rule" + (openedId != null ? " (it opened app ${openedId})" : '') +
             ". Open it with hub_set_native_app(operation:'form', appId:${controllerId}, args:{steps:[{kind:'open'}]}, confirm:true) before retrying" +
-            (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this call." : '.') + guide).toString()
+            (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this call." : '.') + guide + unchecked).toString()
         return partial + _nfDefaultsReport(posted, rejected)
     } finally { _nfForgetApp(controllerId, attempted); _nfRelease(controllerId) }
 }
@@ -3436,10 +3498,11 @@ private Map _naUpdate(Long id, Map args) {
     boolean attempted = false
     List posted = []
     List notPosted = []
+    Map seen = [:]
+    Map context
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
-        backup = _nfBackup(id, nativeApp, page)
-        Map context
+        backup = _nfBackup(id, nativeApp, page, 'pre-native-update')
         String root = null
         String rendering = 'its default page'
         try {
@@ -3459,14 +3522,14 @@ private Map _naUpdate(Long id, Map args) {
         if (page && context.page.name != page) throw new IllegalArgumentException("App ${id} renders no page '${page}' (the hub rendered '${context.page.name}'); hub_get_app_config lists the pages a page links to under page.hrefs. Nothing was written.".toString())
         _nfPrepare(id, context, fields, _naDone(context), 'hub_set_native_app')
         attempted = true
-        Map saved = _naSave(id, context, fields, subPage ? root : null, true, posted, notPosted)
+        Map saved = _naSave(id, context, fields, subPage ? root : null, true, posted, notPosted, seen)
         boolean committed = saved.committed
         String uncommitted = null
         // A Done the hub answered by rendering a page again is a refusal; a page with no Done refused nothing.
         boolean refused = false
         if (saved.done == '_action_previous|Done|') {
             // The sub-page's Done returns to its root page, whose own Done commits the app.
-            Map parent = _nfContext(id, saved.answer.model)
+            Map parent = _nfContext(id, saved.answer.model, null, context.lock)
             if (parent.controls.containsKey('_action_update|Done|')) {
                 Map commit = _nfPrepare(id, parent, [:], '_action_update|Done|', 'hub_set_native_app')
                 Map reply = _nfRun(id, commit, posted, notPosted)
@@ -3484,10 +3547,10 @@ private Map _naUpdate(Long id, Map args) {
         Map back
         try { back = _naReadBack(id, context, fields, subPage ? page : null) }
         catch (Exception failure) {
-            mcpLogError('rm-native', "hub_set_native_app update: reading back app ${id} failed", failure)
-            return [success: false, appId: id, fieldsUnverified: fields.keySet().collect { it.toString() }, backup: backup,
-                    error: "App ${id} was updated, but reading it back failed: ${failure.message}".toString(),
-                    note: ((uncommitted ? uncommitted + ' ' : '') + "Check it with hub_get_app_config(appId=${id}, includeSettings=true) before changing it again.${guide}").toString()] + report
+            Map masked = _nfFailureLogged(id, "hub_set_native_app update: reading back app ${id} failed".toString(), failure, context.lock)
+            return _naFailureLabel([success: false, appId: id, fieldsUnverified: fields.keySet().collect { it.toString() }, backup: backup,
+                    error: "App ${id} was updated, but reading it back failed: ${masked.error}".toString(),
+                    note: ((uncommitted ? uncommitted + ' ' : '') + "Check it with hub_get_app_config(appId=${id}, includeSettings=true) before changing it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}").toString()], seen) + report
         }
         Map result = [success: back.notLanded.isEmpty() && !refused, appId: id] + (refused ? [error: uncommitted] : [:]) +
             [fieldsApplied: fields.keySet().collect { it.toString() } - back.notLanded - back.consumed, backup: backup] + report
@@ -3500,21 +3563,22 @@ private Map _naUpdate(Long id, Map args) {
             result.fieldsConsumed = back.consumed
             notes << _naConsumedNote(back.consumed)
         }
-        _naLabelResult(result, saved, notes)
+        _naLabelResult(result, saved, notes, seen)
         if (refused) notes << 'fieldsApplied lists the fields the hub stored although it refused the Done.'
         else if (uncommitted) notes << uncommitted
         if (notes) result.note = notes.join(' ') + guide
         return result
     } catch (IllegalArgumentException refused) {
         if (!attempted) throw refused
-        return _naUpdateFailure(id, refused, backup, true, guide) + _nfDefaultsReport(posted, notPosted)
+        return _naFailureLabel(_naUpdateFailure(id, refused, backup, true, guide, context?.lock), seen) + _nfDefaultsReport(posted, notPosted)
     } catch (Exception failure) {
-        return _naUpdateFailure(id, failure, backup, attempted, guide) + _nfDefaultsReport(posted, notPosted)
+        return _naFailureLabel(_naUpdateFailure(id, failure, backup, attempted, guide, context?.lock), seen) + _nfDefaultsReport(posted, notPosted)
     } finally { _nfForgetApp(id, attempted); _nfRelease(id) }
 }
 
-private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide) {
-    Map masked = _nfFailureLogged(id, "hub_set_native_app update failed for app ${id}".toString(), failure)
+// lock: the first page's lock codes and passwords, as the failure can still quote one this update replaced.
+private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide, Map lock) {
+    Map masked = _nfFailureLogged(id, "hub_set_native_app update failed for app ${id}".toString(), failure, lock)
     String recovery = attempted ? "Some fields may already be saved. Open the app with hub_set_native_app(operation:'form', appId:${id}, args:{steps:[{kind:'open'}]}, confirm:true) to see what it holds before retrying" +
         (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this update." : '.') : 'Nothing was written.'
     [success: false, appId: id, partial: attempted, error: masked.error, backup: backup, note: (recovery + guide + (masked.unchecked ? ' ' + masked.unchecked : '')).toString()]

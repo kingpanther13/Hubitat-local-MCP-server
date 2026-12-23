@@ -931,6 +931,27 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('QTOK333') && !JsonOutput.toJson(result).contains('UPW444')
     }
 
+    def "includeStatus hides a lock code in the state's action text, also one the settings no longer hold"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        hubGet.register('/installedapp/statusJson/35') { params ->
+            JsonOutput.toJson([appState: [[name: 'actionTable', value: "deleteCode(3, '735102') on Front door"], [name: 'lampText', value: 'setColorTemperature(2700) on Lamp']],
+                appSettings: lock ? [[name: 'myCapab.1', type: 'enum', value: 'Lock'], [name: 'cCmd.1', type: 'enum', value: 'deleteCode'], [name: 'cpVal2.1', type: 'text', value: '12']] : [],
+                eventSubscriptions: [], scheduledJobs: []])
+        }
+
+        when:
+        def state = script.toolGetAppConfig([appId: 35, includeStatus: true]).appState.collectEntries { [(it.name): it.value] }
+
+        then:
+        state.actionTable == "deleteCode(3, '${lock ? '***redacted (password)***' : '735102'}') on Front door"
+        state.lampText == 'setColorTemperature(2700) on Lamp'
+
+        where:
+        lock << [true, false]
+    }
+
     // Live: with Hide access tokens on and Hide credentials off, allLocalVars.accessToken.value read in clear while the
     // page's locals paragraph in the same response read the access-token marker.
     @spock.lang.Unroll
@@ -1892,14 +1913,16 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         given:
         settingsMap.enableRead = true
         String url = 'http://x.test/api?apikey=KEY123&mode=on&token=TOK456&access_token=AT789'
-        def sections = [[title: '', input: [], body: [
+        def sections = [[title: '', input: [[name: 'editParam', type: 'enum', title: 'Edit parameter', options: [['1': '1'], ['2': '482913']]]], body: [
             [element: 'href', page: 'doActPage', title: 'Edit Actions', description: "GET ${url}<br>Lock: setCode(1, 482913, Guest)".toString()],
             [element: 'paragraph', description: "Run: setCode(1, 482913, Guest) then GET ${url}".toString()]]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
             makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections],
-                               settings: ['httper.1': url, 'cCmd.2': 'setCode', 'cpVal1.2': '1', 'cpVal2.2': '482913', 'cpVal3.2': 'Guest', 'cpVal2.3': '482913']])
+                               settings: ['httper.1': url, 'cCmd.2': 'setCode', 'cpVal1.2': '1', 'cpVal2.2': '482913', 'cpVal3.2': 'Guest', 'cpVal2.3': '482913',
+                                          'myCapab.4': 'Lock', 'cCmd.4': 'deleteCode', 'cpVal1.4': '3', 'cpVal2.4': '735102',
+                                          'myCapab.5': 'SecurityKeypad', 'cCmd.5': 'deleteCode', 'cpVal1.5': '3', 'cpVal2.5': '648205']])
         }
-        registerStatusJson(['httper.1': 'text', 'cCmd.2': 'enum', 'cpVal1.2': 'text', 'cpVal2.2': 'text', 'cpVal3.2': 'text', 'cpVal2.3': 'text'])
+        registerStatusJson(['myCapab.5': 'enum', 'cCmd.5': 'enum', 'cpVal1.5': 'text', 'cpVal2.5': 'text', 'myCapab.4': 'enum', 'cCmd.4': 'enum', 'cpVal1.4': 'text', 'cpVal2.4': 'text', 'httper.1': 'text', 'cCmd.2': 'enum', 'cpVal1.2': 'text', 'cpVal2.2': 'text', 'cpVal3.2': 'text', 'cpVal2.3': 'text'])
 
         when:
         def result = script.toolGetAppConfig([appId: 35, includeSettings: true])
@@ -1909,11 +1932,36 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.settings['httper.1'] == 'http://x.test/api?apikey=***redacted (password)***&mode=on&token=***redacted (password)***&access_token=AT789'
         ['cpVal1.2', 'cpVal2.2', 'cpVal3.2'].every { result.settings[it] == '***redacted (password)***' }
         result.settings['cpVal2.3'] == '482913'
+        // A lock or keypad action whose command was changed still holds the code.
+        ['4', '5'].every { result.settings["cpVal1.${it}".toString()] == '3' && result.settings["cpVal2.${it}".toString()] == '***redacted (password)***' }
         result.page.hrefs[0].description == 'GET http://x.test/api?apikey=***redacted (password)***&mode=on&token=***redacted (password)***&access_token=AT789Lock: setCode(1, ***redacted (password)***, ***redacted (password)***)'
         !text.contains('KEY123') && !text.contains('TOK456')
         // Guest is a setCode parameter masked in settings, so the page masks it too.
         result.page.sections[0].paragraphs[0].contains('setCode(1, ***redacted (password)***, ***redacted (password)***)')
-        result.settingsRedactionNote.contains('lock-code custom action (setCode)')
+        result.settingsRedactionNote.contains('lock-code custom action (setCode) and any of four or more digits on another lock or keypad action')
+        result.page.sections[0].inputs.find { it.name == 'editParam' }.options*.label == ['1', '***redacted (password)***']
+    }
+
+    // Live: Rule Machine's action editor prints the open action's values in a Parameters line.
+    @spock.lang.Unroll
+    def "with a lock action in the rule, the Parameters line of open action #open reads #shown"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [[name: "cCmd.${open}".toString(), type: 'text', title: 'Command']], body: [
+            [element: 'paragraph', description: "Editing: ${command}(2700) on X".toString()], [element: 'paragraph', description: 'Parameters: 2700']]]]
+        hubGet.register('/installedapp/configure/json/35/doActPage') { params ->
+            makeAppConfigJson([configPage: [name: 'doActPage', title: 'Action', install: false, refreshInterval: null, sections: sections],
+                               settings: ['myCapab.5': 'Lock', 'cCmd.5': 'deleteCode', 'myCapab.3': 'SwitchLevel', 'cCmd.3': 'setLevel']])
+        }
+        registerStatusJson(['myCapab.5': 'enum', 'cCmd.5': 'enum', 'myCapab.3': 'enum', 'cCmd.3': 'enum'])
+
+        expect:
+        JsonOutput.toJson(script.toolGetAppConfig([appId: 35, pageName: 'doActPage']).page).contains("Parameters: ${shown}")
+
+        where:
+        open | command      | shown
+        3    | 'setLevel'   | '2700'
+        5    | 'deleteCode' | '***redacted'
     }
 
     // A URL parameter is judged by the credential-name test settings use, as a device value is: key= reads as stored.
@@ -2190,7 +2238,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def result = script.toolGetAppConfig([appId: 35, includeStatus: true])
 
         then:
-        result.statusRedactionNote == "This client's token always reads credential-named appState values, URL secrets inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
+        result.statusRedactionNote == "This client's token always reads credential-named appState values, URL secrets and lock codes inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
         !JsonOutput.toJson(result).contains('tok-123') && !JsonOutput.toJson(result).contains('secret-api-key')
 
         cleanup:

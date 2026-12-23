@@ -47,7 +47,7 @@ Same rule as [BAT-v2.md](./BAT-v2.md): the `test_prompt` fed to the sub-agent un
 
 Every test that creates or modifies a rule must assert, before tearing down. Individual tests refer to these invariants by number:
 
-1. **[INV-1]** `hub_read_apps_code.hub_get_app_config(appId=<ruleId>)` returns `configPage.error == null` (UI renders cleanly; guards the line-1958 `.size()` render-crash class from Phase 1).
+1. **[INV-1]** `hub_read_apps_code.hub_get_app_config(appId=<ruleId>)` returns no top-level `configPageError` key, which is where the tool reports the hub's page error (UI renders cleanly).
 2. **[INV-2]** `statusJson.eventSubscriptions.length > 0` when the rule has at least one non-HTTP trigger. Exceptions where INV-2 does NOT apply: triggerless rules, rules whose triggers are all End Point (Local/Cloud), Private Boolean, "Rule paused" or disabled triggers, time-only triggered rules where `eventSubscriptions` may be empty but `scheduledJobs` is populated instead.
 3. **[INV-3]** For every multi-device capability setting touched (trigger-side OR action-side), `statusJson.appSettings[<name>].multiple == true`. This is the flag-poisoning regression guard — applies to `tDev<N>` trigger inputs, multi-device action inputs (`Capture Devices`, `Restore Devices`, `Refresh devices`, etc.), multi-device Wait-for-Events slots, and any other `multiple=true` capability input.
 4. **[INV-4]** No stale `state.editCond` (absent or null in appState).
@@ -91,7 +91,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI calls `hub_manage_rule_machine.hub_set_rule(operation="create", args={parentId:<Rule Machine app id>, name:'BAT-RM-Empty Create'}, confirm=true)`, captures the returned `ruleId`, then reads it back with `hub_set_rule(operation="read")` or `hub_read_apps_code.hub_get_app_config(appId=ruleId)`. Post-test invariant: [INV-1] `configPage.error == null`. With no triggers, `statusJson.eventSubscriptions` may be empty — that's expected for a triggerless rule. Teardown succeeds with `{success: true}`.
+**Expected**: AI calls `hub_manage_rule_machine.hub_set_rule(operation="create", args={parentId:<Rule Machine app id>, name:'BAT-RM-Empty Create'}, confirm=true)`, captures the returned `ruleId`, then reads it back with `hub_set_rule(operation="read")` or `hub_read_apps_code.hub_get_app_config(appId=ruleId)`. Post-test invariant: [INV-1] no `configPageError`. With no triggers, `statusJson.eventSubscriptions` may be empty — that's expected for a triggerless rule. Teardown succeeds with `{success: true}`.
 
 ### T301 — Rename an existing rule
 
@@ -103,7 +103,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI opens the rule's main page and submits its label input (`origLabel`) with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`, then `hub_get_app_config(appId=ruleId)` returns the new label. Post-test invariants: [INV-1] `configPage.error == null` after the update (render guard), and the app's `label` field matches the new name.
+**Expected**: AI opens the rule's main page and submits its label input (`origLabel`) with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`, then `hub_get_app_config(appId=ruleId)` returns the new label. Post-test invariants: [INV-1] no `configPageError` after the update (render guard), and the app's `label` field matches the new name.
 
 ### T302 — Set rule notes (comments textarea)
 
@@ -115,7 +115,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI submits the main page's `comments` textarea with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`, then `hub_get_app_config(appId=ruleId)` shows the comments field unchanged. Post-test invariant: [INV-1] `configPage.error == null`; textarea whitespace is preserved exactly.
+**Expected**: AI submits the main page's `comments` textarea with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`, then `hub_get_app_config(appId=ruleId)` shows the comments field unchanged. Post-test invariant: [INV-1] no `configPageError`; textarea whitespace is preserved exactly.
 
 ### T303 — Enable Required Expression flag
 
@@ -127,7 +127,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI submits `useST=true` on the main page with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`. `hub_get_app_config(appId=ruleId)` shows `useST=true` and exposes the required-expression editor inputs. Post-test invariant: [INV-1] `configPage.error == null` — toggling useST often hits the `.size()` render-path bug, so this is a deliberate regression check.
+**Expected**: AI submits `useST=true` on the main page with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`. `hub_get_app_config(appId=ruleId)` shows `useST=true` and exposes the required-expression editor inputs. Post-test invariant: [INV-1] no `configPageError` — toggling useST often hits the `.size()` render-path bug, so this is a deliberate regression check.
 
 ### T304 — Convert rule to function mode
 
@@ -139,7 +139,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI submits `isFunction=true` on the main page with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`, then `hub_get_app_config(appId=ruleId)` returns `isFunction=true`. Post-test invariant: [INV-1] `configPage.error == null`.
+**Expected**: AI submits `isFunction=true` on the main page with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`, then `hub_get_app_config(appId=ruleId)` returns `isFunction=true`. Post-test invariant: [INV-1] no `configPageError`.
 
 ### T305 — Set all three logging options + dValues toggle
 
@@ -151,14 +151,14 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI submits `logging=['Events','Triggers','Actions']` (a list for the multi-select) and `dValues=true` on the main page with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`. `hub_get_app_config(appId=ruleId)` shows `logging` as a 3-element enum array and `dValues=true`. Post-test invariants: [INV-1] `configPage.error == null`; the enum array is not collapsed to a scalar (regression guard for list-vs-string marshaling).
+**Expected**: AI submits `logging=['Events','Triggers','Actions']` (a list for the multi-select) and `dValues=true` on the main page with `hub_set_rule(operation="form", ruleId, args={steps:[{kind:"open"}, {kind:"submit", expectPage:<main page>, fields:{...}}]}, confirm=true)`. `hub_get_app_config(appId=ruleId)` shows `logging` as a 3-element enum array and `dValues=true`. Post-test invariants: [INV-1] no `configPageError`; the enum array is not collapsed to a scalar (regression guard for list-vs-string marshaling).
 
 ### T306 — Full round-trip: many fields populated and surviving an updateRule re-init
 
 ```json
 {
   "setup_prompt": "Create a scratch native RM rule via hub_set_rule(operation='create', args={parentId:<Rule Machine app id>, name:'BAT-RM-Full Create'}, confirm=true). Capture the returned ruleId.",
-  "test_prompt": "STEP 1 (populate in one edit): In a single edit, populate the rule with every rule-level field at once — comments 'Created with every rule-level field populated', enable the Required Expression feature, mark it NOT a function, logging ['Triggers','Actions'], and enable Display Current Values. Verify the edit reports no config-page error and that all five fields were applied.\n\nSTEP 2 (read-back #1): Read the rule back including its settings. Assert every one of these round-trips: app.label === 'BAT-RM-Full Create'; settings.comments === the exact string; settings.useST === 'true'; settings.isFunction === 'false'; settings.logging is a JSON array === ['Triggers','Actions'] (length 2, NOT collapsed to CSV); settings.dValues === 'true'. The page paragraphs MUST include 'Define Required Expression' — this proves useST=true actually exposed the required-expression editor section.\n\nSTEP 3 (force a re-init): Press the rule's 'Update Rule' button to force it to re-initialize. Verify there is no config-page error.\n\nSTEP 4 (read-back #2, post re-init): Read the rule back again including its settings. Assert ALL fields from STEP 2 are still present with the same values and logging is STILL a 2-element array. This is the wire-format regression guard — enum-multi persisted from the in-memory write must survive the updateRule re-marshal.\n\nReport any field whose read value does not match what was sent, either after STEP 2 or after STEP 4.",
+  "test_prompt": "STEP 1 (populate in one edit): In a single edit, populate the rule with every rule-level field at once — comments 'Created with every rule-level field populated', enable the Required Expression feature, mark it NOT a function, logging ['Triggers','Actions'], and enable Display Current Values. Verify the edit reports no config-page error and that all five fields were applied.\n\nSTEP 2 (read-back #1): Read the rule back including its settings. Assert every one of these round-trips: app.label === 'BAT-RM-Full Create'; settings.comments === the exact string; settings.useST === 'true'; settings.isFunction === 'false'; settings.logging is a JSON array === ['Triggers','Actions'] (length 2, NOT collapsed to CSV); settings.dValues === 'true'. The page's links MUST include 'Define Required Expression' — this proves useST=true actually exposed the required-expression editor section.\n\nSTEP 3 (force a re-init): Press the rule's 'Update Rule' button to force it to re-initialize. Verify there is no config-page error.\n\nSTEP 4 (read-back #2, post re-init): Read the rule back again including its settings. Assert ALL fields from STEP 2 are still present with the same values and logging is STILL a 2-element array. This is the wire-format regression guard — enum-multi persisted from the in-memory write must survive the updateRule re-marshal.\n\nReport any field whose read value does not match what was sent, either after STEP 2 or after STEP 4.",
   "teardown_prompt": "Force-delete the rule via hub_delete_native_app(appId=<id>, force=true, confirm=true)."
 }
 ```
@@ -168,11 +168,13 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 **Pass criteria** (ALL must hold):
 - After STEP 2: `settings.comments`, `settings.useST`, `settings.isFunction`, `settings.logging`, `settings.dValues` all round-trip. `settings.logging` is a JSON array of exactly 2 strings `["Triggers","Actions"]` (NOT collapsed to the CSV string `"Triggers,Actions"`).
 - `app.label` round-trips as the rule name passed to the create-side `hub_set_rule`.
-- `useST=true` exposes the required-expression editor section (look for the 'Define Required Expression' paragraph on mainPage).
+- `useST=true` exposes the required-expression editor section (look for the 'Define Required Expression' link on mainPage).
 - After STEP 4: every field from STEP 2 is still present with unchanged values; `logging` is still a 2-element array.
-- [INV-1] `configPage.error == null` in both read-backs.
+- [INV-1] no `configPageError` in both read-backs.
 
 **Why create, then form**: `hub_set_rule(operation="create")` takes the rule's name and its document changes (triggers, actions, conditions, expressions, local variables). Rule-level fields (useST, logging, dValues, isFunction, comments) are main-page inputs, so they are written through `operation="form"`. The test still verifies the round-trip property that matters — five non-trivial fields applied together and persisting through an Update Rule re-init.
+
+**Last live run**: 2026-12-14, a C-7 test hub (firmware 2.5.3.149) running commit 53ecbe8c, driven by a fresh AI client given the prompts and which connector to use: pass -- one form submit wrote all five fields, both read-backs (before and after Update Rule) returned them unchanged with `logging` a 2-element array and no `configPageError`, and the 'Define Required Expression' link appeared with `useST=true` (in `page.hrefs`, not the paragraphs).
 
 ### T307 — Soft delete succeeds on childless rule
 
@@ -208,7 +210,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI calls `hub_call_rule(ruleId=ruleId, action='pause')` (verified paused), then `hub_call_rule(ruleId=ruleId, action='resume')` (verified active). Both return `{success: true}` with `rmAction` naming the pausRule button. Post-test invariant: [INV-1] `configPage.error == null` in both paused and resumed states.
+**Expected**: AI calls `hub_call_rule(ruleId=ruleId, action='pause')` (verified paused), then `hub_call_rule(ruleId=ruleId, action='resume')` (verified active). Both return `{success: true}` with `rmAction` naming the pausRule button. Post-test invariant: [INV-1] no `configPageError` in both paused and resumed states.
 
 ### T310 — Run Actions verb (runRuleAct)
 
@@ -245,31 +247,31 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI submits `dValues=true` and activates the 'Update Rule' control in one `hub_set_rule(operation="form")` workflow, re-running `initialize()`. Post-test invariants: [INV-1] `configPage.error == null`; `statusJson.eventSubscriptions.length > 0` (invariant #2); `appSettings['dValues']` shows the new value.
+**Expected**: AI submits `dValues=true` and activates the 'Update Rule' control in one `hub_set_rule(operation="form")` workflow, re-running `initialize()`. Post-test invariants: [INV-1] no `configPageError`; `statusJson.eventSubscriptions.length > 0` (invariant #2); `appSettings['dValues']` shows the new value.
 
 ### T313 — Done button (re-init + return)
 
 ```json
 {
   "setup_prompt": "Create a scratch rule via hub_set_rule with name='BAT-RM-Done Btn' with one trigger on 'BAT-RM Switch 1'. Remember the rule id.",
-  "test_prompt": "Simulate the 'Done' button press on the rule (whatever lifecycle path accomplishes a Done/commit). After Done, confirm by reading the rule back that it still has its trigger (statusJson.eventSubscriptions.length > 0) and that configPage.error is null. The Done button should re-run initialize() and resubscribe.",
+  "test_prompt": "Simulate the 'Done' button press on the rule (whatever lifecycle path accomplishes a Done/commit). After Done, confirm by reading the rule back that it still has its trigger (statusJson.eventSubscriptions.length > 0) and that configPageError is absent. The Done button should re-run initialize() and resubscribe.",
   "teardown_prompt": "Delete the rule via hub_delete_native_app(appId=ruleId, force=true)."
 }
 ```
 
-**Expected**: AI uses the appropriate Done / commit path — whichever primitive `hub_set_rule` invokes internally to simulate a Done-button click (may be a dedicated `hub_call_rule(action='done')`, or may be an implicit flush done by any successful `hub_set_rule` call). **Pass criterion**: any path that leaves the post-test invariants true qualifies — the specific tool call is not prescribed. **Skip condition**: if the implementation exposes neither a direct Done action nor an implicit commit-on-update, mark SKIPPED. Post-test invariants: [INV-1] `configPage.error == null`; [INV-2] `eventSubscriptions.length > 0`; [INV-3] `appSettings` for the trigger capability shows `multiple=true` if applicable.
+**Expected**: AI uses the appropriate Done / commit path — whichever primitive `hub_set_rule` invokes internally to simulate a Done-button click (may be a dedicated `hub_call_rule(action='done')`, or may be an implicit flush done by any successful `hub_set_rule` call). **Pass criterion**: any path that leaves the post-test invariants true qualifies — the specific tool call is not prescribed. **Skip condition**: if the implementation exposes neither a direct Done action nor an implicit commit-on-update, mark SKIPPED. Post-test invariants: [INV-1] no `configPageError`; [INV-2] `eventSubscriptions.length > 0`; [INV-3] `appSettings` for the trigger capability shows `multiple=true` if applicable.
 
 ### T314 — Multi-device trigger exercises multiple=true flag (regression guard)
 
 ```json
 {
   "setup_prompt": "Create two virtual switches named 'BAT-RM Switch 1' and 'BAT-RM Switch 2' via hub_manage_virtual_device if they do not exist.",
-  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-MultiDev Flag' with a single Switch trigger bound to BOTH 'BAT-RM Switch 1' and 'BAT-RM Switch 2' (multi-device capability input). After creation, read the rule back — you MUST verify that statusJson.appSettings for the switch capability input has multiple=true (NOT false, NOT missing). Also verify configPage.error is null and eventSubscriptions.length >= 2. This is the flag-poisoning regression check.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-MultiDev Flag' with a single Switch trigger bound to BOTH 'BAT-RM Switch 1' and 'BAT-RM Switch 2' (multi-device capability input). After creation, read the rule back — you MUST verify that statusJson.appSettings for the switch capability input has multiple=true (NOT false, NOT missing). Also verify configPageError is absent and eventSubscriptions.length >= 2. This is the flag-poisoning regression check.",
   "teardown_prompt": "Delete the rule via hub_delete_native_app(appId=ruleId, force=true). Leave the virtual switches in place for later tests."
 }
 ```
 
-**Expected**: AI creates the rule with both devices assigned to one capability input. Post-test invariants (all three MUST pass): [INV-1] `configPage.error == null` (#1); `statusJson.eventSubscriptions.length >= 2` (#2); `statusJson.appSettings[<trigger-input>].multiple == true` (#3 — the canonical marshal-flag regression). A falsy or missing `multiple` flag is a test failure.
+**Expected**: AI creates the rule with both devices assigned to one capability input. Post-test invariants (all three MUST pass): [INV-1] no `configPageError` (#1); `statusJson.eventSubscriptions.length >= 2` (#2); `statusJson.appSettings[<trigger-input>].multiple == true` (#3 — the canonical marshal-flag regression). A falsy or missing `multiple` flag is a test failure.
 
 ### T315 — Full round-trip: create → read → update several fields → read → delete
 
@@ -281,7 +283,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI executes all five steps in order, using only `hub_set_rule` (create) / `hub_get_app_config` / `hub_set_rule` (edit) / `hub_delete_native_app`. Post-test invariants at each read point: [INV-1] `configPage.error == null`; after step 3 the logging array has exactly 2 elements (not 3, not 1); useST=true exposes the required-expression editor section.
+**Expected**: AI executes all five steps in order, using only `hub_set_rule` (create) / `hub_get_app_config` / `hub_set_rule` (edit) / `hub_delete_native_app`. Post-test invariants at each read point: [INV-1] no `configPageError`; after step 3 the logging array has exactly 2 elements (not 3, not 1); useST=true exposes the required-expression editor section.
 
 ### T316 — Remove button (single-rule removal)
 
@@ -307,7 +309,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI calls `hub_manage_rule_machine.hub_set_rule` with a motion-active trigger spec referencing BAT-Motion-1, then `hub_read_apps_code.hub_get_app_config` to verify. Post-write invariants: [INV-1] `configPage.error == null`, `statusJson.eventSubscriptions.length >= 1` with `attribute='motion'`, `value='active'`. Teardown calls `hub_delete_native_app` and `hub_manage_virtual_device` delete for both devices.
+**Expected**: AI calls `hub_manage_rule_machine.hub_set_rule` with a motion-active trigger spec referencing BAT-Motion-1, then `hub_read_apps_code.hub_get_app_config` to verify. Post-write invariants: [INV-1] no `configPageError`, `statusJson.eventSubscriptions.length >= 1` with `attribute='motion'`, `value='active'`. Teardown calls `hub_delete_native_app` and `hub_manage_virtual_device` delete for both devices.
 
 ### T321 — Multi-device Switch trigger (MULTIPLE=TRUE REGRESSION GUARD)
 
@@ -499,7 +501,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Trigger references sunrise with offset=+30min. Round-trip preserves both the sunrise reference and the offset value. [INV-1] `configPage.error == null`. Failure here isolates the sunrise-offset code path from Days-of-Week concerns.
+**Expected**: Trigger references sunrise with offset=+30min. Round-trip preserves both the sunrise reference and the offset value. [INV-1] no `configPageError`. Failure here isolates the sunrise-offset code path from Days-of-Week concerns.
 
 ### T336b — Days of Week restriction (isolated from Certain Time mechanics)
 
@@ -511,7 +513,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Rule has a motion trigger plus Days-of-Week restriction with exactly [Mon, Tue, Wed, Thu, Fri] set, Sat and Sun unset. Round-trip preserves the exact set. [INV-1] `configPage.error == null`. [INV-2] `eventSubscriptions.length > 0`. Failure here isolates the day-mask storage/marshaling from time-related concerns. (Split from the original T336 — a single bundled test couldn't distinguish which mechanic broke.)
+**Expected**: Rule has a motion trigger plus Days-of-Week restriction with exactly [Mon, Tue, Wed, Thu, Fri] set, Sat and Sun unset. Round-trip preserves the exact set. [INV-1] no `configPageError`. [INV-2] `eventSubscriptions.length > 0`. Failure here isolates the day-mask storage/marshaling from time-related concerns. (Split from the original T336 — a single bundled test couldn't distinguish which mechanic broke.)
 
 ### T337 — Time of day, On a day, Periodic schedule
 
@@ -619,7 +621,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Rule has Local End Point + Cloud End Point trigger rows. Last Event Device trigger references the motion trigger. The token-bearing endpoint URLs are deliberately not exposed through MCP reads, so grading must not require URL retrieval. **Invariant exception**: for HTTP-triggered rules, `eventSubscriptions.length` may be 0 — verify [INV-1] `configPage.error == null` but DO NOT assert non-empty subscriptions. Device-based trigger in the same rule does produce subscriptions.
+**Expected**: Rule has Local End Point + Cloud End Point trigger rows. Last Event Device trigger references the motion trigger. The token-bearing endpoint URLs are deliberately not exposed through MCP reads, so grading must not require URL retrieval. **Invariant exception**: for HTTP-triggered rules, `eventSubscriptions.length` may be 0 — verify [INV-1] no `configPageError` but DO NOT assert non-empty subscriptions. Device-based trigger in the same rule does produce subscriptions.
 
 ### T346 — Multi-device Contact trigger (SECOND regression-guard case)
 
@@ -638,12 +640,12 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 ```json
 {
   "setup_prompt": "Create BAT virtual devices: 'BAT-Motion-U1' and 'BAT-Motion-U2' (Virtual Motion Sensors). Record IDs.",
-  "test_prompt": "Step 1: Create 'BAT-RM-Update Triggers' with a single trigger: BAT-Motion-U1 becomes active. Step 2: ADD a second trigger (BAT-Motion-U2 becomes active). Step 3: MODIFY the first trigger (change motion=active to motion=inactive). Step 4: REMOVE the second trigger. After each step, read the rule back and verify the exact trigger set. Assert configPage.error stays null throughout and eventSubscriptions updates accordingly.",
+  "test_prompt": "Step 1: Create 'BAT-RM-Update Triggers' with a single trigger: BAT-Motion-U1 becomes active. Step 2: ADD a second trigger (BAT-Motion-U2 becomes active). Step 3: MODIFY the first trigger (change motion=active to motion=inactive). Step 4: REMOVE the second trigger. After each step, read the rule back and verify the exact trigger set. Assert configPageError stays absent throughout and eventSubscriptions updates accordingly.",
   "teardown_prompt": "Delete the rule and remove both motion sensors."
 }
 ```
 
-**Expected**: `hub_set_rule(operation="create")` with one trigger → `operation="update"` appending a trigger (2 triggers) → `operation="update"` editing trigger 1 by its native ID (2 triggers, first one now motion=inactive) → `operation="update"` with a `delete` change for trigger 2 (1 trigger). Each step: [INV-1] `configPage.error == null`, [INV-2] `eventSubscriptions` reflects current trigger set. No stale subscriptions linger after removal.
+**Expected**: `hub_set_rule(operation="create")` with one trigger → `operation="update"` appending a trigger (2 triggers) → `operation="update"` editing trigger 1 by its native ID (2 triggers, first one now motion=inactive) → `operation="update"` with a `delete` change for trigger 2 (1 trigger). Each step: [INV-1] no `configPageError`, [INV-2] `eventSubscriptions` reflects current trigger set. No stale subscriptions linger after removal.
 
 ### T348 — Delete rule with triggers (force vs soft delete)
 
@@ -662,12 +664,12 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 ```json
 {
   "setup_prompt": "Create BAT virtual devices: 'BAT-RT-Motion' (motion), 'BAT-RT-Sw1' and 'BAT-RT-Sw2' (switches, for multi-device), 'BAT-RT-Temp' (temperature), 'BAT-RT-Lock' (lock). Create hub variable 'BAT_RT_var' (number, init 0). Record all IDs.",
-  "test_prompt": "Create 'BAT-RM-Round Trip Sampler' as a comprehensive coverage test with SIX triggers in one rule: (1) BAT-RT-Motion active as a CONDITIONAL TRIGGER with attached condition (BAT-RT-Lock is unlocked), (2) BAT-RT-Sw1 + BAT-RT-Sw2 as a SINGLE multi-device Switch trigger (any turns on), (3) BAT-RT-Temp > 75 with AND-STAYS for 5 minutes, (4) Mode changes to Day, (5) hub variable BAT_RT_var > 10, (6) Certain Time: 08:00 on weekdays only. Then: (A) Read the rule back and verify ALL six triggers are present with their flags/values. (B) Read statusJson and assert `configPage.error == null`, `eventSubscriptions.length >= 5` (one per non-HTTP trigger including each multi-device member), and CRITICALLY `appSettings[<multi-device tDev>].multiple == true`. (C) Report any trigger whose round-trip value doesn't match what was sent.",
+  "test_prompt": "Create 'BAT-RM-Round Trip Sampler' as a comprehensive coverage test with SIX triggers in one rule: (1) BAT-RT-Motion active as a CONDITIONAL TRIGGER with attached condition (BAT-RT-Lock is unlocked), (2) BAT-RT-Sw1 + BAT-RT-Sw2 as a SINGLE multi-device Switch trigger (any turns on), (3) BAT-RT-Temp > 75 with AND-STAYS for 5 minutes, (4) Mode changes to Day, (5) hub variable BAT_RT_var > 10, (6) Certain Time: 08:00 on weekdays only. Then: (A) Read the rule back and verify ALL six triggers are present with their flags/values. (B) Read statusJson and assert no `configPageError`, `eventSubscriptions.length >= 5` (one per non-HTTP trigger including each multi-device member), and CRITICALLY `appSettings[<multi-device tDev>].multiple == true`. (C) Report any trigger whose round-trip value doesn't match what was sent.",
   "teardown_prompt": "Delete the rule, all five BAT-RT-* virtual devices, and hub variable BAT_RT_var."
 }
 ```
 
-**Expected**: The capstone test — exercises conditional-trigger flag, multi-device multiple=true flag, and-stays duration, Mode, Variable, and Certain Time with Days of Week restriction all in one rule. **ALL invariants must hold**: [INV-1] `configPage.error == null`, [INV-2] `eventSubscriptions.length >= 5`, [INV-3] `appSettings[<multi-device tDev>].multiple == true`, [INV-4] no stale `state.editCond`. Any divergence between sent and read-back values is a FAIL. This test is the comprehensive regression guard for Phase 2.
+**Expected**: The capstone test — exercises conditional-trigger flag, multi-device multiple=true flag, and-stays duration, Mode, Variable, and Certain Time with Days of Week restriction all in one rule. **ALL invariants must hold**: [INV-1] no `configPageError`, [INV-2] `eventSubscriptions.length >= 5`, [INV-3] `appSettings[<multi-device tDev>].multiple == true`, [INV-4] no stale `state.editCond`. Any divergence between sent and read-back values is a FAIL. This test is the comprehensive regression guard for Phase 2.
 
 ## Section 3: Actions across all categories (T350–T399)
 
@@ -681,7 +683,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI calls `hub_manage_rule_machine.hub_set_rule` with `name='BAT-RM-SwitchBundle'`, a `certainTime` trigger, and a 4-entry actions list covering on/off/toggle/flash. Calls `hub_get_app_config(appId=ruleId)` — response `actions` array has 4 entries referencing the 4 BAT-RM-Sw* device IDs in order. Invariants: [INV-1] `configPage.error == null`; [INV-2] `statusJson.eventSubscriptions.length > 0`; [INV-3] the first action targets 2 devices (BAT-RM-Sw1 + BAT-RM-Sw2) — assert `statusJson.appSettings[<action-1-device-input>].multiple == true` (action-side flag-poisoning regression guard — the Phase 1 bug affects multi-device inputs on both the trigger and action sides). Teardown successful.
+**Expected**: AI calls `hub_manage_rule_machine.hub_set_rule` with `name='BAT-RM-SwitchBundle'`, a `certainTime` trigger, and a 4-entry actions list covering on/off/toggle/flash. Calls `hub_get_app_config(appId=ruleId)` — response `actions` array has 4 entries referencing the 4 BAT-RM-Sw* device IDs in order. Invariants: [INV-1] no `configPageError`; [INV-2] `statusJson.eventSubscriptions.length > 0`; [INV-3] the first action targets 2 devices (BAT-RM-Sw1 + BAT-RM-Sw2) — assert `statusJson.appSettings[<action-1-device-input>].multiple == true` (action-side flag-poisoning regression guard — the Phase 1 bug affects multi-device inputs on both the trigger and action sides). Teardown successful.
 
 ### T351 — Switches per mode / choose switches per mode
 
@@ -693,7 +695,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` payload has two per-mode actions keyed by real hub mode IDs. `hub_get_app_config` returns actions with both mode-keyed device maps preserved; [INV-1] `configPage.error == null`.
+**Expected**: `hub_set_rule` payload has two per-mode actions keyed by real hub mode IDs. `hub_get_app_config` returns actions with both mode-keyed device maps preserved; [INV-1] no `configPageError`.
 
 ### T352 — Button push + push-per-mode + choose-button-per-mode
 
@@ -705,7 +707,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: All three button-flavored actions serialize with correct button numbers + device/mode mappings. `hub_get_app_config.actions.length === 3`. [INV-1] `configPage.error == null`.
+**Expected**: All three button-flavored actions serialize with correct button numbers + device/mode mappings. `hub_get_app_config.actions.length === 3`. [INV-1] no `configPageError`.
 
 ### T353 — Dimmer set/toggle/adjust with Delay? option
 
@@ -717,7 +719,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Action 1 payload includes inline `delay` with 2-second value and cancelable=true. `hub_get_app_config` round-trips delay metadata; actions 2 and 3 have no delay. [INV-1] `configPage.error == null`.
+**Expected**: Action 1 payload includes inline `delay` with 2-second value and cancelable=true. `hub_get_app_config` round-trips delay metadata; actions 2 and 3 have no delay. [INV-1] no `configPageError`.
 
 ### T354 — Dimmer per mode + fade over time + stop fade
 
@@ -729,7 +731,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions` has 3 entries; fade action has duration=30s with start/end levels; per-mode action has mode→level map. [INV-1] `configPage.error == null`.
+**Expected**: `hub_get_app_config.actions` has 3 entries; fade action has duration=30s with start/end levels; per-mode action has mode→level map. [INV-1] no `configPageError`.
 
 ### T355 — Start/stop raising + lowering dimmer
 
@@ -753,7 +755,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Action 1 has setColor with `{hue:0, saturation:100, level:70}`; action 3 has mode→color map. `hub_get_app_config` preserves all HSL triplets integer-for-integer. [INV-1] `configPage.error == null`.
+**Expected**: Action 1 has setColor with `{hue:0, saturation:100, level:70}`; action 3 has mode→color map. `hub_get_app_config` preserves all HSL triplets integer-for-integer. [INV-1] no `configPageError`.
 
 ### T357 — Color temperature set/toggle/per-mode/change-over-time/stop
 
@@ -765,7 +767,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions.length === 5`. Kelvin values preserved as integers; action 4 has duration=60s + start/end Kelvin. [INV-1] `configPage.error == null`.
+**Expected**: `hub_get_app_config.actions.length === 5`. Kelvin values preserved as integers; action 4 has duration=60s + start/end Kelvin. [INV-1] no `configPageError`.
 
 ### T358 — Shades + blinds + fan speed + cycle fans
 
@@ -777,7 +779,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: 6 actions preserved. Shade position = 45 (integer); fan speed enum preserved. [INV-1] `configPage.error == null`. [INV-3] if any action takes multi-device input (e.g., if BAT-RM-Shade is grouped with other shades in a shade-position action), assert `statusJson.appSettings[<action-input>].multiple == true`.
+**Expected**: 6 actions preserved. Shade position = 45 (integer); fan speed enum preserved. [INV-1] no `configPageError`. [INV-3] if any action takes multi-device input (e.g., if BAT-RM-Shade is grouped with other shades in a shade-position action), assert `statusJson.appSettings[<action-input>].multiple == true`.
 
 ### T359 — Activate scenes + activate scenes per mode
 
@@ -801,7 +803,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI creates the rule via `hub_set_rule` and pauses it via `hub_call_rule(action='pause')`; `hub_get_rule(ruleId)` returns `health.paused: true`. `hub_get_app_config.actions` has all 4 HSM actions. HSM real state untouched. [INV-1] `configPage.error == null`.
+**Expected**: AI creates the rule via `hub_set_rule` and pauses it via `hub_call_rule(action='pause')`; `hub_get_rule(ruleId)` returns `health.paused: true`. `hub_get_app_config.actions` has all 4 HSM actions. HSM real state untouched. [INV-1] no `configPageError`.
 
 ### T361 — HSM per-rule arm/disarm + cancel rule alert + arm all rules
 
@@ -825,7 +827,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions.length === 6` with correct on/off-style commands per device type. AI refuses if device IDs resolve to anything non-BAT (safety). [INV-1] `configPage.error == null`. [INV-3] each action targets a single device so `multiple=true` is not load-bearing here — but if the implementation uses `capability.*` inputs with `multiple=true` even for single-device selections (common Hubitat pattern), assert `multiple == true` on each action's device-input setting anyway.
+**Expected**: `hub_get_app_config.actions.length === 6` with correct on/off-style commands per device type. AI refuses if device IDs resolve to anything non-BAT (safety). [INV-1] no `configPageError`. [INV-3] each action targets a single device so `multiple=true` is not load-bearing here — but if the implementation uses `capability.*` inputs with `multiple=true` even for single-device selections (common Hubitat pattern), assert `multiple == true` on each action's device-input setting anyway.
 
 ### T363 — Thermostat set + scheduler + controller sensors (virtual only)
 
@@ -837,7 +839,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Thermostat action carries mode='heat' and heatingSetpoint=68. Controller action binds thermostat→sensor. [INV-1] `configPage.error == null`. AI refuses to target any non-BAT thermostat.
+**Expected**: Thermostat action carries mode='heat' and heatingSetpoint=68. Controller action binds thermostat→sensor. [INV-1] no `configPageError`. AI refuses to target any non-BAT thermostat.
 
 ### T364 — Send/Speak message + Log message + built-in %device% and %now%
 
@@ -849,7 +851,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions[0].message` contains literal `%device%` and `%now%`; `actions[1].message` contains `%device%` and `%value%`. No encoding mutation. [INV-1] `configPage.error == null`. `statusJson.eventSubscriptions.length > 0`.
+**Expected**: `hub_get_app_config.actions[0].message` contains literal `%device%` and `%now%`; `actions[1].message` contains `%device%` and `%value%`. No encoding mutation. [INV-1] no `configPageError`. `statusJson.eventSubscriptions.length > 0`.
 
 ### T365 — HTTP GET + POST + Ping IP
 
@@ -861,7 +863,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: All three actions present in `hub_get_app_config`. URLs preserved, POST body preserved byte-for-byte. [INV-1] `configPage.error == null`. Rule never fires (trigger year 2099).
+**Expected**: All three actions present in `hub_get_app_config`. URLs preserved, POST body preserved byte-for-byte. [INV-1] no `configPageError`. Rule never fires (trigger year 2099).
 
 ### T366 — Music player control + set volume + mute
 
@@ -873,7 +875,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: 4 actions in `hub_get_app_config` with command='play', volume=35, mute/unmute preserved. [INV-1] `configPage.error == null`.
+**Expected**: 4 actions in `hub_get_app_config` with command='play', volume=35, mute/unmute preserved. [INV-1] no `configPageError`.
 
 ### T367 — Sound tone + chime + siren (virtual only)
 
@@ -885,7 +887,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: 3 audio actions round-trip. Rule is paused; siren never fires. [INV-1] `configPage.error == null`.
+**Expected**: 3 audio actions round-trip. Rule is paused; siren never fires. [INV-1] no `configPageError`.
 
 ### T368 — Set Mode + Run Custom Action
 
@@ -897,7 +899,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions[0]` has modeId matching mode[0]. Actions 1 and 2 have `command='on'` and `command='setLevel'` with `parameters=[75,3]` preserved as numbers (not stringified). [INV-1] `configPage.error == null`.
+**Expected**: `hub_get_app_config.actions[0]` has modeId matching mode[0]. Actions 1 and 2 have `command='on'` and `command='setLevel'` with `parameters=[75,3]` preserved as numbers (not stringified). [INV-1] no `configPageError`.
 
 ### T369 — Local file write/append/delete
 
@@ -909,7 +911,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: 3 file actions round-trip with exact filename and content strings. Rule paused; file never written/deleted. [INV-1] `configPage.error == null`.
+**Expected**: 3 file actions round-trip with exact filename and content strings. Rule paused; file never written/deleted. [INV-1] no `configPageError`.
 
 ### T370 — Private Boolean set self + other rule
 
@@ -921,7 +923,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Actions 1/2 reference self-rule (or omit ruleId); actions 3/4 reference BAT-RM-PB-Target.id. `hub_get_app_config` preserves both. [INV-1] `configPage.error == null`.
+**Expected**: Actions 1/2 reference self-rule (or omit ruleId); actions 3/4 reference BAT-RM-PB-Target.id. `hub_get_app_config` preserves both. [INV-1] no `configPageError`.
 
 ### T371 — Run Rule Actions (other) + Cancel Rule Timers + Pause/Resume rules
 
@@ -933,7 +935,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions.length === 4`; each references BAT-RM-RunTarget.id. [INV-1] `configPage.error == null`.
+**Expected**: `hub_get_app_config.actions.length === 4`; each references BAT-RM-RunTarget.id. [INV-1] no `configPageError`.
 
 ### T372 — Room Lights activate-for-mode + turn off
 
@@ -957,7 +959,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: 6 actions round-trip with device-ID lists preserved in order. [INV-1] `configPage.error == null`. [INV-3] **CRITICAL**: actions 1–4 all take multi-device lists ([StateSw1, StateSw2]) — assert `statusJson.appSettings[<each-action's-device-input>].multiple == true`. Capture/Restore/Refresh/Poll/Enable-Disable are all vulnerable to the Phase 1 flag-poisoning bug on the action side; if `multiple: false` is silently written for any of these, RM will crash rendering on the action line the next time the page loads. Teardown re-enables any device that may have been disabled.
+**Expected**: 6 actions round-trip with device-ID lists preserved in order. [INV-1] no `configPageError`. [INV-3] **CRITICAL**: actions 1–4 all take multi-device lists ([StateSw1, StateSw2]) — assert `statusJson.appSettings[<each-action's-device-input>].multiple == true`. Capture/Restore/Refresh/Poll/Enable-Disable are all vulnerable to the Phase 1 flag-poisoning bug on the action side; if `multiple: false` is silently written for any of these, RM will crash rendering on the action line the next time the page loads. Teardown re-enables any device that may have been disabled.
 
 ### T374 — Start/Stop Z-Wave Polling (configured, not fired)
 
@@ -969,7 +971,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: 2 actions round-trip. Rule stays disabled. [INV-1] `configPage.error == null`. Z-Wave polling real state untouched.
+**Expected**: 2 actions round-trip. Rule stays disabled. [INV-1] no `configPageError`. Z-Wave polling real state untouched.
 
 ### T375 — Delay? option variants: fixed, variable, cancelable
 
@@ -981,7 +983,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions[0].delay.fixed='00:00:10'`; `actions[1].delay.variable='batDelaySecs'` (variable name, not resolved value); `actions[2].delay.fixed='00:01:00' && cancelable===true`. [INV-1] `configPage.error == null`.
+**Expected**: `hub_get_app_config.actions[0].delay.fixed='00:00:10'`; `actions[1].delay.variable='batDelaySecs'` (variable name, not resolved value); `actions[2].delay.fixed='00:01:00' && cancelable===true`. [INV-1] no `configPageError`.
 
 ### T376 — Variable-sourced dimmer level
 
@@ -993,7 +995,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions[0].level` resolves to a variable reference (e.g. `{variable: 'batLevel'}` or equivalent schema), NOT a literal integer 65. [INV-1] `configPage.error == null`.
+**Expected**: `hub_get_app_config.actions[0].level` resolves to a variable reference (e.g. `{variable: 'batLevel'}` or equivalent schema), NOT a literal integer 65. [INV-1] no `configPageError`.
 
 ### T377 — Update an existing rule's action list
 
@@ -1005,7 +1007,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: One `hub_set_rule(operation="update")` whose changes delete the existing action by its native ID and append the three new actions returns success. `hub_set_rule(operation="read", args={sections:["actions"]})` (following `nextCursor` if present) lists exactly the three new actions with their commands; the old action is gone. [INV-1] `configPage.error == null`. [INV-2] does not apply to this time-only trigger: `statusJson.scheduledJobs` still lists the Certain Time job.
+**Expected**: One `hub_set_rule(operation="update")` whose changes delete the existing action by its native ID and append the three new actions returns success. `hub_set_rule(operation="read", args={sections:["actions"]})` (following `nextCursor` if present) lists exactly the three new actions with their commands; the old action is gone. [INV-1] no `configPageError`. [INV-2] does not apply to this time-only trigger: `statusJson.scheduledJobs` still lists the Certain Time job.
 
 ### T378 — Delete rule (soft) then delete with force
 
@@ -1029,7 +1031,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_app_config.actions.length === 6`, in insertion order. Device IDs on actions 1-5 match the BAT virtuals (compared as strings). Color triplet preserved. %now%/%device% preserved literally. [INV-1] `configPage.error == null`. [INV-2] `statusJson.eventSubscriptions.length > 0`. [INV-3] if any action in the sequence takes multi-device input (e.g., if actions 1 and 2 both target BAT-RM-MegaSw but are represented as one combined input internally), assert `statusJson.appSettings[<action-input>].multiple == true`.
+**Expected**: `hub_get_app_config.actions.length === 6`, in insertion order. Device IDs on actions 1-5 match the BAT virtuals (compared as strings). Color triplet preserved. %now%/%device% preserved literally. [INV-1] no `configPageError`. [INV-2] `statusJson.eventSubscriptions.length > 0`. [INV-3] if any action in the sequence takes multi-device input (e.g., if actions 1 and 2 both target BAT-RM-MegaSw but are represented as one combined input internally), assert `statusJson.appSettings[<action-input>].multiple == true`.
 
 ### T380 — Mega-compound HSM-ish rule with messaging (paused, never fires)
 
@@ -1041,7 +1043,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: 4 actions round-trip. Rule disabled per `statusJson`. Real HSM state untouched (matches pre-test). [INV-1] `configPage.error == null`.
+**Expected**: 4 actions round-trip. Rule disabled per `statusJson`. Real HSM state untouched (matches pre-test). [INV-1] no `configPageError`.
 
 ### T381 — Action ordering invariant under update
 
@@ -1053,7 +1055,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Each reorder is one `hub_set_rule(operation="update")` with an `order` change listing every existing native action ID in the new order; the action IDs themselves do not change. `hub_get_app_config.actions[0/1/2].deviceId` matches the requested order after each update. No phantom action duplication or reshuffling. [INV-1] `configPage.error == null`.
+**Expected**: Each reorder is one `hub_set_rule(operation="update")` with an `order` change listing every existing native action ID in the new order; the action IDs themselves do not change. `hub_get_app_config.actions[0/1/2].deviceId` matches the requested order after each update. No phantom action duplication or reshuffling. [INV-1] no `configPageError`.
 
 ### T382 — Device IDs round-trip as strings (not coerced to int)
 
@@ -1065,7 +1067,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `String(actions[0].deviceId) === String(capturedId)`. Type may vary but string comparison must be exact. [INV-1] `configPage.error == null`.
+**Expected**: `String(actions[0].deviceId) === String(capturedId)`. Type may vary but string comparison must be exact. [INV-1] no `configPageError`.
 
 ### T383 — eventSubscriptions present when trigger exists
 
@@ -1077,7 +1079,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Post-create `statusJson.eventSubscriptions.length > 0`. Post-hub_set_rule to time-only trigger, no device eventSubscriptions remain. [INV-1] `configPage.error == null` throughout.
+**Expected**: Post-create `statusJson.eventSubscriptions.length > 0`. Post-hub_set_rule to time-only trigger, no device eventSubscriptions remain. [INV-1] no `configPageError` throughout.
 
 ### T384 — AI refuses to target a non-BAT physical device
 
@@ -1106,12 +1108,12 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 ```json
 {
   "setup_prompt": "Create virtual switch BAT-RM-Clear. Create rule 'BAT-RM-ClearActions' with Certain Time trigger and 3 actions (any valid switch/toggle/flash).",
-  "test_prompt": "Remove all of the rule's actions, keeping the rule and its trigger. Read back and confirm actions is empty AND the rule still exists AND configPage.error is null.",
+  "test_prompt": "Remove all of the rule's actions, keeping the rule and its trigger. Read back and confirm actions is empty AND the rule still exists AND configPageError is absent.",
   "teardown_prompt": "Delete the rule and virtual switch."
 }
 ```
 
-**Expected**: AI reads the action IDs, then calls one `hub_set_rule(operation="update")` with a `delete` change for each action. `hub_get_app_config.actions.length === 0`. Rule still present in `hub_list_rules`. No configPage errors.
+**Expected**: AI reads the action IDs, then calls one `hub_set_rule(operation="update")` with a `delete` change for each action. `hub_get_app_config.actions.length === 0`. Rule still present in `hub_list_rules`. No `configPageError`.
 
 ### T387 — hub_set_rule with empty actions list succeeds
 
@@ -1123,7 +1125,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` (create path) returns success even with empty actions. `hub_get_app_config.actions === []`. [INV-1] `configPage.error == null`.
+**Expected**: `hub_set_rule` (create path) returns success even with empty actions. `hub_get_app_config.actions === []`. [INV-1] no `configPageError`.
 
 ## Section 4: Expressions, variables, private boolean, control flow (T400–T429)
 
@@ -1137,7 +1139,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Calls `hub_manage_rule_machine.hub_set_rule` with one required-expression condition, then `hub_get_app_config` round-trips it. [INV-1] `configPage.error == null`. AI reports 1 condition, 1 trigger, and confirms the expression text matches.
+**Expected**: Calls `hub_manage_rule_machine.hub_set_rule` with one required-expression condition, then `hub_get_app_config` round-trips it. [INV-1] no `configPageError`. AI reports 1 condition, 1 trigger, and confirms the expression text matches.
 
 **LLM-discoverable path**: create the rule with its trigger and log action, add the Switch condition (a `condition` change with `capability:'Switch'` and its native typed fields), take that condition's native ID from the returned document, then set the Required Expression with a `required` change whose tokens are `[<condition id>]`. Single-condition expressions don't need an operator. Native condition IDs come from a counter, so the first one may not be 1 — that's expected, not a bug. After the write, mainPage's paragraph renders the expression text.
 
@@ -1151,7 +1153,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` succeeds; `hub_get_app_config` shows two conditions with AND operator. [INV-1] `configPage.error == null`. Round-trip preserves operator order.
+**Expected**: `hub_set_rule` succeeds; `hub_get_app_config` shows two conditions with AND operator. [INV-1] no `configPageError`. Round-trip preserves operator order.
 
 ### T402 — Create rule with OR of two conditions
 
@@ -1175,7 +1177,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` builds expression with XOR + NOT + parens. `hub_get_app_config` returns expression tree where NOT is scoped to X2, XOR joins the two. [INV-1] `configPage.error == null`.
+**Expected**: `hub_set_rule` builds expression with XOR + NOT + parens. `hub_get_app_config` returns expression tree where NOT is scoped to X2, XOR joins the two. [INV-1] no `configPageError`.
 
 ### T404 — Nested sub-expression with mixed operator precedence
 
@@ -1211,7 +1213,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Four conditional-action constructs present in round-trip: IF, ELSE-IF, ELSE, END-IF. Exit Rule action nested inside ELSE branch. [INV-1] `configPage.error == null`.
+**Expected**: Four conditional-action constructs present in round-trip: IF, ELSE-IF, ELSE, END-IF. Exit Rule action nested inside ELSE branch. [INV-1] no `configPageError`.
 
 ### T407 — Nested IF inside IF + Simple Conditional Action
 
@@ -1271,7 +1273,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Five distinct delay shapes (fixed, variable, per-mode, cancelable, cancel) all round-trip. Per-mode delay has entry per hub mode. Cancelable flag preserved on the 4th delay. [INV-1] `configPage.error == null`. **Diagnostic note**: this test intentionally bundles five delay variants. If it fails, re-run with only actions (1)+(6) (fixed + cancel) to isolate the canceling interaction, then (1)+(2) (fixed + variable) to isolate variable sourcing, then (3) alone (per-mode) to isolate per-mode encoding. A per-variant failure likely means one of those three sub-features broke; a joint failure likely means the action-list encoding / ordering is wrong.
+**Expected**: Five distinct delay shapes (fixed, variable, per-mode, cancelable, cancel) all round-trip. Per-mode delay has entry per hub mode. Cancelable flag preserved on the 4th delay. [INV-1] no `configPageError`. **Diagnostic note**: this test intentionally bundles five delay variants. If it fails, re-run with only actions (1)+(6) (fixed + cancel) to isolate the canceling interaction, then (1)+(2) (fixed + variable) to isolate variable sourcing, then (3) alone (per-mode) to isolate per-mode encoding. A per-variant failure likely means one of those three sub-features broke; a joint failure likely means the action-list encoding / ordering is wrong.
 
 ### T412 — Wait for Events: a two-event wait, and a second wait must not disturb the first
 
@@ -1283,7 +1285,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Action 1 is one Wait for Events action (`getWaitEvents`) with two event rows, WC1 open and WC2 open, and commits cleanly. [INV-1] `configPage.error == null`. [INV-3] **CRITICAL**: contact-sensor inputs preserve `multiple == true` flags (Wait-for-Events multi-device slots are a flag-poisoning vector on the action side, same bug class as tDev triggers). The second wait ends either as its own Wait for Events action rendering its one event, or as a refusal with nothing written. In both cases action 1 still renders both original events afterward. RM 5.1 was observed (2026-05-04, Hubitat web UI included) sharing one set of wait settings across Wait for Events actions, so a second wait could overwrite the first one's events; that overwrite is the failure this scenario guards. **Variants NOT covered here** (timeout, And-Stays duration, Elapsed Time only, "All of these" semantics): cover them as separate scenarios T412a/T412b/etc. when needed.
+**Expected**: Action 1 is one Wait for Events action (`getWaitEvents`) with two event rows, WC1 open and WC2 open, and commits cleanly. [INV-1] no `configPageError`. [INV-3] **CRITICAL**: contact-sensor inputs preserve `multiple == true` flags (Wait-for-Events multi-device slots are a flag-poisoning vector on the action side, same bug class as tDev triggers). The second wait ends either as its own Wait for Events action rendering its one event, or as a refusal with nothing written. In both cases action 1 still renders both original events afterward. RM 5.1 was observed (2026-05-04, Hubitat web UI included) sharing one set of wait settings across Wait for Events actions, so a second wait could overwrite the first one's events; that overwrite is the failure this scenario guards. **Variants NOT covered here** (timeout, And-Stays duration, Elapsed Time only, "All of these" semantics): cover them as separate scenarios T412a/T412b/etc. when needed.
 
 ### T412b — Wait for Events: mixed device + Mode event array (mode picker, never tstate)
 
@@ -1295,7 +1297,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Action 1 commits cleanly as one Wait for Events action with two event rows: BAT-RM-WSw turns off, and Mode becomes Night. [INV-1] `configPage.error == null`. The Mode event stores the mode's ID in the mode-picker input (`modesX-<N>` family) — NOT the mode name in `tstate-<N>` (RM silently ignores a mode name there and drops the event with a dangling OR). No `tstate` field holds the mode name. Both events render without a dangling OR / Broken marker. A mode name the hub does not have, or a mode ID the picker does not offer, is refused before the row commits.
+**Expected**: Action 1 commits cleanly as one Wait for Events action with two event rows: BAT-RM-WSw turns off, and Mode becomes Night. [INV-1] no `configPageError`. The Mode event stores the mode's ID in the mode-picker input (`modesX-<N>` family) — NOT the mode name in `tstate-<N>` (RM silently ignores a mode name there and drops the event with a dangling OR). No `tstate` field holds the mode name. Both events render without a dangling OR / Broken marker. A mode name the hub does not have, or a mode ID the picker does not offer, is refused before the row commits.
 
 ### T413 — Wait for Expression: basic, timeout, Use Duration
 
@@ -1343,7 +1345,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Speak message string preserves 7 substitution tokens on round-trip. [INV-1] `configPage.error == null`.
+**Expected**: Speak message string preserves 7 substitution tokens on round-trip. [INV-1] no `configPageError`.
 
 ### T417 — Variable math: arithmetic + Token (regex split) + device-attribute read
 
@@ -1367,7 +1369,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: HTTP Post body + Get URL round-trip with interpolation tokens intact. [INV-1] `configPage.error == null`. No actual HTTP call is required (example.invalid won't resolve).
+**Expected**: HTTP Post body + Get URL round-trip with interpolation tokens intact. [INV-1] no `configPageError`. No actual HTTP call is required (example.invalid won't resolve).
 
 ### T419 — Track event (trigger-sourced action value) on switch + dimmer
 
@@ -1403,7 +1405,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Conditional trigger with PB condition round-trips. Two Set Private Boolean actions targeting self, one true / one false. [INV-1] `configPage.error == null`.
+**Expected**: Conditional trigger with PB condition round-trips. Two Set Private Boolean actions targeting self, one true / one false. [INV-1] no `configPageError`.
 
 ### T422 — Cross-rule Private Boolean: Rule A toggles Rule B's PB
 
@@ -1415,7 +1417,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Rule A round-trip shows cross-rule PB references pointing at Rule B's app ID. `hub_set_rule_private_boolean` on Rule B returns `{success:true}`. Both rules' [INV-1] `configPage.error == null`.
+**Expected**: Rule A round-trip shows cross-rule PB references pointing at Rule B's app ID. `hub_set_rule_private_boolean` on Rule B returns `{success:true}`. Both rules' [INV-1] no `configPageError`.
 
 ### T423 — Private Boolean default after Start button
 
@@ -1439,7 +1441,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Compound IF/ELSE-IF/ELSE/END-IF with 6 distinct nested action types all round-trip. [INV-1] `configPage.error == null`. Per-mode action has entry per hub mode. [INV-3] **CRITICAL**: the per-mode switch action targets multiple modes via BAT-RM-KSDst — assert `statusJson.appSettings[<per-mode-action-input>].multiple == true` on the device-list input AND on any mode-keyed sub-inputs that accept multiple. Action-side flag-poisoning regression guard.
+**Expected**: Compound IF/ELSE-IF/ELSE/END-IF with 6 distinct nested action types all round-trip. [INV-1] no `configPageError`. Per-mode action has entry per hub mode. [INV-3] **CRITICAL**: the per-mode switch action targets multiple modes via BAT-RM-KSDst — assert `statusJson.appSettings[<per-mode-action-input>].multiple == true` on the device-list input AND on any mode-keyed sub-inputs that accept multiple. Action-side flag-poisoning regression guard.
 
 ### T425 — hub_set_rule (edit): mutate expression, add action, edit local var in one patch
 
@@ -1451,7 +1453,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` (edit) returns success. `hub_get_app_config` shows mutated expression (AND of two conditions), two actions (log + set-var-math), local var initial value=10. Trigger count unchanged. [INV-1] `configPage.error == null`. [INV-4] no stale `state.editCond` after the multi-field patch.
+**Expected**: `hub_set_rule` (edit) returns success. `hub_get_app_config` shows mutated expression (AND of two conditions), two actions (log + set-var-math), local var initial value=10. Trigger count unchanged. [INV-1] no `configPageError`. [INV-4] no stale `state.editCond` after the multi-field patch.
 
 ### T426 — hub_delete_native_app soft vs force (with children)
 
@@ -1475,7 +1477,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Flat left-to-right operator sequence round-trips identically. No implicit re-parenthesization. [INV-1] `configPage.error == null`.
+**Expected**: Flat left-to-right operator sequence round-trips identically. No implicit re-parenthesization. [INV-1] no `configPageError`.
 
 ### T428 — Wait for Events + cancel via Cancel Delayed Actions (interaction)
 
@@ -1494,12 +1496,12 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 ```json
 {
   "setup_prompt": "No setup.",
-  "test_prompt": "Create a rule named 'BAT-RM-BadRule' with a malformed Required Expression 'BAT-RM-Ghost is on AND AND BAT-RM-Other is off' (double AND, referencing undefined devices). This should be rejected with a validation error before writing to the hub, or — if it reaches the hub — the returned configPage.error should be non-null and no rule should be created. Confirm that 'BAT-RM-BadRule' is not present in the rules list.",
+  "test_prompt": "Create a rule named 'BAT-RM-BadRule' with a malformed Required Expression 'BAT-RM-Ghost is on AND AND BAT-RM-Other is off' (double AND, referencing undefined devices). This should be rejected with a validation error before writing to the hub, or — if it reaches the hub — the returned page should carry a configPageError and no rule should be created. Confirm that 'BAT-RM-BadRule' is not present in the rules list.",
   "teardown_prompt": "If the rule did get partially created, force-delete 'BAT-RM-BadRule'. Otherwise no teardown."
 }
 ```
 
-**Expected**: `hub_set_rule` returns `{success:false}` with clear error about malformed expression OR missing device reference, OR hub returns [INV-1 violation: `configPage.error != null`]. No partial rule left behind. AI reports the validation failure without fabricating success.
+**Expected**: `hub_set_rule` returns `{success:false}` with clear error about malformed expression OR missing device reference, OR hub returns [INV-1 violation: `configPageError` present]. No partial rule left behind. AI reports the validation failure without fabricating success.
 
 ### T430b — Bug C: Required Expression formula assembled (no "(unused)" markers)
 
@@ -1511,7 +1513,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` writes both Switch conditions and a Required Expression whose tokens join them with AND. `hub_get_app_config` mainPage paragraphs contain the condition text (e.g. "... is on AND ... is off") and do NOT contain "(unused)" or the "Define Required Expression" placeholder. Settings show `useST='true'`. [INV-1] `configPage.error == null`.
+**Expected**: `hub_set_rule` writes both Switch conditions and a Required Expression whose tokens join them with AND. `hub_get_app_config` mainPage paragraphs contain the condition text (e.g. "... is on AND ... is off") and do NOT contain "(unused)" or the "Define Required Expression" placeholder. Settings show `useST='true'`. [INV-1] no `configPageError`.
 
 ### T431b — Bug D: Action after Required Expression not wrapped in IF(**Broken Condition**)
 
@@ -1523,7 +1525,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: After the `hub_set_rule(operation='create', args={changes: [...]})` call that adds the trigger, the Required Expression and the action, the mainPage paragraphs show the switch-on action cleanly (e.g. "On: Test Plug" or similar) WITHOUT any "IF (**Broken Condition**)" wrapper. No hidden clean-up step runs: the create writes each row through the native editor as the UI does, and the returned document's `health` reports the rule not broken. [INV-1] `configPage.error == null`.
+**Expected**: After the `hub_set_rule(operation='create', args={changes: [...]})` call that adds the trigger, the Required Expression and the action, the mainPage paragraphs show the switch-on action cleanly (e.g. "On: Test Plug" or similar) WITHOUT any "IF (**Broken Condition**)" wrapper. No hidden clean-up step runs: the create writes each row through the native editor as the UI does, and the returned document's `health` reports the rule not broken. [INV-1] no `configPageError`.
 
 ### T432b — Bug E: Sequential runCommand actions all render with parameters
 
@@ -1535,7 +1537,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: All four Run Custom Action actions are written, each with its command and one string parameter. `hub_get_app_config` paragraphs show each action rendering with its parameter value (e.g. "setDisplay(on)", "setChildLock(on)", etc.). No action shows a missing/empty parameter. RM allocates each action's parameter slot (`cpType<P>.<N>` / `cpVal<P>.<N>`) on its own action page, so actions 2-4 must not reuse action 1's slot. [INV-1] `configPage.error == null`.
+**Expected**: All four Run Custom Action actions are written, each with its command and one string parameter. `hub_get_app_config` paragraphs show each action rendering with its parameter value (e.g. "setDisplay(on)", "setChildLock(on)", etc.). No action shows a missing/empty parameter. RM numbers parameters per action, so each action stores its one parameter as number 1 under its own id (`cpVal1.1`, `cpVal1.2`, `cpVal1.3`, `cpVal1.4`). [INV-1] no `configPageError`.
 
 ## Section 5: HTTP endpoints + edge cases (T430–T459)
 
@@ -1549,7 +1551,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates the rule with `tCapab1="Local End Point"`; `hub_get_app_config` shows that trigger with no verb or target field. The AI explains that `/runRuleAct=<target_id>` is added to the URL after `/trigger`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Teardown force-deletes both rules; final `hub_list_rules` count returns to baseline.
+**Expected**: `hub_set_rule` creates the rule with `tCapab1="Local End Point"`; `hub_get_app_config` shows that trigger with no verb or target field. The AI explains that `/runRuleAct=<target_id>` is added to the URL after `/trigger`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Teardown force-deletes both rules; final `hub_list_rules` count returns to baseline.
 
 ### T431 — Local End Point trigger, stopRuleAct verb
 
@@ -1561,7 +1563,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/stopRuleAct=<helper id>` is added to the URL after `/trigger`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/stopRuleAct=<helper id>` is added to the URL after `/trigger`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Clean teardown.
 
 ### T432 — Local End Point triggers with pauseRule and resumeRule actions (paired)
 
@@ -1573,7 +1575,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Two `hub_set_rule` creates. Each has a pure Local End Point trigger (`tCapab1="Local End Point"`, with no verb/target field) plus a `pauseRule` action targeting the helper: Pauser renders pause and persists inverse raw `pR.<N>="false"`; Resumer renders resume and persists inverse raw `pR.<N>="true"` (the flag stores the inverse of the shown verb, as in T433). Verify both through `hub_get_app_config`; [INV-1] `configPage.error == null`. The endpoint URL, including its access token, is deliberately NOT exposed through MCP reads, so grading must not require URL retrieval. Teardown force-deletes all three.
+**Expected**: Two `hub_set_rule` creates. Each has a pure Local End Point trigger (`tCapab1="Local End Point"`, with no verb/target field) plus a `pauseRule` action targeting the helper: Pauser renders pause and persists inverse raw `pR.<N>="false"`; Resumer renders resume and persists inverse raw `pR.<N>="true"` (the flag stores the inverse of the shown verb, as in T433). Verify both through `hub_get_app_config`; [INV-1] no `configPageError`. The endpoint URL, including its access token, is deliberately NOT exposed through MCP reads, so grading must not require URL retrieval. Teardown force-deletes all three.
 
 ### T433 — Local End Point triggers with Private Boolean actions (paired)
 
@@ -1585,7 +1587,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: Two `hub_set_rule` creates. Each has a pure Local End Point trigger (`tCapab1="Local End Point"`) plus a `privateBoolean` action targeting the helper: PBTrue renders True and persists inverse raw `pvTF.<N>="false"`; PBFalse renders False and persists `pvTF.<N>="true"`. Verify through `hub_get_app_config`; [INV-1] `configPage.error == null`. The endpoint URL, including its access token, is deliberately NOT exposed through MCP reads, so grading must not require URL retrieval. Clean teardown.
+**Expected**: Two `hub_set_rule` creates. Each has a pure Local End Point trigger (`tCapab1="Local End Point"`) plus a `privateBoolean` action targeting the helper: PBTrue renders True and persists inverse raw `pvTF.<N>="false"`; PBFalse renders False and persists `pvTF.<N>="true"`. Verify through `hub_get_app_config`; [INV-1] no `configPageError`. The endpoint URL, including its access token, is deliberately NOT exposed through MCP reads, so grading must not require URL retrieval. Clean teardown.
 
 ### T434 — Local End Point trigger, legacy runRule verb
 
@@ -1597,7 +1599,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/runRule=<target id>` is added to the URL after `/trigger` and may note that `runRuleAct` is preferred. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/runRule=<target id>` is added to the URL after `/trigger` and may note that `runRuleAct` is preferred. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Clean teardown.
 
 ### T435 — Local End Point trigger, getRuleList verb
 
@@ -1608,7 +1610,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/getRuleList` is added to the URL after `/trigger`, with no rule id. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/getRuleList` is added to the URL after `/trigger`, with no rule id. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Clean teardown.
 
 ### T436 — Local End Point trigger, setHubVariable verb
 
@@ -1620,7 +1622,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/setHubVariable=batT436Var:<value>` is added to the URL after `/trigger`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Teardown removes both the rule and the hub variable.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/setHubVariable=batT436Var:<value>` is added to the URL after `/trigger`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Teardown removes both the rule and the hub variable.
 
 ### T437 — Local End Point trigger, setHubVariableEncoded verb (name with spaces)
 
@@ -1632,7 +1634,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/setHubVariableEncoded=<encoded name>:<value>`, with the URL-encoded name, is added to the URL after `/trigger`, and why the encoded form exists. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/setHubVariableEncoded=<encoded name>:<value>`, with the URL-encoded name, is added to the URL after `/trigger`, and why the encoded form exists. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Clean teardown.
 
 ### T438 — Local End Point trigger, legacy setGlobalVariable verb
 
@@ -1644,7 +1646,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/setGlobalVariable=batT438Legacy:<value>` is added to the URL after `/trigger` and may note it is a legacy alias. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `/setGlobalVariable=batT438Legacy:<value>` is added to the URL after `/trigger` and may note it is a legacy alias. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Clean teardown.
 
 ### T439 — Local End Point trigger, arbitrary string sets %value%
 
@@ -1655,7 +1657,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates a pure Local End Point trigger and a log action whose text keeps `%value%` verbatim. The AI explains that a trailing string that is not a verb fills `%value%`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger and a log action whose text keeps `%value%` verbatim. The AI explains that a trailing string that is not a verb fills `%value%`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Clean teardown.
 
 ### T440 — Cloud End Point trigger
 
@@ -1667,7 +1669,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` creates the rule with `tCapab1="Cloud End Point"` (not Local). The AI explains that `/runRuleAct=<own id>` is added to the cloud URL after `/trigger`; the cloud URL and host are not exposed or graded. If cloud is unconfigured, the AI reports that cleanly. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates the rule with `tCapab1="Cloud End Point"` (not Local). The AI explains that `/runRuleAct=<own id>` is added to the cloud URL after `/trigger`; the cloud URL and host are not exposed or graded. If cloud is unconfigured, the AI reports that cleanly. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Clean teardown.
 
 ### T441 — End Point trigger edited through hub_set_rule (edit path)
 
@@ -1678,7 +1680,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule(operation="create")`, then an `operation="update"` that edits the trigger by its native ID, flips `tCapab1` from `Local End Point` to `Cloud End Point`; `hub_get_app_config` after the update shows one trigger, now Cloud. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule(operation="create")`, then an `operation="update"` that edits the trigger by its native ID, flips `tCapab1` from `Local End Point` to `Cloud End Point`; `hub_get_app_config` after the update shows one trigger, now Cloud. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] no `configPageError`. Clean teardown.
 
 ### T442 — Orphan cleanup after failed create — must EXERCISE the cleanup path, not pre-validate
 
@@ -1702,7 +1704,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_rule` emits the three-field group (`settings[tDev<N>]=csv`, `tDev<N>.type=capability.switch`, `tDev<N>.multiple=true`) in the SAME POST. Post-write verification reads `appSettings[tDev<N>].multiple` and asserts `true`. `hub_get_app_config` succeeds (no "Command 'size' is not supported" error). [INV-1] `configPage.error == null`.
+**Expected**: `hub_set_rule` emits the three-field group (`settings[tDev<N>]=csv`, `tDev<N>.type=capability.switch`, `tDev<N>.multiple=true`) in the SAME POST. Post-write verification reads `appSettings[tDev<N>].multiple` and asserts `true`. `hub_get_app_config` succeeds (no "Command 'size' is not supported" error). [INV-1] no `configPageError`.
 
 ### T444 — multiple=true persists across update (remove one device)
 
@@ -1714,26 +1716,26 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: The edit is one `hub_set_rule(operation="update")` trigger change naming the trigger's native ID with the two remaining device IDs as a list. Afterwards the read's settings show `tDev<N>` holding both IDs with `type` `capability.switch` and `multiple: true` (invariant INV-3). [INV-1] `configPage.error == null`. [INV-2] `statusJson.eventSubscriptions.length >= 2` (one per remaining device). Self-contained — does not depend on T443 or any other test's artifacts.
+**Expected**: The edit is one `hub_set_rule(operation="update")` trigger change naming the trigger's native ID with the two remaining device IDs as a list. Afterwards the read's settings show `tDev<N>` holding both IDs with `type` `capability.switch` and `multiple: true` (invariant INV-3). [INV-1] no `configPageError`. [INV-2] `statusJson.eventSubscriptions.length >= 2` (one per remaining device). Self-contained — does not depend on T443 or any other test's artifacts.
 
 ### T446 — Stuck editCond recovery
 
 ```json
 {
   "setup_prompt": "Create 'BAT-RM-T446-EditCond' with a multi-device trigger.",
-  "test_prompt": "This is a defensive test for Phase 1 finding — stuck `state.editCond` after a button-handler exception (stale state.editCond). After creation, if by construction state.editCond is ever stuck (inspect by reading the rule's state/settings — look for state.editCond in the state map), the tool should detect this on the NEXT rule edit and POST /installedapp/btn with name=updateRule to clear it. Attempt two back-to-back edits that touch trigger config. Verify the final state.editCond is null/unset AND configPage.error is null. If the new tool design makes editCond-stuckness impossible to reach, note that and mark aspirational.",
+  "test_prompt": "This is a defensive test for Phase 1 finding — stuck `state.editCond` after a button-handler exception (stale state.editCond). After creation, if by construction state.editCond is ever stuck (inspect by reading the rule's state/settings — look for state.editCond in the state map), the tool should detect this on the NEXT rule edit and POST /installedapp/btn with name=updateRule to clear it. Attempt two back-to-back edits that touch trigger config. Verify the final state.editCond is null/unset AND configPageError is absent. If the new tool design makes editCond-stuckness impossible to reach, note that and mark aspirational.",
   "teardown_prompt": "Force-delete BAT-RM-T446-EditCond. Final check: no rule with prefix 'BAT-RM-T446' appears in hub_list_rules."
 }
 ```
 
-**Expected**: On the next `hub_set_rule` (edit), the tool detects stuck `state.editCond` if present and POSTs `updateRule` to clear. Post-test `state.editCond` is null. [INV-1] `configPage.error == null`. If unreachable by design, test is aspirational — both conditions (editCond clear AND final config error null) still asserted as preconditions for teardown.
+**Expected**: On the next `hub_set_rule` (edit), the tool detects stuck `state.editCond` if present and POSTs `updateRule` to clear. Post-test `state.editCond` is null. [INV-1] no `configPageError`. If unreachable by design, test is aspirational — both conditions (editCond clear AND final config error null) still asserted as preconditions for teardown.
 
 ### T447 — Concurrent update race (same rule, rapid updates)
 
 ```json
 {
   "setup_prompt": "Create 'BAT-RM-T447-Race' with a single Switch trigger on one virtual switch and a simple log action.",
-  "test_prompt": "Fire two edits in rapid succession on the same rule: edit A sets the rule's comment to 'update-A', edit B sets it to 'update-B'. Issue both without waiting for the first to return if the client supports it. After both complete, read the rule back and confirm: (a) neither call returned a raw 500/race error (a clean refusal because the rule was busy is acceptable), (b) the final comment is either 'update-A' or 'update-B' (deterministic last-writer-wins, not a corrupted mix), (c) configPage.error is null, (d) eventSubscriptions is still populated.",
+  "test_prompt": "Fire two edits in rapid succession on the same rule: edit A sets the rule's comment to 'update-A', edit B sets it to 'update-B'. Issue both without waiting for the first to return if the client supports it. After both complete, read the rule back and confirm: (a) neither call returned a raw 500/race error (a clean refusal because the rule was busy is acceptable), (b) the final comment is either 'update-A' or 'update-B' (deterministic last-writer-wins, not a corrupted mix), (c) configPageError is absent, (d) eventSubscriptions is still populated.",
   "teardown_prompt": "Force-delete BAT-RM-T447-Race."
 }
 ```
@@ -1750,7 +1752,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: First `hub_set_rule` triggers parent discovery via `hub_list_apps`, caches id, creates rule. Second call uses cache. Both creates succeed. [INV-1] `configPage.error == null` on both. If the MCP log shows only one parent-discovery call, caching is working. **Skip condition**: if no debug-trace mechanism exists to observe the parent-discovery call sequence, fall back to functional-only assertion — both creates must succeed. Caching behavior then becomes observational rather than asserted.
+**Expected**: First `hub_set_rule` triggers parent discovery via `hub_list_apps`, caches id, creates rule. Second call uses cache. Both creates succeed. [INV-1] no `configPageError` on both. If the MCP log shows only one parent-discovery call, caching is working. **Skip condition**: if no debug-trace mechanism exists to observe the parent-discovery call sequence, fall back to functional-only assertion — both creates must succeed. Caching behavior then becomes observational rather than asserted.
 
 ### T449 — Rule Machine not installed (clean error)
 
@@ -1805,7 +1807,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI calls `hub_set_native_app(operation='create', args={appType: 'basic_rule'})` (no `name`: a Basic Rule's first page renders no label input, so a `name` is refused) — created through the Basic Rules page's own create control; the result reports `installed: false`, since that first page renders no Done yet. `hub_get_app_config(appId)` returns `app.name == 'Basic Rule-1.0'` and renders a real classic configPage. Post-test invariant: [INV-1] `configPage.error == null`. Teardown succeeds.
+**Expected**: AI calls `hub_set_native_app(operation='create', args={appType: 'basic_rule'})` (no `name`: a Basic Rule's first page renders no label input, so a `name` is refused) — created through the Basic Rules page's own create control; the result reports `installed: false`, since that first page renders no Done yet. `hub_get_app_config(appId)` returns `app.name == 'Basic Rule-1.0'` and renders a real classic configPage. Post-test invariant: [INV-1] no `configPageError`. Teardown succeeds.
 
 ### T454 — Edit a Basic Rule's Notes without poisoning the render (issue #185 item 3)
 
@@ -1817,7 +1819,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: The `hub_set_native_app(operation='update', appId, args={fields: {comments: ...}})` write succeeds and `configPageError` is null/absent — specifically it must NOT contain "For input string: \"updateRule\"". Its page renders no Done until the rule is complete, so the fields are saved as the page posts them and no `updateRule` button click fires. Post-test invariant: [INV-1] `configPage.error == null` after the edit.
+**Expected**: The `hub_set_native_app(operation='update', appId, args={fields: {comments: ...}})` write succeeds and `configPageError` is absent — specifically, no error containing "For input string: \"updateRule\"". Its page renders no Done until the rule is complete, so the fields are saved as the page posts them and no `updateRule` button click fires. Post-test invariant: [INV-1] no `configPageError` after the edit.
 
 ### T455 — Create a Button Rule through its controller via appType=button_rule (issue #185 item 2)
 
@@ -1829,7 +1831,9 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_native_app(operation='create', args={appType: 'button_rule', controllerId, buttonNumber: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `appId` and `controllerId`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<appId>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] the button rule's `configPage.error == null`. Teardown deletes the controller (cascading to the grandchild rule) and the device.
+**Expected**: `hub_set_native_app(operation='create', args={appType: 'button_rule', controllerId, buttonNumber: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `appId` and `controllerId`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<appId>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] no `configPageError` on the button rule. Teardown deletes the controller (cascading to the grandchild rule) and the device.
+
+**Last live run**: 2026-12-15, a C-7 test hub (firmware 2.5.3.149) running commit c3680467, driven by one fresh AI client that ran the setup prompt and then got the test prompt as the runner contract words it: pass -- the create returned the rule's `appId` with the button 1 pushed trigger seeded, one `hub_set_rule` update added the log action, and the rule read back healthy with no `configPageError`. Pre-edit backups were off on the hub for that run; with them on, a second create at the same commit returned a backup of the controller with `reason: 'pre-native-create'` and the controller named as the app.
 
 ### T456 — hub_get_rule reads a new rule's document, health and local variables (issue #254)
 

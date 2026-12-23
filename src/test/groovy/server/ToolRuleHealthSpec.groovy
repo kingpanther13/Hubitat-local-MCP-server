@@ -562,6 +562,25 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         h.ok == true
     }
 
+    @spock.lang.Unroll
+    def "an IF whose own expression is stored as #expression is a structural issue that names the change to rewrite it"() {
+        given:
+        seed(100, [actionList: ['1', '2'], actions: ['1': [method: 'getIfThen', rule: '1'], '2': [method: 'getEndIf']],
+                   eval: expression, capabsfalse: ['1': 'Switch is on']])
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.ok == false
+        h.structuralIssues.size() == 1
+        h.structuralIssues[0].startsWith('Native expression 1: ')
+        h.issues.any { it.contains("{part:'expression'}") }
+
+        where:
+        expression << [[:], ['1': []], ['1': ['1', 'AND']]]
+    }
+
     def "Stop Repeating inside an IF / Repeat / END-REP / ELSE / END-IF sequence is a leaf, not a closer"() {
         given:
         seed(100, [actionList: ['1', '2', '3', '4', '5', '6', '7'], eval: ['1': ['1']], capabsfalse: ['1': [capab: 'Switch']],
@@ -578,16 +597,26 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         h.ok == true
     }
 
-    def "a Required Expression switched on with none committed is a structural issue"() {
+    @spock.lang.Unroll
+    def "a Required Expression switched on and stored as #expression reads ok: #ok"() {
         given: "the status page lists useST as the text 'true', as it lists every bool setting"
-        seed(100, [:], [:], [setting('useST', 'bool', null, 'true')])
+        seed(100, [eval: expression, capabsfalse: ['1': 'Switch is on']], [:], [setting('useST', 'bool', null, 'true')])
 
         when:
         def h = script._rmCheckRuleHealth(100)
 
         then:
-        h.structuralIssues.any { it.startsWith('Native expression 0') }
-        h.ok == false
+        h.structuralIssues.any { it.startsWith('Native expression 0') } == !ok
+        h.issues.any { it.contains("{part:'required'}") } == !ok
+        h.ok == ok
+        (h.requiredExpressionNote != null) == !expression['0']
+
+        where: "an empty one is none to Rule Machine, which runs the rule; a half-built one never lets it run"
+        expression          | ok
+        [:]                 | true
+        ['0': []]           | true
+        ['0': ['1']]        | true
+        ['0': ['1', 'AND']] | false
     }
 
     @spock.lang.Unroll

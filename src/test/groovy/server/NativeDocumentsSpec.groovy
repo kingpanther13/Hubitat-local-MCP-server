@@ -577,28 +577,89 @@ class NativeDocumentsSpec extends ToolSpecBase {
         shown.variables.doorCode.value == '4321'
     }
 
-    def 'disabled native required expression ignores stale predicate flags without rendering'() {
+    def 'a Required Expression switched off and stored as #expression is ignored, stale predicate flags included, without rendering'() {
         given:
         typedSettings.useST = false
         nativeState.hasPredicate = true
         nativeState.isPredicate = false
         nativeState.predCapabs = [4]
-        nativeState.eval = [:]
+        nativeState.eval = expression
         when:
         def document = script.toolGetRuleDocument([ruleId: 42, sections: ['expressions']])
         then:
         document.health.structuralIssues.isEmpty()
         nativeState.hasPredicate == true
-        nativeState.eval.isEmpty()
+        nativeState.eval == expression
         events.isEmpty()
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
         then:
         result.success
         events.any { it instanceof Map && it.path == '/installedapp/update/json' }
+        where:
+        expression << [[:], ['0': ['4', 'AND']]]
     }
 
-    def 'enabled native required expression detects missing and invalid operands despite stale flags'() {
+    def 'a batch that rewrites the unfinished #kind passes the check that refuses one that leaves it'() {
+        given:
+        typedSettings.useST = true
+        nativeState.eval = stored
+        if (kind == 'action expression') {
+            // A deleted IF would leave its END-IF alone, so that row uses a wait.
+            boolean alone = repair.part == 'delete'
+            nativeState.actions = alone ? ['1': [method: 'getWaitRule', rule: '7']] : ['1': [method: 'getIfThen', rule: '7'], '2': [method: 'getEndIf']]
+            nativeState.actionList = alone ? ['1'] : ['1', '2']
+            typedSettings.putAll(['actType.1': alone ? 'delayActs' : 'condActs', 'actSubType.1': alone ? 'getWaitRule' : 'getIfThen'])
+        }
+        Map unrelated = [part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]
+        Map log = [part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', fields: []]]
+        when:
+        script._ndPreflight(42L, [unrelated, repair])
+        then:
+        noExceptionThrown()
+        when:
+        script._ndPreflight(42L, [unrelated])
+        then:
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message.contains('unfinished')
+        refusal.message.contains(hint)
+        when: 'an action change comes before the rewrite, which only a Required Expression refuses'
+        String early = null
+        try { script._ndPreflight(42L, [log, repair]) } catch (IllegalArgumentException refused) { early = refused.message }
+        then:
+        kind == 'action expression' ? early == null : early.contains(hint) && early.contains('ahead of any action change')
+        when: 'an action change comes after it'
+        script._ndPreflight(42L, [repair, log])
+        then:
+        noExceptionThrown()
+        where:
+        kind                  | stored                             | repair                                                      | hint
+        'Required Expression' | ['0': ['4', 'AND']]                | [part: 'required', value: [tokens: ['4']]]                  | "{part:'required'"
+        'action expression'   | ['0': ['4'], '7': ['4', 'AND']]   | [part: 'expression', value: [id: '7', tokens: ['4']]]       | "{part:'expression', value:{id:7,"
+        'action expression'   | ['0': ['4']]                       | [part: 'expression', value: [id: '7', tokens: ['4']]]       | "{part:'expression', value:{id:7,"
+        'action expression'   | ['0': ['4'], '7': ['4', 'AND']]   | [part: 'action', value: [id: '1', type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]] | "{part:'expression', value:{id:7,"
+        'action expression'   | ['0': ['4'], '7': ['4', 'AND']]   | [part: 'delete', value: [part: 'action', id: '1']]          | "{part:'expression', value:{id:7,"
+    }
+
+    def 'an empty Required Expression (#expression) is no structural issue and does not fail an update'() {
+        given: 'Rule Machine runs such a rule as if it had no Required Expression'
+        typedSettings.useST = true
+        nativeState.hasPredicate = false
+        nativeState.eval = expression
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['expressions']])
+        then:
+        document.health.structuralIssues.isEmpty()
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
+        then:
+        result.success
+        events.any { it instanceof Map && it.path == '/installedapp/update/json' }
+        where:
+        expression << [[:], ['0': []]]
+    }
+
+    def 'an unfinished Required Expression (#expression) refuses an update before anything is written'() {
         given:
         typedSettings.useST = true
         nativeState.hasPredicate = false
@@ -612,12 +673,15 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
         then:
         !result.success
+        result.partial == false
         result.error.contains(expected)
-        !events.any { it instanceof Map }
+        result.error.contains("{part:'required'")
+        !result.containsKey('backup')
+        events.isEmpty()
         where:
-        expression           | expected
-        [:]                  | 'Missing native expression'
-        ['0': ['999999']]    | 'unknown condition'
+        expression               | expected
+        ['0': ['999999']]        | 'unknown condition'
+        ['0': ['4', 'AND']]      | 'incomplete'
     }
 
     def 'projection suppresses unrequested native sections'() {
@@ -672,6 +736,38 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.success && !result.partial
         result.error == 'changes[1]: Native row does not exist'
         events.empty
+    }
+
+    // The batch check leaves the name to Rule Machine: the write reads a created name back, or
+    // checks the rule lists it.
+    @spock.lang.Unroll
+    def 'a variable #operation of #name passes the batch check'() {
+        when:
+        script._ndValidateChange([part: 'variable', value: [operation: operation, name: name] + (operation == 'delete' ? [:] : [value: 1]) + (operation == 'create' ? [type: 'integer'] : [:])])
+        then:
+        noExceptionThrown()
+        where:
+        operation | name
+        'create'  | '100'
+        'create'  | '7up'
+        'create'  | 'my-var'
+        'create'  | 'my.var'
+        'set'     | '1'
+        'delete'  | 'odd-name'
+    }
+
+    @spock.lang.Unroll
+    def 'a variable #operation of #name is refused before any write'() {
+        when:
+        script._ndValidateChange([part: 'variable', value: [operation: operation, name: name] + (operation == 'delete' ? [:] : [value: 1]) + (operation == 'create' ? [type: 'integer'] : [:])])
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains('Invalid native variable change')
+        where:
+        operation | name
+        'create'  | ' 1'
+        'set'     | ''
+        'delete'  | ' x'
     }
 
     def 'a variable set carrying a type is refused before any write'() {
@@ -893,7 +989,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'fresh Button Rule opens its native action editor before allocating and preserves its button binding'() {
         given:
         script.metaClass.getAppByAppId = { Long id -> [id: 42L, parentAppId: 28L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], installed: true] }
-        nativeState = [buttonRule: true, isButtonRule: true, trigDevs: ['7'], capabstrue: ['1': 'Button 1 pushed'], keep: [unknown: true]]
+        nativeState = [buttonRule: true, isButtonRule: true, trigDevs: ['7'], capabstrue: ['1': ' '], keep: [unknown: true]]
         typedSettings.putAll([tDev1: ['7'], tCapab1: 'Button', tstate1: 'pushed', ButtontDev1: 1])
         Map bindingBefore = [:] + typedSettings
         script.metaClass._nrHandle = { Long id -> new NativeDocumentButtonChild(events, lifecycle, nativeState, typedSettings) }
@@ -919,7 +1015,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         typedSettings == bindingBefore
         nativeState.buttonRule && nativeState.isButtonRule
         nativeState.trigDevs == ['7']
-        nativeState.capabstrue == ['1': 'Button 1 pushed']
+        nativeState.capabstrue == ['1': ' ']
         nativeState.keep == [unknown: true]
         result.document.actions*.id == ['1']
     }
@@ -1317,6 +1413,28 @@ class NativeDocumentsSpec extends ToolSpecBase {
         document.settings == null
         document.settingsError == 'settings timed out'
         document.error == 'Rule 42 could not be read: settings timed out'
+    }
+
+    @spock.lang.Unroll
+    def 'a failed rule read masks a stored password, a URL password and a lock code in its error and the log (App Status readable=#readable)'() {
+        given:
+        statusSettings = [[name: 'httpPw', type: 'password', value: 'R18SECRETPW', deviceIdsForDeviceList: [], deviceList: null]]
+        if (!readable) hubGet.register('/installedapp/statusJson/42') { q -> throw new IllegalStateException('status down') }
+        script.metaClass._nrState = { Long id -> throw new IllegalStateException('For input string: "R18SECRETPW" or 482913 at http://u:PW77@h.example/') }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions']], false, [names: [], codes: ['482913'], commands: ['setCode']])
+        then:
+        !document.success
+        document.error.startsWith('Rule 42 could not be read: For input string: ')
+        document.error.contains('http://u:***redacted (password)***@h.example/')
+        !(document.toString() + records).contains('PW77') && !(document.toString() + records).contains('482913')
+        !readable || !(document.toString() + records).contains('R18SECRETPW')
+        document.note.contains('Stored secrets could not be checked against this error text') == !readable
+        records.any { it.level == 'error' && it.message.contains('read failed for rule 42: ') && it.extra?.stackTrace }
+        where:
+        readable << [true, false]
     }
 
     // Live (C-7): an HTTP Get action keeps its URL in httper.<n>, and a Run Custom Action's setCode keeps the PIN in
@@ -2231,12 +2349,14 @@ class NativeDocumentsSpec extends ToolSpecBase {
         lifecycle.paused = true
         script.metaClass.hubInternalPostFormRaw = { String path, String body, int t = 420, boolean retry = false ->
             events << [path: path, body: body]; lifecycle.paused = false; [status: 200, data: [:]] }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << "${message} ${extra}".toString() }
         def spec = this
         script.metaClass._nrHandle = { Long id ->
             def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings)
             child.brokenCheck = { -> spec.broken }
             child.stateOf = { -> spec.nativeState }
-            child.pressFailure = { String name -> throw new IOException('button timeout') }
+            child.pressFailure = { String name -> throw new IOException('button timeout at http://u:PW77@h.example/') }
             child
         }
         when:
@@ -2244,7 +2364,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial
-        result.error == "Native Done was sent; the rule's stopped and paused state could not be verified unchanged: check it with hub_get_rule (button timeout; a stop or pause button press was already sent)"
+        result.error == "Native Done was sent; the rule's stopped and paused state could not be verified unchanged: check it with hub_get_rule (button timeout at http://u:***redacted (password)***@h.example/; a stop or pause button press was already sent)"
+        records.any { it.contains('stopped and paused state after Done failed: button timeout') }
+        !records.toString().contains('PW77')
         events.count { it == 'pausRule' } == 1
     }
 
@@ -2858,6 +2980,43 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         def taken = thrown(IllegalArgumentException)
         taken.message.contains('next action id 3 is already in use')
+    }
+
+    def "a Button Rule's own trigger does not hold the first condition's id: #state"() {
+        given: 'the button is trigger 1 with a blank label, and its counter has not moved past it'
+        script.metaClass.getAppByAppId = { Long id -> [id: 42L, parentAppId: 28L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], installed: true] }
+        nativeState = [capabstrue: ['1': ' '], eval: [:]] + counters
+        def condition = [part: 'condition', value: [capability: 'Switch', fields: [
+            [name: 'rDev_#', type: 'capability.switch', value: ['789']], [name: 'state_#', type: 'enum', value: 'on']]]]
+        def ifAction = { String id -> [part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: [id]]] }
+        def endIf = [part: 'terminator', value: [subtype: 'endIf']]
+        def trigger = [part: 'trigger', value: [capability: 'Switch', fields: [
+            [name: 'tDev#', type: 'capability.switch', value: ['789']], [name: 'tstate#', type: 'enum', value: 'on']]]]
+        def refusal = { List changes ->
+            try { script._ndPreflight(42L, script._ndChanges(changes)); null }
+            catch (IllegalArgumentException refused) { refused.message }
+        }
+
+        expect: 'the first condition is 1, and a trigger after it takes the next id'
+        refusal([condition, ifAction('1'), endIf, trigger]) == null
+        refusal([condition, [part: 'delete', value: [part: 'condition', id: '1']]]) == null
+
+        and: "what would unbind the button or store an expression no page of the rule shows is refused"
+        refusal([[part: 'delete', value: [part: 'trigger', id: '1']]]).startsWith("changes[0]: Trigger 1 is this Button Rule's own button")
+        refusal([[part: 'trigger', value: trigger.value + [id: '1']]]).startsWith("changes[0]: Trigger 1 is this Button Rule's own button")
+        refusal([condition, [part: 'required', value: [tokens: ['1']]]]).startsWith('changes[1]: A Button Rule has no Required Expression')
+        refusal([trigger]).contains('add a condition first')
+
+        and: 'a trigger added to the rule is edited and deleted like any other'
+        [[part: 'trigger', value: trigger.value + [id: '2']], [part: 'delete', value: [part: 'trigger', id: '2']]].every { change ->
+            nativeState.putAll([ndx: 3, capabstrue: ['1': ' ', '2': 'Switch A turns on'], capabsfalse: ['1': 'Switch A is on']])
+            refusal([change]) == null
+        }
+
+        where:
+        state             | counters
+        'just created'    | [:]
+        'with an action'  | [ndx: 1, actNdx: 2, capabsfalse: [:], actions: ['1': [method: 'getLogMsg']], actionList: ['1']]
     }
 
     def "a rule's first Required Expression advances the condition counter, so a later append takes the next id"() {

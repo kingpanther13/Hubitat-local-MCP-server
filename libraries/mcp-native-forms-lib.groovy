@@ -53,6 +53,23 @@ private Map _nfPost(String path, Map values, Map mark = null) {
     answer
 }
 
+// A post that another step follows (a mode write before its Done, a label repair). The hub can save the fields and then
+// fail to render the page; in the browser's one request the Done still runs then, so that failure does not stop the step.
+// It is logged, and kept masked in mark.labelSeen for the reply.
+private Map _nfPostSaved(Long id, Map values, Map mark) {
+    try { return _nfPost('/installedapp/update/json', values, mark) }
+    catch (Exception broken) {
+        if (!mark.posted) throw broken
+        _nfPageError(id, broken, mark)
+        return [:]
+    }
+}
+
+private void _nfPageError(Long id, Exception broken, Map mark) {
+    Map masked = _nfFailureLogged(id, "App ${id}: the page failed after its fields were saved".toString(), broken, mark.lock, mark.locals == true)
+    if (mark.labelSeen instanceof Map) mark.labelSeen.pageError = "The hub saved the fields, but the app's page then failed: ${masked.error ?: broken.class.name}.${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()
+}
+
 private List _nfOptions(Object options) {
     if (options instanceof Map) return options.collect { key, value -> [value: key.toString(), label: _nfText(value)] }
     if (options instanceof List) return options.collectMany { item ->
@@ -232,13 +249,13 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
                 if (!exists && type != 'password' && current != null && current != '' && !(current instanceof Collection && current.isEmpty())) field.defaultValue = current
                 field.present = exists && current != null && current != '' && (!(current instanceof Collection) || !current.empty)
                 // The browser checks every stored value again on each navigation. Only the verdict is kept with
-                // the form: a secret's verdict does not repeat its value, and any verdict is bounded.
+                // the form, and it is bounded.
                 if (field.present && !device) {
                     Map checks = [:], storedValue = [:]
                     checks.put(name, [type: type, range: field.range, pattern: node.pattern])
                     storedValue.put(name, current)
                     List problems = _uiNavigationViolations(checks, storedValue)
-                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current, _nfRuleMachine(model)) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
+                    if (problems) field.navProblem = problems[0].problem.toString().take(200)
                 }
                 field.options = _nfOptions(type == 'mode' ? model.modeMap : node.options)
                 if (device) {
@@ -280,7 +297,8 @@ private boolean _nfRuleMachine(Map model) {
 
 // from: the parent page of a sub-page opened directly. A direct render carries no breadcrumb trail,
 // so the page's Done would have nowhere to return; the parent becomes the trail, as a link would make it.
-private Map _nfContext(Long id, Map model, String from = null) {
+// earlier: the lock codes and passwords of the pages before it, as a name or text can still show one a save replaced.
+private Map _nfContext(Long id, Map model, String from = null, Map earlier = null) {
     Closure body = { wrapped ->
     if (model.app?.id?.toString() != id.toString() || !(model.configPage instanceof Map)) throw new IllegalStateException('Native response does not identify the requested app and classic form')
     Map page = model.configPage
@@ -289,7 +307,7 @@ private Map _nfContext(Long id, Map model, String from = null) {
     _nfWalk(page, fields, controls, messages, unsupported, model)
     if (model.defaultFields) [false, true].each { mode ->
         String name = mode ? 'mode[mode]' : 'label'
-        if (!fields.containsKey(name)) { _nfAppField(fields, model, mode, [:]); fields[name].hubDefault = true }
+        if (!fields.containsKey(name)) _nfAppField(fields, model, mode, [:])
     }
     String trail = model.pageBreadcrumbs && model.pageBreadcrumbs != '%5B%5D' ? model.pageBreadcrumbs.toString() :
         (from ? _nfEncode(groovy.json.JsonOutput.toJson([from])) : '%5B%5D')
@@ -308,10 +326,19 @@ private Map _nfContext(Long id, Map model, String from = null) {
     if (model.cancelButton != null) envelope._cancellable = model.cancelButton
     if (model.paramsForPage instanceof Map) envelope.paramsForPage = _nfEncode(groovy.json.JsonOutput.toJson(model.paramsForPage))
     Map context = [appId: id, page: [name: page.name ?: '', title: _nfText(page.title)], fields: fields, controls: controls, messages: messages.unique(),
-                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model)]
+                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model),
+                   lock: _nfPageLock(model.settings, earlier)]
+    // Only a setting on the page can be replaced from it; App Status types the rest when a text is masked.
+    if (model.settings instanceof Map) _appConfigStoredSecrets(model.settings.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, context.lock.texts, context.ruleMachine)
     context
     }
     body.call(null)
+}
+
+// The lock-code parameters of settings (earlier's own when there are none), with earlier's codes and passwords (texts) added.
+private Map _nfPageLock(Object settings, Map earlier) {
+    Map lock = settings instanceof Map ? _ruleLockParams(settings) : (earlier ?: [names: [], codes: []])
+    lock + [codes: (lock.codes + (earlier?.codes ?: [])).unique(), texts: [:] + (earlier?.texts ?: [:])]
 }
 
 private String _nfReloadPath(Long id, Map context) {
@@ -330,11 +357,14 @@ private Map _nfCache(String key, Map context) {
     if (info.get('fields') > 256 || info.controls > 256) return _nfNotRetained(key, context, [reason: 'more than 256 fields or controls'] + info)
     // Retain only execution descriptors, and those compactly (_nfKept restores them): a null or false entry is left out,
     // a field's name is its key, and a control's name, value and stateAttribute are in its controlId. Titles, messages,
-    // values and option labels stay in the current response, except the app's label, which a mode[mode] submit posts again.
+    // values and option labels stay in the current response, except the app's label, which a mode[mode] submit posts again,
+    // and the lock codes and passwords that label is masked by. _nfPrepare reads the other passwords when a submit replaces one.
+    String label = context.get('fields').get('label')?.value?.toString() ?: ''
+    Map texts = (context.lock?.texts ?: [:]).findAll { text, marker -> label.contains(text.toString()) }
     Map cached = [appId: context.appId, page: [name: context.page.name], envelope: context.envelope, expires: context.expires,
-                  fields: [:], controls: [:], backup: context.backup]
+                  fields: [:], controls: [:], backup: context.backup] + (context.lock?.codes || texts ? [lock: [names: [], codes: context.lock.codes, texts: texts]] : [:])
     context.get('fields').each { name, field ->
-        Map descriptor = field.findAll { k, v -> v != null && (v != false || k == 'defaultValue') && k in ['type', 'multiple', 'required', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem'] }
+        Map descriptor = field.findAll { k, v -> v != null && (v != false || k == 'defaultValue') && k in ['type', 'multiple', 'required', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'navProblem'] }
         if (field.supported == false) descriptor.supported = false
         if (field.options != null) descriptor.optionKeys = field.options*.value
         if (field.appField && name == 'label') descriptor.value = field.value
@@ -462,7 +492,7 @@ private String _nfValue(Map field, Object value) {
 private Map _nfPublic(Map context, List optionsFor) {
     List fields = context.get('fields').values().collect { field ->
         Map result = [:] + field
-        ['device', 'ignore', 'capability', 'present', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem'].each { result.remove(it) }
+        ['device', 'ignore', 'capability', 'present', 'defaultValue', 'appField', 'sidecars', 'navProblem'].each { result.remove(it) }
         if (field.type == 'password' && _redactsCredentials()) result.redacted = true
         // The whole-result pass keys on a setting's name, and here the token sits under value.
         else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
@@ -495,7 +525,7 @@ void _nfLocalSecrets(Long id, Map hidden) {
 // and every stored secret, on any page of the app). unread says why a rule's locals could not be read, unchecked that
 // the settings' types were not; fetched is the App Status read, for a failure to reuse.
 private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map stored = null) {
-    Map hidden = [:], fetched = [:]
+    Map hidden = [:] + (lock?.texts ?: [:]), fetched = [:]
     String unread = null
     // The page's own verdict, as its fields are masked with; a call that failed before any page opened has none.
     boolean rm = context?.containsKey('ruleMachine') ? context.ruleMachine == true : _rmIsRuleAppType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)
@@ -515,13 +545,15 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map store
     [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread, unchecked: unchecked, fetched: fetched]
 }
 
-// mask with every stored secret App Status types added (see _appStatusSecrets): for a failure's text, which can quote
-// any stored value. unread says why it failed, and the log says so too.
+// mask with every stored secret App Status types (see _appStatusSecrets) and every stored lock code added: for a
+// failure's text, which can quote any stored value. unread says why it failed, and the log says so too.
 Map _nfFailureMask(Long id, Map mask, Map known = null, Map fetched = [:]) {
     Map hidden = [:] + (mask.texts ?: [:])
     String unread = _appStatusSecrets(id as Integer, fetched, hidden, known)
     if (unread) mcpLog('warn', 'rm-native', "app ${id}: stored secrets could not be checked against a failure's text (${unread})")
-    [mask: mask + [texts: hidden], unread: unread]
+    def rows = fetched.status instanceof Map ? fetched.status.appSettings : null
+    Map stored = rows instanceof List ? rows.findAll { it instanceof Map && it.name != null }.collectEntries { [(it.name.toString()): it.value] } : [:]
+    [mask: mask + [texts: hidden, codes: _nfPageLock(stored, mask).codes], unread: unread]
 }
 
 // What a client is told when App Status could not be read for a failure's text: it is masked only as far as it could be.
@@ -529,7 +561,7 @@ String _nfUncheckedNote(String unread) {
     "Stored secrets could not be checked against this error text (App Status unreadable: ${unread}), so only URL secrets and lock codes are masked in it; retry for a fully masked error.".toString()
 }
 
-// A failure's text and its log entry, masked: lock (URL secrets, lock codes), a rule's credential-named locals when
+// A failure's text and its log entry, masked: lock (URL secrets, lock codes and replaced passwords), a rule's credential-named locals when
 // locals, and, for a page's error (any failure when always), every stored secret App Status types, since a failed page
 // names no secret input. With no id only URL secrets are masked. Returns [error], plus unchecked (a note for the
 // client) when App Status could not be read.
@@ -539,7 +571,7 @@ Map _nfFailureLogged(Long id, String what, Throwable failure, Map lock = null, b
         Map mask = null
         String unread = null
         try {
-            Map hidden = [:]
+            Map hidden = [:] + (lock?.texts ?: [:])
             if (id != null && locals) {
                 try { _nfLocalSecrets(id, hidden) }
                 catch (Exception unreadLocals) { mcpLog('warn', 'rm-native', "app ${id}: local variables unreadable (${unreadLocals.message}); the failure's text not checked for them") }
@@ -599,12 +631,13 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
         Map out = scrub(field, _appConfigChoiceInput(field) ? ['title', 'description'] : ['title', 'description', 'value'])
         if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
         if (out.value != field.value) out.redacted = true
-        if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + [label: _ruleSecretsMasked(it.label, mask)] : it }
+        // Passed under its key, which is how a label that is only a PIN is masked.
+        if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + _ruleSecretsMasked([label: it.label], mask) : it }
         out
     })
     pub.controls = pub.controls.collect { scrub(it, ['title', 'confirmation']) }
     pub.page = scrub(pub.page, ['title'])
-    pub.messages = _ruleSecretsMasked(pub.messages, mask)
+    pub.messages = _ruleSecretsMasked(pub.messages, _ruleLockOnPage(mask, [pub.get('fields')*.name, pub.messages]))
     pub.unsupported = _ruleSecretsMasked(pub.unsupported, mask)
     pub
 }
@@ -788,13 +821,13 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
 // Rules use their exact native export, the Rule Machine parent has no child state to restore, and
 // every other classic app uses the generic configuration snapshot of the page being worked on (page
 // is null for the default page), since rendering another page can reset a stateful wizard. Skipped
-// when pre-edit backups are off.
-private Map _nfBackup(Long id, def nativeApp, String page) {
+// when pre-edit backups are off. reason names the operation the backup is taken for.
+private Map _nfBackup(Long id, def nativeApp, String page, String reason) {
     boolean builtIn = nativeApp?.appType?.namespace == 'hubitat'
     if (builtIn && nativeApp.appType.name == 'Rule Machine') return [skipped: true, reason: 'Parent creation/navigation has no existing child state to restore; opening a child starts its own protected workflow']
-    if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) return _ndEditBackup(id, 'pre-native-form')
+    if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) return _ndEditBackup(id, reason)
     if (_effectiveBackupSetting('backupBeforeRuleEdits') == 'false') return [skipped: true, reason: 'Automatic pre-edit backups are disabled']
-    _rmBackupBeforeEdit(id.toInteger(), 'pre-native-form', page)
+    _rmBackupBeforeEdit(id.toInteger(), reason, page)
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {
@@ -832,7 +865,6 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     // The browser posts label with every mode[mode]; a mode post without it puts back the label the hub last persisted.
     Map label = context.get('fields').get('label')
     if (body.containsKey('mode[mode]') && !body.containsKey('label') && label?.appField && label.present) body.putAll(_nfWire(label, _nfValue(label, label.value)))
-    Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') && label?.hubDefault ? [field: label, value: body.label] : null
     // The browser posts every input on the page, so an unset input saves its default.
     List defaults = []
     List rejected = []
@@ -877,16 +909,35 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
             if (problems) throw new IllegalArgumentException("Fix native fields before navigating: ${problems.collect { "${it.name}: ${it.problem}" }.join('; ')}")
         }
     }
-    [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel]
+    // Cancel posts no label check: the caller gives the page's changes up.
+    Map named = body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label, supplied: supplied.containsKey('label')] : null
+    Map relabel = body.containsKey('mode[mode]') ? named : null
+    // With the passwords this submit sends; a kept page does not say whether it is a rule's, so type alone decides there.
+    Map lock = _nfPageLock(null, context.lock)
+    _appConfigStoredSecrets(supplied, context.get('fields').collectEntries { name, field -> [(name): field.type] }, lock.texts, context.ruleMachine != false)
+    // A kept page holds no other password, and after this submit the hub no longer holds one it replaces, so it is read
+    // now or not replaced: the page could print it unmasked.
+    if (context.ruleMachine == null && supplied.any { name, v ->
+        Map field = context.get('fields').get(name)
+        field.present && _appConfigIsSecretSetting(name.toString(), field.type, 'x', false)
+    }) {
+        Map stored = _nfFailureMask(id, lock)
+        if (stored.unread) throw new IllegalStateException("Nothing was written: the password this replaces could not be read to mask it (App Status unreadable: ${stored.unread}). Retry, or open the page and submit in one call.".toString())
+        lock = stored.mask
+    }
+    [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel, named: named, lock: lock]
     }.call(null)
 }
 
-// Performs a prepared submit as the browser does. Returns the hub's answer as model, plus createdId
+// Performs a prepared submit as the browser does, except that a mode write with a Done, Next or link is posted as two
+// requests (below). Returns the hub's answer as model, plus createdId
 // for a child it created (with createdMismatch when that child is not the requested type under this
 // parent), navigation for an app link, posted when the page itself was posted, and the label repair
 // of a mode write (labelRestored or labelLost). plan.posted is set once the hub took the page post, so a caller
-// knows it even when the answer reports an error or the label repair throws. plan.timeout, in seconds, replaces the
-// default for the page read after a click on a button that does not submit the page.
+// knows it even when the answer reports an error or the label repair throws. plan.labelSeen gets the label check: the
+// label posted, unmasked, as wanted, whether the caller supplied it, and labelRestored or labelLost; and pageError, the
+// masked note on a page that failed after its fields were saved. plan.timeout,
+// in seconds, replaces the default for the page read after a click on a button that does not submit the page.
 private Map _nfExecute(Long id, Map plan) {
     Map control = plan.control
     Map body = plan.body
@@ -908,12 +959,48 @@ private Map _nfExecute(Long id, Map plan) {
         _nfPost('/installedapp/btn', button)
         if (!control.submitOnChange) return [model: _nfJson(plan.timeout ? hubInternalGet(plan.reload, null, plan.timeout) : hubInternalGet(plan.reload))]
     } else if (control) {
+        // A mode write can lose the app's name, and the app's own code, which may set a name of its own, runs on the
+        // Done. So the fields are posted first, the name is checked, and the Done, Next or link follows on its own.
+        if (plan.relabel) {
+            Map fieldsOnly = plan + [control: null, pressing: true]
+            Map saved
+            try { saved = _nfExecute(id, fieldsOnly) }
+            finally { if (fieldsOnly.posted) plan.posted = true }
+            body = [:] + plan.envelope
+            if (saved.model.app?.containsKey('version')) body.version = saved.model.app.version
+            Map pressed
+            try { pressed = _nfExecute(id, plan + [body: body, relabel: null]) }
+            catch (Exception failed) {
+                // A caller that keeps labelSeen reports the label beside the failure; for any other, the error says it.
+                if (!saved.labelLost || plan.labelSeen instanceof Map) throw failed
+                throw new IllegalStateException("${failed.message ?: failed} ${_nfLabelLostError(saved.labelLost)}".toString(), failed)
+            }
+            return saved.findAll { k, v -> k in ['labelRestored', 'labelLost'] } + pressed
+        }
         body = [:] + body
         body.put(control.name, control.value ?: '')
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
     }
-    Map model = _nfPost('/installedapp/update/json', body, plan)
-    [model: model, posted: true] + (plan.relabel ? _nfRelabel(id, plan, model) : [:])
+    Exception broken = null
+    Map model = [:]
+    if (plan.pressing) model = _nfPostSaved(id, body, plan)
+    else {
+        try { model = _nfPost('/installedapp/update/json', body, plan) }
+        catch (Exception failed) {
+            // The hub took the mode write, so the name is checked all the same.
+            if (!(plan.posted && plan.relabel)) throw failed
+            broken = failed
+        }
+    }
+    Map label = plan.relabel ? _nfRelabel(id, plan, model) : [:]
+    if (plan.relabel && plan.labelSeen instanceof Map) plan.labelSeen.putAll([wanted: _nfLabelText(plan.relabel.field, plan.relabel.value), supplied: plan.relabel.supplied] + label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
+    if (broken != null) {
+        // The label repair renders the same failing page, and the caller reports that failure.
+        if (plan.labelSeen instanceof Map) plan.labelSeen.remove('pageError')
+        if (!label.labelLost || plan.labelSeen instanceof Map) throw broken
+        throw new IllegalStateException("${broken.message} ${_nfLabelLostError(label.labelLost)}".toString(), broken)
+    }
+    [model: model, posted: true] + label
 }
 
 // _nfExecute, adding the plan's defaults reports to posted and rejected once the hub took its page post, even when
@@ -931,34 +1018,66 @@ private String _nfLabelText(Map field, Object value) {
 }
 
 // The hub's save of a mode write can store an older label than the one posted with it (live, 4 of 8
-// writes), while a label posted alone lands. So the label the hub then renders is checked, and the
-// label is posted again on its own, at most twice. The app's single page is its default page.
+// writes), while a label posted alone lands. So the stored label is read back, and the label is posted
+// again on its own, at most twice. The answer to the post is no proof: it shows the label posted (live).
+// statusJson runs none of the app's page code, which can reset a wizard.
+// A failed read or repair is reported as an unchecked label, so the Done, Next or link that follows is still sent.
 private Map _nfRelabel(Long id, Map plan, Map answer) {
+    String wanted = _nfLabelText(plan.relabel.field, plan.relabel.value)
+    // The posted name or a page's error can hold a lock code or password this save replaced, so the page's are kept
+    // beside the answer's.
+    plan = plan + [lock: _nfPageLock(answer.settings, plan.lock)]
+    try { return _nfRelabelChecked(id, plan, answer, wanted) }
+    catch (Exception unchecked) {
+        // The error can quote a stored value, so it is masked as a failed step's is.
+        Map masked = _nfFailureLogged(id, "App ${id}: the label could not be checked after a mode write".toString(), unchecked, plan.lock, plan.locals == true)
+        return [labelLost: [posted: _nfLabelMasked(wanted, plan), unchecked: masked.error ?: unchecked.class.name, note: masked.unchecked]]
+    }
+}
+
+private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
     Map field = plan.relabel.field
-    String wanted = _nfLabelText(field, plan.relabel.value)
-    Map app = answer.app instanceof Map ? answer.app : _nfPage(id).app
+    Map status = _nfJson(hubInternalGet("/installedapp/statusJson/${id}"))
+    Map app = _nfStoredApp(status)
     String shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     if (shown == wanted) return [:]
+    // The posted name can hold a password of any of the app's pages, which the same App Status read types. The older one is
+    // never quoted: it can come from several saves back (live) and hold a secret the hub no longer stores.
+    plan.lock = _nfFailureMask(id, plan.lock, null, [status: status]).mask
     Map rendered = null
     for (int attempt = 1; attempt <= 2 && shown != wanted; attempt++) {
-        mcpLog('warn', 'rm-native', "App ${id}: the hub's mode write left the label '${shown}' instead of '${wanted}'; posting the label again (${attempt} of 2)")
-        // The label alone: the submit's Done or Next already ran once and must not run again.
+        mcpLog('warn', 'rm-native', "App ${id}: the hub's mode write left an older label; posting the label again (${attempt} of 2)")
+        // The label alone, as a label posted with mode[mode] is the one that gets lost.
         Map repair = [:] + plan.envelope + _nfWire(field, plan.relabel.value)
         if (app?.containsKey('version')) repair.version = app.version
-        Map reply = _nfPost('/installedapp/update/json', repair)
+        Map reply = _nfPostSaved(id, repair, [lock: plan.lock, locals: plan.locals, labelSeen: plan.labelSeen])
         if (reply.configPage instanceof Map) rendered = reply
-        app = reply.app instanceof Map ? reply.app : _nfPage(id).app
+        app = _nfStoredApp(_nfJson(hubInternalGet("/installedapp/statusJson/${id}")))
         shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     }
-    // A Done the hub accepted answered with a location; the repair's page must not replace that answer.
-    Map current = answer.location != null ? [:] : (rendered ? [model: rendered] : (answer.configPage instanceof Map ? [model: answer + [app: app]] : [:]))
-    (shown == wanted ? [labelRestored: true] : [labelLost: [posted: wanted, shown: shown]]) + current
+    Map page = rendered ?: answer
+    Map current = answer.location == null && page.configPage instanceof Map ? [model: page + [app: (page.app ?: [:]) + app]] : [:]
+    (shown == wanted ? [labelRestored: true] : [labelLost: [posted: _nfLabelMasked(wanted, plan)]]) + current
 }
+
+// A label as it is reported: a URL password or credential parameter in it is masked as in any page text, and
+// so are a lock code that is the whole label and a stored password.
+private String _nfLabelMasked(String label, Map plan) { _ruleSecretsMasked([label: label], plan.lock ?: [names: [], codes: []]).label }
+
+private Map _nfStoredApp(Map status) { status.installedApp.subMap(['label', 'trueLabel', 'version']) }
 
 private String _nfLabelRestoredNote() { "The hub's mode write put back an older label, so the label was posted again on its own." }
 
 private String _nfLabelLostError(Map lost) {
-    "The hub's mode write put back the label '${lost.shown}', and posting '${lost.posted}' again on its own did not change it.".toString()
+    if (lost.unchecked) return ("The app's name could not be checked after its mode write (${lost.unchecked}): read the app and set its label again if it is not '${lost.posted}'." + (lost.note ? " ${lost.note}" : '')).toString()
+    "The hub's mode write put back an older label, and posting '${lost.posted}' again on its own did not change it.".toString()
+}
+
+// The label outcome so far, with a step's check added. A lost label is settled only by a check of that label or of a new
+// one the caller sent: the page shows the older label after a loss, so the next mode write posts and confirms that one.
+private Map _nfLabelSettled(Map earlier, Map step) {
+    if (!step || (earlier.labelLost && !step.supplied && step.wanted != earlier.wanted)) return earlier
+    step.labelLost || step.labelRestored || earlier.labelLost ? step : earlier
 }
 
 // The label outcome of a form workflow's submits, as result keys.
@@ -1010,6 +1129,9 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Long createdId = null
     Map navigation = null
     Map labelOutcome = [:]
+    // The label outcome of the submit in progress, filled before its Done, Next or link is sent, and its pageError.
+    Map stepLabel = [:]
+    String pageError = null
     Map context = _nfKept(NATIVE_FORM_CONTEXTS[key])
     Map backup = null
     Map pageLock = null
@@ -1019,6 +1141,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
         if (context && context.appId != id) context = null
         backup = args.steps[0].kind == 'open' ? null : context?.backup
+        pageLock = args.steps[0].kind == 'open' ? null : context?.lock
         args.steps.eachWithIndex { step, index ->
             Map model
             if (step.kind == 'open') {
@@ -1027,7 +1150,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 NATIVE_FORM_OVERSIZED.remove(key)
                 context = null
                 reopen = true
-                if (backup == null) backup = _nfBackup(id, nativeApp, step.page)
+                if (backup == null) backup = _nfBackup(id, nativeApp, step.page, 'pre-native-form')
                 attempted = true
                 model = _nfPage(id, step.page)
                 // The hub answers a page the app does not have with a page that has no name.
@@ -1039,17 +1162,22 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 }
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
-                if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null)
+                pageLock = plan.lock
+                if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null, 'pre-native-form')
                 attempted = true
                 // A submit that writes can change what any caller's page of this app shows; this caller's page is kept
                 // again below. A link to another app writes nothing here.
                 if (plan.control?.kind != 'local_app') _nfForgetApp(id, true)
-                Map answer = _nfRun(id, plan, defaultsPosted, defaultsNotPosted)
+                pageError = stepLabel.pageError ?: pageError
+                stepLabel = [:]
+                // After a loss, a label sent without a mode write is checked too, as it can settle it.
+                if (labelOutcome.labelLost && plan.named?.supplied) plan.relabel = plan.named
+                Map answer = _nfRun(id, plan + [locals: _rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name), labelSeen: stepLabel], defaultsPosted, defaultsNotPosted)
                 model = answer.model
                 if (answer.navigation) navigation = answer.navigation
                 if (answer.createdId != null) createdId = answer.createdId
                 if (answer.createdMismatch) throw new IllegalStateException(answer.createdMismatch)
-                if (answer.labelRestored || answer.labelLost) labelOutcome = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
+                labelOutcome = _nfLabelSettled(labelOutcome, stepLabel)
             }
             if (!navigation) navigation = _nfNavigation(id, model)
             if (model.location || navigation) {
@@ -1057,15 +1185,17 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 completed << [kind: step.kind, navigationEnded: true]
                 if (index + 1 < args.steps.size()) throw new IllegalStateException('Native navigation ended the form; remaining steps were not executed')
             } else {
-                context = _nfContext(id, model, step.kind == 'open' ? step.from : null)
+                context = _nfContext(id, model, step.kind == 'open' ? step.from : null, pageLock)
                 pageSettings = model.settings instanceof Map ? model.settings : [:]
-                pageLock = _ruleLockParams(pageSettings)
+                pageLock = context.lock
                 context.backup = backup
                 notRetained = _nfCache(key, context)
                 completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
         }
         Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor, controlsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        pageError = stepLabel.pageError ?: pageError
+        if (pageError) result.note = ([result.note, pageError] - null).join(' ')
         context ? (notRetained && !notRetained.full ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
@@ -1092,8 +1222,12 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             error = "The form failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
+        // What this or an earlier step did to the label, kept beside the failure's own error and note.
+        Map labelled = _nfLabelReport(_nfLabelSettled(labelOutcome, stepLabel))
+        String note = ([unread ? _nfUncheckedNote(unread) : null, labelled.note, stepLabel.pageError ?: pageError] - null).join(' ')
+        if (labelled.error) labelled.error = ([error, labelled.error] - null).join(' ')
         _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
-         reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
+         reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + labelled + (note ? [note: note] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
     } finally { _nfRelease(id) }
     }.call(null)
 }
