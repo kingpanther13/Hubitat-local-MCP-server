@@ -2600,6 +2600,21 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'no such app'        | 99    | 175    | null                                                     | false   || 'appId must identify an installed app'
     }
 
+    def 'set_type is refused while hub_update_app is disabled, before the type is stored'() {
+        given:
+        typeHub()
+        script.metaClass.getEffectiveDisabledTools = { -> ['hub_update_app'] as Set }
+
+        when:
+        run('set_type', [appTypeId: 175], 23)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('needs hub_update_app, and that tool is disabled')
+        !gets.any { it.startsWith('/hub/advanced/') }
+        jsonPosts.isEmpty()
+    }
+
     @Unroll
     def 'a type change whose later step fails is partial and says how to finish: #label'() {
         given:

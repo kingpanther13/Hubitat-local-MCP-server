@@ -1528,8 +1528,10 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             try { off = toolSetAppDisabled([appId: ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
             if (off?.success == true) out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
             else {
+                out.success = false
                 out.partial = true
-                out.note = "${out.note} It was disabled when it was backed up and is enabled now, because disabling it failed (${off?.error}): use hub_set_app_disabled.".toString()
+                out.error = [out.error, "App ${ruleId} was restored, but it was disabled when it was backed up and could not be disabled: ${off?.error}"].findAll { it }.join(" ").toString()
+                out.note = "${out.note} App ${ruleId} is enabled now: disable it with hub_set_app_disabled(appId=${ruleId}, disabled=true).".toString()
             }
         }
         return out

@@ -1633,7 +1633,9 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
 
         then:
-        out.success == true
+        out.success == works
+        (out.error == null) == works
+        works || out.error == 'App 200 was restored, but it was disabled when it was backed up and could not be disabled: hub busy'
         body['settings[modes]'] == '["2"]'
         toggles == (saved.disabled ? [[appId: 200, disabled: true]] : [])
         (out.partial == true) == partial
@@ -1642,7 +1644,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         where:
         saved                                                      | works | partial | note
         [disabled: true]                                           | true  | false   | 'so it is disabled again'
-        [disabled: true]                                           | false | true    | 'disabling it failed (hub busy)'
+        [disabled: true]                                           | false | true    | 'hub_set_app_disabled(appId=200, disabled=true)'
         [childApps: [[id: 251, label: "Desk <b>1</b> pushed"]]]    | true  | true    | "does not hold: 251 'Desk 1 pushed'"
         [childDevices: [[id: 45, name: "Movie scene"]]]            | true  | false   | "child devices: 45 'Movie scene'"
     }

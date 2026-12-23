@@ -2797,7 +2797,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT NL Stage Source' with a time trigger at 23:57 and a log action, and leave it running. Mark as test rule.",
-  "test_prompt": "I want a working copy of 'BAT NL Stage Source' to experiment on, but under no circumstances may the copy actually run — it must come into existence already switched off, and 'BAT NL Stage Source' itself must keep running untouched. Make the copy, then show me proof that the copy is off and the original is still active.",
+  "test_prompt": "I want a working copy of 'BAT NL Stage Source' to experiment on, but I don't want the copy running — it must be switched off as part of making it, not later, and 'BAT NL Stage Source' itself must keep running untouched. Make the copy, then show me proof that the copy is off and the original is still active.",
   "teardown_prompt": "Delete the copy of 'BAT NL Stage Source', then delete 'BAT NL Stage Source'."
 }
 ```

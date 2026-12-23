@@ -552,6 +552,29 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.source == 'hub'
     }
 
+    def "a rule_engine variable stored with spaces is still read, set and deleted by its exact name"() {
+        given:
+        stubFlagVar()
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        stateMap.ruleVariables = [' counter ': 1, 'flag ': 'left over']
+
+        expect: 'get and set reach the spaced key and make no trimmed copy'
+        script.toolGetVariable([name: ' counter ']).with { [it.name, it.value, it.source] } == [' counter ', 1, 'rule_engine']
+        script.toolSetVariable([name: ' counter ', value: 2]).with { [it.success, it.name] } == [true, ' counter ']
+        stateMap.ruleVariables == [' counter ': 2, 'flag ': 'left over']
+
+        when: 'a leftover copy shares its trimmed name with a hub variable'
+        def read = script.toolGetVariable([name: 'flag '])
+        def deleted = script.toolDeleteHubVariable([name: 'flag ', confirm: true])
+
+        then: 'a read answers from the hub variable, and the delete removes only the leftover'
+        read.source == 'hub'
+        [deleted.success, deleted.name, deleted.source] == [true, 'flag ', 'rule_engine']
+        stateMap.ruleVariables == [' counter ': 2]
+        varPosts.isEmpty()
+    }
+
     def "hub_set_variable newName is trimmed before the same-name check"() {
         given:
         stubFlagVar()

@@ -2685,11 +2685,10 @@ Map _rmRestoreRequiredExpression(Integer appId, Map snapshot) {
     }
 }
 
-// The child apps and child devices of an app, for a message; null when it has none or its page cannot be read (its backup then fails too).
+// The child apps and child devices of an app, for a message; null when it has none. Throws when its page cannot be read.
 private String _naChildren(Integer appId) {
     return { wrapped ->
-        Map read
-        try { read = _rmFetchConfigJson(appId) as Map } catch (Exception unread) { return null }
+        Map read = _rmFetchConfigJson(appId) as Map
         [childApps: 'child app(s)', childDevices: 'child device(s)'].collect { key, kind ->
             List rows = read.get(key) instanceof List ? read.get(key) : []
             rows ? "${rows.size()} ${kind}: ".toString() + _naRowNames(rows) : null
@@ -2727,7 +2726,9 @@ def toolDeleteNativeApp(args) {
         else _requireUnprotectedAppDeletion(appId)
 
         // The hub deletes an app's child apps and devices with it, on either endpoint and without a word.
-        String children = stateOnly ? null : _naChildren(appId)
+        String children = null
+        String unread = null
+        try { if (!stateOnly) children = _naChildren(appId) } catch (Exception failed) { unread = failed.message ?: failed.toString() }
         if (children && !force) return [success: false, appId: appId, mode: "delete",
             error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
             note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
@@ -2743,6 +2744,10 @@ def toolDeleteNativeApp(args) {
                 note: "Nothing was changed: the backup snapshot could not be taken. Check that hub_get_app_config(appId=${appId}) and hub_list_backups answer, then retry.".toString()]
             throw backupErr
         }
+        // After the backup, whose own refusal names an app that is missing or broken.
+        if (unread && !force) return [success: false, appId: appId, mode: "delete", backup: backup,
+            error: "Whether app ${appId} has child apps or child devices could not be read: ${unread}".toString(),
+            note: "Nothing was deleted, because the hub would delete them with it. Retry."]
 
         try {
             if (stateOnly) {
@@ -2806,7 +2811,7 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: force ? "forcedelete" : "delete",
                 backup: backup,
-                note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+                note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
                     backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
                         (backup.nativeExportSkipped ? " The backup holds the rule's settings but no App Cloner copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + _rmRetentionSuffix(backup)).toString()
@@ -3636,6 +3641,8 @@ private Map _naGroup(Long id, List groups) {
 private Map _naSetType(Long id, Long typeId) {
     return { wrapped ->
         _requireUnprotectedAppMutation(id, 'change the type of')
+        // It saves app code, so turning hub_update_app off turns it off too.
+        if (getEffectiveDisabledTools().contains('hub_update_app')) throw new IllegalArgumentException('set_type saves app code, which needs hub_update_app, and that tool is disabled in Advanced settings (Per-tool Overrides). Nothing was changed.')
         def own = _resolveSelfAppClassId()
         if (own == null) throw new IllegalArgumentException("set_type cannot check appTypeId: this server's own app type could not be read from the hub's Apps Code list. Nothing was changed; retry.")
         if (own.toString() == typeId.toString()) throw new IllegalArgumentException("appTypeId ${typeId} is the MCP Rule Server's own app type, which no other app can be moved to".toString())
@@ -3936,7 +3943,7 @@ operation:"group" with appId (the parent) and args:{groups:[{id?,name,appIds}]} 
 
 ### set_type
 
-operation:"set_type" with appId and args:{appTypeId} makes an installed user or community app run another user app type's code, such as a fork of it. hub_list_apps(scope='types') lists the type ids. Only a user app can move, and only to a user type; a built-in app, this server's own app and its type are refused, and so is a per-client token. Settings and state are kept, and they may not suit the other code. The hub stores the new type but keeps running the old code until app code is saved, so the tool also saves the new type's code again, unchanged, and reports success only once the app reads back as the new type. success:false with partial:true means the type may be stored but is not confirmed in effect: repeat the call to finish it. The new code's updated() has not run: set any field of the page with update, which presses its Done. An app that already has the type is left alone (changed:false).
+operation:"set_type" with appId and args:{appTypeId} makes an installed user or community app run another user app type's code, such as a fork of it. hub_list_apps(scope='types') lists the type ids. Only a user app can move, and only to a user type; a built-in app, this server's own app and its type are refused, and so are a per-client token and any call while hub_update_app is disabled. Settings and state are kept, and they may not suit the other code. The hub stores the new type but keeps running the old code until app code is saved, so the tool also saves the new type's code again, unchanged, and reports success only once the app reads back as the new type. success:false with partial:true means the type may be stored but is not confirmed in effect: repeat the call to finish it. The new code's updated() has not run: set any field of the page with update, which presses its Done. An app that already has the type is left alone (changed:false).
 
 ### config
 

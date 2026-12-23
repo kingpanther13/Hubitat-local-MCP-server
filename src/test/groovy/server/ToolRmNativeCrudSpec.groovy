@@ -742,6 +742,34 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         force << [false, true]
     }
 
+    @Unroll
+    def "a delete whose child apps cannot be read is refused without force (force #force)"() {
+        given: 'the first read of the page fails and the backup that follows works'
+        enableWrite()
+        int reads = 0
+        hubGet.register('/installedapp/configure/json/201') { params ->
+            if (reads++ == 0) throw new IOException('read timed out')
+            ruleConfigJson(201, "parent")
+        }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        List deletes = []
+        hubGet.register('/installedapp/delete/201') { params -> deletes << 'soft'; JsonOutput.toJson([success: true]) }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> if (path.contains('forcedelete')) deletes << 'force'; [status: 302, location: '/installedapps', data: ''] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
+
+        then:
+        result.success == force
+        result.backup != null
+        deletes == (force ? ['force'] : [])
+        (force ? result.note : result.error).contains('read timed out')
+
+        where:
+        force << [false, true]
+    }
+
     def "delete_rm_rule soft-delete surfaces hubMessage on refusal"() {
         given:
         enableWrite()
@@ -2327,6 +2355,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "a delete promises a restore only where one works (#flags, force #force)"() {
         given:
         enableWrite()
+        hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, 'plain') }
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + flags }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: '/installedapps', data: ''] }
         hubGet.register('/installedapp/delete/100') { params -> '{"success":true}' }
