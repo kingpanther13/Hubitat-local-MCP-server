@@ -32,7 +32,7 @@ class ToolBackupSpec extends ToolSpecBase {
         triggers.clear()
         backupLands = true
         hubGet.register('/hub2/localBackups') { params ->
-            '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00","size":1024}' +
+            '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00+0000","size":1024}' +
                 (triggers && backupLands ? ',{"name":"local-2.lzf","createTimeOrig":"2026-06-02T00:00:00+0000","size":1024}' : '') + ']'
         }
         hubGet.register('/hub2/cloudBackups') { params -> '{"backups":[{"path":"cloud/abc.lzf","createTime":"2026-06-02","hubVersion":"2.5.0","hubName":"CrameHub"}]}' }
@@ -1282,8 +1282,8 @@ class ToolBackupSpec extends ToolSpecBase {
         int listReads = 0
         hubGet.register('/hub2/localBackups') { params ->
             listReads++
-            listReads == 1 ? '[{"name":"old.lzf","createTimeOrig":"2026-06-01T00:00:00"}]'
-                           : '[{"name":"old.lzf","createTimeOrig":"2026-06-01T00:00:00"},{"name":"new.lzf","createTimeOrig":"2026-06-02T00:00:00+0000"}]'
+            listReads == 1 ? '[{"name":"old.lzf","createTimeOrig":"2026-06-01T00:00:00+0000"}]'
+                           : '[{"name":"old.lzf","createTimeOrig":"2026-06-01T00:00:00+0000"},{"name":"new.lzf","createTimeOrig":"2026-06-02T00:00:00+0000"}]'
         }
 
         when:

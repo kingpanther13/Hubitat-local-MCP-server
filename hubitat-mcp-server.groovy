@@ -8978,19 +8978,8 @@ def _latestLocalHubBackupEpoch(String kind = "any") {
             def ts = (entry instanceof Map) ? entry.createTimeOrig?.toString() : null
             if (!ts) return
             Long epoch = null
-            // createTimeOrig carries an explicit numeric offset ("2026-04-23T07:01:24+0000");
-            // the offset-less shape is tolerated as UTC in case a firmware drops the suffix.
-            // (If such a firmware emitted LOCAL time instead, a non-UTC hub would mis-age the
-            // backup by its offset -- accepted for a defensive path no real hub exercises.)
-            try { epoch = Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", ts).time }
-            catch (Exception ignored) {
-                try {
-                    def sdf = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss")
-                    sdf.setTimeZone(TimeZone.getTimeZone("UTC"))
-                    sdf.setLenient(false)
-                    epoch = sdf.parse(ts).time
-                } catch (Exception ignored2) { }
-            }
+            // The hub sends an explicit offset, e.g. "2026-04-23T07:01:24+0000".
+            try { epoch = Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", ts).time } catch (Exception ignored) { }
             if (epoch != null && (newest == null || epoch > newest)) newest = epoch
         }
         if (newest == null && !parsed.isEmpty()) {

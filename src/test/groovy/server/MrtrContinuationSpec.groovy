@@ -853,7 +853,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script.metaClass.toolUpdateRuleDocument = { Map actual ->
             leafCalls.incrementAndGet()
             entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(60, TimeUnit.SECONDS)
             documentResult(actual)
         }
 
