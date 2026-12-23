@@ -545,6 +545,10 @@ The validator is `com.networknt:json-schema-validator`, a `testImplementation` d
 
 **The recorded hashes are enforced.** `python tests/sandbox_lint.py` (rule `MCP_SCHEMA_PROVENANCE`) re-hashes both files and fails on drift in either direction — an edited schema, a refreshed file whose provenance wasn't re-recorded, a recorded hash with no file, or a schema vendored with no provenance section. Without that, a loosened or half-refreshed schema would quietly weaken every verdict above while the README still claimed the upstream bytes.
 
+### Hand-written checks (sandbox lint rule `HANDWRITTEN_CHECK`)
+
+A regex match (`==~`, `=~`, `.matches(`), an `in [...]` list of two or more quoted values and a date format (`Date.parse`, `SimpleDateFormat`) in the server and its libraries is listed in `tests/handwritten_checks.json` with a class: `arg` (checks the tool's own arguments or our own data), `reads-hub` (takes apart text the hub returned), `copies-hub` (our copy of something the hub defines) or `frozen` (the legacy engine). A check that is not listed fails the lint, and so does a listed one that is gone or carries an unknown class. Other regex uses (`replaceAll`, `find`, `split`) and number lists are not scanned. The `copies-hub` entries print as warnings: each is checked against the hub and replaced with the hub's own answer (the audit is #678; a tool taken under #561 clears its own). Do not add a `copies-hub` entry for new code: let the hub validate, call the hub's own function, or read the page's descriptor.
+
 ### Client retry policy (offline SDK and server coverage)
 
 The pinned [Python SDK 2.2.0 retry driver](https://github.com/modelcontextprotocol/python-sdk/blob/v2.2.0/src/mcp/client/_input_required.py)
