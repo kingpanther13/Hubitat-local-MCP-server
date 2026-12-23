@@ -647,6 +647,8 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
     int stage = 0
     try {
         def beforeHealth = _ndRuleHealth(id)
+        // A rule that has not run its own check yet (a new one) has no stored flag: the check stores it.
+        if (beforeHealth instanceof Map && !(beforeHealth.broken instanceof Boolean)) { _nrHandle(id).broken(); beforeHealth = _ndRuleHealth(id) }
         if (!(beforeHealth instanceof Map) || !(beforeHealth.broken instanceof Boolean)) throw new IllegalStateException('Native rule health is unavailable before changes')
         if (_ndNativeFlag(beforeHealth, 'stopped') == null || _ndNativeFlag(beforeHealth, 'paused') == null) throw new IllegalStateException('Native rule lifecycle state is malformed')
         boolean wasStopped = _ndNativeFlag(beforeHealth, 'stopped')

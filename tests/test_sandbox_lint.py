@@ -2457,3 +2457,106 @@ def test_native_form_post_path_is_anchored_for_request_analysis():
     assert sl.check_native_request_wrappers({"libraries/forms.groovy": source}) == []
     call = '_nfPost("/installedapp/update/json", fields)'
     assert re.search(sl.NATIVE_REQUEST_PATH_CALL + r'[\'"](/installedapp/update/json)', call)
+
+
+# ---------------------------------------------------------------------------
+# HANDWRITTEN_CHECK: regex matches, quoted value lists and date formats are classified (issue #561)
+# ---------------------------------------------------------------------------
+
+def handwritten(source: str, known: dict | None = None) -> list[tuple[int, str]]:
+    path = "libraries/x.groovy"
+    findings = sl._scan_handwritten_checks(path, source, {path: known or {}})
+    return [(f["line"], f["severity"]) for f in findings]
+
+
+@pytest.mark.parametrize("line, key", [
+    (r"    if (clock ==~ /(?:[01][0-9]|2[0-3]):[0-5][0-9]/) return clock", r"check | /(?:[01][0-9]|2[0-3]):[0-5][0-9]/"),
+    ("    def when = Date.parse('yyyy-MM-dd', value)", "check | Date.parse('yyyy-MM-dd'"),
+    ("    if (field.type in ['number', 'decimal']) return", "check | (field.type in ['number', 'decimal']"),
+    ('    if (!(mode in ["any", "all"])) return', 'check | (!(mode in ["any", "all"]'),
+])
+def test_a_handwritten_check_fails_until_it_is_classified(line, key):
+    source = "private void check(Map field) {\n" + line + "\n}"
+    assert handwritten(source) == [(2, "error")]
+    assert handwritten(source, {key: "arg"}) == []
+    assert handwritten(source, {key: "reads-hub"}) == []
+    assert handwritten(source, {key: "copies-hub"}) == [(2, "warning")]
+
+
+@pytest.mark.parametrize("line", [
+    "    timeToday(value, location.timeZone).format('HH:mm', location.timeZone)",
+    "    // the page sends type in ['number', 'decimal']",
+    "    if (field.type == 'time') return",
+])
+def test_hub_functions_comments_and_single_comparisons_are_not_handwritten_checks(line):
+    assert handwritten("def check(Map field) {\n" + line + "\n}") == []
+
+
+def test_a_removed_handwritten_check_must_leave_the_file():
+    assert handwritten("def old() {\n}\n", {"old | /x/": "arg"}) == [(1, "error")]
+
+
+def test_every_listed_handwritten_check_has_a_known_class():
+    listed = sl.json.loads(sl.HANDWRITTEN_FILE.read_text(encoding="utf-8"))
+    assert {cls for sites in listed.values() for cls in sites.values()} <= set(sl.HANDWRITTEN_CLASSES)
+
+
+def test_a_slash_star_inside_a_line_comment_or_a_quoted_path_opens_no_block_comment():
+    lines = ["// reads /hub2/* pages", "def path = '/hub/advanced/*'", "x = 1", "/* real", "block */", "y = 2"]
+    assert sl._block_comment_mask(lines) == [False, False, False, True, True, False]
+    assert sl._block_comment_mask(["/* why // is accepted */", "x = 1"]) == [True, False]
+
+
+def test_a_handwritten_check_is_found_in_every_form_and_across_lines():
+    source = "\n".join([
+        "def check(String v) {",
+        "    if (v ==~ '[a-f0-9]+') return",
+        "    if (v.matches(/[0-9]+/)) return",
+        "    if (v in [",
+        "        'a',",
+        "        'b']) return",
+        "}",
+    ])
+    assert [(line, key) for line, _kind, key, _src in sl.handwritten_sites(source)] == [
+        (2, "check | '[a-f0-9]+'"), (3, "check | /[0-9]+/"), (4, "check | (v in [ 'a', 'b']"),
+    ]
+
+
+def test_an_example_inside_a_string_or_a_comment_is_not_a_handwritten_check():
+    source = "def guide() {\n    return \"Example: field.type in ['number', 'decimal']\"\n    // v ==~ /x/\n}"
+    assert sl.handwritten_sites(source) == []
+
+
+def test_a_handwritten_check_inside_a_gstring_interpolation_is_code():
+    source = 'def label(String v) {\n    return "kind: ${v ==~ /[a-z]+/ ? 1 : 2} of [a in [\'x\', \'y\']]"\n}'
+    assert [key for _line, _kind, key, _src in sl.handwritten_sites(source)] == ["label | /[a-z]+/"]
+
+
+def test_a_date_format_key_holds_the_whole_format():
+    source = "def at(String v) {\n    Date.parse(\"yyyy-MM-dd'T'HH:mm:ssZ\", v)\n    Date.parse(\"yyyy-MM-dd'T'HH:mm\", v)\n}"
+    assert [key for _line, _kind, key, _src in sl.handwritten_sites(source)] == [
+        "at | Date.parse(\"yyyy-MM-dd'T'HH:mm:ssZ\"", "at | Date.parse(\"yyyy-MM-dd'T'HH:mm\"",
+    ]
+
+
+def test_a_listed_file_that_is_not_scanned_is_an_error(tmp_path, monkeypatch):
+    listed = sl.json.loads(sl.HANDWRITTEN_FILE.read_text(encoding="utf-8"))
+    assert sl.check_handwritten_inventory() == []
+    stale = tmp_path / "handwritten_checks.json"
+    stale.write_text(sl.json.dumps({**listed, "libraries/mcp-gone-lib.groovy": {"old | /x/": "arg"}}), encoding="utf-8")
+    monkeypatch.setattr(sl, "HANDWRITTEN_FILE", stale)
+    assert [finding["source"] for finding in sl.check_handwritten_inventory()] == ["libraries/mcp-gone-lib.groovy"]
+
+
+def test_a_listed_check_with_an_unknown_class_is_named_as_such():
+    source = "def a(String v) {\n    return v ==~ /[a-z]+/\n}\n"
+    findings = sl._scan_handwritten_checks("libraries/x.groovy", source, {"libraries/x.groovy": {"a | /[a-z]+/": "args"}})
+    assert [(f["severity"], f["message"]) for f in findings] == [
+        ("error", "tests/handwritten_checks.json gives a | /[a-z]+/ the class 'args', which is not one of "
+                  "arg, reads-hub, copies-hub, frozen.")]
+
+
+def test_prose_at_the_start_of_a_line_in_a_guide_string_is_not_a_method():
+    source = "def real(String v) {\n    def g = '''\nSome prose name(\n'''\n    return v ==~ /[0-9]+/\n}\n"
+    assert [key for _line, _kind, key, _src in sl.handwritten_sites(source)] == ["real | /[0-9]+/"]
+
