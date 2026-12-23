@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 6.0.2 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.1.1 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -803,7 +803,7 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
         def notStored = _layoutFieldsNotStored(hasWholesale ? newLayout : (args.setOptions ?: [:]), saved)
         if (notStored) {
             out.success = false
-            out.error = "The hub kept its own value for ${notStored.join(', ')}. Everything else in this update was applied."
+            out.error = "The hub kept its own value for ${notStored.join(', ')}. The other layout fields sent were stored; the returned layout shows the tiles as saved."
             out.note = _notStoredHelp()
         }
         if (hasWholesale && !hasName && newLayout.name != null && newLayout.name?.toString() != saved.name?.toString()) {
@@ -2260,7 +2260,7 @@ private Map _vrbParentNode(boolean allowMissing = false) {
     }
     def parent = (parsed?.apps ?: []).find { it?.data?.type == "Visual Rules Builder" }
     if (parent == null && !allowMissing) {
-        throw new IllegalStateException("The Visual Rules Builder parent app is not installed on this hub. Install it via Apps -> Add Built-In App -> Visual Rules Builder, then retry.")
+        throw new IllegalStateException("The Visual Rules Builder app is not installed on this hub. Install it in the hub UI (Automations -> Add Automation -> Visual Rules Builder), then retry.")
     }
     return parent
 }
@@ -2287,35 +2287,30 @@ private List _vrbListRules() {
 private List _vrbNewChildIds(Collection before) {
     return (_vrbParentNode().children ?: []).collect { it?.data?.id?.toString() }.findAll { it && !before.contains(it) }
 }
-private Map _vrbCreateChild(String version) {
-    boolean checkProtection = !_protectedAppIds().isEmpty()
-    def checkedParent = checkProtection ? _vrbParentNode(true) : null
-    if (checkedParent != null) {
-        _requireUnprotectedAppMutation(checkedParent.data.id, "create a visual rule under")
+private Map _vrbCreateChild() {
+    def parent = _vrbParentNode(true)
+    if (parent == null) {
+        hubInternalGetRaw("/installedapp/sysApp/Visual Rules Builder")
+        parent = _vrbParentNode()
+    } else if (!_protectedAppIds().isEmpty()) {
+        _requireUnprotectedAppMutation(parent.data.id, "create a visual rule under")
     }
-    def wantedFormat = (version == "1.0") ? "classic" : "graph"
-    def before = [] as Set
-    def parentSeen = false
+    def before = ((parent.children ?: []).collect { it?.data?.id?.toString() }.findAll { it }) as Set
     try {
-        def parent = checkProtection ? checkedParent : _vrbParentNode()
-        if (parent == null) throw new IllegalStateException("The Visual Rules Builder parent is not installed yet")
-        parentSeen = true
-        before = ((parent.children ?: []).collect { it?.data?.id?.toString() }.findAll { it }) as Set
-        def path = "/installedapp/createchild/hubitat/Visual Rule Builder ${version}/parent/${parent.data.id}".toString()
+        def path = "/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/${parent.data.id}".toString()
         def resp = hubInternalGetRaw(path)
         def m = (resp?.location?.toString() ?: "") =~ /\/installedapp\/configure\/(\d+)/
         if (m.find()) {
             def newId = m.group(1).toInteger()
-            mcpLog("info", "vrb", "Created Visual Rule Builder ${version} child under parent ${parent.data.id} -> new app id ${newId}")
-            return [appId: newId, format: wantedFormat, version: version, route: "createchild"]
+            mcpLog("info", "vrb", "Created Visual Rule Builder 2.0 child under parent ${parent.data.id} -> new app id ${newId}")
+            return [appId: newId, route: "createchild"]
         }
-        def builder = (resp?.location?.toString() ?: "") =~ /\/app\/ruleBuilder(20)?\/(\d+)/
+        def builder = (resp?.location?.toString() ?: "") =~ /\/app\/ruleBuilder20\/(\d+)/
         if (builder.find()) {
-            def newId = builder.group(2).toInteger()
-            def fmt = builder.group(1) ? "graph" : "classic"
-            mcpLog("info", "vrb", "Versioned create of a Visual Rule Builder ${version} child redirected to its ${fmt} builder page -> adopted app id ${newId}")
-            return [appId: newId, format: fmt, version: fmt == "graph" ? "2.0" : "1.0", route: "createchild",
-                    routeNote: "The hub answered the versioned create with a redirect to its ${fmt} builder page; the new rule's id and version were read from that URL.".toString()]
+            def newId = builder.group(1).toInteger()
+            mcpLog("info", "vrb", "Create of a Visual Rule Builder 2.0 child redirected to its builder page -> adopted app id ${newId}")
+            return [appId: newId, route: "createchild",
+                    routeNote: "The hub answered the create with a redirect to its builder page; the new rule's id was read from that URL."]
         }
         def status = (resp?.status != null) ? (resp.status as Integer) : null
         throw new IllegalArgumentException(
@@ -2323,13 +2318,8 @@ private Map _vrbCreateChild(String version) {
     } catch (Exception e) {
         Integer thrownStatus = null
         try { thrownStatus = e.response?.status as Integer } catch (Exception ignored) { thrownStatus = null }
-        boolean unsupported = thrownStatus in [404, 405, 501]
-        if (unsupported || !parentSeen) {
-            mcpLog("warn", "vrb", "Versioned create of a Visual Rule Builder ${version} child ${unsupported ? 'is unsupported here' : 'was not attempted'} (${e.message}); falling back to /app/createVisualRuleBuilderRule")
-            def legacy = _vrbCreateChildLegacy()
-            legacy.version = (legacy.format == "classic") ? "1.0" : "2.0"
-            legacy.route = "createVisualRuleBuilderRule"
-            return legacy
+        if (thrownStatus in [404, 405, 501]) {
+            throw new IllegalStateException("The hub refused the Visual Rule Builder 2.0 create route (HTTP ${thrownStatus}); nothing was created.")
         }
         def appeared = []
         def reconciled = false
@@ -2342,54 +2332,33 @@ private Map _vrbCreateChild(String version) {
             }
         } catch (Exception readError) {
             reconciled = false
-            mcpLog("warn", "vrb", "Could not re-read the Visual Rules Builder parent after a failed versioned create: ${readError.message}")
+            mcpLog("warn", "vrb", "Could not re-read the Visual Rules Builder parent after a failed create: ${readError.message}")
         }
         if (!reconciled) {
-            throw new IllegalStateException("Versioned create of a Visual Rule Builder ${version} child failed (${e.message}) and the parent could not be re-read to tell whether a child was created; refusing to create again. List rules with hub_get_visual_rule, delete any empty unnamed shell, and retry.")
+            throw new IllegalStateException("Create of a Visual Rule Builder 2.0 child failed (${e.message}) and the parent could not be re-read to tell whether a child was created; refusing to create again. List rules with hub_get_visual_rule, delete any empty unnamed shell, and retry.")
         }
         if (appeared.size() == 1) {
             def candidate = appeared[0] as Integer
-            if (_vrbIsFreshShell(candidate, version)) {
-                mcpLog("warn", "vrb", "Versioned create of a Visual Rule Builder ${version} child answered without a usable Location (${e.message}); adopted the fresh shell that appeared, app ${candidate}")
-                return [appId: candidate, format: wantedFormat, version: version, route: "createchild"]
+            if (_vrbIsFreshShell(candidate)) {
+                mcpLog("warn", "vrb", "Create of a Visual Rule Builder 2.0 child answered without a usable Location (${e.message}); adopted the fresh shell that appeared, app ${candidate}")
+                return [appId: candidate, route: "createchild"]
             }
-            throw new IllegalStateException("Versioned create of a Visual Rule Builder ${version} child answered without a usable Location (${e.message}); app ${candidate} appeared meanwhile but is not an empty ${version} shell, so it is not provably this request's -- inspect it with hub_get_visual_rule(appId=${candidate}) and retry.")
+            throw new IllegalStateException("Create of a Visual Rule Builder 2.0 child answered without a usable Location (${e.message}); app ${candidate} appeared meanwhile but is not an empty 2.0 shell, so it is not provably this request's -- inspect it with hub_get_visual_rule(appId=${candidate}) and retry.")
         }
         if (appeared.size() > 1) {
-            throw new IllegalStateException("Versioned create of a Visual Rule Builder ${version} child answered without a usable Location (${e.message}) and ${appeared.size()} new children appeared (${appeared.join(', ')}); refusing to guess which is ours -- delete the strays with hub_delete_visual_rule and retry.")
+            throw new IllegalStateException("Create of a Visual Rule Builder 2.0 child answered without a usable Location (${e.message}) and ${appeared.size()} new children appeared (${appeared.join(', ')}); refusing to guess which is ours -- delete the strays with hub_delete_visual_rule and retry.")
         }
-        throw new IllegalStateException("Versioned create of a Visual Rule Builder ${version} child answered without a usable Location (${e.message}) and no new child appeared; the create outcome is unknown and nothing else was written -- list Visual Rules with hub_get_visual_rule (delete any empty unnamed shell) and retry.")
+        throw new IllegalStateException("Create of a Visual Rule Builder 2.0 child answered without a usable Location (${e.message}) and no new child appeared; the create outcome is unknown and nothing else was written -- list Visual Rules with hub_get_visual_rule (delete any empty unnamed shell) and retry.")
     }
 }
-private boolean _vrbIsFreshShell(Integer appId, String version) {
+private boolean _vrbIsFreshShell(Integer appId) {
     def existence = _vrbAppExistence(appId)
     if (existence.state != "found") return false
     def info = existence.info
-    if (info.type?.toString() != "Visual Rule Builder ${version}".toString()) return false
+    if (info.type?.toString() != "Visual Rule Builder 2.0") return false
     if (stripAppConfigHtml(info.name)?.toString()?.trim()) return false
-    if (version == "2.0") {
-        def graph = _vrbFetchGraph(appId)
-        return graph != null && !(graph.ruleJson?.toString()?.trim())
-    }
-    return _vrbFetchClassic(appId) == null
-}
-private Map _vrbCreateChildLegacy() {
-    def resp = hubInternalGetRaw("/app/createVisualRuleBuilderRule")
-    def html = resp?.data?.toString()
-    if (!html && resp?.location) {
-        def loc = resp.location.toString()
-        def absolute = loc =~ /^https?:\/\/[^\/]+(\/.*)$/
-        if (absolute.find()) loc = absolute.group(1)
-        html = hubInternalGet(loc)
-    }
-    if (!html) {
-        throw new IllegalStateException("createVisualRuleBuilderRule returned no page body (status=${resp?.status}). Cannot determine the new rule's appId.")
-    }
-    def m20 = html =~ /HubitatRuleBuilder20AppId\s*=\s*(\d+)/
-    if (m20.find()) return [appId: m20.group(1) as Integer, format: "graph"]
-    def m11 = html =~ /HubitatRuleBuilderAppId\s*=\s*(\d+)/
-    if (m11.find()) return [appId: m11.group(1) as Integer, format: "classic"]
-    throw new IllegalStateException("createVisualRuleBuilderRule page did not contain a HubitatRuleBuilderAppId / HubitatRuleBuilder20AppId global (firmware shape change?). First 300 chars: ${html.take(300)}")
+    def graph = _vrbFetchGraph(appId)
+    return graph != null && !(graph.ruleJson?.toString()?.trim())
 }
 private Map _vrbSaveGraph(Integer appId, String name, String definitionJson) {
     def body = groovy.json.JsonOutput.toJson([name: name, ruleJson: definitionJson])
@@ -2411,16 +2380,6 @@ private Map _vrbSaveGraphMeta(def resp, Map out) {
     if (resp.activationError != null) out.activationError = resp.activationError
     if (resp.storageError != null) out.storageError = resp.storageError
     return out
-}
-private void _vrbSaveClassic(Integer appId, String name, Boolean rulePaused, Map definition) {
-    def body = groovy.json.JsonOutput.toJson([
-        name: name,
-        rulePaused: rulePaused == true,
-        whenNodes: definition.whenNodes ?: [],
-        thenNodes: definition.thenNodes ?: [],
-        elseNodes: definition.elseNodes ?: []
-    ])
-    hubInternalPostJson("/app/ruleBuilderJson/${appId}", body)
 }
 private Map _vrbSetPaused(Integer appId, boolean paused) {
     def text = hubInternalGet("/app/ruleBuilderPause/${appId}/${paused}")
@@ -2929,51 +2888,25 @@ private String _vrbPreflightMessage(List validationErrors) {
     return "Definition failed pre-flight validation; nothing was created or saved. Problems: " + validationErrors.join(" ") +
            " Fix them and retry -- see hub_get_tool_guide(section='visual_rule_reference') for the graph schema, the editor form and the type catalogs."
 }
-private Map _vrbResolveTargetDefinition(String targetFormat, String definitionFormat, Map definitionMap) {
-    if (targetFormat == "graph") {
-        Map graph
-        String translatedFrom = null
-        def translationWarnings = []
-        try {
-            if (definitionFormat == "editor") {
-                graph = _vrb2Compose(definitionMap)
-            } else if (definitionFormat == "classic") {
-                graph = _vrbClassicToGraph(definitionMap, translationWarnings)
-                translatedFrom = "classic"
-            } else {
-                graph = definitionMap
-            }
-        } catch (Exception e) {
-            return [ok: false, validationErrors: translationWarnings + [e.message?.toString() ?: "definition could not be composed into a 2.0 graph"]]
+private Map _vrbResolveTargetDefinition(String definitionFormat, Map definitionMap) {
+    Map graph
+    String translatedFrom = null
+    def translationWarnings = []
+    try {
+        if (definitionFormat == "editor") {
+            graph = _vrb2Compose(definitionMap)
+        } else if (definitionFormat == "classic") {
+            graph = _vrbClassicToGraph(definitionMap, translationWarnings)
+            translatedFrom = "classic"
+        } else {
+            graph = definitionMap
         }
-        def errors = _vrb2Validate(graph)
-        if (errors) return [ok: false, validationErrors: translationWarnings + errors]
-        return [ok: true, definition: graph, translatedFrom: translatedFrom, warnings: translationWarnings + _vrb2CatalogWarnings(graph)]
+    } catch (Exception e) {
+        return [ok: false, validationErrors: translationWarnings + [e.message?.toString() ?: "definition could not be composed into a 2.0 graph"]]
     }
-    if (definitionFormat == "classic") return [ok: true, definition: definitionMap, translatedFrom: null]
-    return [ok: false, formatMismatch: true]
-}
-private Map _vrbPreflightRefusal(Integer appId, List validationErrors, String extraNote = null) {
-    def out = [success: false]
-    if (appId != null) out.appId = appId
-    out.error = "Definition failed pre-flight validation; nothing was created/saved."
-    out.validationErrors = validationErrors
-    def note = "Fix the listed problems and retry -- see hub_get_tool_guide(section='visual_rule_reference') for the graph schema, the editor form and the type catalogs."
-    out.note = extraNote ? "${note} ${extraNote}" : note
-    return out
-}
-private Map _vrbFormatMismatchRefusal(Integer appId, String definitionFormat, String extraNote) {
-    def out = [success: false]
-    if (appId != null) out.appId = appId
-    out.format = "classic"
-    if (appId == null) out.hubNativeFormat = "classic"
-    out.error = appId == null ?
-            "This hub's Visual Rules Builder can only create Visual Rule Builder 1.0 rules, which speak only the classic format; the definition is ${definitionFormat}-format." :
-            "Rule ${appId} is a Visual Rule Builder 1.0 rule, which speaks only the classic format; the definition is ${definitionFormat}-format."
-    def note = "Re-send the rule as a classic definition ({whenNodes, thenNodes, elseNodes}) -- see hub_get_tool_guide(section='visual_rule_reference'). 2.0-only features (OR decisions, a common action tail) have no 1.0 expression" +
-            (appId == null ? " on this hub." : "; to use them, create a new 2.0 rule instead.")
-    out.note = extraNote ? "${note} ${extraNote}" : note
-    return out
+    def errors = _vrb2Validate(graph)
+    if (errors) return [ok: false, validationErrors: translationWarnings + errors]
+    return [ok: true, definition: graph, translatedFrom: translatedFrom, warnings: translationWarnings + _vrb2CatalogWarnings(graph)]
 }
 private String _vrbDetectDefinitionFormat(Map definition) {
     def looksGraph = definition.containsKey("nodes") || definition.containsKey("edges")
@@ -3101,36 +3034,26 @@ private Map _toolSetVisualRuleImpl(args) {
         if (!name) throw new IllegalArgumentException("name is required when creating a Visual Rule (appId omitted).")
         if (!hasDefinition) throw new IllegalArgumentException("definition is required when creating a Visual Rule. See hub_get_tool_guide(section='visual_rule_reference') for the schema.")
         def normalized = _vrbNormalizeDefinition(args.definition)
-        def preflight = null
-        if (normalized.format == "classic") {
-            _vrbValidateClassicShape(normalized.map)
-        } else {
-            preflight = _vrbResolveTargetDefinition("graph", normalized.format, normalized.map)
-            if (preflight.ok == false && preflight.validationErrors != null) {
-                throw new IllegalArgumentException(_vrbPreflightMessage(preflight.validationErrors))
-            }
-        }
+        def resolved = _vrbResolveTargetDefinition(normalized.format, normalized.map)
+        if (resolved.ok == false) throw new IllegalArgumentException(_vrbPreflightMessage(resolved.validationErrors))
         def created
         try {
-            created = _vrbCreateChild(normalized.format == "classic" ? "1.0" : "2.0")
+            created = _vrbCreateChild()
         } catch (Exception e) {
             mcpLog("error", "vrb", "hub_set_visual_rule create failed: ${e.message}")
             return [success: false, error: "Creating the Visual Rule child app failed: ${e.message}"]
         }
-        def resolved = (created.format == "graph" && preflight?.ok == true) ? preflight :
-                _vrbResolveTargetDefinition(created.format, normalized.format, normalized.map)
-        if (resolved.ok == false) {
-            def cleanupNote = _vrbTryCleanupShell(created.appId)
-            return resolved.validationErrors != null ?
-                    _vrbPreflightRefusal(null, resolved.validationErrors, cleanupNote) :
-                    _vrbFormatMismatchRefusal(null, normalized.format, cleanupNote)
-        }
         try {
-            def out = _vrbApplySave(created.appId, created.format, name, resolved.definition, hasPaused ? paused : null, false, true)
-            if (created.version) out.version = created.version
+            def out = _vrbApplySave(created.appId, name, resolved.definition, hasPaused ? paused : null, false, true)
+            if (out.unsaved) {
+                out.remove("unsaved")
+                out.note = _vrbTryCleanupShell(created.appId)
+                return out
+            }
+            out.version = "2.0"
             if (resolved.translatedFrom) out.translatedFrom = resolved.translatedFrom
             if (resolved.warnings) out.preflightWarnings = resolved.warnings
-            if (created.route) out.createRoute = created.route
+            out.createRoute = created.route
             if (created.routeNote) out.createRouteNote = created.routeNote
             return out
         } catch (Exception e) {
@@ -3153,25 +3076,21 @@ private Map _toolSetVisualRuleImpl(args) {
                 note: "Likely a transient hub error -- retry, or list rules with hub_get_visual_rule (no appId)."]
     }
     if (detected == null) return _vrbNotVisualRuleError(appId)
+    if (detected.format == "classic" && (hasDefinition || name)) {
+        return [success: false, appId: appId, format: "classic",
+                error: "Visual Rule ${appId} is a Visual Rule Builder 1.0 rule, which the hub keeps read-only.".toString(),
+                note: "Use the hub's migration tool to move it to 2.0, then edit it. Pausing and resuming it still works: send paused alone."]
+    }
     if (hasDefinition) {
         def normalized = _vrbNormalizeDefinition(args.definition)
-        if (normalized.format == "classic") _vrbValidateClassicShape(normalized.map)
-        def resolved = _vrbResolveTargetDefinition(detected.format, normalized.format, normalized.map)
-        if (resolved.ok == false) {
-            if (resolved.validationErrors != null) {
-                throw new IllegalArgumentException(_vrbPreflightMessage(resolved.validationErrors))
-            }
-            return _vrbFormatMismatchRefusal(appId, normalized.format,
-                    "Fetch the current shape with hub_get_visual_rule(appId=${appId}), or delete and recreate the rule.")
-        }
-        if (detected.format == "graph") {
-            def knownToRule = _vrb2TypeNames(detected.data.definition)
-            def bareKnown = resolved.translatedFrom == "classic" ? (knownToRule.collect { it.substring(it.indexOf('|') + 1) } as Set) : ([] as Set)
-            def newUnknown = _vrb2UnknownTypes(resolved.definition).findAll { !(_vrb2TypeKey(it.where, it.type) in knownToRule) && !(it.type in bareKnown) }
-            if (newUnknown) {
-                throw new IllegalArgumentException("Refusing to edit rule ${appId}: " + newUnknown.collect { "${it.where} '${it.id}' has type '${it.type}'" }.join("; ") +
-                        " -- this build does not know that type and the rule does not use it today, so saving would stop a running rule as an inactive draft. Check the spelling against hub_get_tool_guide(section='visual_rule_reference'); a type the hub already accepted for this rule is allowed.")
-            }
+        def resolved = _vrbResolveTargetDefinition(normalized.format, normalized.map)
+        if (resolved.ok == false) throw new IllegalArgumentException(_vrbPreflightMessage(resolved.validationErrors))
+        def knownToRule = _vrb2TypeNames(detected.data.definition)
+        def bareKnown = resolved.translatedFrom == "classic" ? (knownToRule.collect { it.substring(it.indexOf('|') + 1) } as Set) : ([] as Set)
+        def newUnknown = _vrb2UnknownTypes(resolved.definition).findAll { !(_vrb2TypeKey(it.where, it.type) in knownToRule) && !(it.type in bareKnown) }
+        if (newUnknown) {
+            throw new IllegalArgumentException("Refusing to edit rule ${appId}: " + newUnknown.collect { "${it.where} '${it.id}' has type '${it.type}'" }.join("; ") +
+                    " -- this build does not know that type and the rule does not use it today, so saving would stop a running rule as an inactive draft. Check the spelling against hub_get_tool_guide(section='visual_rule_reference'); a type the hub already accepted for this rule is allowed.")
         }
         def envelopeWarnings = []
         if (normalized.format == "classic") {
@@ -3185,13 +3104,11 @@ private Map _toolSetVisualRuleImpl(args) {
             }
         }
         try {
-            def result = _vrbApplySave(appId, detected.format, name ?: detected.data.name?.toString(), resolved.definition, hasPaused ? paused : null, detected.data.rulePaused == true, false)
+            def result = _vrbApplySave(appId, name ?: detected.data.name?.toString(), resolved.definition, hasPaused ? paused : null, detected.data.rulePaused == true, false)
             if (resolved.translatedFrom) result.translatedFrom = resolved.translatedFrom
             def warnings = (resolved.warnings ?: []) + envelopeWarnings
             if (warnings) result.preflightWarnings = warnings
-            def previousDefinition = detected.format == "graph" ? detected.data.definition :
-                    [whenNodes: detected.data.whenNodes, thenNodes: detected.data.thenNodes, elseNodes: detected.data.elseNodes]
-            if (previousDefinition instanceof Map) result.previousDefinition = previousDefinition
+            if (detected.data.definition instanceof Map) result.previousDefinition = detected.data.definition
             return result
         } catch (Exception e) {
             mcpLog("error", "vrb", "hub_set_visual_rule edit failed for ${appId}: ${e.message}")
@@ -3202,30 +3119,26 @@ private Map _toolSetVisualRuleImpl(args) {
         def requestedName = (name ?: detected.data?.name)?.toString()
         if (name && name != detected.data.name?.toString()) {
             Map existing = null
-            if (detected.format == "graph") {
-                def stored = detected.data.ruleJson?.toString()?.trim()
-                if (stored) {
-                    try {
-                        def parsed = new groovy.json.JsonSlurper().parseText(stored)
-                        if (parsed instanceof Map && parsed.nodes instanceof List && !parsed.nodes.isEmpty()) existing = parsed
-                    } catch (Exception ignore) {   }
-                }
-                if (existing == null && detected.data.definition instanceof Map) existing = detected.data.definition
-                if (existing == null && (stored || detected.data.definitionParseError)) {
-                    return [success: false, appId: appId,
-                            error: "Rename refused: rule ${appId}'s stored document could not be read (${detected.data.definitionParseError ?: 'ruleJson is not a JSON object'}), so a bare rename would overwrite it with an empty rule; nothing was written.",
-                            note: "Send the full definition together with the new name (hub_set_visual_rule with definition + name), or repair the rule in the Visual Rules Builder UI first."]
-                }
-                if (existing == null) {
-                    existing = [version: 1,
-                                nodes: [[id: "trigger-merge", kind: "merge", type: "triggerMerge", config: [:]],
-                                        [id: "decision", kind: "decision", type: "all", config: [conditions: []]]],
-                                edges: [[from: "trigger-merge", to: "decision", port: "next"]]]
-                }
-            } else {
-                existing = [whenNodes: detected.data.whenNodes, thenNodes: detected.data.thenNodes, elseNodes: detected.data.elseNodes]
+            def stored = detected.data.ruleJson?.toString()?.trim()
+            if (stored) {
+                try {
+                    def parsed = new groovy.json.JsonSlurper().parseText(stored)
+                    if (parsed instanceof Map && parsed.nodes instanceof List && !parsed.nodes.isEmpty()) existing = parsed
+                } catch (Exception ignore) {   }
             }
-            def out = _vrbApplySave(appId, detected.format, name, existing, hasPaused ? paused : null, detected.data.rulePaused == true, false)
+            if (existing == null && detected.data.definition instanceof Map) existing = detected.data.definition
+            if (existing == null && (stored || detected.data.definitionParseError)) {
+                return [success: false, appId: appId,
+                        error: "Rename refused: rule ${appId}'s stored document could not be read (${detected.data.definitionParseError ?: 'ruleJson is not a JSON object'}), so a bare rename would overwrite it with an empty rule; nothing was written.",
+                        note: "Send the full definition together with the new name (hub_set_visual_rule with definition + name), or repair the rule in the Visual Rules Builder UI first."]
+            }
+            if (existing == null) {
+                existing = [version: 1,
+                            nodes: [[id: "trigger-merge", kind: "merge", type: "triggerMerge", config: [:]],
+                                    [id: "decision", kind: "decision", type: "all", config: [conditions: []]]],
+                            edges: [[from: "trigger-merge", to: "decision", port: "next"]]]
+            }
+            def out = _vrbApplySave(appId, name, existing, hasPaused ? paused : null, detected.data.rulePaused == true, false)
             if (out.success == false) out.error = "Rename failed: ${out.error}".toString()
             out.remove("definition")
             return out
@@ -3263,71 +3176,72 @@ private Map _toolSetVisualRuleImpl(args) {
         return [success: false, appId: appId, error: "Updating Visual Rule ${appId} failed: ${e.message}"]
     }
 }
-private Map _vrbApplySave(Integer appId, String format, String name, Map definition, Boolean pausedRequested, Boolean currentPaused, boolean created) {
+private Map _vrbApplySave(Integer appId, String name, Map definition, Boolean pausedRequested, Boolean currentPaused, boolean created) {
     def validationErrors = []
     def pauseResult = null
     def savedMeta = null
-    if (format == "graph") {
-        def definitionJson = groovy.json.JsonOutput.toJson(definition)
-        def saved = _vrbSaveGraph(appId, name, definitionJson)
-        if (saved.success == false) {
-            mcpLog("warn", "vrb", "Graph save rejected for ${appId}: ${saved.errorMessage} ${saved.validationErrors ?: ''}")
-            def failed = [success: false, appId: appId, error: "Hub rejected the graph save: ${saved.errorMessage}",
-                          validationErrors: saved.validationErrors, activated: false,
-                          note: created ? _vrbTryCleanupShell(appId) : "The rule's previous definition is untouched."]
-            ["storedSuccessfully", "activatedSuccessfully", "storageError", "activationError", "validationIssues", "revision", "referencedDeviceIds"].each { k ->
-                if (saved.containsKey(k)) failed[k] = saved[k]
-            }
-            return failed
+    if (created && pausedRequested == true) {
+        pauseResult = _vrbSetPaused(appId, true)
+        if (pauseResult.success == false) {
+            return [success: false, appId: appId, unsaved: true,
+                    error: "The hub refused to pause the new rule (${pauseResult.error}), so its definition was not saved.".toString()]
         }
-        savedMeta = saved
-        validationErrors = saved.validationErrors ?: []
-        if (pausedRequested != null) {
-            pauseResult = _vrbSetPaused(appId, pausedRequested)
+    }
+    def definitionJson = groovy.json.JsonOutput.toJson(definition)
+    def saved = _vrbSaveGraph(appId, name, definitionJson)
+    if (saved.success == false) {
+        mcpLog("warn", "vrb", "Graph save rejected for ${appId}: ${saved.errorMessage} ${saved.validationErrors ?: ''}")
+        def failed = [success: false, appId: appId, error: "Hub rejected the graph save: ${saved.errorMessage}",
+                      validationErrors: saved.validationErrors, activated: false,
+                      note: created ? _vrbTryCleanupShell(appId) : "The rule's previous definition is untouched."]
+        ["storedSuccessfully", "activatedSuccessfully", "storageError", "activationError", "validationIssues", "revision", "referencedDeviceIds"].each { k ->
+            if (saved.containsKey(k)) failed[k] = saved[k]
         }
-    } else {
-        _vrbSaveClassic(appId, name, pausedRequested != null ? pausedRequested : (currentPaused == true), definition)
+        return failed
+    }
+    savedMeta = saved
+    validationErrors = saved.validationErrors ?: []
+    if (pausedRequested != null && pauseResult?.confirmed != true) {
+        pauseResult = _vrbSetPaused(appId, pausedRequested)
     }
     def after = _vrbDetect(appId)
-    if (format == "graph" && !validationErrors && after?.data?.validationErrors instanceof List && after.data.validationErrors) {
+    if (!validationErrors && after?.data?.validationErrors instanceof List && after.data.validationErrors) {
         validationErrors = after.data.validationErrors
     }
     def nameOk = after != null && _vrbNameMatches(after, name)
     def pauseOk = pausedRequested == null || ((after?.data?.rulePaused == true) == pausedRequested)
-    def countsOk = after != null && _vrbDefinitionCountsMatch(format, definition, after.data)
+    def countsOk = after != null && _vrbDefinitionCountsMatch(definition, after.data)
     def pauseChangeRequested = pausedRequested != null && pausedRequested != (currentPaused == true)
     def pauseRefused = pauseResult?.success == false && pauseChangeRequested
     def pauseRefusedIdempotent = pauseResult?.success == false && !pauseChangeRequested
     def readBackConfirmed = nameOk && pauseOk && countsOk
     def verified = readBackConfirmed && !pauseRefused
-    def out = [success: verified, appId: appId, format: format, created: created,
+    def out = [success: verified, appId: appId, format: "graph", created: created,
                name: after?.data?.name, rulePaused: after?.data?.rulePaused == true, verified: verified]
-    if (format == "graph") {
-        out.activated = savedMeta?.containsKey("activatedSuccessfully") ?
-                (savedMeta.activatedSuccessfully == true) :
-                (after != null && validationErrors.isEmpty() &&
-                        (after.data.containsKey("runtimeActive") ? after.data.runtimeActive == true : after.data.definition instanceof Map))
-        if (after?.data?.rulePaused == true) out.activated = false
-        if (savedMeta?.containsKey("storedSuccessfully")) out.storedSuccessfully = savedMeta.storedSuccessfully
-        if (savedMeta?.containsKey("activatedSuccessfully")) out.activatedSuccessfully = savedMeta.activatedSuccessfully
-        if (savedMeta?.activationError != null) out.activationError = savedMeta.activationError
-        if (savedMeta?.storageError != null) out.storageError = savedMeta.storageError
-        def issues = savedMeta?.containsKey("validationIssues") ? savedMeta.validationIssues : after?.data?.validationIssues
-        if (issues != null) out.validationIssues = issues
-        def referenced = savedMeta?.containsKey("referencedDeviceIds") ?
-                savedMeta.referencedDeviceIds : after?.data?.referencedDeviceIds
-        if (referenced != null) out.referencedDeviceIds = referenced
-        def revision = savedMeta?.containsKey("revision") ? savedMeta.revision : after?.data?.revision
-        if (revision != null) out.revision = revision
-        if (after?.data?.runtimeGraph != null) out.runtimeGraph = after.data.runtimeGraph
-    }
+    out.activated = savedMeta?.containsKey("activatedSuccessfully") ?
+            (savedMeta.activatedSuccessfully == true) :
+            (after != null && validationErrors.isEmpty() &&
+                    (after.data.containsKey("runtimeActive") ? after.data.runtimeActive == true : after.data.definition instanceof Map))
+    if (after?.data?.rulePaused == true) out.activated = false
+    if (savedMeta?.containsKey("storedSuccessfully")) out.storedSuccessfully = savedMeta.storedSuccessfully
+    if (savedMeta?.containsKey("activatedSuccessfully")) out.activatedSuccessfully = savedMeta.activatedSuccessfully
+    if (savedMeta?.activationError != null) out.activationError = savedMeta.activationError
+    if (savedMeta?.storageError != null) out.storageError = savedMeta.storageError
+    def issues = savedMeta?.containsKey("validationIssues") ? savedMeta.validationIssues : after?.data?.validationIssues
+    if (issues != null) out.validationIssues = issues
+    def referenced = savedMeta?.containsKey("referencedDeviceIds") ?
+            savedMeta.referencedDeviceIds : after?.data?.referencedDeviceIds
+    if (referenced != null) out.referencedDeviceIds = referenced
+    def revision = savedMeta?.containsKey("revision") ? savedMeta.revision : after?.data?.revision
+    if (revision != null) out.revision = revision
+    if (after?.data?.runtimeGraph != null) out.runtimeGraph = after.data.runtimeGraph
     if (validationErrors) {
         out.validationErrors = validationErrors
         out.note = "Stored as an INACTIVE DRAFT: the hub reported validation errors, so the rule was saved but NOT activated and will not run until they are fixed. See hub_get_tool_guide(section='visual_rule_reference')."
-    } else if (format == "graph" && out.activated == false && after?.data?.rulePaused == true &&
+    } else if (out.activated == false && after?.data?.rulePaused == true &&
             out.activationError == null && savedMeta?.activatedSuccessfully != false) {
         out.note = "Stored; activated is false because the rule is PAUSED, not because activation failed. Resume with hub_set_visual_rule(appId=${appId}, paused: false)."
-    } else if (format == "graph" && out.activated == false) {
+    } else if (out.activated == false) {
         out.note = "Stored but NOT activated: " + (out.activationError ? "the hub reported an activation error -- ${out.activationError}." : "the hub reports no active runtime for this rule.") +
                 " Re-read with hub_get_visual_rule(appId=${appId}); re-saving the definition retries activation."
     }
@@ -3345,22 +3259,14 @@ private Map _vrbApplySave(Integer appId, String format, String name, Map definit
         out.note = out.note ? "${out.note} ${hints.join(' ')}".toString() : hints.join(" ")
         mcpLog("warn", "vrb", "Read-back verification failed for ${appId} (nameOk=${nameOk}, pauseOk=${pauseOk}, countsOk=${countsOk})")
     }
-    if (after != null && readBackConfirmed) {
-        out.definition = format == "graph" ? after.data.definition :
-                [whenNodes: after.data.whenNodes, thenNodes: after.data.thenNodes, elseNodes: after.data.elseNodes]
-    }
+    if (after != null && readBackConfirmed) out.definition = after.data.definition
     return out
 }
-private boolean _vrbDefinitionCountsMatch(String format, Map submitted, Map readBack) {
-    if (format == "graph") {
-        def persisted = readBack.definition
-        if (!(persisted instanceof Map)) return false
-        return (submitted.nodes ?: []).size() == (persisted.nodes ?: []).size() &&
-               (submitted.edges ?: []).size() == (persisted.edges ?: []).size()
-    }
-    return (submitted.whenNodes ?: []).size() == (readBack.whenNodes ?: []).size() &&
-           (submitted.thenNodes ?: []).size() == (readBack.thenNodes ?: []).size() &&
-           (submitted.elseNodes ?: []).size() == (readBack.elseNodes ?: []).size()
+private boolean _vrbDefinitionCountsMatch(Map submitted, Map readBack) {
+    def persisted = readBack.definition
+    if (!(persisted instanceof Map)) return false
+    return (submitted.nodes ?: []).size() == (persisted.nodes ?: []).size() &&
+           (submitted.edges ?: []).size() == (persisted.edges ?: []).size()
 }
 def toolDeleteVisualRule(args) {
     requireDestructiveConfirm(args?.confirm as Boolean)
@@ -3434,6 +3340,7 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
     }
     def name = snapshot.appLabel?.toString()?.trim() ?: "restored-visual-rule-${savedId}"
     Boolean pausedRequested = snapshot.vrbRulePaused == true
+    Integer newShell = null
     try {
         def existence = _vrbAppExistence(savedId)
         if (existence.state == "unknown") {
@@ -3459,39 +3366,26 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         }
         Integer targetId
         boolean recreated
-        String targetFormat
-        String createdVersion = null
-        String createdRoute = null
         String createdRouteNote = null
-        def translatable = { String target -> target == "graph" && vrbFormat == "classic" }
         if (existing != null) {
-            if (existing.format != vrbFormat && !translatable(existing.format)) {
+            if (existing.format == "classic") {
                 return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
-                        error: "App ${savedId} still exists but is ${existing.format}-format; the snapshot is ${vrbFormat}-format.",
-                        note: "Delete the rule first (hub_delete_visual_rule) and re-run the restore, or recreate manually with hub_set_visual_rule."]
+                        error: "App ${savedId} still exists as a Visual Rule Builder 1.0 rule, which the hub keeps read-only.".toString(),
+                        note: "Delete the rule first (hub_delete_visual_rule) and re-run the restore: it is recreated as a 2.0 rule."]
             }
             targetId = savedId
             recreated = false
-            targetFormat = existing.format
         } else {
-            def created = _vrbCreateChild(vrbFormat == "classic" ? "1.0" : "2.0")
-            if (created.format != vrbFormat && !translatable(created.format)) {
-                def cleanupNote = _vrbTryCleanupShell(created.appId)
-                return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName, hubNativeFormat: created.format,
-                        error: "This hub's Visual Rules Builder now creates ${created.format}-format rules; the snapshot is ${vrbFormat}-format and cannot be replayed.",
-                        note: "Recreate the rule manually with hub_set_visual_rule using a ${created.format} definition. ${cleanupNote}"]
-            }
+            def created = _vrbCreateChild()
             targetId = created.appId
             recreated = true
-            targetFormat = created.format
-            createdVersion = created.version
-            createdRoute = created.route
             createdRouteNote = created.routeNote
         }
+        newShell = recreated ? targetId : null
         String translatedFrom = null
         List preflightWarnings = null
-        if (targetFormat != vrbFormat) {
-            def resolved = _vrbResolveTargetDefinition(targetFormat, vrbFormat, definition)
+        if (vrbFormat != "graph") {
+            def resolved = _vrbResolveTargetDefinition(vrbFormat, definition)
             if (resolved.ok == false) {
                 def cleanupNote = recreated ? _vrbTryCleanupShell(targetId) : "Nothing was written to app ${targetId}."
                 return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
@@ -3503,13 +3397,16 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
             translatedFrom = resolved.translatedFrom
             preflightWarnings = resolved.warnings
         }
-        def saved = _vrbApplySave(targetId, targetFormat, name, definition,
+        def saved = _vrbApplySave(targetId, name, definition,
                 pausedRequested, existing?.data?.rulePaused == true, recreated)
+        if (saved.unsaved) {
+            return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
+                    error: saved.error, note: _vrbTryCleanupShell(targetId)]
+        }
         def out = [success: saved.success, type: "visual-rule", ruleId: targetId, originalRuleId: savedId,
-                   recreated: recreated, backupFile: fileName, format: targetFormat,
+                   recreated: recreated, backupFile: fileName, format: "graph",
                    name: saved.name, rulePaused: saved.rulePaused, verified: saved.verified]
-        if (createdVersion) out.version = createdVersion
-        if (createdRoute) out.createRoute = createdRoute
+        if (recreated) { out.version = "2.0"; out.createRoute = "createchild" }
         if (createdRouteNote) out.createRouteNote = createdRouteNote
         if (translatedFrom) out.translatedFrom = translatedFrom
         if (preflightWarnings) out.preflightWarnings = preflightWarnings
@@ -3528,7 +3425,8 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         mcpLog("error", "vrb", "Visual Rule restore failed for snapshot of ${savedId}: ${e.message}")
         return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                 error: "Visual Rule restore failed: ${e.message}",
-                note: "Likely a transient hub error -- retry, or recreate manually with hub_set_visual_rule."]
+                note: "Likely a transient hub error -- retry, or recreate manually with hub_set_visual_rule." +
+                        (newShell != null ? " ${_vrbTryCleanupShell(newShell)}" : "")]
     }
 }
 private String _vrbGuideSection() {
@@ -3538,19 +3436,13 @@ Visual Rules Builder (VRB) is the PRIMARY rule engine for new automations; each 
 
 One installed VRB app holds exactly ONE connected rule; independent workflows go in separate rules.
 
-### `format` and `version` — the definition picks the builder
+### `format` and `version`
 
-| | VRB 2.0 (`format: 'graph'`) | VRB 1.0 (`format: 'classic'`) |
-|---|---|---|
-| Hub platform | 2.5.1.138 and newer | every firmware |
-| Definition | `{version: 1, nodes: [...], edges: [...]}` | `{whenNodes, thenNodes, elseNodes}` |
-| Created by | an **editor form** (recommended) or graph definition | a classic definition |
+Every rule this tool writes is a Visual Rule Builder 2.0 rule (`format: 'graph'`, `{version: 1, nodes: [...], edges: [...]}`), created from an **editor form** (recommended) or a graph definition.
 
-A 2.5.1 hub offers both builders, so on CREATE the shape of `definition` decides which one the new rule runs: a classic node-list creates a Visual Rule Builder 1.0 rule, an editor or graph document creates a 2.0 one. Nothing is translated — you get the version you asked for, and the response echoes it as `version`. Prefer 2.0 for anything new; 1.0 exists for parity with rules already built in that editor.
+The hub keeps Visual Rule Builder 1.0 rules (`format: 'classic'`, `{whenNodes, thenNodes, elseNodes}`) read-only, so a rename or a new definition for one is refused: use the hub's migration tool to move it to 2.0 first. Every single-rule read returns `format`, and list mode returns `version` (`'2.0'` / `'1.0'`, from the hub's own child app type, omitted when unparseable).
 
-On EDIT the rule's builder is already fixed. Every single-rule read returns `format`, and list mode returns `version` (`'2.0'` / `'1.0'`, from the hub's own child app type, omitted when unparseable). Send the matching shape. The one convenience: a classic definition sent to a 2.0 rule is translated up rather than rejected, and the response says so with `translatedFrom: 'classic'`; the 1.0 builder's unfinished "click to edit" rows (`sampleTrigger` / `sampleCondition` placeholders, which the 2.0 validator refuses) are dropped from the translation and reported in `preflightWarnings`. A classic definition's key set is closed to `whenNodes`/`thenNodes`/`elseNodes` (a misspelled key is refused, not read as "none"), except that the flat body a `hub_get_visual_rule` read returns can be fed straight back: its `success`/`appId`/`format`/`name`/`rawName`/`rulePaused`/`promptHistory` keys are ignored and the top-level `name`/`paused` arguments govern. A 2.0 document aimed at a 1.0 rule is always refused.
-
-Translation is otherwise reserved for older firmware that offers only ONE builder. There the create falls back to whatever that hub makes: a classic definition landing on a 2.0-only hub is translated, while an editor or graph document on a 1.0-only hub is refused rather than downgraded.
+A classic node-list is still accepted as a `definition`: it is translated into a 2.0 rule, and the response says so with `translatedFrom: 'classic'`. The 1.0 builder's unfinished "click to edit" rows (`sampleTrigger` / `sampleCondition` placeholders, which the 2.0 validator refuses) are dropped from the translation and reported in `preflightWarnings`. A classic definition's key set is closed to `whenNodes`/`thenNodes`/`elseNodes` (a misspelled key is refused, not read as "none"), except that the flat body a `hub_get_visual_rule` read returns can be fed straight back: its `success`/`appId`/`format`/`name`/`rawName`/`rulePaused`/`promptHistory` keys are ignored and the top-level `name`/`paused` arguments govern.
 
 ### List mode (`hub_get_visual_rule` with no appId)
 
@@ -3615,7 +3507,7 @@ trigger --+                              --false-> linear ELSE chain --+--> opti
 
 Ports by source: trigger `next`, `triggerMerge` `next`, decision `true` / `false`, action `next`, `branchMerge` `next`. Default structure ids are `trigger-merge`, `decision`, `branch-merge`. `branchMerge` is merge-any continuation, not a synchronization barrier — only the branch that ran continues through it.
 
-Pre-flight validation runs BEFORE anything is created or saved; on failure the call is rejected as an `isError` validation result whose message lists every structural problem it can establish (node reachability is judged only once every branch chain walked to its end), and no child app is created. (Only the legacy-create fallback, where a shell already exists, answers `success: false` + `validationErrors` after cleaning that shell up.) It rejects a `version` other than the integer 1; a non-array `nodes`/`edges`; a blank, duplicate, or unknown-in-an-edge node id; a `kind` outside trigger/merge/decision/action; a missing or non-object `config`; zero triggers; anything but exactly one `triggerMerge` and one decision; a second `branchMerge`; an `any` decision with no conditions; duplicate condition ids; a wrong or duplicated port, or two edges leaving one node on the same port (fan-out); a node reached by more than one path (the two structural exceptions: trigger paths converge only at the triggerMerge, and the then/else branches rejoin only at the branchMerge); a declared node the flow never reaches; a branch that fails to reach the branchMerge when one exists; a trigger not wired to the trigger merge, or a trigger merge not wired to the decision; a non-action node in a branch chain; and cycles. It does NOT check config CONTENTS (device ids, enum spelling, ranges), and it does not refuse a trigger/condition/action `type` outside the catalogs below — newer firmware may know it, so on CREATE that comes back as `preflightWarnings` (so does a rule with no action on any branch) and the hub validator owns the verdict, answering with its own `validationErrors` on the save. On EDIT a running rule is at stake, so a type name this build does not know is refused unless the rule already uses it (the hub having accepted it is the oracle). The editor form's key set is closed: a misspelled key (`conditons`) is refused rather than silently read as "none".
+Pre-flight validation runs BEFORE anything is created or saved; on failure the call is rejected as an `isError` validation result whose message lists every structural problem it can establish (node reachability is judged only once every branch chain walked to its end), and no child app is created. It rejects a `version` other than the integer 1; a non-array `nodes`/`edges`; a blank, duplicate, or unknown-in-an-edge node id; a `kind` outside trigger/merge/decision/action; a missing or non-object `config`; zero triggers; anything but exactly one `triggerMerge` and one decision; a second `branchMerge`; an `any` decision with no conditions; duplicate condition ids; a wrong or duplicated port, or two edges leaving one node on the same port (fan-out); a node reached by more than one path (the two structural exceptions: trigger paths converge only at the triggerMerge, and the then/else branches rejoin only at the branchMerge); a declared node the flow never reaches; a branch that fails to reach the branchMerge when one exists; a trigger not wired to the trigger merge, or a trigger merge not wired to the decision; a non-action node in a branch chain; and cycles. It does NOT check config CONTENTS (device ids, enum spelling, ranges), and it does not refuse a trigger/condition/action `type` outside the catalogs below — newer firmware may know it, so on CREATE that comes back as `preflightWarnings` (so does a rule with no action on any branch) and the hub validator owns the verdict, answering with its own `validationErrors` on the save. On EDIT a running rule is at stake, so a type name this build does not know is refused unless the rule already uses it (the hub having accepted it is the oracle). The editor form's key set is closed: a misspelled key (`conditons`) is refused rather than silently read as "none".
 
 ### Trigger catalog (2.0)
 
@@ -3715,17 +3607,17 @@ VRB2 separates STORAGE from ACTIVATION. A document that fails the hub's own vali
 - `activated` — whether the rule actually RUNS. `false` with a non-empty `validationErrors` is an inactive draft; `false` with an empty list means the hub stored the document but reports no live runtime (an `activationError` is passed through when the hub gives one). The response note says which.
 - `validationErrors` — the hub's human-readable problems. `validationIssues` is the same list in editor form (`{nodeId, field, message}`) so you can highlight the offending node, and `referencedDeviceIds` lists the devices the graph touched.
 - `revision` (reads and writes) — the hub's opaque optimistic-concurrency token for the stored document. `ruleApps` (reads with `includeRuleApps: true`; otherwise `ruleAppCount`) lists the installed apps a `runRule` action can legally target. The raw `ruleJson` string is left out of a read whose `definition` parsed. `runtimeGraph` (reads) summarizes the live runtime, and is absent when nothing is active.
-- `createRoute` (create and restore-recreate) — `createchild` when the per-version child route made the rule, `createVisualRuleBuilderRule` when the legacy builder-page fallback did; the fallback is the only path where the firmware, not your definition, picked the builder. `createRouteNote` appears beside it when the child route answered with a redirect to the new rule's builder page instead of a configure Location (the id was adopted from that redirect).
+- `createRoute` (create and restore-recreate) — always `createchild`, the Visual Rules Builder app's own route for a new 2.0 rule. On a hub that does not have that app yet, the create adds it first, the same as Automations > Add Automation in the hub UI. `createRouteNote` appears beside it when the child route answered with a redirect to the new rule's builder page instead of a configure Location (the id was adopted from that redirect).
 - Every field in the two bullets above is OPTIONAL on the wire and appears only when the firmware sends it. `hub_get_rule(ruleId)` reads the same verdict later as `health`; for a graph Visual Rule `broken: true` means non-empty `validationErrors`.
 - When the firmware sends them, the hub's own `storedSuccessfully` / `activatedSuccessfully` flags are passed through verbatim. `activatedSuccessfully` takes precedence over the inferred `activated`.
 
 The serialized document is capped at 100,000 UTF-8 bytes; an oversized one is not stored at all. On the wire the graph travels as a JSON STRING inside `{name, ruleJson}` — the tool handles the double-encoding; always pass `definition` as a normal JSON object.
 
-### Classic 1.0 (legacy hubs)
+### Classic node-list (translated to 2.0)
 
 `{whenNodes: [...], thenNodes: [...], elseNodes: [...]}`. Every node is flat: `triggerType` (or `actionType`), the per-type field keys, `deviceIds` mirroring the device array, `index` (0-based per list), `type` ("when"/"then"/"else"), optional `description`. The 1.0 field keys match the 2.0 tables with two differences: 1.0 `controlThermostat` uses `setMode`/`mode`, `setFanMode`/`fanMode`, `setHeatingSetpoint`/`heatingSetpoint`, `setCoolingSetpoint`/`coolingSetpoint` (2.0 accepts these legacy names too), and 1.0 has none of the 2.0-only types — the `alarm` trigger, `thermostatModeCondition`, `turnOnAlarm`/`turnOffAlarm`, `setLightEffect`, `setFanSpeed`, `runRule`, and `pushButton`'s `buttonAction`. Example: `{"triggerType": "switch", "switches": [59], "deviceIds": [59], "switchEvent": "Turns off", "index": 0, "type": "when"}` / `{"actionType": "turnOff", "switches": [122], "deviceIds": [122], "index": 0, "type": "then"}`. At least one whenNode must be a REAL trigger — a rule whose only whenNodes are `timeIsBetween`/`daysOfWeek` is refused.
 
-Sending a classic definition to CREATE a rule on a hub that offers both builders makes a 1.0 rule; it is not translated. Translation happens in exactly two places: EDITING an existing 2.0 rule with a classic definition, and the create fallback on firmware whose Visual Rules Builder can make nothing but 2.0 children. The conversion is the same either way — whenNodes whose `triggerType` is in the condition catalog become nested conditions, the rest become triggers, thenNodes/elseNodes become the two branches, the decision is `all` — and the response carries `translatedFrom: 'classic'`. The reverse never happens: 2.0-only structure (an OR decision, a common tail) has no 1.0 expression, so an editor or graph document aimed at 1.0 is refused, not downgraded.
+A classic definition is always translated to a 2.0 rule, on create and on edit: whenNodes whose `triggerType` is in the condition catalog become nested conditions, the rest become triggers, thenNodes/elseNodes become the two branches, the decision is `all`, and the response carries `translatedFrom: 'classic'`.
 
 ### Delete and recovery
 
@@ -3750,13 +3642,13 @@ def _getAllToolDefinitions_partVisualRules() {
         ],
         [
             name: "hub_set_visual_rule",
-            description: "Create or update a Visual Rules Builder rule.[[FLAT_TRIM]] VRB is the PRIMARY rule engine for new automations; VRB 2.0 adds AND/OR condition gates, then/else branches and a shared action tail. Most automations fit it; use hub_set_rule for Rule Machine structures and native editor controls. On create the definition's shape picks the builder version (editor/graph -> 2.0, classic -> 1.0). Editor and graph definitions are structurally pre-flight validated before anything is created or saved, so a malformed 2.0 rule never strands an empty shell; a classic definition is saved as-is and validated by the hub.[[/FLAT_TRIM]] Omit appId to create (name + definition required). On EDIT two refusals (isError validation results, nothing written): a 2.0 type name this build does not know unless the rule already uses it, and a classic key outside whenNodes/thenNodes/elseNodes. Pre-flight: backup within 24h + confirm=true. Schemas + worked example: hub_get_tool_guide(section='visual_rule_reference').",
+            description: "Create or update a Visual Rules Builder rule.[[FLAT_TRIM]] VRB is the PRIMARY rule engine for new automations; VRB 2.0 adds AND/OR condition gates, then/else branches and a shared action tail. Most automations fit it; use hub_set_rule for Rule Machine structures and native editor controls. Every rule it writes is a 2.0 rule; the hub keeps a 1.0 rule read-only, so a rename or a new definition for one is refused. Editor and graph definitions are structurally pre-flight validated before anything is created or saved, so a malformed 2.0 rule never strands an empty shell; a classic node-list is translated to 2.0 first.[[/FLAT_TRIM]] Omit appId to create (name + definition required). On EDIT two refusals (isError validation results, nothing written): a 2.0 type name this build does not know unless the rule already uses it, and a classic key outside whenNodes/thenNodes/elseNodes. Pre-flight: backup within 24h + confirm=true. Schemas + worked example: hub_get_tool_guide(section='visual_rule_reference').",
             inputSchema: [
                 type: "object",
                 properties: [
                     appId: [type: "integer", description: "Existing Visual Rule app id to edit. Omit to create."],
                     name: [type: "string", description: "Rule name. Required on create; renames on edit."],
-                    definition: [type: "object", description: "Full rule definition (wholesale replacement). RECOMMENDED shape: the editor form {triggers, conditions, decisionType, thenActions, elseActions, commonActions}.[[FLAT_TRIM]] A raw 2.0 graph ({version, nodes, edges}) and a classic 1.0 node-list ({whenNodes, thenNodes, elseNodes}) are also accepted. On CREATE the shape picks the builder version: classic makes a Visual Rule Builder 1.0 rule, editor/graph a 2.0 one. On EDIT a 2.0 rule takes any of the three (a classic node-list is translated and the response says translatedFrom); a 1.0 rule takes classic only.[[/FLAT_TRIM]] Field schemas: hub_get_tool_guide(section='visual_rule_reference')."],
+                    definition: [type: "object", description: "Full rule definition (wholesale replacement). RECOMMENDED shape: the editor form {triggers, conditions, decisionType, thenActions, elseActions, commonActions}.[[FLAT_TRIM]] A raw 2.0 graph ({version, nodes, edges}) and a classic node-list ({whenNodes, thenNodes, elseNodes}) are also accepted; a classic node-list is translated to 2.0 and the response says translatedFrom. A 1.0 rule is read-only on the hub and takes no definition.[[/FLAT_TRIM]] Field schemas: hub_get_tool_guide(section='visual_rule_reference')."],
                     paused: [type: "boolean", description: "true=pause, false=resume. May be sent alone with appId."],
                     confirm: [type: "boolean", description: "REQUIRED: must be true (recent backup + user approval)."]
                 ],
@@ -4069,7 +3961,8 @@ def toolDeleteFile(args) {
     String fileName = args.fileName.toString()
     _filesRequireRootName(fileName, "hub_delete_file")
     String missingError = "File '${fileName}' does not exist in File Manager; nothing was deleted."
-    boolean isBackupFile = fileName ==~ /(mcp-backup-|mcp-rm-backup-|mcp-prerestore-|mcp_rule_backup_).*|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
+    String uuid = "(-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?"
+    boolean isBackupFile = fileName ==~ /mcp-(backup|prerestore)-(app|driver|library)-\d+${uuid}\.groovy|mcp-backup-index(\.corrupt-\d{8}-\d{6})?\.json|mcp-rm-backup-\d+-\d{8}-\d{6}(-\d{3})?${uuid}\.json|mcp_rule_backup_\w+_\d{8}-\d{6}\.json|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
     String backupFileName = null
     boolean existenceUnknown = false
     if (!isBackupFile) {
@@ -5702,9 +5595,24 @@ def toolGenerateBugReport(args) {
         throw new IllegalArgumentException("title, expected and actual are required")
     }
     def issueType = _bugReportNormalizeIssueType(args.issueType)
-    def privacyMode = args.privacyMode?.toString()?.toLowerCase() == "public" ? "public" : "private"
-    def includeRawLogs = privacyMode == "private" && (args.includeRawLogs == null || args.includeRawLogs == true)
-    def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Integer) * 1000L
+    if (issueType == null) {
+        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior. Leave it out for a bug report.")
+    }
+    def privacyMode = args.privacyMode == null ? "private" : args.privacyMode.toString().trim().toLowerCase()
+    if (!(privacyMode in ["private", "public"])) {
+        throw new IllegalArgumentException("privacyMode must be 'private' or 'public'. Leave it out for a private report.")
+    }
+    ["includeRawLogs", "includeUnrelatedRecentLogs"].each { String key ->
+        if (args[key] != null && !(args[key] instanceof Boolean)) {
+            throw new IllegalArgumentException("${key} must be the JSON boolean true or false.")
+        }
+    }
+    if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 0L, Integer.MAX_VALUE)) {
+        throw new IllegalArgumentException("logWindowSeconds must be a whole number of seconds, 0 or more. Leave it out for 120.")
+    }
+    if (args.failingTool) args = args + [failingTool: _internalToolName(args.failingTool.toString())]
+    def includeRawLogs = privacyMode == "private" && args.includeRawLogs != false
+    def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Long) * 1000L
     def retainedErrors = _reportErrorsForScope(args, _reportErrorSnapshot())
     def inferredTool = _inferredFailingTool(args, issueType, retainedErrors, windowMs)
     def labelArgs = inferredTool ? args + [failingTool: inferredTool] : args
@@ -5774,7 +5682,7 @@ private String _bugReportNormalizeIssueType(raw) {
     if (s in ["bug", "enhancement", "agent_behavior"]) return s
     if (s in ["feature", "feature_request", "feat"]) return "enhancement"
     if (s in ["agent-behavior", "agent", "tool_description"]) return "agent_behavior"
-    return "bug"
+    return s == null ? "bug" : null
 }
 private Map _bugReportResolveAnchor(args, List entries) {
     if (!entries) return [entry: null, matchedOn: "none"]
@@ -5868,7 +5776,8 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         toolMode: (settings.useGateways == false) ? "flat" : "gateway",
         customMcpRuleCount: getChildApps()?.size() ?: 0,
         nativeRm: _bugReportNativeRmStatus(),
-        deviceCount: selectedDevices?.size() ?: 0,
+        deviceCount: _bugReportDeviceCount(),
+        hubState: _bugReportHubState(),
         connection: _isCloudRequest() ? "cloud" : "local",
         clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportScrubSecrets(_bugReportClientLine(client as Map)),
         protocolVersion: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : (client?.protocolVersion ? "${client.protocolVersion} (${client.era ?: 'unknown'})" : "not reported by client"),
@@ -5876,6 +5785,28 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         llmModel: _bugReportField(args.llmModel) ?: "Not provided",
         settingsLines: _bugReportSettingsLines(privacyMode)
     ]
+}
+private String _bugReportDeviceCount() {
+    def reach = _mcpDeviceReach()
+    boolean unread = reach.containsKey("error")
+    if (unread) mcpLog("warn", "bug-report", "device count: the hub's device list could not be read: ${reach.error}")
+    return reach.count + (reach.bypassed ? " (allowlist bypassed)" : "") + (unread ? " (selected and MCP-managed devices only; the hub's device list could not be read)" : "")
+}
+private String _bugReportHubState() {
+    return { wrapped ->
+        def part = { String label, Closure read ->
+            def value = null
+            try { value = read.call() } catch (Exception e) { mcpLog("warn", "bug-report", "hub state '${label}' could not be read: ${e.message}") }
+            return "${label} ${value == null ? 'unavailable' : value}".toString()
+        }
+        return [
+            part("uptime") { _hubUptimeText(location.hub?.uptime) },
+            part("free memory") { def kb = _hubNumber(hubInternalGet("/hub/advanced/freeOSMemory")); kb instanceof Number ? "${kb} KB" : null },
+            part("database") { def mb = _hubNumber(hubInternalGet("/hub/advanced/databaseSize")); mb instanceof Number ? "${mb} MB" : null },
+            part("safe mode") { def hub2 = _getHub2HubData(); hub2 instanceof Map ? (hub2.safeMode == true ? "on" : "off") : null },
+            "app setup ${SETUP_CURRENT ? 'matches' : 'does not match'} the installed version".toString()
+        ].join(", ")
+    }.call(null)
 }
 private String _bugReportClientLine(Map client) {
     if (!client?.name) return "not reported on this request"
@@ -5886,50 +5817,62 @@ private String _bugReportClientLine(Map client) {
     return line
 }
 private List _bugReportSettingsLines(String privacyMode) {
-    try {
-        def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
-        def effNum = { raw, effective ->
-            if (raw == null) return "${effective} (default)".toString()
-            return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+    return { wrapped ->
+        try {
+            def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
+            def effNum = { raw, effective ->
+                if (raw == null) return "${effective} (default)".toString()
+                return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+            }
+            def nameList = { raw -> (raw ?: []).collect { it.toString() } }
+            def disabledGateways = nameList(settings.disabled_gateways)
+            def disabledTools = nameList(settings.disabled_tools)
+            def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
+            def extraOrigins = _configuredExtraOriginHosts()
+            def onOff = { value -> value ? "on" : "off" }
+            def access = _clientAccessInfo()
+            String clientLimits = access == null ? "none (main token)" :
+                "read ${onOff(access.readEnabled)}, write ${onOff(access.writeEnabled)}, local ${onOff(access.localAccessEnabled)}, cloud ${onOff(access.cloudAccessEnabled)}" +
+                (privacyMode == "public" ? "" : " (client: ${_bugReportField(access.client)})")
+            return [
+                "- **Read tools:** ${eff(settings.enableRead, true)}",
+                "- **Write tools:** ${eff(settings.enableWrite, true)}",
+                "- **Local access:** ${eff(settings.enableLocalAccess, true)}",
+                "- **Cloud access:** ${eff(settings.enableCloudAccess, true)}",
+                "- **Client token limits:** ${clientLimits}",
+                "- **Tool-name digit:** ${_hubToolNumber() ?: 'none'}",
+                "- **Protected apps:** ${_protectedAppIds().size()}",
+                "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
+                "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
+                "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
+                "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
+                "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
+                "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
+                "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
+                "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
+                "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
+                "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
+                "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
+                "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
+                "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
+                "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
+                "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
+                "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
+                "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
+                "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
+                "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
+                "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
+                "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
+                "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
+                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
+                "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
+                "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
+                "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
+            ]
+        } catch (Throwable e) {
+            return ["- **Settings:** unavailable (${_bugReportField("${e.class.simpleName}: ${e.message}")})".toString()]
         }
-        def nameList = { raw -> (raw ?: []).collect { it.toString() } }
-        def disabledGateways = nameList(settings.disabled_gateways)
-        def disabledTools = nameList(settings.disabled_tools)
-        def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
-        def extraOrigins = _configuredExtraOriginHosts()
-        return [
-            "- **Read tools:** ${eff(settings.enableRead, true)}",
-            "- **Write tools:** ${eff(settings.enableWrite, true)}",
-            "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
-            "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
-            "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
-            "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
-            "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
-            "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
-            "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
-            "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
-            "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
-            "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
-            "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
-            "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
-            "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
-            "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
-            "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
-            "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
-            "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
-            "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
-            "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
-            "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
-            "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
-            "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
-            "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
-            "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
-            "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
-            "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
-        ]
-    } catch (Throwable e) {
-        return ["- **Settings:** unavailable (${e.class.simpleName}: ${e.message})".toString()]
-    }
+    }.call(null)
 }
 private String _bugReportFence(String text) {
     def runs = (text ?: "").findAll(/`+/)
@@ -6044,7 +5987,7 @@ private Map _bugReportRuleInfo(args) {
     if (!args.ruleId) return null
     try {
         def childApp = getChildAppById(args.ruleId)
-        if (!childApp) return null
+        if (!childApp) return [id: _bugReportField(args.ruleId), lookupError: "no custom MCP rule has this id"]
         def ruleData = childApp.getRuleData()
         return [
             id: args.ruleId,
@@ -6057,17 +6000,21 @@ private Map _bugReportRuleInfo(args) {
             executionCount: ruleData.executionCount ?: 0
         ]
     } catch (Throwable e) {
-        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${args.ruleId}) failed (${e.message}) — id may not refer to a custom MCP rule")
-        return [id: args.ruleId, lookupError: e.message ?: e.toString()]
+        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${_bugReportField(args.ruleId)}) failed (${_bugReportField(e.message)}) — id may not refer to a custom MCP rule")
+        return [id: _bugReportField(args.ruleId), lookupError: _bugReportField(e.message ?: e.toString())]
     }
 }
 private String _bugReportSuggestedTitle(args, String issueType) {
     def prefix = ["bug": "[bug]", "enhancement": "[feature]", "agent_behavior": "[agent-behavior]"][issueType]
     def toolCtx = _bugReportField(args.failingTool)
-    def userTitle = _bugReportScrubSecrets(args.title?.toString()?.trim()) ?: "Issue report"
+    def userTitle = _bugReportTitle(args) ?: "Issue report"
     def body = toolCtx ? "${toolCtx}: ${userTitle}" : userTitle
     def full = "${prefix} ${body}"
     return full.length() > 140 ? (full.take(137) + "...") : full
+}
+private String _bugReportTitle(args) {
+    String joined = _bugReportScrubSecrets(args.title?.toString())?.replaceAll(/[\r\n]+/, " ")
+    return _bugReportScrubSecrets(joined?.trim())
 }
 private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map env, args) {
     def template = ["bug": "bug_report.yml", "enhancement": "enhancement.yml", "agent_behavior": "agent_behavior.yml"][issueType]
@@ -6141,7 +6088,7 @@ private String _bugReportBuildMarkdown(Map params) {
         ruleSection = """
 ## Related Custom MCP Rule
 - **Rule ID:** ${ruleInfo.id}
-- **Rule Name:** ${ruleInfo.name ?: 'Unknown'}
+- **Rule Name:** ${_bugReportField(ruleInfo.name) ?: 'Unknown'}
 - **Enabled:** ${ruleInfo.enabled}
 - **Triggers:** ${ruleInfo.triggerCount}
 - **Conditions:** ${ruleInfo.conditionCount}
@@ -6176,7 +6123,7 @@ private String _bugReportBuildMarkdown(Map params) {
             logSection += "\n\n_${scopedLogs.otherCount} other recent log entr${scopedLogs.otherCount == 1 ? 'y' : 'ies'} omitted — pass includeUnrelatedRecentLogs=true to include them._"
         }
     }
-    String titleLine = "# ${heading}: ${_bugReportScrubSecrets(args.title?.toString()?.trim()) ?: 'Issue report'}"
+    String titleLine = "# ${heading}: ${_bugReportTitle(args) ?: 'Issue report'}"
     String proseSections = expectedActualHeader +
         "\n\n### Expected\n" + _bugReportWrap(_bugReportScrubSecrets(args.expected?.toString()) ?: "") +
         "\n\n### Actual\n" + _bugReportWrap(_bugReportScrubSecrets(args.actual?.toString()) ?: "") +
@@ -6201,6 +6148,7 @@ private String _bugReportBuildMarkdown(Map params) {
 - **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}
 - ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
 - **Devices exposed to MCP:** ${env.deviceCount}
+- **Hub state:** ${env.hubState}
 - **LLM / client:** ${env.llmClient}
 - **Model:** ${env.llmModel}
 ${failingToolLine}${nativeAppLine}
@@ -6218,36 +6166,150 @@ _Add any other context, screenshots, or transcripts when filing._
         _stripLibraryMarkers(contextPart)
 }
 private String _bugReportScrubSecrets(String text) {
-    if (text == null) return null
-    String compoundHead = "(?-i:[a-zA-Z][a-zA-Z0-9]*(?:"
-    String pwSuffixes = "Password|Passwd|Pwd"
-    String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
-    String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
-    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
-    String keys = "${named}|signature|sig|auth|key|authorization|cookie"
-    String narrowKeys = "${named}|signature|authorization|cookie"
-    String start = /(?:(?<![\w-])|(?<=[_.-]))/
-    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
-    String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
-    String out = text.replaceAll(/(?i)${start}(${keys})=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')
-    out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
-    String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
-    out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
-    out = out.replaceAll(/(?i)(${keyed}\\?["'])(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
-    String sep = /[,;](?=\S)(?!${nextField})/
-    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
-    String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
-    String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
-    String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
-    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-    out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)[ \t]*:[ \t]*${notFlag}(?:(?:true|false|null)[,;](?=\S))?(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1$2: <redacted>')
-    out = out.replaceAll(/(?i)${start}(${pwKeys})[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')
-    out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*)(?!(?:Bearer|Basic|Digest|Token)\b)[^\s"']+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)((?:Set-)?Cookie:[ \t]*)[^"'\r\n]+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
-    return out
+    return { wrapped ->
+        if (text == null) return null
+        String src = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"']*+:)([^\s"']*+)/) { String all, String head, String rest ->
+            int at = rest.lastIndexOf("@")
+            at < 1 ? all : head + "<redacted>" + (rest.substring(0, at).contains("=") ? "" : rest.substring(at))
+        }
+        Map verdicts = [:]
+        def secret = { String name ->
+            if (!verdicts.containsKey(name)) verdicts.put(name, _appConfigSecretName(name) || name ==~ /(?i)(?:.*[._ -])?(?:access_?token|signature)|.*authorization/)
+            verdicts.get(name)
+        }
+        String flagWord = "(?i:true|false|null|none)"
+        String nextField = /["'\\]*+[\w.-]++["'\\]*+[ \t]*+(?::|=(?=[^=\s,;&}\])]))/
+        def flag = src =~ /\G(?:\\*+["']${flagWord}\\*+["']|${flagWord}(?:(?=["'\\&}\])\s])|\z|[,;](?:\s|\z|${nextField})))/
+        def quoteOpen = src =~ /\G(\\*+)(["'])/
+        def quoteOrLine = src =~ /(?<!\\)(\\*+)(["'])|[\r\n]|\z/
+        def quoteEnd = { int from, int slashes, String quote ->
+            int at = from
+            while (quoteOrLine.find(at) && quoteOrLine.group(2) != null) {
+                int found = quoteOrLine.group(1).length()
+                if (quoteOrLine.group(2) == quote && (found < slashes || found % (2 * slashes + 2) == slashes)) return quoteOrLine.end(1) - Math.min(found, slashes)
+                at = quoteOrLine.end()
+            }
+            -1
+        }
+        def word = src =~ /\G[ \t]*+\S*+/
+        def quoted = { int from, boolean json ->
+            if (!quoteOpen.find(from)) return null
+            int start = quoteOpen.end()
+            int end = quoteEnd(start, quoteOpen.group(1).length(), quoteOpen.group(2))
+            if (end < 0) end = json ? quoteOrLine.start() : word.find(start) ? word.end() : start
+            [start, end]
+        }
+        def bracket = src =~ /(?<!\\)(\\*+)(")|(?<=[\[{:, ])'[^'\r\n]*+'(?=\s*+[,:\]}])|[\[\]{}]/
+        def structureEnd = { int from ->
+            int depth = 0
+            int at = from
+            while (bracket.find(at)) {
+                at = bracket.end()
+                if (bracket.group(2) != null) {
+                    if (quoteEnd(at, bracket.group(1).length(), '"') < 0) break
+                    at = quoteOrLine.end()
+                } else if (bracket.group() in ["{", "["]) {
+                    depth++
+                } else if (bracket.group() in ["}", "]"] && --depth == 0) {
+                    return at
+                }
+            }
+            src.length()
+        }
+        String code = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)?+\d{3,}+(?!\w|[.:\/-]\w)[^\s"',;&})\]\\]*+/
+        def codeList = src =~ /\G${code}(?:\s*+(?:(?:[,;&]|and\b)\s*+)?+${code})*+/
+        def scheme = src =~ /\G(?i:Bearer|Basic|Digest|Token)(?![^\s"'])[ \t]*+/
+        def cookie = src =~ /\G[^"'\r\n]++/
+        def assigned = src =~ /\G[^&\s"']++/
+        def spaced = src =~ /\G[^\s"']++/
+        def field = src =~ /\G(?:[^\s"',;]|[,;](?!${nextField}))++/
+        def valueSpan = { String name, int from, String sep, boolean json ->
+            boolean header = name ==~ /(?i).*(?:authorization|cookies?)/
+            boolean password = name =~ /(?i)pass|pwd|psw/
+            boolean codes = name ==~ /(?i).*(?:codes?|pins?)/
+            if (!header && flag.find(from)) return null
+            def span = quoted(from, json)
+            if (span != null) return span
+            if (from < src.length() && src.charAt(from).toString() in ["{", "["] && (json || codes || name ==~ /.*[sS]/)) return [from, structureEnd(from)]
+            int listed = codes && codeList.find(from) ? codeList.end() : -1
+            if (!json && sep =~ /[\r\n]/) return listed < 0 ? null : [from, listed]
+            if (name ==~ /(?i).*cookies?/) return cookie.find(from) ? [from, cookie.end()] : null
+            int start = scheme.find(from) ? scheme.end() : from
+            boolean any = header || start > from
+            def run = sep == "=" ? assigned : password || any ? spaced : field
+            boolean found = run.find(start)
+            if (password) {
+                start = from
+                found = found || run.find(from)
+            }
+            if (!found) return null
+            int end = run.end()
+            if (sep != "=" && !header) {
+                int whole = end - start
+                while (end > start && ",;.})]\\".indexOf(src.substring(end - 1, end)) >= 0) end--
+                String value = src.substring(start, end)
+                any = any || value =~ /[0-9=+\/_~.)\]}]/ || (password ? whole >= 6 : value.length() >= 16) || name ==~ /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/
+                if (!any) end = start
+            }
+            if (listed > end) end = listed
+            end > start ? [start, end] : null
+        }
+        List spans = []
+        def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
+        def equalSigns = src =~ /\G=++/
+        String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
+        def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
+        def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
+        def atom = src =~ /\G[^\s,()\[\]{}"'\\]++/
+        def key = src =~ /(?<![\w.-])((?:\w++[ \t]++(?=(?:codes?|pins?|keys?)\b))?+[\w.-]++)(\\*+["']?+)(\s*+(?::=|=>(?=[\s"'\\])|[:=])\s*+)/
+        int pos = 0
+        while (key.find(pos)) {
+            String name = key.group(1)
+            String sep = key.group(3)
+            boolean json = key.group(2).length() > 0
+            pos = key.end()
+            if (!secret(name) && key.start() > 0 && src.substring(key.start() - 1, key.start()) == "\\" && name.length() > 1) name = name.substring(1)
+            if (sep.endsWith("=") && equalSigns.find(pos)) {
+                pos = equalSigns.end()
+                if (sep != "=" || flag.find(pos)) continue
+            }
+            def span = null
+            if (json && name == "name" && rowValue.find(pos) && secret(rowValue.group(1))) {
+                def rowSpan = valueSpan(rowValue.group(1), rowValue.end(), ":", true)
+                if (rowSpan != null) spans << rowSpan
+            } else if (json && name in ["value", "currentValue"]) {
+                span = quoted(pos, true) ?: (atom.find(pos) ? [pos, atom.end()] : null)
+                if (span == null || !rowName.find(span[1]) || !secret(rowName.group(1))) span = null
+            } else if (secret(name)) {
+                span = valueSpan(name, pos, sep, json)
+            } else if (sep == "=" && name ==~ /(?i)(?:.*[._ -])?(?:sig|auth|key)/) {
+                boolean quotedValue = quoteOpen.find(pos)
+                if (quotedValue ? name ==~ /(?i)(?:.*\s)?(?:sig|auth|key)/ : !(name ==~ /(?i)(?:.*\s)?key/ && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+            }
+            if (span != null) {
+                spans << span
+                pos = Math.max(pos, span[1])
+            }
+        }
+        String second = /[\[(]\s*+[^,\[\]{}()\r\n]{0,32}+,\s*+/
+        String parameters = /"parameters\\*+"\s*+:\s*+(?:\\*+"\s*+)?+/
+        def isSetCode = src =~ /\G[^{}]{0,256}?"command\\*+"\s*+:\s*+\\*+"setCode\\*+"/
+        [[src =~ /(?<![\w$])(?i:setCode)(?:\\*+"[^{}\[]{0,256}?${parameters}|\s*+:?+\s*+)${second}/, false], [src =~ /${parameters}${second}/, true]].each { finder, boolean commandLast ->
+            int at = 0
+            while (finder.find(at)) {
+                at = finder.end()
+                def span = quoted(at, true) ?: (atom.find(at) ? [at, atom.end()] : null)
+                if (span != null && (!commandLast || isSetCode.find(span[1]))) spans << span
+            }
+        }
+        StringBuilder out = new StringBuilder()
+        int done = 0
+        spans.sort { it[0] }.each { span ->
+            if (span[0] >= done) out.append(src.substring(done, span[0])).append("<redacted>")
+            done = Math.max(done, span[1])
+        }
+        return out.append(src.substring(done)).toString().replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
+    }.call(null)
 }
 private String _bugReportRawSection(String heading, String body, boolean includeRawLogs, boolean needsEvidence, String privacyMode) {
     if (!body) return needsEvidence ? "\n## ${heading}\n_Not provided_\n".toString() : ""
@@ -6292,7 +6354,7 @@ def _getAllToolDefinitions_partDebugLogging() {
                     llmModel: [type: "string", description: "Model in use, e.g. Opus 5; ask if unknown."],
                     verbatimToolCalls: [type: "string", description: "EXACT failing call (tool + args JSON) and raw response text, not paraphrased.[[FLAT_TRIM]] Copy from the transcript: the wording of the real error is usually the whole diagnosis.[[/FLAT_TRIM]]"],
                     clientLogs: [type: "string", description: "Raw MCP client-host log lines for the failure window.[[FLAT_TRIM]] Claude Desktop writes mcp-server-*.log; Claude Code has its own debug log. Paste the lines, not a summary. Also takes pasted hub_get_logs output.[[/FLAT_TRIM]]"],
-                    privacyMode: [type: "string", enum: ["private", "public"], description: "'public' placeholders hub name; withholds raw logs and the pasted verbatim/client-log sections."],
+                    privacyMode: [type: "string", enum: ["private", "public"], description: "'public' placeholders hub name; withholds raw logs and the pasted verbatim/client-log sections.[[FLAT_TRIM]] Default private; any other value is refused.[[/FLAT_TRIM]]"],
                     includeRawLogs: [type: "boolean", description: "Private only (default true). false also hides pasted sections. Public always withholds."],
                     includeUnrelatedRecentLogs: [type: "boolean", description: "When scoped (failingTool/ruleId/nativeAppId set), also attach recent logs outside that scope.[[FLAT_TRIM]] Default false, no-op when unscoped.[[/FLAT_TRIM]]"],
                     logWindowSeconds: [type: "integer", description: "Default 120."]
@@ -7538,10 +7600,7 @@ def toolGetHubPerformance(args) {
     } catch (Exception e) { current.databaseSizeMB = "unavailable" }
     try { current.uptimeSeconds = location.hub?.uptime } catch (Exception e) { current.uptimeSeconds = "unavailable" }
     if (current.uptimeSeconds && current.uptimeSeconds instanceof Number) {
-        def days = (current.uptimeSeconds / 86400).toInteger()
-        def hours = ((current.uptimeSeconds % 86400) / 3600).toInteger()
-        def mins = ((current.uptimeSeconds % 3600) / 60).toInteger()
-        current.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+        current.uptimeFormatted = _hubUptimeText(current.uptimeSeconds)
     }
     def csvFileName = "mcp-performance-history.csv"
     def csvHeader = "timestamp,freeMemoryKB,internalTempC,databaseSizeMB,uptimeSeconds"
@@ -9188,6 +9247,11 @@ def _hubHardwareModel() {
     }
     return null
 }
+String _hubUptimeText(seconds) {
+    if (!(seconds instanceof Number)) return null
+    long s = seconds.longValue()
+    return "${s.intdiv(86400)}d ${(s % 86400).intdiv(3600)}h ${(s % 3600).intdiv(60)}m".toString()
+}
 def toolGetHubInfo(args = null) {
     def logHistory = getDebugLogReadResult(args ?: [:])
     if (logHistory.status == "in_progress") return logHistory + [tool: "hub_get_info"]
@@ -9213,11 +9277,8 @@ def toolGetHubInfo(args = null) {
     try {
         def uptimeSec = hub?.uptime
         if (uptimeSec && uptimeSec instanceof Number) {
-            def days = (uptimeSec / 86400).toInteger()
-            def hours = ((uptimeSec % 86400) / 3600).toInteger()
-            def mins = ((uptimeSec % 3600) / 60).toInteger()
             info.uptimeSeconds = uptimeSec
-            info.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+            info.uptimeFormatted = _hubUptimeText(uptimeSec)
         }
     } catch (Exception e) { info.uptimeSeconds = "unavailable" }
     try {
@@ -9261,18 +9322,10 @@ def toolGetHubInfo(args = null) {
     info.setupCurrent = SETUP_CURRENT
     info.setupVersion = state.setupVersion
     info.mcpClient = mcpClientIdentity()
-    List children = getChildDevices() ?: []
-    Set reachable = _mcpAuthorizedIds(children)
-    if (reachable == null) {
-        info.deviceAllowlistBypassed = true
-        try {
-            reachable = _readDevicesPage().collect { it.id } as Set
-        } catch (Exception e) {
-            info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${e.message}); the count covers the selected and MCP-managed devices only.".toString()
-            reachable = _selectedAndChildIds(children)
-        }
-    }
-    info.mcpDeviceCount = reachable.size()
+    Map reach = _mcpDeviceReach()
+    if (reach.bypassed) info.deviceAllowlistBypassed = true
+    if (reach.containsKey("error")) info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${reach.error}); the count covers the selected and MCP-managed devices only.".toString()
+    info.mcpDeviceCount = reach.count
     info.mcpRuleCount = getChildApps()?.size() ?: 0
     info.mcpLogEntries = logHistory.entries == null ? null : logHistory.entries.size()
     if (logHistory.error) {
@@ -10531,6 +10584,16 @@ private Set _selectedAndChildIds(List children) {
 }
 private Set _mcpAuthorizedIds(List children) {
     return _bypassEnabled() ? null : _selectedAndChildIds(children)
+}
+Map _mcpDeviceReach() {
+    List children = getChildDevices() ?: []
+    Set reachable = _mcpAuthorizedIds(children)
+    if (reachable != null) return [count: reachable.size()]
+    try {
+        return [count: (_readDevicesPage().collect { it.id } as Set).size(), bypassed: true]
+    } catch (Exception e) {
+        return [count: _selectedAndChildIds(children).size(), bypassed: true, error: e.message]
+    }
 }
 private List _listDeviceFieldNames() {
     ["id", "label", "name", "driver", "room", "roomId", "disabled", "deviceNetworkId", "lastActivity", "protocol",
@@ -16651,7 +16714,7 @@ def _codeListJson(String path, Map query = null) {
     }
 }
 private Map _codeListFailure(String tool, String what, String reason) {
-    mcpLog("warn", "hub-admin", "${tool} could not read ${what}: ${reason}")
+    mcpLogError("hub-admin", "${tool} could not read ${what}: ${reason}")
     return [success: false, error: "Could not read the ${what} from the hub: ${reason}.".toString(),
             note: "Nothing was listed. Retry in a moment; if it keeps failing, check that the hub's web UI opens and shows its code pages."]
 }
@@ -17273,7 +17336,7 @@ def toolGetSource(args) {
             parsed = type == "library" ? _codeListJson("/library/list/single/data/${id}") : [_codeListJson("/${type}/ajax/code", [id: id])]
         } catch (Exception e) {
             if (type == "driver" && _httpStatusOf(e) == 500) return notFound
-            mcpLog("warn", "hub-admin", "hub_get_source could not read ${type} ${id}: ${e.message}")
+            mcpLogError("hub-admin", "hub_get_source could not read ${type} ${id}: ${e.message}", e)
             return [success: false, type: type, id: id, error: "Could not read ${type} ID ${id} from the hub: ${e.message}.".toString(),
                     note: "Nothing was read. Retry in a moment; if it keeps failing, check that the ${type}'s code page opens in the hub's web UI.".toString()]
         }
@@ -24945,7 +25008,7 @@ A button_rule takes args:{appType:"button_rule",controllerId,buttonNumber,event}
 
 ### update
 
-operation:"update" with args:{fields:{input name:value},page?} opens the page (the default page, or page), sets the fields and presses that page's Done. hub_get_app_config shows a page's inputs, their values and, under page.hrefs, the pages it links to. A sub-page's Done returns to the root page, whose Done then commits the app and re-initializes it, as the browser's Done does; learning the root page's name renders the app's default page first, so a stateful wizard whose default page resets its progress is driven with operation:'form' and open.from instead. The read-back renders the page that was written. A page that names both a next and a done page has that Done pressed, which the hub answers by saving and rendering the page again (committed:false). A submitOnChange input posts the page first, as the browser does, and the Done is pressed on the page that post renders; if that page asks for a required input it revealed, the call stops before the Done, reports partial and says what was saved. Inputs not given keep their stored values; unset inputs with a page default save that default (defaultsPosted; a default the page refuses is listed in defaultsNotPosted with its reason, once per distinct field and reason). A failure reply lists the defaults of each post that returned before it failed, and a reply too long for the response limit gives the defaults reports as counts (defaultsPostedCount, defaultsNotPostedCount). Device inputs take device IDs (a list for a multiple input) or the {id:label} map hub_get_app_config returns; a multi-select enum takes a list; a mode input takes mode IDs as the page's options list them. A field the page does not render, a button, a disabled input, a bad value or device ID, or a required input left empty is refused before anything is written. An input that appears only after another choice needs that choice saved by an earlier update, or a form workflow. The result reports fieldsApplied and fieldsNotLanded (with success:false) from one read-back after the Done, and committed:false when the app's own Done did not run: with a note when the page renders none, and with success:false and the reason as error when the hub rendered the page again instead of accepting the Done (fieldsApplied still lists what it stored). A written input that the page no longer renders after the save, and that the app did not store, is listed under fieldsConsumed without failing the call: the app's own code used the value (a table editor adding a row, for one), so read the page to see the effect.
+operation:"update" with args:{fields:{input name:value},page?} opens the page (the default page, or page), sets the fields and presses that page's Done. hub_get_app_config shows a page's inputs, their values and, under page.hrefs, the pages it links to. A sub-page's Done returns to the root page, whose Done then commits the app and re-initializes it, as the browser's Done does; learning the root page's name renders the app's default page first, so a stateful wizard whose default page resets its progress is driven with operation:'form' and open.from instead. The read-back renders the page that was written. A page that names both a next and a done page has that Done pressed, which the hub answers by saving and rendering the page again (committed:false). A submitOnChange input posts the page first, as the browser does, and the Done is pressed on the page that post renders; if that page asks for a required input it revealed, the call stops before the Done, reports partial and says what was saved. Inputs not given keep their stored values; unset inputs with a page default save that default (defaultsPosted; a default the page refuses is listed in defaultsNotPosted with its reason, once per distinct field and reason). A failure reply lists the defaults of each post that returned before it failed, and a reply too long for the response limit gives the defaults reports as counts (defaultsPostedCount, defaultsNotPostedCount). Device inputs take device IDs (a list for a multiple input) or the {id:label} map hub_get_app_config returns; a multi-select enum takes a list; a mode input takes mode IDs as the page's options list them; a time input takes HH:mm in hub time. A field the page does not render, a button, a disabled input, a bad value or device ID, or a required input left empty is refused before anything is written. An input that appears only after another choice needs that choice saved by an earlier update, or a form workflow. The result reports fieldsApplied and fieldsNotLanded (with success:false) from one read-back after the Done, and committed:false when the app's own Done did not run: with a note when the page renders none, and with success:false and the reason as error when the hub rendered the page again instead of accepting the Done (fieldsApplied still lists what it stored). A written input that the page no longer renders after the save, and that the app did not store, is listed under fieldsConsumed without failing the call: the app's own code used the value (a table editor adding a row, for one), so read the page to see the effect.
 
 Each update first takes a recovery point, before it renders any page: an exact export for a Rule Machine rule, otherwise a File Manager baseline of the app, reused for one hour unless every-write backups are on, and none while pre-edit backups are off. backup.backupKey restores it with hub_restore_backup.
 
@@ -25029,13 +25092,20 @@ private Object _nrComparableSetting(String type, Object value) {
     if (value == null) return null
     if (type == 'number' || type == 'decimal') return value.toString().isBigDecimal() ? new BigDecimal(value.toString()).stripTrailingZeros().toPlainString() : value.toString()
     if (type == 'bool') return value.toString().toLowerCase()
-    if (type == 'time') {
-        String clock = value.toString()
-        if (clock == '') return clock
-        if (clock ==~ /(?:[01][0-9]|2[0-3]):[0-5][0-9]/) return clock + ':00.000'
-        return toDateTime(clock).format('HH:mm:ss.SSS', location.timeZone)
-    }
+    if (type == 'time') return _nrClock(value)
     value.toString()
+}
+private String _nrClock(Object value) {
+    Closure read = { String text ->
+        if (text == '') return text
+        if (!text.contains(':')) throw new IllegalArgumentException(text)
+        try { return toDateTime(text).format('HH:mm', location.timeZone) }
+        catch (Exception ignored) {
+            TimeZone gmt = TimeZone.getTimeZone('GMT')
+            return timeToday(text, gmt).format('HH:mm', gmt)
+        }
+    }
+    read(value.toString())
 }
 boolean _nrIsDeviceType(String type) { type == 'capability' || type?.startsWith('capability.') == true || type?.startsWith('device.') == true }
 private void _nrCheckSettingRow(Object row) {
@@ -25069,7 +25139,7 @@ Map _nrWriteSettings(Long ruleId, List rows) {
     try {
         for (row in rows) {
             attempted << row.name
-            results << handle.updateSetting(row.name, [type: row.type, value: row.value])
+            results << handle.updateSetting(row.name, [type: row.type, value: row.type == 'time' ? _nrClock(row.value) : row.value])
         }
     } catch (Exception failure) {
         return [success: false, verificationNeeded: true, settingsVerified: false, partial: !attempted.empty, attempted: attempted,
@@ -25142,9 +25212,9 @@ private List _nrDeviceChoices(Map field) {
 private void _nrValidateScalar(Map field, Object value, boolean allowClear = false) {
     if (field.type == 'bool' && !(value instanceof Boolean)) throw new IllegalArgumentException("Boolean required for ${field.name}")
     if (field.type == 'time' && !(allowClear && value == '')) {
-        if (!(value instanceof String)) throw new IllegalArgumentException("Native time string required for ${field.name}")
-        try { if (toDateTime(value) == null) throw new IllegalArgumentException('Unparseable time') }
-        catch (Exception ignored) { throw new IllegalArgumentException("Invalid native time for ${field.name}") }
+        String clock = ''
+        try { clock = _nrClock(value) } catch (Exception ignored) { }
+        if (!clock) throw new IllegalArgumentException("Time required as HH:mm in hub time for ${field.name}")
     }
     if (field.type in ['number', 'decimal'] && !(allowClear && value.toString() == '') && !value.toString().isBigDecimal()) throw new IllegalArgumentException("Numeric value required for ${field.name}")
     if (field.type == 'date' && !(allowClear && value == '')) {
@@ -26386,6 +26456,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
     int stage = 0
     try {
         def beforeHealth = _ndRuleHealth(id)
+        if (beforeHealth instanceof Map && !(beforeHealth.broken instanceof Boolean)) { _nrHandle(id).broken(); beforeHealth = _ndRuleHealth(id) }
         if (!(beforeHealth instanceof Map) || !(beforeHealth.broken instanceof Boolean)) throw new IllegalStateException('Native rule health is unavailable before changes')
         if (_ndNativeFlag(beforeHealth, 'stopped') == null || _ndNativeFlag(beforeHealth, 'paused') == null) throw new IllegalStateException('Native rule lifecycle state is malformed')
         boolean wasStopped = _ndNativeFlag(beforeHealth, 'stopped')
@@ -27174,6 +27245,7 @@ private String _nfValue(Map field, Object value) {
     List values = value instanceof List ? value : [value]
     if (field.device) return values.collect { it.toString() }.join(',')
     if (field.multiple) return groovy.json.JsonOutput.toJson(values.collect { it.toString() })
+    if (field.type == 'time') return _nrClock(value)
     if (!(field.type in ['bool', 'enum', 'mode', 'menu', 'file-text'])) {
         String text = value.toString(), prior = null
         while (text != prior) { prior = text; text = text.replaceAll(/(?is)<!--.*?-->|<script\b[^>]*>.*?<\/script\s*>|<style\b[^>]*>.*?<\/style\s*>|<\/?[a-z](?:[^"'>]|"[^"]*"|'[^']*')*>/, '') }
@@ -27586,7 +27658,10 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     return { wrapped ->
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)
-    if (args.keySet().any { !(it in [idKey, 'steps', 'optionsFor', 'controlsFor', 'confirm', 'bestPracticeKey']) } || _exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
+    List validKeys = [idKey, 'steps', 'optionsFor', 'controlsFor', 'confirm', 'bestPracticeKey']
+    List unknownArgs = args.keySet().findAll { !(it in validKeys) }.collect { it.toString() }
+    if (unknownArgs) throw new IllegalArgumentException("Unknown args property: ${unknownArgs.join(', ')}. Valid: ${validKeys.join(', ')}.".toString())
+    if (_exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
     if (!(args.steps instanceof List) || args.steps.size() < 1 || args.steps.size() > 16) throw new IllegalArgumentException('Provide 1 through 16 open/submit steps')
     List optionsFor = args.optionsFor ?: [], controlsFor = args.controlsFor ?: []
     if (!(optionsFor instanceof List) || optionsFor.size() > 32 || optionsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('optionsFor must contain at most 32 field names')
@@ -31664,6 +31739,7 @@ private boolean _appConfigSecretName(name) {
     if (!(lower.contains("pass") || lower.contains("pwd") || lower.contains("secret") || lower.contains("token") ||
           lower.contains("key") || lower.contains("credential") || lower.contains("psk") || lower.contains("pin") || lower.contains("code") ||
           lower.contains("psw") || lower.contains("cookie") || lower.contains("session") || lower.contains("bearer"))) return false
+    if (lower ==~ /.*(?:(?:api|access|secret|private)key|passw(?:or)?d)/) return true
     String spaced = raw.replaceAll(/([a-z0-9])([A-Z])/, '$1 $2').replaceAll(/([A-Z]+)([A-Z][a-z])/, '$1 $2')
     List words = spaced.toLowerCase().split(/[^a-z]+/).findAll { part -> part }
     Set metadata = ["count", "counter", "cnt", "expiry", "expires", "expire", "expired", "expiration", "time",
@@ -31723,8 +31799,8 @@ private def _redactAccessTokens(value) {
         String text = value.toString()
         boolean clientTokens = text.contains("clientTokens")
         if (!clientTokens && !text.toLowerCase().contains("access")) return value
-        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
-                            .replaceAll(/(?i)("access_?token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2')
+        String masked = text.replaceAll(/(?i)(access_?token=(?:\\++["'])?+)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#\\]|\\(?!\\*+["']))++/, '$1' + marker)
+                            .replaceAll(/(?i)("access_?token\\*+"\s*:\s*\\*+")[^"\\]*+(?:\\++[^"\\]++)*+(\\*+")/, '$1' + marker + '$2')
         return clientTokens ? masked.replaceAll(/("token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2') : masked
     }
     return value
@@ -31861,6 +31937,8 @@ def getGatewayConfig() {
     return { wrapped ->
         def cached = _toolMetadataGet("getGatewayConfig")
         if (cached != null) return cached
+        String getRuleSummary = "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?"
+        String getRuleKeywords = "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors"
         def built = [
             hub_manage_custom_rules: [
                 description: "Legacy MCP custom-rule engine (sandbox rules that fire as installed apps but are NOT visible in Hubitat's RM UI): create, read, update, delete, test, export, import, and clone. Write ops (create/delete/export/import/clone) require the Custom Rule Engine toggle ON in MCP settings; when OFF only get/test (and the enabled toggle via update) work. For native Rule Machine rules visible in the hub UI use hub_manage_rule_machine / hub_manage_native_rules_and_apps instead. Read-only views are also in hub_read_rules.",
@@ -32111,14 +32189,14 @@ def getGatewayConfig() {
                     hub_get_custom_rule: "List MCP custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
                     hub_test_custom_rule: "Dry-run an MCP custom rule without executing actions. Args: ruleId",
                     hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
-                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
+                    hub_get_rule: getRuleSummary,
                     hub_get_visual_rule: "List Visual Rules Builder rules (omit appId) or read one rule's full JSON definition + format. Args: appId?"
                 ],
                 searchHints: [
                     hub_get_custom_rule: "read fetch inspect list show custom mcp sandbox rule automation diagnostics",
                     hub_test_custom_rule: "simulate preview validate check automation custom dry run",
                     hub_list_rules: "rule machine rules native builtin automation list enumerate",
-                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors",
+                    hub_get_rule: getRuleKeywords,
                     hub_get_visual_rule: "visual rules builder VRB read list show inspect automation json definition when then else nodes graph"
                 ]
             ],
@@ -32136,7 +32214,7 @@ def getGatewayConfig() {
                     hub_clone_native_app: "Clone an existing rule/app via Hubitat's first-party appCloner (deep: child apps and pause state copy too, so a clone of an ACTIVE or stopped rule lands running). Cheaper than rebuilding from scratch via the wizard. Args: appId (alias sourceAppId), newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
                     hub_export_native_app: "Export a rule/app to its canonical JSON shape via Hubitat's first-party appCloner. Args: appId (alias sourceAppId), saveAs (opt File Manager filename). Returns the JSON content (and writes to File Manager if saveAs given).",
                     hub_import_native_app: "Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner (pause state is kept, so an import of an ACTIVE or stopped rule lands running). Args: jsonContent | fromFile, parentHintAppId (existing rule under the target parent — used to seed the cloner), newName (opt), stageDisabled (opt: disable import + every descendant immediately), confirm. Returns newAppId.",
-                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?"
+                    hub_get_rule: getRuleSummary
                 ],
                 searchHints: [
                     hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
@@ -32149,7 +32227,7 @@ def getGatewayConfig() {
                     hub_clone_native_app: "copy duplicate clone existing rule app appCloner template surgical edit",
                     hub_export_native_app: "export serialize download rule app json appCloner backup transfer canonical shape",
                     hub_import_native_app: "import restore upload create rule app from json appCloner backup transfer round trip",
-                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors"
+                    hub_get_rule: getRuleKeywords
                 ]
             ],
             hub_manage_mcp: [
@@ -32252,7 +32330,7 @@ def getGatewayConfig() {
                     hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
                     hub_call_rule: "Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (a Visual Rule: pause, resume, and actions on a 2.0 rule). Args: ruleId (id or array of ids), action (actions/stop/start/pause/resume, required)",
                     hub_set_rule_private_boolean: "Set the private boolean of one or more Rule Machine rules or Button Rules. Args: ruleId (id or array of ids), value (bool)",
-                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
+                    hub_get_rule: getRuleSummary,
                     hub_delete_native_app: "Delete any classic native app incl. RM rules (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm.",
                     hub_get_visual_rule: "List Visual Rules Builder rules (omit appId) or read one rule's full JSON definition + format. Args: appId?",
                     hub_set_visual_rule: "Create or update a Visual Rules Builder rule — VRB is the primary rule engine; one JSON write with if/then/else gating. Use native document tools for supported RM structures. Args: appId (omit=create), name, definition, paused (opt), confirm.",
@@ -32263,7 +32341,7 @@ def getGatewayConfig() {
                     hub_list_rules: "rule machine rules native builtin automation list enumerate RM",
                     hub_call_rule: "trigger fire execute run actions native rule machine rule visual rule stop start pause resume unpause",
                     hub_set_rule_private_boolean: "private boolean flag rule machine rule condition",
-                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors",
+                    hub_get_rule: getRuleKeywords,
                     hub_delete_native_app: "remove delete destroy rule machine rule native app classic smartapp",
                     hub_get_visual_rule: "visual rules builder VRB read list show inspect automation json definition when then else nodes graph",
                     hub_set_visual_rule: "visual rules builder VRB create edit update make automation rule motion light contact alert schedule json primary engine if then else",
@@ -35896,7 +35974,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "6.0.2"
+    return "6.1.1"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -36809,7 +36887,7 @@ Files download from http://<hub IP>/local/<filename> (`downloadUrlBase` in hub_l
 
 **Errors and retries:** every failure is an error result (`isError: true`, `success: false`). A successful result that is too large to send is not a failure: it comes back as a `responseTooLarge` envelope with a `suggestion` and no `isError` (an oversized error result keeps `isError: true`); for hub_read_file, follow Chunked reading above (same `offset`, smaller `length`). Reading or deleting a root file that does not exist says "does not exist in File Manager" and changes nothing. Writing a file's current content again writes nothing (`unchanged: true`), so a retried write is safe. A delete retried after a dropped response reports "does not exist" when the first call already deleted it, so check its backup copy with hub_list_files(filter: '<base>_backup_'). A write whose current content cannot be read is refused rather than overwritten, since its backup copy could not be taken. Retry once the read recovers, write under a new name, or save the current content from `directDownload`, then upload the new content over the file in Settings > File Manager (downloading the file does not make a retried write succeed). A delete of a listed file whose content cannot be read (unless the load limiter refused the download, which refuses the delete) still goes ahead with no backup copy and a `warning`: refusing would leave no way to remove a corrupt file, while a write has a new name as its workaround. If the listing also fails while a delete checks a file it could not download, the delete goes ahead with a `warning` that existence could not be checked and the file may not have existed (the hub's delete does not fail on a missing name). If the listing fails and the backup index is not loaded yet, the delete is refused before anything changes; retry once File Manager answers. Send writes and deletes of the same file one at a time.
 
-**Backup copies:** hub_write_file (when it overwrites different content) and hub_delete_file first copy the file to `<name>_backup_<yyyyMMdd-HHmmss-SSS><ext>` (older copies use `<yyyyMMdd-HHmmss>`). hub_delete_file takes none for a file that is itself a backup (a name ending `_backup_<timestamp><ext>` as above, or starting `mcp-backup-`, `mcp-rm-backup-`, `mcp-prerestore-` or `mcp_rule_backup_`). If that copy cannot be written, hub_write_file writes nothing and returns `success: false`; hub_delete_file deletes anyway with a `warning`. After the write or delete succeeds, the newest 5 copies of each file name are kept; older copies of that same name are deleted and listed in `removedOldBackups`. A failed listing or delete leaves them and adds `pruneWarning`. To recover a text file, read its copy with hub_read_file (every chunk, following `nextOffset`) and write it back with hub_write_file; for a binary file, download `backupDownload` and upload it in Settings > File Manager.
+**Backup copies:** hub_write_file (when it overwrites different content) and hub_delete_file first copy the file to `<name>_backup_<yyyyMMdd-HHmmss-SSS><ext>` (older copies use `<yyyyMMdd-HHmmss>`). hub_delete_file takes none for a file that is itself a backup (a name ending `_backup_<timestamp><ext>` as above, or a name the server gives its own backups: `mcp-backup-<type>-<id>.groovy`, `mcp-prerestore-<type>-<id>.groovy`, `mcp-rm-backup-<ruleId>-<timestamp>.json`, `mcp_rule_backup_<name>_<timestamp>.json`, `mcp-backup-index.json` or `mcp-backup-index.corrupt-<timestamp>.json`; the first three can also carry `-<uuid>` before the extension). If that copy cannot be written, hub_write_file writes nothing and returns `success: false`; hub_delete_file deletes anyway with a `warning`. After the write or delete succeeds, the newest 5 copies of each file name are kept; older copies of that same name are deleted and listed in `removedOldBackups`. A failed listing or delete leaves them and adds `pruneWarning`. To recover a text file, read its copy with hub_read_file (every chunk, following `nextOffset`) and write it back with hub_write_file; for a binary file, download `backupDownload` and upload it in Settings > File Manager.
 
 ### hub_list_files
 
@@ -36918,15 +36996,15 @@ Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
-**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
+**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. A misspelt `privacyMode` is refused, so `public` never falls back to private mode, and so is a bad `issueType`, include flag or `logWindowSeconds`. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes the value after a name the server treats as a secret (password, token, API key, PIN, lock code, cookie and the like) is hidden, in the title and prose fields too. A short letters-only value after a colon or a spaced = (`clientSecret: swordfish`) and a credential in a sentence or under an unusual name stay, so read the report and remove them before filing. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
 
 **What to pass.** `llmClient` is the host app plus version (`Claude Code 2.1`, `Claude Desktop`, `Claude.ai web`, `ChatGPT desktop`, `Cursor`); `Claude` alone is not enough -- ask the user. When the server has no client self-report, or it names a transport wrapper (mcp-remote, mcp-proxy, fastmcp-remote, supergateway, or the Python SDK default identity those bridges send -- `mcp 0.1.0`, or `mcp` with no version), the result says so in missingContext: ask the user and never infer the host app or model from context. Wrapper detection reads only what THIS request self-reported; nothing is carried over from an earlier one. A legacy client names itself on `initialize` alone, so an ordinary tool call from one reports `not reported on this request` and the tool asks the user instead. `llmModel` is the model behind it (`Claude Opus 5`, `Sonnet 5`, `Haiku 4.5`, `GPT-5`); ask if unknown. `verbatimToolCalls` takes the exact failing call (tool name and args JSON) and the exact raw response or error text copied from the transcript -- never a paraphrase, the real wording is usually the diagnosis. `clientLogs` takes raw log lines from the client host for the failure window (Claude Desktop writes `mcp-server-*.log`; Claude Code has its own debug log), and also takes pasted `hub_get_logs` output. An `agent_behavior` report asks for `stepsToReproduce`, `verbatimToolCalls` and `clientLogs` exactly as a bug does, and renders the same sections.
 
-**Formatting the prose fields.** Put stack traces, JSON or tables in `expected`, `actual` or `stepsToReproduce` inside ``` fences, or indent every line -- an unfenced, unindented line over 100 characters is re-wrapped at word boundaries and a pasted payload loses its shape.
+**Formatting the prose fields.** Put stack traces, JSON or tables in `expected`, `actual` or `stepsToReproduce` inside ``` fences, or indent every line -- an unfenced, unindented line over 100 characters is re-wrapped at word boundaries and a pasted payload loses its shape. Line breaks in `title` become spaces, as an issue title is one line.
 
 **Log scoping.** `includeUnrelatedRecentLogs` defaults to false and only ever matters once the report is scoped: with no `failingTool`, `ruleId` or `nativeAppId` set, nothing is scoped out and the flag is a no-op.
 
-**What the report already carries.** The server reads the client name/version this very request declared and the protocol version it states (both visible in `hub_get_info.mcpClient`), whether the request came over the cloud relay or the LAN, and a snapshot of the app's toggles (read/write masters, developer mode, per-tool overrides, Origin enforcement, time budgets). Hub Security is reported as a boolean only. Long prose fields are word-wrapped; verbatim and log fields are not.
+**What the report already carries.** The server reads the client name/version this very request declared and the protocol version it states (both visible in `hub_get_info.mcpClient`), whether the request came over the cloud relay or the LAN, and a snapshot of the app's toggles (read/write masters, developer mode, per-tool overrides, local and cloud access, Origin enforcement, time budgets), the number of protected apps, the limits of a per-client token (its name in private mode only) and the hub's uptime, free memory, database size and safe mode. Hub Security is reported as a boolean only.
 
 
 ### hub_list_devices
@@ -37336,7 +37414,7 @@ Write op. `type` selects the kind: `easy` (default) or `legacy`.
   - `localOnly` (bool) — the "Local access only" setting; left as the hub's default when omitted on create
 - **Legacy** (`type: "legacy"`) — creates the dashboard with an EMPTY layout (no tiles). `name` is required; `deviceIds` is OPTIONAL and sets the dashboard's authorized-device list (NOT tiles). The `options` arg is REJECTED (Easy-only) — a legacy dashboard's look lives in its layout, set via `hub_update_dashboard` after creation. Requires the built-in "Hubitat® Dashboard" app (installed automatically through Add Built-In App when missing).
 - **MCP device selection:** while Bypass Device Allowlist is off, every id in `deviceIds` must be a device selected in the MCP app's device list (or a device this app created); otherwise the call is refused before anything is written, naming the ids. A copy is checked the same way against the source's devices. Select the devices, or turn on Bypass Device Allowlist.
-- **Copy** (`sourceId`) — copies an existing dashboard by value; the source is never touched. An Easy copy takes the source's devices and config (PINs and `localOnly` included; `showEdit` / `showNavigation` that are off are set by the follow-up update described above, and take the default when the source's value can't be read); when the hub's dashboard list is unreadable the source's theme can't be read, so the copy gets the default theme and the result carries a warning. A legacy copy is a new legacy dashboard with the same authorized devices, then the source's layout saved into it; a warning names any layout field except the tiles that the copy did not take, such as its HSM and mode PINs. Only `name` may accompany `sourceId` (default `"<source name> (copy)"`); `type`, `deviceIds` and `options` are rejected — change the copy afterwards with `hub_update_dashboard`. The result carries the new `id` and the `sourceId`; a legacy copy whose layout could not be written returns `success: false` with the new `id`, so the layout can be re-applied.
+- **Copy** (`sourceId`) — copies an existing dashboard by value; the source is never touched. An Easy copy takes the source's devices and config (PINs and `localOnly` included; `navigationSelection`, and `showEdit` / `showNavigation` that are off, are set by the follow-up update described above; the two switches take the default when the source's value can't be read); when the hub's dashboard list is unreadable the source's theme can't be read, so the copy gets the default theme and the result carries a warning. A legacy copy is a new legacy dashboard with the same authorized devices, then the source's layout saved into it; a warning names any layout field except the tiles that the copy did not take, such as its HSM and mode PINs. Only `name` may accompany `sourceId` (default `"<source name> (copy)"`); `type`, `deviceIds` and `options` are rejected — change the copy afterwards with `hub_update_dashboard`. The result carries the new `id` and the `sourceId`; a legacy copy whose layout could not be written returns `success: false` with the new `id`, so the layout can be re-applied.
 
 ### hub_update_dashboard
 
