@@ -255,7 +255,7 @@ class ToolModeSpec extends ToolSpecBase {
 
     private Map stubActivate(Closure<String> currentAfter) {
         def sent = [:]
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> sent.path = path; sent.body = body; return null }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> sent.path = path; sent.body = body; return [status: 'success'] }
         hubGet.register('/modes/json') { params ->
             '{"modes":[{"id":1,"name":"Day"},{"id":2,"name":"Night"},{"id":3,"name":"Away"}],"currentModeId":' + currentAfter.call() + '}'
         }
