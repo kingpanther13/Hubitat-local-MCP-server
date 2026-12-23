@@ -2276,6 +2276,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
     private Map dispatched(Map arguments) {
         settingsMap.enableWrite = true
+        settingsMap.useGateways = true
         mcpDriver.parseInner(mcpDriver.callTool('hub_manage_native_rules_and_apps', [tool: 'hub_set_native_app', args: arguments]))
     }
 
