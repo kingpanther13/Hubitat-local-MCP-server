@@ -292,6 +292,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         'unknown 1.0 key'     | [whenNodes: [], thenNodez: []]                               | 'Unknown key(s) in the 1.0 definition: thenNodez'
         '1.0 list not a list' | [whenNodes: [], thenNodes: [a: 1]]                           | 'definition.thenNodes must be a list of 1.0 nodes'
         '1.0 node no type'    | [whenNodes: [[switches: [59]]]]                              | 'each with its triggerType'
+        '1.0 node + config'   | [whenNodes: [[triggerType: 'switch', config: [switches: [59]]]]] | 'definition.whenNodes has a 1.0 node with a config object'
         'both shapes'         | classicDefinition() + [nodes: [], edges: []]                 | 'definition mixes 2.0 keys'
         'editor-form shape'   | [triggers: [], thenActions: []]                              | 'definition must be'
         'nodes not a list'    | [nodes: [a: 1], edges: []]                                   | 'definition.nodes must be a list'

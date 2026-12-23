@@ -188,7 +188,7 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         enableWrite()
         registerParent()
         stubRaw()
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, activationError: 'scheduler busy']])
+        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, activationError: 'scheduler busy', deviceTrackingError: 'not tracked']])
 
         when:
         def result = script.toolSetVisualRule([name: 'Hall', definition: graph(), confirm: true])
@@ -197,6 +197,8 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         result.success == true
         result.activated == false
         result.activationError == 'scheduler busy'
+        result.deviceTrackingError == 'not tracked'
+        !result.containsKey('stored')
         result.note.contains('NOT activated: scheduler busy')
         rawPaths == [CREATE_2_0]
     }

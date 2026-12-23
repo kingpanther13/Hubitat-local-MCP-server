@@ -12647,6 +12647,9 @@ def updated() {}
             {"name": refused_name, "definition": {"whenNodes": [], "nodes": []}, "confirm": True}, "definition mixes 2.0 keys")
         self._set_visual_rule_refused(
             {"name": refused_name, "definition": {"whenNodes": [{"switches": [switch_id]}]}, "confirm": True}, "triggerType")
+        self._set_visual_rule_refused(
+            {"name": refused_name, "definition": {"whenNodes": [{"triggerType": "switch", "config": {"switches": [switch_id]}}]},
+             "confirm": True}, "1.0 node with a config object")
         masked = self._vrb_definition(switch_id, "Turns off")
         masked["nodes"][0]["config"]["note"] = "access_token=***redacted (access token)***"
         self._set_visual_rule_refused({"name": refused_name, "definition": masked, "confirm": True}, "redaction marker")

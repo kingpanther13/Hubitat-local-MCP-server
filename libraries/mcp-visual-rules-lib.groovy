@@ -228,7 +228,7 @@ private Map _vrbPostGraph(Integer appId, String storedName, String ruleJson) {
     def out = [stored: resp.containsKey("storedSuccessfully") ? resp.storedSuccessfully == true : resp.success != false]
     // activated says the document has a runtime; a paused rule's save answers true as well.
     if (resp.containsKey("activatedSuccessfully")) out.activated = resp.activatedSuccessfully == true
-    ["validationErrors", "validationIssues", "revision", "referencedDeviceIds", "activationError", "storageError"].each { k ->
+    ["validationErrors", "validationIssues", "revision", "referencedDeviceIds", "activationError", "storageError", "deviceTrackingError"].each { k ->
         if (resp[k] != null) out[k] = resp[k]
     }
     if (!out.stored) out.error = (resp.storageError ?: resp.errorMessage ?: resp.message ?: (out.validationErrors ? out.validationErrors.join('; ') : "the hub gave no reason")).toString()
@@ -237,10 +237,9 @@ private Map _vrbPostGraph(Integer appId, String storedName, String ruleJson) {
 
 // The hub's own verdict fields of a 2.0 save, as the result carries them.
 private Map _vrbVerdictFields(Map verdict) {
-    def out = [:]
-    ["activated", "validationErrors", "validationIssues", "revision", "referencedDeviceIds", "activationError", "storageError"].each { k ->
-        if (verdict.containsKey(k)) out.put(k, verdict.get(k))
-    }
+    def out = [:] + verdict
+    out.remove("stored")
+    out.remove("error")
     return out
 }
 
@@ -391,6 +390,8 @@ private Map _vrbFromClassic(Map classic, List notes) {
         if (!(list instanceof List) || !list.every { it instanceof Map && it.get(typeKey)?.toString()?.trim() }) {
             throw new IllegalArgumentException("definition.${key} must be a list of 1.0 nodes, each with its ${typeKey}.")
         }
+        // The hub stores an unknown config key without an error, so fields nested there would be lost silently.
+        if (list.any { it.containsKey("config") }) throw new IllegalArgumentException("definition.${key} has a 1.0 node with a config object. A 1.0 node keeps its fields beside ${typeKey}; only a 2.0 node has config.")
         [(key): list.every { it.index instanceof Number } ? list.sort(false) { it.index as Integer } : list]
     }
     // The 1.0 builder's "click to edit" rows hold no choice yet, and 2.0 refuses their types.
@@ -838,7 +839,7 @@ The hub keeps existing 1.0 rules read-only. `hub_get_visual_rule` reads one (`de
 
 - Create: omit `ruleId`, send `name` and `definition`. `paused: true` pauses the new rule before its document is saved, so it never runs first. A hub without the Visual Rules Builder app gets it added.
 - Edit: `ruleId` plus `definition` (a whole replacement, never a patch) and/or `name` (a rename re-saves the stored document under the new name). The rule must be a 2.0 rule; its pause state is kept. An edit that sends `definition` returns the document it replaced as `previousDefinition`, when that could be read; one too large for the response is left out and `previousDefinitionOmitted` says so.
-- A 2.0 save is one POST, as the builder makes, plus one more to save the previous document back when an edit would break a working rule; the result is the hub's answer: `success` means the hub stored the document; `activated` says whether the hub made it live; `validationErrors` / `validationIssues` (`{nodeId, field, message}`), `activationError`, `storageError`, `revision` and `referencedDeviceIds` are passed through when the hub sends them.
+- A 2.0 save is one POST, as the builder makes, plus one more to save the previous document back when an edit would break a working rule; the result is the hub's answer: `success` means the hub stored the document; `activated` says whether the hub made it live; `validationErrors` / `validationIssues` (`{nodeId, field, message}`), `activationError`, `storageError`, `deviceTrackingError`, `revision` and `referencedDeviceIds` are passed through when the hub sends them.
 - Stored is not running. The hub stores a document that fails validation as an inactive draft and does not run it:
   - a create whose document has validation errors, or that the hub does not store, is deleted again and returns `success: false` with the hub's errors, so no broken rule is left behind; a create stored but not activated for another reason (`activationError`) is kept and returns `activated: false` with a note;
   - an edit that would break a working rule, paused or not, is undone: the previous document and name are saved back, and the result is `success: false` with the hub's errors and `restored: true|false`;

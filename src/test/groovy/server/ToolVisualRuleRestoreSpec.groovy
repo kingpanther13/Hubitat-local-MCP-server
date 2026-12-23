@@ -449,6 +449,8 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
 
     def "backup of a 1.0 rule that was never saved is marked empty, so it can still be deleted"() {
         given: 'the 1.0 endpoint answers {} until the first save'
+        enableWrite()
+        hubGet.register('/installedapp/forcedelete/706/quiet') { params -> '' }
         stubUploads()
         hubGet.register('/installedapp/configure/json/706') { params -> vrbChildConfigJson(706, 'New rule') }
         hubGet.register('/installedapp/statusJson/706') { params -> vrbStatusJson(706) }
@@ -457,9 +459,12 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         hubGet.register('/app/ruleBuilderJson/706') { params -> '{}' }
 
         when:
-        def result = script._rmBackupRuleSnapshot(706, 'pre-delete')
+        def forced = script.toolDeleteNativeApp([appId: 706, force: true, confirm: true])
+        def result = forced.backup
 
-        then:
+        then: 'the note does not offer a restore that cannot work'
+        forced.success == true
+        forced.note == 'App force-deleted. This backup cannot restore rule 706: the rule had no document.'
         result.backupKey.toString().startsWith('rm-rule_706_')
         def snap = parsedUpload()
         snap.appType == 'visual_rule'
