@@ -747,16 +747,24 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         if (format == "classic") out.convertedFrom = "1.0"
         if (notes) out.conversionNotes = notes
         out.paused = pausedNow
-        if (stored && verdict.activated == false && existing?.data?.runtimeActive == true) {
-            // The backup's document would stop a working rule: undone, as an edit is.
+        boolean refused = verdict.stored == false && !recreated
+        if (refused || (stored && verdict.activated == false && existing?.data?.runtimeActive == true)) {
             Map before = existing.data
-            if (before.definition instanceof Map) out.previousDefinition = before.definition
-            _vrbUndo(targetId, before + [rawName: _vrbStoredName(before.name?.toString(), pausedNow)], verdict, out, "backup's document")
+            if (refused) {
+                out.name = before.name
+                out.remove("activated") // the refused document's, not the rule's
+                out.note = "The rule keeps its name and document."
+            } else {
+                // The backup's document would stop a working rule: undone, as an edit is.
+                if (before.definition instanceof Map) out.previousDefinition = before.definition
+                _vrbUndo(targetId, before + [rawName: _vrbStoredName(before.name?.toString(), pausedNow)], verdict, out, "backup's document")
+            }
             if (pausedNow != pausedBefore) {
                 String notResumed = _vrbPauseTo(targetId, false)
                 out.paused = notResumed != null
                 if (notResumed) out.note += " The rule was paused for the restore and is not confirmed running again (${notResumed}): resume it with hub_call_rule(action:'resume').".toString()
             }
+            mcpLog("warn", "vrb", "Visual Rule snapshot restore for ${savedId} -> ${targetId} did not take: ${out.error}")
             return _vrbFitPrevious(out)
         }
         if (stored && pausedNow && !pausedWanted) {
@@ -778,7 +786,7 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         } else if (stored) {
             out.note = "The document was restored as app ${targetId}; resume it with hub_call_rule(action:'resume') and confirm with hub_get_visual_rule(ruleId=${targetId}).".toString()
         } else {
-            out.note = "Read the rule with hub_get_visual_rule(ruleId=${targetId}) to see what the hub kept.".toString()
+            out.note = "Read the rule with hub_get_visual_rule(ruleId=${targetId}) to see what the hub kept.${pausedNow != pausedBefore ? " It was paused for the restore: resume it with hub_call_rule(action:'resume') if it should run." : ''}".toString()
         }
         mcpLog(out.success ? "info" : "warn", "vrb", "Visual Rule snapshot restore for ${savedId} -> ${targetId} (recreated=${recreated}): ${out.success ? 'restored' : out.error}")
         return out
@@ -807,7 +815,7 @@ private String _vrbGuideSection() {
 A Visual Rule is one rule made in the hub's Visual Rules Builder: triggers (any one fires it), a condition gate, then/else actions and, in 2.0, a common tail. Each rule is ONE JSON document, the same one the builder edits. The tools pass that document through unchanged; the hub validates it and answers with its own errors.
 
 - List: `hub_list_rules` returns Visual Rules beside Rule Machine rules (`kind: 'visualRule'`, `version` '2.0' or '1.0', `status`).
-- Read: `hub_get_visual_rule(ruleId)` returns `name`, `version`, `paused` and `definition` (the hub's document). A 2.0 read adds `activated` (the document passed validation and has a live runtime; a paused rule keeps it but does not run), `validationErrors`, `validationIssues`, `referencedDeviceIds`, `revision` and `ruleAppCount` (`includeRuleApps: true` lists `ruleApps`, the apps a `runRule` action may target).
+- Read: `hub_get_visual_rule(ruleId)` returns `name`, `version`, `paused` and `definition` (the hub's document). A 2.0 read adds `activated` (the document passed validation and has a live runtime; a paused rule keeps it but starts no new runs; one already waiting may still finish), `validationErrors`, `validationIssues`, `referencedDeviceIds`, `revision` and `ruleAppCount` (`includeRuleApps: true` lists `ruleApps`, the apps a `runRule` action may target).
 - Write: `hub_set_visual_rule` (below). Pause, resume and run: `hub_call_rule`. Delete: `hub_delete_native_app`, which saves a backup first.
 
 ### Version 2.0 document
@@ -861,7 +869,7 @@ The hub keeps existing 1.0 rules read-only. `hub_get_visual_rule` reads one (`de
 - Edit: `ruleId` plus `definition` (a whole replacement, never a patch) and/or `name` (a rename re-saves the stored document under the new name). The rule must be a 2.0 rule; its pause state is kept. An edit that sends `definition` returns the document it replaced as `previousDefinition`, when that could be read; one too large for the response is left out and `previousDefinitionOmitted` says so.
 - A 2.0 save is one POST, as the builder makes, plus one more to save the previous document back when an edit would break a working rule; the result is the hub's answer: `success` means the hub stored the document; `activated` says whether the hub made it live; `validationErrors` / `validationIssues` (`{nodeId, field, message}`), `activationError`, `storageError`, `deviceTrackingError`, `revision` and `referencedDeviceIds` are passed through when the hub sends them.
 - Stored is not running. The hub stores a document that fails validation as an inactive draft and does not run it:
-  - a create whose document has validation errors, or that the hub does not store, is deleted again and returns `success: false` with the hub's errors, so no broken rule is left behind; a create stored but not activated for another reason (`activationError`) is kept and returns `activated: false` with a note;
+  - a create whose document has validation errors, or that the hub does not store, is deleted again and returns `success: false` with the hub's errors, so no broken rule is left behind (if that delete fails, the note names the rule to delete); a create stored but not activated for another reason (`activationError`) is kept and returns `activated: false` with a note;
   - an edit that would break a working rule, paused or not, is undone: the previous document and name are saved back, and the result is `success: false` with the hub's errors and `restored: true|false`. A rule whose stored document already has `validationErrors` (a device it uses was deleted) keeps running only until the next save, so its old document cannot be put back: fix those errors in the same edit. `hub_restore_backup` over a rule that still exists is undone the same way;
   - an edit of a rule that was not activated keeps the draft and returns `activated: false` with a note.
 - Write master, `confirm=true` and a hub backup from the last 24 hours are required. Make tool calls one at a time.

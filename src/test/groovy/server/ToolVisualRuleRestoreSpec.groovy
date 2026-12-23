@@ -451,7 +451,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
     def "backup of a 1.0 rule that was never saved is marked empty, so it can still be deleted"() {
         given: 'the 1.0 endpoint answers {} until the first save'
         enableWrite()
-        hubGet.register('/installedapp/forcedelete/706/quiet') { params -> '' }
+        stubCreateChild(0)
         stubUploads()
         hubGet.register('/installedapp/configure/json/706') { params -> vrbChildConfigJson(706, 'New rule') }
         hubGet.register('/installedapp/statusJson/706') { params -> vrbStatusJson(706) }
@@ -465,6 +465,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
 
         then: 'the note does not offer a restore that cannot work'
         forced.success == true
+        rawPaths == ['/installedapp/forcedelete/706/quiet']
         forced.note == 'App force-deleted. This backup cannot restore rule 706: the rule had no document.'
         result.backupKey.toString().startsWith('rm-rule_706_')
         def snap = parsedUpload()
@@ -1131,11 +1132,19 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
     @Unroll
     def "an in-place 2.0 restore whose save #label says so and keeps the rule"() {
         given:
-        def snapshot = vrbSnapshot(674, [appLabel: 'Hall light', vrbFormat: 'graph', vrbRulePaused: false, vrbRuleJson: json(graphDefinition())])
+        def snapshot = vrbSnapshot(674, [appLabel: 'Hall light', vrbFormat: 'graph', vrbRulePaused: pausedBackup, vrbRuleJson: json(graphDefinition())])
         stubDownload(json(snapshot).getBytes('UTF-8'))
         hubGet.register('/installedapp/configure/json/674') { params -> throw new RuntimeException('Vue child') }
         hubGet.register('/installedapp/json/674') { params -> json([id: 674, name: 'r', type: 'Visual Rule Builder 2.0']) }
-        hubGet.register('/app/ruleBuilder20Json/674') { params -> json([name: 'Drifted', rulePaused: false, ruleJson: json(graphDefinition())]) }
+        def state = [paused: false]
+        hubGet.register('/app/ruleBuilder20Json/674') { params ->
+            json([name: 'Drifted', rulePaused: state.paused, ruleJson: json(graphDefinition()), runtimeGraph: [nodes: []]])
+        }
+        hubGet.register('/app/ruleBuilderPause/674/true') { params -> state.paused = true; '{"success":true}' }
+        hubGet.register('/app/ruleBuilderPause/674/false') { params ->
+            if (resumes) state.paused = false
+            resumes ? '{"success":true}' : '{"success":false,"message":"nope"}'
+        }
         stubRawPage('<html>should never be fetched</html>')
         stubPostJson { path, body -> answer() }
 
@@ -1146,13 +1155,23 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         result.success == false
         result.recreated == false
         result.error.contains(fragment)
-        result.note.contains('hub_get_visual_rule(ruleId=674)')
+        result.note.contains(note)
         rawPaths.isEmpty()
+        posts.size() == 1
+
+        and: "a refusal reports the rule as it still is, not the backup's document"
+        result.name == name
+        !result.containsKey('activated')
+        result.paused == paused
+        state.paused == paused
 
         where:
-        label        | fragment                                                  | answer
-        'is refused' | 'did not store the restored document: disk full'          | { [success: false, storedSuccessfully: false, storageError: 'disk full'] }
-        'is lost'    | 'Whether the hub stored the restored document is unknown' | { throw new RuntimeException('Read timed out') }
+        label                                      | pausedBackup | resumes | paused | name         | note                               | fragment                                                  | answer
+        'is refused'                               | false        | true    | false  | 'Drifted'    | 'keeps its name and document'      | 'did not store the restored document: disk full'          | { [success: false, storedSuccessfully: false, activatedSuccessfully: false, storageError: 'disk full'] }
+        'is refused after a pause'                 | true         | true    | false  | 'Drifted'    | 'keeps its name and document'      | 'did not store the restored document: document too big'   | { [success: false, storedSuccessfully: false, activatedSuccessfully: false, validationErrors: ['document too big']] }
+        'is refused after a pause it cannot undo'  | true         | false   | true   | 'Drifted'    | 'not confirmed running again'      | 'did not store the restored document: disk full'         | { [success: false, storedSuccessfully: false, activatedSuccessfully: false, storageError: 'disk full'] }
+        'is lost'                                  | false        | true    | false  | 'Hall light' | 'hub_get_visual_rule(ruleId=674)'  | 'Whether the hub stored the restored document is unknown' | { throw new RuntimeException('Read timed out') }
+        'is lost after a pause'                    | true         | true    | true   | 'Hall light' | 'It was paused for the restore'    | 'Whether the hub stored the restored document is unknown' | { throw new RuntimeException('Read timed out') }
     }
 
     @Unroll

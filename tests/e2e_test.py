@@ -1413,6 +1413,12 @@ def test(group: str, *, ephemeral_only: bool = False):
 # ---------------------------------------------------------------------------
 
 
+def _is_test_rule(row: dict) -> bool:
+    """A hub_list_rules row the cleanup sweep may delete. Visual Rules must start with the prefix."""
+    name = str(row.get("name") or row.get("label") or "")
+    return name.startswith(PREFIX) if row.get("kind") == "visualRule" else PREFIX in name
+
+
 def _is_stranded_button_controller(app: dict) -> bool:
     """A Button Controller-5.1 child left by a test: it relabels itself after the device it binds,
     so it is recognised by type plus a fixture-device name, never by the BAT_E2E_ prefix alone.
@@ -21429,7 +21435,7 @@ def updated() {}
                 nlist = nrules if isinstance(nrules, list) else nrules.get("rules", [])
                 for r in nlist:
                     rname = r.get("name") or r.get("label") or ""
-                    if PREFIX in rname:
+                    if _is_test_rule(r):
                         rid = str(r.get("id", r.get("appId", "")))
                         if rid:
                             try:
@@ -21700,7 +21706,7 @@ def updated() {}
                 leftovers = [
                     f"{r.get('name') or r.get('label')} (id={r.get('id', r.get('appId'))})"
                     for r in rlist
-                    if PREFIX in (r.get("name") or r.get("label") or "")
+                    if _is_test_rule(r)
                 ]
                 break
             except Exception as exc:

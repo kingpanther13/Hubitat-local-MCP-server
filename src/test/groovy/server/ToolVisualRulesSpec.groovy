@@ -362,12 +362,12 @@ class ToolVisualRulesSpec extends ToolSpecBase {
                 // index gives the order, which the list need not be in
                 [index: 3, type: 'when', triggerType: 'sampleTrigger'],
                 [index: 2, type: 'when', triggerType: 'timeIsBetween', triggerCondition: 'sunsetToSunrise'],
-                [index: 4, type: 'when', kind: 'when', triggerType: 'daysOfWeek', days: ['Monday']],
+                [index: 4, type: 'when', kind: 'when', triggerType: 'daysOfWeek', daysOfWeek: [1]],
                 [index: 1, type: 'when', triggerType: 'switchCondition', switches: [60], deviceIds: [60], switchState: 'on'],
                 [index: 0, type: 'when', id: 'old', triggerType: 'switch', switches: [59], deviceIds: [59], switchEvent: 'Turns on',
                  description: 'Hall turns on', result: true]],
             thenNodes: [[index: 0, type: 'then', actionType: 'turnOn', switches: [122], deviceIds: [122]],
-                        [index: 1, type: 'then', actionType: 'wait', waitMinutes: 5, predefinedColor: 'Red']],
+                        [index: 1, type: 'then', actionType: 'wait', minutes: 5, seconds: 0, predefinedColor: 'Red']],
             elseNodes: [[index: 0, type: 'else', actionType: 'turnOff', switches: [122], deviceIds: [122]]]]
 
         when:
@@ -386,9 +386,9 @@ class ToolVisualRulesSpec extends ToolSpecBase {
                     [id: 'decision', kind: 'decision', type: 'all', config: [conditions: [
                         [id: 'condition-1', type: 'switchCondition', config: [switches: [60], switchState: 'on']],
                         [id: 'condition-2', type: 'timeIsBetween', config: [triggerCondition: 'sunsetToSunrise']],
-                        [id: 'condition-3', type: 'daysOfWeek', config: [days: ['Monday']]]]]],
+                        [id: 'condition-3', type: 'daysOfWeek', config: [daysOfWeek: [1]]]]]],
                     [id: 'then-1', kind: 'action', type: 'turnOn', config: [switches: [122]]],
-                    [id: 'then-2', kind: 'action', type: 'wait', config: [waitMinutes: 5]],
+                    [id: 'then-2', kind: 'action', type: 'wait', config: [minutes: 5, seconds: 0]],
                     [id: 'else-1', kind: 'action', type: 'turnOff', config: [switches: [122]]]],
             edges: [[from: 'trigger-1', to: 'trigger-merge', port: 'next'],
                     [from: 'trigger-merge', to: 'decision', port: 'next'],

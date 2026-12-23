@@ -1410,7 +1410,8 @@ def test_cleanup_sweeps_visual_rules_when_the_rule_machine_list_fails(monkeypatc
         if leaf == "hub_list_rules":
             raise et.McpToolError(tool, json.dumps({
                 "success": False, "error": "RMUtils.getRuleList failed: timeout",
-                "rules": [{"id": 7, "name": "BAT_E2E_Vrb", "kind": "visualRule"}, {"id": 8, "name": "Mine", "kind": "visualRule"}]}))
+                "rules": [{"id": 7, "name": "BAT_E2E_Vrb", "kind": "visualRule"}, {"id": 8, "name": "Keep BAT_E2E_reference", "kind": "visualRule"},
+                          {"id": 9, "name": "Copy of BAT_E2E_Rm", "kind": "ruleMachine"}]}))
         if leaf == "hub_delete_native_app":
             deleted.append(args["args"]["appId"])
         return {}
@@ -1420,7 +1421,7 @@ def test_cleanup_sweeps_visual_rules_when_the_rule_machine_list_fails(monkeypatc
                  "created_dashboard_ids"):
         setattr(runner, name, [])
     runner.cleanup()
-    assert deleted == ["7"]
+    assert deleted == ["7", "9"]
 
 
 def test_permanent_variables_are_created_reset_or_recreated_only_when_needed():
