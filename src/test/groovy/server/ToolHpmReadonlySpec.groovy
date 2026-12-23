@@ -281,8 +281,8 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
     /**
      * Regression: discovery must return the installed-instance id from apps[].data.id ("37"),
      * NOT the app-type-catalog id from userAppTypes[].id ("101"). Both are present in the
-     * fixture. The broken implementation incorrectly matched via userAppTypes[] and would have
-     * returned "101" or failed outright (real userAppTypes[] has no namespace field).
+     * fixture. Matching via userAppTypes[] would return "101" or fail
+     * (real userAppTypes[] has no namespace field).
      */
     def "hub_list_hpm_packages discovery returns installed-instance id, not app-type-catalog id"() {
         given:
@@ -410,6 +410,23 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         warns.any { it.contains('https://example.com/bad.json') && it.contains('not an object') }
         warns.any { it.contains("non-object component in 'P'") }
         warns.any { it.contains("component list in 'P' is not a list") }
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_hpm_packages refuses a non-boolean includeDrift (#bad) before any hub call"() {
+        given:
+        settingsMap.enableRead = true
+
+        when:
+        script.toolListHpmPackagesWithDrift([includeDrift: bad, packageFilter: 'BOND'])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("includeDrift must be true or false (got '${bad}')")
+        hubGet.calls.isEmpty()
+
+        where:
+        bad << ['true', 'false', 1]
     }
 
     def "hub_list_hpm_packages refuses packageFilter without includeDrift before any hub call"() {
@@ -987,7 +1004,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
             ])
         }
         // Apps Code registry has BOTH the parent (178) and the child-app template (179).
-        // This is what the corrected implementation checks -- not installed instances.
+        // Drift checks this registry, not installed instances.
         hubGet.register('/hub2/userAppTypes') { makeUserAppTypes(["178", "179"]) }
         // No drivers in this package.
         hubGet.register('/hub2/userDeviceTypes') { makeUserDriverTypes([]) }
@@ -1002,7 +1019,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
     }
 
     // -------------------------------------------------------------------------
-    // Auto-discovery: BFS into children[] (I7)
+    // Auto-discovery: BFS into children[]
     // -------------------------------------------------------------------------
 
     def "hub_list_hpm_packages auto-discovery finds HPM nested under a parent app in the apps tree"() {

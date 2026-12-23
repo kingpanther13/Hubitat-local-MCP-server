@@ -359,6 +359,8 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
 
         then:
         result.platformUpdate.installStatus == expected
+        !result.platformUpdate.containsKey('updateCheck')
+        !hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' }
 
         where:
         body                                                | expected
@@ -473,6 +475,8 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
 
         then:
         result.platformUpdate.installStatus == 'unavailable'
+        !result.platformUpdate.containsKey('updateCheck')
+        !hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' }
     }
 
     // -------- toolGetHubInfo identify-LED --------

@@ -8945,6 +8945,15 @@ def _postMultipartBackup(String path, String field, String fileName, byte[] file
     return result
 }
 
+// An option read as `== true` would silently ignore the text "true".
+private void _requireBooleanOptions(args, List options) {
+    options.each { String opt ->
+        if (args?.get(opt) != null && !(args.get(opt) instanceof Boolean)) {
+            throw new IllegalArgumentException("${opt} must be true or false (got '${args.get(opt)}')")
+        }
+    }
+}
+
 /**
  * Destructive-tier confirmation gate: confirm=true + a hub backup within 24h.
  * Orthogonal to the Read/Write masters (the Write master is enforced centrally in

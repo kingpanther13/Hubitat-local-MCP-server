@@ -237,17 +237,21 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub/subscriptions/json' }
     }
 
-    def "dismissAlert sends key and version to /hub/dismissAlert"() {
+    @spock.lang.Unroll
+    def "dismissAlert sends key and version #version to /hub/dismissAlert"() {
         given:
         hubGet.register('/hub/dismissAlert') { p -> '' }
 
         when:
-        def r = script.toolSetSystemSettings([dismissAlert: [key: 'PLATFORM_UPDATE_AVAILABLE', version: '2.5.2.134']])
+        def r = script.toolSetSystemSettings([dismissAlert: [key: 'PLATFORM_UPDATE_AVAILABLE', version: version]])
 
         then:
         r.success == true
         r.applied == ['dismissAlert']
-        hubGet.calls.find { it.path == '/hub/dismissAlert' }.params == [key: 'PLATFORM_UPDATE_AVAILABLE', version: '2.5.2.134']
+        hubGet.calls.find { it.path == '/hub/dismissAlert' }.params == [key: 'PLATFORM_UPDATE_AVAILABLE', version: version.toString()]
+
+        where:
+        version << ['2.5.2.134', 0]
     }
 
     def "a failed dismissal says the network leg in the same call was not sent"() {

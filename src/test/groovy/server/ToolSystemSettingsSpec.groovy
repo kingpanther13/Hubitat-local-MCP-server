@@ -346,8 +346,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "a darkMode endpoint failure returns the structured error mentioning dark mode; prior location change is in applied"() {
         given:
         enableWrite()
-        // The location leg succeeds (POST stubbed in setup), then the dark-mode endpoint 404s/throws
-        // (e.g. older firmware without /hub/applyDarkMode).
+        // The location leg succeeds (POST stubbed in setup), then the dark-mode endpoint throws.
         hubGet.register('/hub/applyDarkMode/true') { params -> throw new RuntimeException('404 Not Found') }
 
         when:
@@ -519,19 +518,19 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         }
 
         when:
-        def result = script.toolSetSystemSettings([mdnsName: 'Bad name!'])
+        def result = script.toolSetSystemSettings([mdnsName: sent])
 
         then:
         result.success == true
         result.applied == ['mdnsName']
-        posted.body.mdnsName == 'Bad name!'
+        posted.body.mdnsName == sent
         result.note == 'Read back the current values with hub_get_info.' + extra
 
         where:
-        why                    | after       || extra
-        'stored as sent'       | 'Bad name!' || ''
-        'altered by the hub'   | 'badname'   || " The hub stored mdnsName as 'badname', not 'Bad name!'."
-        'could not be read'    | null        || ' mdnsName could not be read back; the hub may have altered it.'
+        why                    | sent        | after       || extra
+        'stored as sent'       | 'loft-hub'  | 'loft-hub'  || ''
+        'altered by the hub'   | 'Bad name!' | 'badname'   || " The hub stored mdnsName as 'badname', not 'Bad name!'."
+        'could not be read'    | 'loft-hub'  | null        || ' mdnsName could not be read back; the hub may have altered it.'
     }
 
     @spock.lang.Unroll
@@ -557,6 +556,8 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         'hubName'    | null    | 'hubName must be a non-empty string'
         'mdnsName'   | ''      | 'mdnsName must be a non-empty string'
         'ttsVoice'   | 7       | 'ttsVoice must be a non-empty string'
+        'zipCode'    | [a: 1]  | 'zipCode must be a string'
+        'zipCode'    | null    | 'zipCode must be a string'
     }
 
     def "a ttsVoice the hub does not offer is refused with the valid ids, before any leg runs"() {
@@ -969,6 +970,9 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         [ethernetAutoneg: true, netmask: '255.255.255.0', gateway: '192.168.1.1']                                          | 'network.netmask, network.gateway'
         [wifiSsid: 'x', address: '192.168.1.50']                                                                           | 'network.address'
         [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', useDNSFallover: true] | 'network.useDNSFallover'
+        [ethernetAutoneg: true, wifiSsid: '']                                                                              | 'network.wifiSsid must be a non-empty string'
+        [ipMode: 'dhcp', wifiSsid: ' ']                                                                                    | 'network.wifiSsid must be a non-empty string'
+        [wifiSsid: [a: 1]]                                                                                                 | 'network.wifiSsid must be a non-empty string'
     }
 
     // ---------- ordered multi-leg apply ----------

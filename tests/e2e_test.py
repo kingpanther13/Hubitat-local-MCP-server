@@ -14211,6 +14211,8 @@ def updated() {}
             hpm = next((a for a in (page.get("apps") or [])
                         if "package manager" in f"{a.get('name') or ''} {a.get('label') or ''}".lower()), None)
             cursor = page.get("nextCursor")
+        self._expect_tool_refusal("hub_list_hpm_packages", {"includeDrift": "true"}, "includeDrift must be true or false")
+        self._expect_tool_refusal("hub_list_hpm_packages", {"packageFilter": "x"}, "packageFilter needs includeDrift=true")
         if hpm is None:
             self._expect_tool_refusal("hub_list_hpm_packages", {}, "HPM not found in installed apps")
             print("    Hubitat Package Manager not installed on this hub -- only the MCP server app checked")
@@ -16273,8 +16275,8 @@ def updated() {}
             assert "includeUpdateStatus must be true or false" in str(exc), f"unexpected refusal: {exc}"
         else:
             raise AssertionError(f"a text option must be refused, not left out: {sorted(answered)}")
-        # Firmware 2.5.2.129+ no longer reports a pending update in /hub2/hubData; available is then
-        # null with a note, never a guessed false.
+        # Firmware 2.5.2.129+ has no pending-update flag: available comes from the alert item or the
+        # platform's latest version, and is null with a note only when neither answers.
         assert isinstance(pu.get("available"), bool) or (pu.get("available") is None and pu.get("note")), \
             f"platformUpdate.available not resolved -- /hub2/hubData unreadable? {pu}"
         if pu["available"]:
@@ -16968,9 +16970,11 @@ def updated() {}
         self._expect_tool_refusal("hub_set_system_settings", {"dismissAlert": {"version": "1"}}, "dismissAlert must be {key")
         self._expect_tool_refusal("hub_set_system_settings", {"dismissAlert": {"key": "x", "versoin": "1"}},
                                   "dismissAlert has unknown key(s) versoin")
+        # The bad zipCode rides with a refused latitude, so a regression saves nothing.
+        self._expect_tool_refusal("hub_set_system_settings", {"zipCode": {"a": 1}, "latitude": 999}, "zipCode must be a string")
         self._expect_tool_refusal("hub_set_system_settings", {"hubName": "   "}, "hubName must be a non-empty string")
-        # Access limits and UI HTTPS: refusal legs only, so nothing can lock clients out
-        # of this shared hub. Validation names the problem before the confirm gate.
+        # Access limits and UI HTTPS: only refusals from here on (step 2 re-sends the current values),
+        # so nothing can lock clients out of this shared hub. Validation runs before the confirm gate.
         self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "subnets", "subnet": "10.0.0.0/8"}},
                                   "accessLimit has unknown key(s) subnet")
         self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "unrestricted", "entries": ["10.0.0.1"]}},
@@ -17002,6 +17006,9 @@ def updated() {}
                                   {"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0",
                                                "gateway": "192.0.2.1", "useDNSFallover": True}},
                                   "network.useDNSFallover cannot be used with network.ipMode='static'")
+        # No confirm: harmless if the check regresses.
+        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": True, "wifiSsid": ""}},
+                                  "network.wifiSsid must be a non-empty string")
         self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": True, "address": "192.0.2.1"}},
                                   "network.address can only be set with network.ipMode='static'")
         # Values checked against the hub's own lists, before anything is applied (dateFormat rides along at
@@ -17219,7 +17226,8 @@ def updated() {}
         # The install progress read moved to hub_get_info(includeUpdateStatus=true); statusOnly is gone.
         self._expect_tool_refusal("hub_update_firmware", {"statusOnly": True}, "statusOnly")
         self._expect_tool_refusal("hub_update_firmware", {"confirm": "yes"}, "confirm must be true or false")
-        self._expect_tool_refusal("hub_update_firmware", {"version": " "}, "version must be a firmware version string")
+        self._expect_tool_refusal("hub_update_firmware", {}, "confirm")
+        self._expect_tool_refusal("hub_update_firmware", {"version": " ", "confirm": False}, "version must be a firmware version string")
         # A version no pending update can carry: refused with nothing sent whatever the hub's state
         # (install running, nothing pending, a downgrade offered, or a different pending version),
         # so this never installs firmware on the e2e hub.

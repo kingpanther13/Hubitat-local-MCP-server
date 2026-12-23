@@ -472,7 +472,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         'not JSON' | '<html>login</html>'
     }
 
-    def "hub_update_firmware surfaces a failed update check, and calls only NO_UPDATE_AVAILABLE the newest firmware"() {
+    def "hub_update_firmware surfaces a failed update check, and says none is pending only for NO_UPDATE_AVAILABLE"() {
         given:
         enableWrite()
         def gets = stubFirmware(check: '{"status":"NO_UPDATE_AVAILABLE"}')
@@ -485,8 +485,9 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         def failed = script.toolUpdateFirmware([confirm: true])
 
         then:
-        none.note.contains('newest firmware')
-        !unknown.note.contains('newest firmware')
+        none.error.contains('No firmware update is pending')
+        none.note.contains('without internet access')
+        !unknown.note.contains('without internet access')
         !unknown.error.contains('No firmware update is pending')
         unknown.note.contains('Retry')
         failed.success == false

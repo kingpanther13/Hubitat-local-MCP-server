@@ -167,7 +167,7 @@ private Map _firmwareInstallStatus() {
     return null
 }
 
-// No install is running: idle, or a finished failed or cancelled one.
+// No install is running: idle, already on the latest, or the last one failed or was cancelled.
 private boolean _firmwareInstallIdle(status) {
     return status?.toString() in ["IDLE", "RUNNING_LATEST", "DOWNLOAD_FAILED", "UPDATE_FAILED", "UPDATE_CANCELED"]
 }
@@ -256,7 +256,6 @@ def toolGetHubInfo(args = null) {
         }
     } catch (Exception e) { info.databaseSizeMB = "unavailable" }
 
-    // Native log history can be temporarily unavailable independently of these stats.
     info.mcpServerVersion = currentVersion()
     info.setupCurrent = SETUP_CURRENT
     info.setupVersion = state.setupVersion
@@ -465,6 +464,10 @@ def toolSetSystemSettings(args) {
             if (args.containsKey(f) && !(args[f] instanceof String && args[f].trim())) {
                 throw new IllegalArgumentException("${f} must be a non-empty string, got: ${args[f] == null ? 'null' : "'" + args[f] + "'"}")
             }
+        }
+        // The hub saves an object or null as its text and answers success. Blank clears it.
+        if (args.containsKey("zipCode") && !(args.zipCode instanceof String || args.zipCode instanceof Number)) {
+            throw new IllegalArgumentException("zipCode must be a string, got: ${args.zipCode}")
         }
         _validateCoordinate("latitude", args, -90, 90)
         _validateCoordinate("longitude", args, -180, 180)
@@ -774,6 +777,9 @@ private _validateNetworkArgs(network) {
             def missing = ["address", "netmask", "gateway"].findAll { !network.get(it) }
             if (missing) throw new IllegalArgumentException("network.ipMode='static' requires ${missing.join(', ')} (address, netmask, gateway are all required for a static IP).")
         }
+    }
+    if (network.containsKey("wifiSsid") && !(network.wifiSsid instanceof String && network.wifiSsid.trim())) {
+        throw new IllegalArgumentException("network.wifiSsid must be a non-empty string.")
     }
     def unused = (network.ipMode?.toString() == "static" ? ["useDNSFallover"] : ["address", "netmask", "gateway"]).findAll { network.containsKey(it) }
     if (unused && network.containsKey("ipMode")) {
@@ -1517,14 +1523,6 @@ def toolSetHsm(armCommand) {
 // (issue #259 item #1: the whole hub-DB backup domain — create/list/restore/delete/schedule/upload
 // — is consolidated there under the hub_manage_backup gateway).
 
-private void _requireBooleanOptions(args, List options) {
-    options.each { String opt ->
-        if (args?.get(opt) != null && !(args.get(opt) instanceof Boolean)) {
-            throw new IllegalArgumentException("${opt} must be true or false (got '${args.get(opt)}')")
-        }
-    }
-}
-
 def toolRebootHub(args) {
     // A non-boolean option would reboot without it, so it is refused before the reboot.
     _requireBooleanOptions(args, ["rebuildDatabase", "purgeLogs"])
@@ -1756,7 +1754,7 @@ def toolUpdateFirmware(args) {
             return [success: false, check: check,
                     error: none ? "No firmware update is pending (the hub's check answered NO_UPDATE_AVAILABLE)." :
                         "The hub's update check gave no usable answer (status ${check.status ?: 'missing'}), so whether an update is pending is unknown.",
-                    note: nothingSent + (none ? " The hub is on the newest firmware it is offered." : " Retry in a minute, or check from the hub UI (Settings > Check for Updates).")]
+                    note: nothingSent + (none ? " The hub gives this answer without internet access too." : " Retry in a minute, or check from the hub UI (Settings > Check for Updates).")]
         }
         if (check.upgrade == false || check.upgrade == "false") {
             return [success: false, error: "The version the hub is offered (${version}) is not newer than the running firmware; a downgrade is not installed by this tool.", check: check,
@@ -1851,7 +1849,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **`mcpLogEntries`** counts the MCP log history only once it is loaded (`hub_get_logs(mode='mcp')` loads it); before that it is null.
 
-**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While no install runs, and when the status read succeeds, it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails or takes over 5 seconds; call again then, and if it repeats, check the hub's internet connection. Once it answers, `available` and `availableVersion` follow it: true only for a version newer than the running one.
+**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While no install runs, and when the status read succeeds, it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails or takes over 5 seconds; call again then, and if it repeats, check the hub's internet connection. A hub without internet can also answer NO_UPDATE_AVAILABLE. Once it answers, `available` and `availableVersion` follow it: true only for a version newer than the running one.
 
 **`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
 
@@ -2092,7 +2090,8 @@ PRE-FLIGHT: 1) Backup <24h 2) Read the pending version from hub_get_info platfor
                     confirm: [type: "boolean", description: "REQUIRED: must be true. Confirms a backup <24h exists and the user approved the install and reboot."],
                     version: [type: "string", description: "Optional: the version the user approved[[FLAT_TRIM]] (hub_get_info platformUpdate.availableVersion); refused if the pending update differs[[/FLAT_TRIM]]."],
                     args: [type: "object"]
-                ]
+                ],
+                required: ["confirm"]
             ]
         ],
     ] }
@@ -2130,7 +2129,7 @@ def _openWorldToolNames_partSystem() {
     // Tools in this library that reach BEYOND the hub to the open internet (MCP
     // openWorldHint) -- contributed to the app's getOpenWorldToolNames() aggregator.
     return [
-        // hub_get_info reaches GitHub for the app-version check when includeAppUpdate=true;
+        // hub_get_info reaches GitHub (includeAppUpdate) and the hub's cloud update check (includeUpdateStatus);
         // hub_update_firmware drives the hub's cloud download/install of the platform update.
         "hub_get_info", "hub_update_firmware"
     ]

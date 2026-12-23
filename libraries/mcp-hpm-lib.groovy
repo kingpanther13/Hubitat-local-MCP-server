@@ -223,6 +223,7 @@ def toolGetHpmDrift(args, Map loaded = _hpmLoad(args)) {
 
 // Attaches the drift block when includeDrift=true, from the same HPM read as the list.
 def toolListHpmPackagesWithDrift(args) {
+    _requireBooleanOptions(args, ["includeDrift"])
     if (args?.packageFilter != null && args?.includeDrift != true) {
         throw new IllegalArgumentException("packageFilter needs includeDrift=true: it only narrows the drift check.")
     }
