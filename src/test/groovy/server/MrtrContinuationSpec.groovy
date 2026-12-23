@@ -851,7 +851,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script.metaClass.toolUpdateRuleDocument = { Map actual ->
             leafCalls.incrementAndGet()
             entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(60, TimeUnit.SECONDS)   // the 12 polls below can take over 5 s on a loaded machine
             documentResult(actual)
         }
 

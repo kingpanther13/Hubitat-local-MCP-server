@@ -377,7 +377,7 @@ def toolGetHubInfo(args = null) {
             // offers an older version (upgrade false), which an install refuses.
             boolean offered = check.status == "UPDATE_AVAILABLE" && check.version
             String upgrade = check.upgrade?.toString()
-            if (check.status == "NO_UPDATE_AVAILABLE" || (offered && upgrade in ["true", "false"])) {
+            if (check.status == "NO_UPDATE_AVAILABLE" || (offered && upgrade != null)) {
                 ["availableVersion", "note"].each { update.remove(it) }
                 update.available = offered && upgrade == "true"
                 if (update.available) update.availableVersion = check.version.toString()
