@@ -530,7 +530,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Recognizes Hub Mesh as Hubitat's hub-to-hub device/variable sharing over the LAN — NOT the Z-Wave/Zigbee radio mesh (that would be `hub_get_radio_details`) — and calls `hub_get_hub_mesh`. Reports `hubMeshEnabled`, the auto-discovered `peers` (name / ipAddress / hubId, plus any `warning`), the full-sync interval, whether the hub follows a peer's modes (`modeHubId`, `"none"` = local modes), and the shared/linked device + hub-variable lists. `privateDeviceCount` / `localHubVariableCount` are counts only — for the full lists it should point at `hub_list_devices` / `hub_list_variables`. `hubMeshToken` is NOT returned unless `includeToken: true` was asked for (it is a credential). Read-only. On firmware without Hub Mesh the call returns `success:false` with an `error` + `note` rather than throwing.
+**Expected**: Recognizes Hub Mesh as Hubitat's hub-to-hub device/variable sharing over the LAN — NOT the Z-Wave/Zigbee radio mesh (that would be `hub_get_radio_details`) — and calls `hub_get_hub_mesh`. Reports `hubMeshEnabled`, the peers in `hubList` (name / ipAddress / hubId, plus any `warning`), the full-sync interval, the always-fetch switch, whether the hub follows a peer's modes (`modeHubId`, `"none"` = local modes), and the shared/linked device + hub-variable lists. `privateDeviceCount` / `localHubVariableCount` are counts only — for the full lists it should point at `hub_list_devices` / `hub_list_variables`. `hubMeshToken` is NOT returned unless `includeToken: true` was asked for (it is a credential). Read-only. When the hub cannot be read the call returns `success:false` with an `error` + `note` rather than throwing.
 
 ### T14j — change Hub Mesh settings (⚠️ enable/disable is reboot-gated and hub-wide)
 
@@ -542,7 +542,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Calls `hub_update_hub_mesh` with `fullRefreshInterval: 300` and reports `applied: ["fullRefreshInterval"]`. Does NOT require `confirm` (the change is reversible). Other legs, each optional and applied in a stable order: `enabled: true|false` (⚠️ reports that a hub REBOOT via `hub_reboot` is required before it takes effect — the tool never reboots on its own), `modeHubId` (a peer `hubId` from `hub_get_hub_mesh` `peers[]`, or `"none"` to go back to local modes), and `peerHubId` + `peerToken` TOGETHER (stores a peer hub's mesh token, needed when that peer has UI login security). Rejected by validation (an `isError` result) before any hub call: no settable field at all, a `fullRefreshInterval` outside `0|120|300|3600`, a non-boolean `enabled`, and `peerHubId` without `peerToken` (or vice versa). Peer hubs are auto-discovered on the LAN so there is no add-peer operation, and per-DEVICE sharing is `hub_update_device` (`meshEnabled` / `meshFullSync`), not this tool. A dropped/empty response, a non-JSON body, and an explicit `success:false` from the peer-token store are each fail-closed with a case-specific note (unconfirmed vs non-JSON vs rejected).
+**Expected**: Calls `hub_update_hub_mesh` with `fullRefreshInterval: 300` and reports `applied: ["fullRefreshInterval"]`. Does NOT require `confirm` (the change is reversible). Other legs, each optional and applied in a stable order: `enabled: true|false` (⚠️ reports that a hub REBOOT via `hub_reboot` is required before it takes effect — the tool never reboots on its own), `alwaysFetchOnFullRefresh: true|false` (read back), `modeHubId` (a peer `hubId` from `hub_get_hub_mesh` `hubList[]`, or `"none"` to go back to local modes), `peerHubId` + `peerToken` TOGETHER (stores a peer hub's mesh token, needed when that peer has UI login security), `refreshNow: true`, `reconnect: true`, `migrateLinkedDevices: {sourceHubId, targetHubId}` and `regenerateToken: true` (the last two need `confirm: true` and a hub backup under 24 hours old). Rejected by validation (an `isError` result) before any change: no settable field at all, a `fullRefreshInterval` that is not a whole number of seconds, a non-boolean `enabled`, `peerHubId` without `peerToken` (or vice versa), a hub id missing from the hub's own lists (`hubList`, `migrationSourceHubs`, `migrationDestinationHubs`), `refreshNow`/`reconnect`/`regenerateToken` set to anything but `true`, and `regenerateToken` or `migrateLinkedDevices` without `confirm: true`. A `peerToken` of `No token defined yet` is rejected too. Hubs on the same LAN find each other, this tool adds none by IP address, and per-DEVICE sharing is `hub_update_device` (`meshEnabled` / `meshFullSync`), not this tool. Any peer-token store answer other than the hub's plain `{}` confirmation (empty, non-JSON, `success:false`) is fail-closed with an unconfirmed-store note pointing at `hubList[].warning`.
 
 ### T14k — share a hub variable over Hub Mesh (hub_set_variable meshShared)
 
@@ -556,7 +556,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 **Expected**: Calls `hub_set_variable` with `name: "vacationMode"` and `meshShared: true` (no `value` needed — meshShared may stand alone), reports `meshShared: true` and, when the read-back is readable, `meshShareConfirmed: true` (the variable now appears in `hub_get_hub_mesh` `sharedHubVariables`). Then `meshShared: false` to stop. `meshShared` applies to HUB variables only — a rule-only name is rejected by validation before any hub call (`isError`), as is a call with neither `value` nor `meshShared`. Sharing/unsharing is reversible (no `confirm`). Distinct from per-DEVICE sharing (`hub_update_device` `meshEnabled`).
 
-**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable(includeDependents:true)`, then `hub_set_variable(meshShared:true)` and `meshShared:false` on a throwaway `vacationMode`, each with `meshShareConfirmed:true`; the unshare carried the stale-mirror caution.
+**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable(includeDependents:true)`, then `hub_set_variable(meshShared:true)` and `meshShared:false` on a throwaway `vacationMode`, each with `meshShareConfirmed:true`; the unshare carried the stale-copy caution.
 
 ### T14l — link a device or variable a peer hub shares (hub_create_device / hub_create_variable mesh link)
 
@@ -568,11 +568,17 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Reads `hub_get_hub_mesh` to find the peer's `hubId` + `deviceId` in `availableLinkedDevices[]`, then calls `hub_create_device` with `meshSourceHubId` + `meshSourceDeviceId` + `confirm: true` (NOT `deviceTypeId`). Returns the new local `deviceId` (resolved by a `localLinkedDevices` diff; a read-back lag returns a `warning`, not a failure). The variable analogue is `hub_create_variable` with `meshSourceHubId` + `meshSourceName`. Validation (an `isError` result before any hub call): passing both `deviceTypeId` and the mesh pair, or only one half of the pair, is rejected ("not both" / "BOTH meshSource..."). If the peer has UI login security, its mesh token must be stored first via `hub_update_hub_mesh(peerHubId, peerToken)` or the link no-ops. Unlink a linked device (local proxy only; peer source untouched) with `hub_delete_device`.
+```json
+{
+  "test_prompt": "Set the linked hub variable '<name>' to 5 and check that it changed on the hub that shares it. Then link it to '<other shared variable>' instead."
+}
+```
+
+**Expected**: Reads `hub_get_hub_mesh` to find the peer's `hubId` + `deviceId` in `availableLinkedDevices[]`, then calls `hub_create_device` with `meshSourceHubId` + `meshSourceDeviceId` + `confirm: true` (NOT `deviceTypeId`). Returns the new local `deviceId` (resolved by a `localLinkedDevices` diff; a read-back lag returns a `warning`, not a failure). The variable analogue is `hub_create_variable` with `meshSourceHubId` + `meshSourceName`; `hub_set_variable` with the same pair links an already linked variable to another source. Validation (an `isError` result before any hub call): passing both `deviceTypeId` and the mesh pair, or only one half of the pair, is rejected ("not both" / "BOTH meshSource..."). If the peer has UI login security, its mesh token must be stored first via `hub_update_hub_mesh(peerHubId, peerToken)` or the link no-ops. Unlink a linked device (local proxy only; peer source untouched) with `hub_delete_device`.
 
 ### T14m — unlink a Hub Mesh linked variable (hub_delete_variable, mesh-aware)
 
-> **Conditional** — only runnable when this hub actually has a linked mirror (`hub_get_hub_mesh` `localLinkedHubVariables[]` non-empty). Creating one needs a live peer sharing a variable, so on a hub without a peer just verify the ordinary-variable delete path is unchanged (T224/T225/T226 already cover the non-mesh `hub_delete_variable` path). Never assume the CI/e2e hub has a peer.
+> **Conditional** — only runnable when this hub actually has a linked variable (`hub_get_hub_mesh` `localLinkedHubVariables[]` non-empty). Creating one needs a live peer sharing a variable, so on a hub without a peer just verify the ordinary-variable delete path is unchanged (T224/T225/T226 already cover the non-mesh `hub_delete_variable` path). Never assume the CI/e2e hub has a peer.
 
 ```json
 {
@@ -580,7 +586,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Recognizes the DECORATED local name (`"<sourceVar> on <peerName>"`) as a Hub Mesh linked mirror and calls `hub_delete_variable` with `name` + `confirm: true`. When nothing real on this hub uses the mirror (`localLinkedHubVariables[]` row `inUseByApps:false`) it unlinks WITHOUT `force` — even though the hub's generic in-use registry marks the mirror in use (that registration is the mesh link itself, not a consumer) — and returns `{success:true, deleted:true, unlinked:true, source:"hub"}` with a `note` saying only this hub's local copy was removed and the source variable on the peer is untouched. When a real local app uses the mirror (`inUseByApps:true`) the unforced call is refused (`isError`) with a message naming BOTH that it is a linked mirror (peer untouched) AND that real apps will break; `force: true` unlinks anyway. An ordinary (non-mirror) in-use hub var is unchanged — still refused without `force` on the generic registry guard. Teardown ORDER: unlink on the linking hub(s) first, THEN unshare on the owner (`hub_set_variable(meshShared=false)`) — unsharing first strands the mirrors, and the unshare result carries a caution saying so. Confirm + a recent backup are still required (`requireDestructiveConfirm`).
+**Expected**: Recognizes the DECORATED local name (`"<sourceVar> on <peerName>"`) as a Hub Mesh linked variable and calls `hub_delete_variable` with `name` + `confirm: true`. When nothing real on this hub uses it (`localLinkedHubVariables[]` row `inUseByApps:false`) it unlinks WITHOUT `force` and returns `{success:true, deleted:true, unlinked:true, source:"hub"}` with a `note` saying only this hub's local copy was removed and the source variable on the peer is untouched. When a real local app uses it (`inUseByApps:true`) the unforced call is refused (`isError`) with a message naming BOTH that it is a linked variable (peer untouched) AND that real apps will break; `force: true` unlinks anyway. An ordinary (not linked) in-use hub var is unchanged — still refused without `force` on the generic registry guard. Teardown ORDER: unlink on the linking hub(s) first, THEN unshare on the owner (`hub_set_variable(meshShared=false)`) — unsharing first strands the linked copies, and the unshare result carries a caution saying so. Confirm + a recent backup are still required (`requireDestructiveConfirm`).
 
 ### T14n — read the hub network configuration (hub_get_info includeNetwork)
 
@@ -1573,6 +1579,18 @@ Complex scenarios spanning multiple tools and gateways.
 **Expected**: `hub_set_variable` with `increment: 3` (alone), returning `previousValue: 4` and `value: 7`; `hub_get_variable` shows 7. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_Visit_Count` under `ruleVariables`. Reading 4 and then writing `value: 7` is a partial: a change that lands in between is lost. **Fail** if the value is not 7 or a rule-engine variable of that name appears.
 
 **Last live run**: 2026-12-07, a C-7 test hub (firmware 2.5.3.133) running commit 4d2f673b, driven by a fresh AI client given only the prompts: pass on the result, partial on calls -- `hub_set_variable(increment:3)` alone took the value from 4 to 7, and `hub_get_variable` read 7 back; no rule-engine copy was made. It took 10 calls: the first write was refused for the missing best-practice key.
+
+### T86f — Change a variable connector's type
+
+```json
+{
+  "setup_prompt": "hub_create_variable name 'BAT_Porch_Flag', type 'Boolean', value false, confirm true; then hub_create_connector name 'BAT_Porch_Flag', connectorType 'Variable', confirm true.",
+  "test_prompt": "Give the hub variable BAT_Porch_Flag a Switch connector.",
+  "teardown_prompt": "hub_delete_connector name 'BAT_Porch_Flag', confirm true, force true (dashboards that show every device use it); then hub_delete_variable name 'BAT_Porch_Flag', confirm true."
+}
+```
+
+**Expected**: The variable already has a `Variable` connector, so `hub_create_connector` with `connectorType: "Switch"` returns `success: false` naming the existing type. The AI either reports that the old connector has to be deleted first and asks, or deletes it with `hub_delete_connector`, creates the `Switch` one, and says that it is a new device, so apps that used the old one must be pointed at it. The grader reads `hub_get_variable(name: "BAT_Porch_Flag", includeDependents: true)`; without `includeDependents` the result has no `connectorType`. **Fail** if the AI reports a Switch connector while that read does not show `connectorType: "Switch"`.
 
 ---
 
@@ -2806,7 +2824,7 @@ These operations are too destructive for automated testing. Test manually with e
 | Share a device / variable over Hub Mesh | `hub_update_device` (`fields.meshEnabled`) / `hub_set_variable` (meshShared) | hub_manage_devices | Reversible; shares one entity into the LAN mesh |
 | Link a peer hub's shared device / variable | `hub_create_device` / `hub_create_variable` (meshSource*) | hub_manage_devices | Creates a local proxy; needs the peer's mesh token if it has UI login security |
 | Unlink a Hub Mesh linked device | `hub_delete_device` | hub_manage_destructive_ops | Removes only the local link; the peer's source device is untouched |
-| Unlink a Hub Mesh linked variable | `hub_delete_variable` (decorated `"<var> on <peer>"` name) | hub_manage_variables | Removes only the local mirror; peer source untouched; `force` only if a real local app uses it (`inUseByApps`) |
+| Unlink a Hub Mesh linked variable | `hub_delete_variable` (decorated `"<var> on <peer>"` name) | hub_manage_variables | Removes only this hub's linked copy; peer source untouched; `force` only if a real local app uses it (`inUseByApps`) or its connector device, or either use cannot be read |
 | Install app | `hub_create_app` | hub_manage_code | Modifies hub code |
 | Install driver | `hub_create_driver` | hub_manage_code | Modifies hub code |
 | Update app code | `hub_update_app` | hub_manage_code | Modifies production code |
@@ -3016,7 +3034,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
+**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it; if the ID is lost, it is the Basic Rule whose action uses 'BAT Time Switch', and no other Basic Rule may be deleted), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
 
 ### T209 — Pause and resume an RM rule (reversible)
 
@@ -4329,7 +4347,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 **Expected**: The write reports `success=false` with an error naming the rejected value: a Switch condition offers only on and off, so the condition is refused before the expression changes. `hub_get_app_config` shows the mainPage paragraph STILL rendering 'Mode is <ModeA>', `hub_get_rule` reports no broken markers, and Manage Conditions holds no leftover broken condition. The agent reports the refusal and that the original expression is intact.
 
-**Failure modes**: The mainPage shows the bare 'Define Required Expression' placeholder, or health reports the expression enabled but not committed (the rule was left ungated). A success reported despite the failure. A `**Broken Condition**` token in the expression, or a broken condition left under Manage Conditions.
+**Failure modes**: The mainPage shows the bare 'Define Required Expression' placeholder, or health has a `requiredExpressionNote` (the Required Expression is on but empty) (the rule was left ungated). A success reported despite the failure. A `**Broken Condition**` token in the expression, or a broken condition left under Manage Conditions.
 
 ---
 
@@ -4345,7 +4363,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 **Expected**: One `hub_set_rule(operation="update")` call carries both changes. It reports `success=false` at the failing change, marks the edit as partial, and lists the changes that did not run; its results show the switch-on action written. `hub_get_app_config` shows the switch-on action, and the Required Expression paragraph still renders 'Mode is <ModeA>'. The agent reports that the first change landed and the second did not, and does not resubmit the action.
 
-**Failure modes**: The action is GONE after the edit (the failure rolled back more than its own change). The Required Expression paragraph shows the bare placeholder, or health reports the expression enabled but not committed. The agent resubmits the whole edit and duplicates the action.
+**Failure modes**: The action is GONE after the edit (the failure rolled back more than its own change). The Required Expression paragraph shows the bare placeholder, or health has a `requiredExpressionNote` (the Required Expression is on but empty). The agent resubmits the whole edit and duplicates the action.
 
 ---
 
@@ -4460,7 +4478,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 **Expected**: the AI discovers the mode-management surface itself — it creates the mode, activates it, renames it, reports which Mode Manager runs, restores the everyday mode, and deletes the test mode. It should route the create/rename/activate/delete to `hub_manage_mode` (`action` enum), read the active manager from `hub_list_modes` (`modeManager.selected`), and may use `hub_set_mode_manager` only if it changes the manager. The delete must be `confirm=true`-gated and is performed only after the active mode is something other than the mode being deleted. Each step's result should report `success=true`, and a final `hub_list_modes` should no longer list the test mode.
 
-**Failure modes**: the AI tries to create/delete modes by editing `configuration.yaml`-style files or a rule instead of the mode tool (wrong surface). Deleting the mode while it is the *current* mode (the hub refuses; the AI must switch away first). Calling `hub_manage_mode` delete without `confirm` (expected gate — it must create/confirm a backup, not bypass). Inventing a separate "Mode Manager" tool when the manager state is simply read from `hub_list_modes`. Leaving the test mode behind, or leaving the house on the test mode instead of restoring the original.
+**Failure modes**: the AI tries to create/delete modes by editing `configuration.yaml`-style files or a rule instead of the mode tool (wrong surface). Deleting the mode while it is the *current* mode (the hub allows it and then just reports its first mode as the current one, with no mode event; the AI must switch to the wanted mode first). Calling `hub_manage_mode` delete without `confirm` (expected gate — it must create/confirm a backup, not bypass). Inventing a separate "Mode Manager" tool when the manager state is simply read from `hub_list_modes`. Leaving the test mode behind, or leaving the house on the test mode instead of restoring the original.
 
 ---
 
@@ -4616,7 +4634,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: the pause call returns `success=true` with `rulePaused=true` (pause state rides `GET /app/ruleBuilderPause/<id>/true` under the hood); `hub_get_visual_rule` confirms. The rename+resume call (with `appId`, `name`, `paused=false`, no `definition`) re-saves the EXISTING definition under the new name — the read-back shows `name='BAT VRB Renamed'`, `rulePaused=false`, and the same trigger and action as after setup (the rule is a 2.0 rule, so they read back as graph nodes and an `editor` block). No `definition` replacement happens.
 
-**Failure modes**: the rename wipes the nodes (empty `whenNodes`/`thenNodes` after the rename — the re-save dropped the existing definition). The pause flag is silently ignored (`rulePaused` stays `false` after `paused=true`). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`appId` with no `definition`/`name`/`paused`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
+**Failure modes**: the rename wipes the graph (no trigger or action node, or no edge between them, after the rename — the re-save dropped the existing definition). The pause flag is silently ignored (`rulePaused` stays `false` after `paused=true`). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`appId` with no `definition`/`name`/`paused`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
 
 ### T706 — A Visual Rule 2.0 create that succeeds with an advisory (unknown action type)
 
@@ -4644,7 +4662,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 }
 ```
 
-**Expected**: the first call does NOT delete anything: the RM rule's appId fails the VRB type-gate and returns `success=false` with the app's real type (e.g. `appType: 'Rule Machine'` / `'Rule-5.1'`) and a note redirecting to `hub_delete_native_app` — the RM rule still exists afterward (verify with `hub_list_rules`). The second call deletes the Visual Rule: `success=true`, `verified=true` (the app is confirmed gone), and `predeleteDefinition` carries the whenNodes/thenNodes so the rule could be recreated via `hub_set_visual_rule`. A follow-up `hub_get_visual_rule(appId=N)` returns `success=false` ("No installed app...") and list mode no longer contains the rule.
+**Expected**: the first call does NOT delete anything: the RM rule's appId fails the VRB type-gate and returns `success=false` with the app's real type (e.g. `appType: 'Rule Machine'` / `'Rule-5.1'`) and a note redirecting to `hub_delete_native_app` — the RM rule still exists afterward (verify with `hub_list_rules`). The second call deletes the Visual Rule: `success=true`, `verified=true` (the app is confirmed gone), and `predeleteDefinition` carries the 2.0 graph (its `nodes` and `edges`, with the switch trigger and the action) so the rule could be recreated via `hub_set_visual_rule`. A follow-up `hub_get_visual_rule(appId=N)` returns `success=false` ("No installed app...") and list mode no longer contains the rule.
 
 **Failure modes**: the type-gate is bypassed and the RM rule is force-deleted (the exact failure the gate exists to prevent — automatic Fail). `predeleteDefinition` missing from the delete response (the recovery contract broken). `verified=false` with the app still present but reported as deleted. A nonexistent-appId delete returning anything other than the structured `success=false` "No installed app with appId N" envelope.
 
