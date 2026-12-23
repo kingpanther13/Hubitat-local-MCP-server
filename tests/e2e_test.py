@@ -17949,11 +17949,12 @@ def updated() {}
             else:
                 gone = self.client.call_tool_result("hub_write_file", {"fileName": name, "content": saved["content"], "confirm": True})
             # The copies hold the original content, so they go only once the file is back as it was.
-            left = {f.get("name") for f in self.client.call_tool("hub_list_files", {"filter": name})["files"]}
+            left = {f.get("name") for f in self.client.call_tool("hub_list_files", {"filter": "mcp-performance-history"})["files"]}
             undone = name not in left if saved is None else gone.get("success") is True
             assert undone, f"{name} was not put back (its earlier content is in {copies}): {gone}"
             copies.append(gone.get("backupFile"))
-            for copy in filter(None, copies):
+            # The restore may already have pruned a copy that sorts older than the ones kept.
+            for copy in left.intersection(copies):
                 self.client.call_tool("hub_delete_file", {"fileName": copy, "confirm": True})
 
     @test("system_tools")
