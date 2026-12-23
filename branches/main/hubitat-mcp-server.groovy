@@ -5559,9 +5559,24 @@ def toolGenerateBugReport(args) {
         throw new IllegalArgumentException("title, expected and actual are required")
     }
     def issueType = _bugReportNormalizeIssueType(args.issueType)
-    def privacyMode = args.privacyMode?.toString()?.toLowerCase() == "public" ? "public" : "private"
-    def includeRawLogs = privacyMode == "private" && (args.includeRawLogs == null || args.includeRawLogs == true)
-    def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Integer) * 1000L
+    if (issueType == null) {
+        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior. Leave it out for a bug report.")
+    }
+    def privacyMode = args.privacyMode == null ? "private" : args.privacyMode.toString().trim().toLowerCase()
+    if (!(privacyMode in ["private", "public"])) {
+        throw new IllegalArgumentException("privacyMode must be 'private' or 'public'. Leave it out for a private report.")
+    }
+    ["includeRawLogs", "includeUnrelatedRecentLogs"].each { String key ->
+        if (args[key] != null && !(args[key] instanceof Boolean)) {
+            throw new IllegalArgumentException("${key} must be the JSON boolean true or false.")
+        }
+    }
+    if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 0L, Integer.MAX_VALUE)) {
+        throw new IllegalArgumentException("logWindowSeconds must be a whole number of seconds, 0 or more. Leave it out for 120.")
+    }
+    if (args.failingTool) args = args + [failingTool: _internalToolName(args.failingTool.toString())]
+    def includeRawLogs = privacyMode == "private" && args.includeRawLogs != false
+    def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Long) * 1000L
     def retainedErrors = _reportErrorsForScope(args, _reportErrorSnapshot())
     def inferredTool = _inferredFailingTool(args, issueType, retainedErrors, windowMs)
     def labelArgs = inferredTool ? args + [failingTool: inferredTool] : args
@@ -5631,7 +5646,7 @@ private String _bugReportNormalizeIssueType(raw) {
     if (s in ["bug", "enhancement", "agent_behavior"]) return s
     if (s in ["feature", "feature_request", "feat"]) return "enhancement"
     if (s in ["agent-behavior", "agent", "tool_description"]) return "agent_behavior"
-    return "bug"
+    return s == null ? "bug" : null
 }
 private Map _bugReportResolveAnchor(args, List entries) {
     if (!entries) return [entry: null, matchedOn: "none"]
@@ -5725,7 +5740,8 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         toolMode: (settings.useGateways == false) ? "flat" : "gateway",
         customMcpRuleCount: getChildApps()?.size() ?: 0,
         nativeRm: _bugReportNativeRmStatus(),
-        deviceCount: selectedDevices?.size() ?: 0,
+        deviceCount: _bugReportDeviceCount(),
+        hubState: _bugReportHubState(),
         connection: _isCloudRequest() ? "cloud" : "local",
         clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportScrubSecrets(_bugReportClientLine(client as Map)),
         protocolVersion: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : (client?.protocolVersion ? "${client.protocolVersion} (${client.era ?: 'unknown'})" : "not reported by client"),
@@ -5733,6 +5749,28 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         llmModel: _bugReportField(args.llmModel) ?: "Not provided",
         settingsLines: _bugReportSettingsLines(privacyMode)
     ]
+}
+private String _bugReportDeviceCount() {
+    def reach = _mcpDeviceReach()
+    boolean unread = reach.containsKey("error")
+    if (unread) mcpLog("warn", "bug-report", "device count: the hub's device list could not be read: ${reach.error}")
+    return reach.count + (reach.bypassed ? " (allowlist bypassed)" : "") + (unread ? " (selected and MCP-managed devices only; the hub's device list could not be read)" : "")
+}
+private String _bugReportHubState() {
+    return { wrapped ->
+        def part = { String label, Closure read ->
+            def value = null
+            try { value = read.call() } catch (Exception e) { mcpLog("warn", "bug-report", "hub state '${label}' could not be read: ${e.message}") }
+            return "${label} ${value == null ? 'unavailable' : value}".toString()
+        }
+        return [
+            part("uptime") { _hubUptimeText(location.hub?.uptime) },
+            part("free memory") { def kb = _hubNumber(hubInternalGet("/hub/advanced/freeOSMemory")); kb instanceof Number ? "${kb} KB" : null },
+            part("database") { def mb = _hubNumber(hubInternalGet("/hub/advanced/databaseSize")); mb instanceof Number ? "${mb} MB" : null },
+            part("safe mode") { def hub2 = _getHub2HubData(); hub2 instanceof Map ? (hub2.safeMode == true ? "on" : "off") : null },
+            "app setup ${SETUP_CURRENT ? 'matches' : 'does not match'} the installed version".toString()
+        ].join(", ")
+    }.call(null)
 }
 private String _bugReportClientLine(Map client) {
     if (!client?.name) return "not reported on this request"
@@ -5743,50 +5781,62 @@ private String _bugReportClientLine(Map client) {
     return line
 }
 private List _bugReportSettingsLines(String privacyMode) {
-    try {
-        def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
-        def effNum = { raw, effective ->
-            if (raw == null) return "${effective} (default)".toString()
-            return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+    return { wrapped ->
+        try {
+            def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
+            def effNum = { raw, effective ->
+                if (raw == null) return "${effective} (default)".toString()
+                return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+            }
+            def nameList = { raw -> (raw ?: []).collect { it.toString() } }
+            def disabledGateways = nameList(settings.disabled_gateways)
+            def disabledTools = nameList(settings.disabled_tools)
+            def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
+            def extraOrigins = _configuredExtraOriginHosts()
+            def onOff = { value -> value ? "on" : "off" }
+            def access = _clientAccessInfo()
+            String clientLimits = access == null ? "none (main token)" :
+                "read ${onOff(access.readEnabled)}, write ${onOff(access.writeEnabled)}, local ${onOff(access.localAccessEnabled)}, cloud ${onOff(access.cloudAccessEnabled)}" +
+                (privacyMode == "public" ? "" : " (client: ${_bugReportField(access.client)})")
+            return [
+                "- **Read tools:** ${eff(settings.enableRead, true)}",
+                "- **Write tools:** ${eff(settings.enableWrite, true)}",
+                "- **Local access:** ${eff(settings.enableLocalAccess, true)}",
+                "- **Cloud access:** ${eff(settings.enableCloudAccess, true)}",
+                "- **Client token limits:** ${clientLimits}",
+                "- **Tool-name digit:** ${_hubToolNumber() ?: 'none'}",
+                "- **Protected apps:** ${_protectedAppIds().size()}",
+                "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
+                "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
+                "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
+                "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
+                "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
+                "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
+                "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
+                "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
+                "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
+                "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
+                "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
+                "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
+                "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
+                "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
+                "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
+                "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
+                "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
+                "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
+                "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
+                "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
+                "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
+                "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
+                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
+                "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
+                "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
+                "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
+            ]
+        } catch (Throwable e) {
+            return ["- **Settings:** unavailable (${_bugReportField("${e.class.simpleName}: ${e.message}")})".toString()]
         }
-        def nameList = { raw -> (raw ?: []).collect { it.toString() } }
-        def disabledGateways = nameList(settings.disabled_gateways)
-        def disabledTools = nameList(settings.disabled_tools)
-        def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
-        def extraOrigins = _configuredExtraOriginHosts()
-        return [
-            "- **Read tools:** ${eff(settings.enableRead, true)}",
-            "- **Write tools:** ${eff(settings.enableWrite, true)}",
-            "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
-            "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
-            "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
-            "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
-            "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
-            "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
-            "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
-            "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
-            "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
-            "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
-            "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
-            "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
-            "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
-            "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
-            "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
-            "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
-            "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
-            "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
-            "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
-            "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
-            "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
-            "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
-            "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
-            "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
-            "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
-            "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
-        ]
-    } catch (Throwable e) {
-        return ["- **Settings:** unavailable (${e.class.simpleName}: ${e.message})".toString()]
-    }
+    }.call(null)
 }
 private String _bugReportFence(String text) {
     def runs = (text ?: "").findAll(/`+/)
@@ -5901,7 +5951,7 @@ private Map _bugReportRuleInfo(args) {
     if (!args.ruleId) return null
     try {
         def childApp = getChildAppById(args.ruleId)
-        if (!childApp) return null
+        if (!childApp) return [id: _bugReportField(args.ruleId), lookupError: "no custom MCP rule has this id"]
         def ruleData = childApp.getRuleData()
         return [
             id: args.ruleId,
@@ -5914,17 +5964,21 @@ private Map _bugReportRuleInfo(args) {
             executionCount: ruleData.executionCount ?: 0
         ]
     } catch (Throwable e) {
-        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${args.ruleId}) failed (${e.message}) — id may not refer to a custom MCP rule")
-        return [id: args.ruleId, lookupError: e.message ?: e.toString()]
+        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${_bugReportField(args.ruleId)}) failed (${_bugReportField(e.message)}) — id may not refer to a custom MCP rule")
+        return [id: _bugReportField(args.ruleId), lookupError: _bugReportField(e.message ?: e.toString())]
     }
 }
 private String _bugReportSuggestedTitle(args, String issueType) {
     def prefix = ["bug": "[bug]", "enhancement": "[feature]", "agent_behavior": "[agent-behavior]"][issueType]
     def toolCtx = _bugReportField(args.failingTool)
-    def userTitle = _bugReportScrubSecrets(args.title?.toString()?.trim()) ?: "Issue report"
+    def userTitle = _bugReportTitle(args) ?: "Issue report"
     def body = toolCtx ? "${toolCtx}: ${userTitle}" : userTitle
     def full = "${prefix} ${body}"
     return full.length() > 140 ? (full.take(137) + "...") : full
+}
+private String _bugReportTitle(args) {
+    String joined = _bugReportScrubSecrets(args.title?.toString())?.replaceAll(/[\r\n]+/, " ")
+    return _bugReportScrubSecrets(joined?.trim())
 }
 private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map env, args) {
     def template = ["bug": "bug_report.yml", "enhancement": "enhancement.yml", "agent_behavior": "agent_behavior.yml"][issueType]
@@ -5998,7 +6052,7 @@ private String _bugReportBuildMarkdown(Map params) {
         ruleSection = """
 ## Related Custom MCP Rule
 - **Rule ID:** ${ruleInfo.id}
-- **Rule Name:** ${ruleInfo.name ?: 'Unknown'}
+- **Rule Name:** ${_bugReportField(ruleInfo.name) ?: 'Unknown'}
 - **Enabled:** ${ruleInfo.enabled}
 - **Triggers:** ${ruleInfo.triggerCount}
 - **Conditions:** ${ruleInfo.conditionCount}
@@ -6033,7 +6087,7 @@ private String _bugReportBuildMarkdown(Map params) {
             logSection += "\n\n_${scopedLogs.otherCount} other recent log entr${scopedLogs.otherCount == 1 ? 'y' : 'ies'} omitted — pass includeUnrelatedRecentLogs=true to include them._"
         }
     }
-    String titleLine = "# ${heading}: ${_bugReportScrubSecrets(args.title?.toString()?.trim()) ?: 'Issue report'}"
+    String titleLine = "# ${heading}: ${_bugReportTitle(args) ?: 'Issue report'}"
     String proseSections = expectedActualHeader +
         "\n\n### Expected\n" + _bugReportWrap(_bugReportScrubSecrets(args.expected?.toString()) ?: "") +
         "\n\n### Actual\n" + _bugReportWrap(_bugReportScrubSecrets(args.actual?.toString()) ?: "") +
@@ -6058,6 +6112,7 @@ private String _bugReportBuildMarkdown(Map params) {
 - **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}
 - ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
 - **Devices exposed to MCP:** ${env.deviceCount}
+- **Hub state:** ${env.hubState}
 - **LLM / client:** ${env.llmClient}
 - **Model:** ${env.llmModel}
 ${failingToolLine}${nativeAppLine}
@@ -6075,36 +6130,150 @@ _Add any other context, screenshots, or transcripts when filing._
         _stripLibraryMarkers(contextPart)
 }
 private String _bugReportScrubSecrets(String text) {
-    if (text == null) return null
-    String compoundHead = "(?-i:[a-zA-Z][a-zA-Z0-9]*(?:"
-    String pwSuffixes = "Password|Passwd|Pwd"
-    String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
-    String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
-    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
-    String keys = "${named}|signature|sig|auth|key|authorization|cookie"
-    String narrowKeys = "${named}|signature|authorization|cookie"
-    String start = /(?:(?<![\w-])|(?<=[_.-]))/
-    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
-    String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
-    String out = text.replaceAll(/(?i)${start}(${keys})=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')
-    out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
-    String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
-    out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
-    out = out.replaceAll(/(?i)(${keyed}\\?["'])(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
-    String sep = /[,;](?=\S)(?!${nextField})/
-    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
-    String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
-    String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
-    String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
-    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-    out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)[ \t]*:[ \t]*${notFlag}(?:(?:true|false|null)[,;](?=\S))?(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1$2: <redacted>')
-    out = out.replaceAll(/(?i)${start}(${pwKeys})[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')
-    out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*)(?!(?:Bearer|Basic|Digest|Token)\b)[^\s"']+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)((?:Set-)?Cookie:[ \t]*)[^"'\r\n]+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
-    return out
+    return { wrapped ->
+        if (text == null) return null
+        String src = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"']*+:)([^\s"']*+)/) { String all, String head, String rest ->
+            int at = rest.lastIndexOf("@")
+            at < 1 ? all : head + "<redacted>" + (rest.substring(0, at).contains("=") ? "" : rest.substring(at))
+        }
+        Map verdicts = [:]
+        def secret = { String name ->
+            if (!verdicts.containsKey(name)) verdicts.put(name, _appConfigSecretName(name) || name ==~ /(?i)(?:.*[._ -])?(?:access_?token|signature)|.*authorization/)
+            verdicts.get(name)
+        }
+        String flagWord = "(?i:true|false|null|none)"
+        String nextField = /["'\\]*+[\w.-]++["'\\]*+[ \t]*+(?::|=(?=[^=\s,;&}\])]))/
+        def flag = src =~ /\G(?:\\*+["']${flagWord}\\*+["']|${flagWord}(?:(?=["'\\&}\])\s])|\z|[,;](?:\s|\z|${nextField})))/
+        def quoteOpen = src =~ /\G(\\*+)(["'])/
+        def quoteOrLine = src =~ /(?<!\\)(\\*+)(["'])|[\r\n]|\z/
+        def quoteEnd = { int from, int slashes, String quote ->
+            int at = from
+            while (quoteOrLine.find(at) && quoteOrLine.group(2) != null) {
+                int found = quoteOrLine.group(1).length()
+                if (quoteOrLine.group(2) == quote && (found < slashes || found % (2 * slashes + 2) == slashes)) return quoteOrLine.end(1) - Math.min(found, slashes)
+                at = quoteOrLine.end()
+            }
+            -1
+        }
+        def word = src =~ /\G[ \t]*+\S*+/
+        def quoted = { int from, boolean json ->
+            if (!quoteOpen.find(from)) return null
+            int start = quoteOpen.end()
+            int end = quoteEnd(start, quoteOpen.group(1).length(), quoteOpen.group(2))
+            if (end < 0) end = json ? quoteOrLine.start() : word.find(start) ? word.end() : start
+            [start, end]
+        }
+        def bracket = src =~ /(?<!\\)(\\*+)(")|(?<=[\[{:, ])'[^'\r\n]*+'(?=\s*+[,:\]}])|[\[\]{}]/
+        def structureEnd = { int from ->
+            int depth = 0
+            int at = from
+            while (bracket.find(at)) {
+                at = bracket.end()
+                if (bracket.group(2) != null) {
+                    if (quoteEnd(at, bracket.group(1).length(), '"') < 0) break
+                    at = quoteOrLine.end()
+                } else if (bracket.group() in ["{", "["]) {
+                    depth++
+                } else if (bracket.group() in ["}", "]"] && --depth == 0) {
+                    return at
+                }
+            }
+            src.length()
+        }
+        String code = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)?+\d{3,}+(?!\w|[.:\/-]\w)[^\s"',;&})\]\\]*+/
+        def codeList = src =~ /\G${code}(?:\s*+(?:(?:[,;&]|and\b)\s*+)?+${code})*+/
+        def scheme = src =~ /\G(?i:Bearer|Basic|Digest|Token)(?![^\s"'])[ \t]*+/
+        def cookie = src =~ /\G[^"'\r\n]++/
+        def assigned = src =~ /\G[^&\s"']++/
+        def spaced = src =~ /\G[^\s"']++/
+        def field = src =~ /\G(?:[^\s"',;]|[,;](?!${nextField}))++/
+        def valueSpan = { String name, int from, String sep, boolean json ->
+            boolean header = name ==~ /(?i).*(?:authorization|cookies?)/
+            boolean password = name =~ /(?i)pass|pwd|psw/
+            boolean codes = name ==~ /(?i).*(?:codes?|pins?)/
+            if (!header && flag.find(from)) return null
+            def span = quoted(from, json)
+            if (span != null) return span
+            if (from < src.length() && src.charAt(from).toString() in ["{", "["] && (json || codes || name ==~ /.*[sS]/)) return [from, structureEnd(from)]
+            int listed = codes && codeList.find(from) ? codeList.end() : -1
+            if (!json && sep =~ /[\r\n]/) return listed < 0 ? null : [from, listed]
+            if (name ==~ /(?i).*cookies?/) return cookie.find(from) ? [from, cookie.end()] : null
+            int start = scheme.find(from) ? scheme.end() : from
+            boolean any = header || start > from
+            def run = sep == "=" ? assigned : password || any ? spaced : field
+            boolean found = run.find(start)
+            if (password) {
+                start = from
+                found = found || run.find(from)
+            }
+            if (!found) return null
+            int end = run.end()
+            if (sep != "=" && !header) {
+                int whole = end - start
+                while (end > start && ",;.})]\\".indexOf(src.substring(end - 1, end)) >= 0) end--
+                String value = src.substring(start, end)
+                any = any || value =~ /[0-9=+\/_~.)\]}]/ || (password ? whole >= 6 : value.length() >= 16) || name ==~ /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/
+                if (!any) end = start
+            }
+            if (listed > end) end = listed
+            end > start ? [start, end] : null
+        }
+        List spans = []
+        def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
+        def equalSigns = src =~ /\G=++/
+        String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
+        def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
+        def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
+        def atom = src =~ /\G[^\s,()\[\]{}"'\\]++/
+        def key = src =~ /(?<![\w.-])((?:\w++[ \t]++(?=(?:codes?|pins?|keys?)\b))?+[\w.-]++)(\\*+["']?+)(\s*+(?::=|=>(?=[\s"'\\])|[:=])\s*+)/
+        int pos = 0
+        while (key.find(pos)) {
+            String name = key.group(1)
+            String sep = key.group(3)
+            boolean json = key.group(2).length() > 0
+            pos = key.end()
+            if (!secret(name) && key.start() > 0 && src.substring(key.start() - 1, key.start()) == "\\" && name.length() > 1) name = name.substring(1)
+            if (sep.endsWith("=") && equalSigns.find(pos)) {
+                pos = equalSigns.end()
+                if (sep != "=" || flag.find(pos)) continue
+            }
+            def span = null
+            if (json && name == "name" && rowValue.find(pos) && secret(rowValue.group(1))) {
+                def rowSpan = valueSpan(rowValue.group(1), rowValue.end(), ":", true)
+                if (rowSpan != null) spans << rowSpan
+            } else if (json && name in ["value", "currentValue"]) {
+                span = quoted(pos, true) ?: (atom.find(pos) ? [pos, atom.end()] : null)
+                if (span == null || !rowName.find(span[1]) || !secret(rowName.group(1))) span = null
+            } else if (secret(name)) {
+                span = valueSpan(name, pos, sep, json)
+            } else if (sep == "=" && name ==~ /(?i)(?:.*[._ -])?(?:sig|auth|key)/) {
+                boolean quotedValue = quoteOpen.find(pos)
+                if (quotedValue ? name ==~ /(?i)(?:.*\s)?(?:sig|auth|key)/ : !(name ==~ /(?i)(?:.*\s)?key/ && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+            }
+            if (span != null) {
+                spans << span
+                pos = Math.max(pos, span[1])
+            }
+        }
+        String second = /[\[(]\s*+[^,\[\]{}()\r\n]{0,32}+,\s*+/
+        String parameters = /"parameters\\*+"\s*+:\s*+(?:\\*+"\s*+)?+/
+        def isSetCode = src =~ /\G[^{}]{0,256}?"command\\*+"\s*+:\s*+\\*+"setCode\\*+"/
+        [[src =~ /(?<![\w$])(?i:setCode)(?:\\*+"[^{}\[]{0,256}?${parameters}|\s*+:?+\s*+)${second}/, false], [src =~ /${parameters}${second}/, true]].each { finder, boolean commandLast ->
+            int at = 0
+            while (finder.find(at)) {
+                at = finder.end()
+                def span = quoted(at, true) ?: (atom.find(at) ? [at, atom.end()] : null)
+                if (span != null && (!commandLast || isSetCode.find(span[1]))) spans << span
+            }
+        }
+        StringBuilder out = new StringBuilder()
+        int done = 0
+        spans.sort { it[0] }.each { span ->
+            if (span[0] >= done) out.append(src.substring(done, span[0])).append("<redacted>")
+            done = Math.max(done, span[1])
+        }
+        return out.append(src.substring(done)).toString().replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
+    }.call(null)
 }
 private String _bugReportRawSection(String heading, String body, boolean includeRawLogs, boolean needsEvidence, String privacyMode) {
     if (!body) return needsEvidence ? "\n## ${heading}\n_Not provided_\n".toString() : ""
@@ -6149,7 +6318,7 @@ def _getAllToolDefinitions_partDebugLogging() {
                     llmModel: [type: "string", description: "Model in use, e.g. Opus 5; ask if unknown."],
                     verbatimToolCalls: [type: "string", description: "EXACT failing call (tool + args JSON) and raw response text, not paraphrased.[[FLAT_TRIM]] Copy from the transcript: the wording of the real error is usually the whole diagnosis.[[/FLAT_TRIM]]"],
                     clientLogs: [type: "string", description: "Raw MCP client-host log lines for the failure window.[[FLAT_TRIM]] Claude Desktop writes mcp-server-*.log; Claude Code has its own debug log. Paste the lines, not a summary. Also takes pasted hub_get_logs output.[[/FLAT_TRIM]]"],
-                    privacyMode: [type: "string", enum: ["private", "public"], description: "'public' placeholders hub name; withholds raw logs and the pasted verbatim/client-log sections."],
+                    privacyMode: [type: "string", enum: ["private", "public"], description: "'public' placeholders hub name; withholds raw logs and the pasted verbatim/client-log sections.[[FLAT_TRIM]] Default private; any other value is refused.[[/FLAT_TRIM]]"],
                     includeRawLogs: [type: "boolean", description: "Private only (default true). false also hides pasted sections. Public always withholds."],
                     includeUnrelatedRecentLogs: [type: "boolean", description: "When scoped (failingTool/ruleId/nativeAppId set), also attach recent logs outside that scope.[[FLAT_TRIM]] Default false, no-op when unscoped.[[/FLAT_TRIM]]"],
                     logWindowSeconds: [type: "integer", description: "Default 120."]
@@ -7395,10 +7564,7 @@ def toolGetHubPerformance(args) {
     } catch (Exception e) { current.databaseSizeMB = "unavailable" }
     try { current.uptimeSeconds = location.hub?.uptime } catch (Exception e) { current.uptimeSeconds = "unavailable" }
     if (current.uptimeSeconds && current.uptimeSeconds instanceof Number) {
-        def days = (current.uptimeSeconds / 86400).toInteger()
-        def hours = ((current.uptimeSeconds % 86400) / 3600).toInteger()
-        def mins = ((current.uptimeSeconds % 3600) / 60).toInteger()
-        current.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+        current.uptimeFormatted = _hubUptimeText(current.uptimeSeconds)
     }
     def csvFileName = "mcp-performance-history.csv"
     def csvHeader = "timestamp,freeMemoryKB,internalTempC,databaseSizeMB,uptimeSeconds"
@@ -9045,6 +9211,11 @@ def _hubHardwareModel() {
     }
     return null
 }
+String _hubUptimeText(seconds) {
+    if (!(seconds instanceof Number)) return null
+    long s = seconds.longValue()
+    return "${s.intdiv(86400)}d ${(s % 86400).intdiv(3600)}h ${(s % 3600).intdiv(60)}m".toString()
+}
 def toolGetHubInfo(args = null) {
     def logHistory = getDebugLogReadResult(args ?: [:])
     if (logHistory.status == "in_progress") return logHistory + [tool: "hub_get_info"]
@@ -9070,11 +9241,8 @@ def toolGetHubInfo(args = null) {
     try {
         def uptimeSec = hub?.uptime
         if (uptimeSec && uptimeSec instanceof Number) {
-            def days = (uptimeSec / 86400).toInteger()
-            def hours = ((uptimeSec % 86400) / 3600).toInteger()
-            def mins = ((uptimeSec % 3600) / 60).toInteger()
             info.uptimeSeconds = uptimeSec
-            info.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+            info.uptimeFormatted = _hubUptimeText(uptimeSec)
         }
     } catch (Exception e) { info.uptimeSeconds = "unavailable" }
     try {
@@ -9118,18 +9286,10 @@ def toolGetHubInfo(args = null) {
     info.setupCurrent = SETUP_CURRENT
     info.setupVersion = state.setupVersion
     info.mcpClient = mcpClientIdentity()
-    List children = getChildDevices() ?: []
-    Set reachable = _mcpAuthorizedIds(children)
-    if (reachable == null) {
-        info.deviceAllowlistBypassed = true
-        try {
-            reachable = _readDevicesPage().collect { it.id } as Set
-        } catch (Exception e) {
-            info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${e.message}); the count covers the selected and MCP-managed devices only.".toString()
-            reachable = _selectedAndChildIds(children)
-        }
-    }
-    info.mcpDeviceCount = reachable.size()
+    Map reach = _mcpDeviceReach()
+    if (reach.bypassed) info.deviceAllowlistBypassed = true
+    if (reach.containsKey("error")) info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${reach.error}); the count covers the selected and MCP-managed devices only.".toString()
+    info.mcpDeviceCount = reach.count
     info.mcpRuleCount = getChildApps()?.size() ?: 0
     info.mcpLogEntries = logHistory.entries == null ? null : logHistory.entries.size()
     if (logHistory.error) {
@@ -10388,6 +10548,16 @@ private Set _selectedAndChildIds(List children) {
 }
 private Set _mcpAuthorizedIds(List children) {
     return _bypassEnabled() ? null : _selectedAndChildIds(children)
+}
+Map _mcpDeviceReach() {
+    List children = getChildDevices() ?: []
+    Set reachable = _mcpAuthorizedIds(children)
+    if (reachable != null) return [count: reachable.size()]
+    try {
+        return [count: (_readDevicesPage().collect { it.id } as Set).size(), bypassed: true]
+    } catch (Exception e) {
+        return [count: _selectedAndChildIds(children).size(), bypassed: true, error: e.message]
+    }
 }
 private List _listDeviceFieldNames() {
     ["id", "label", "name", "driver", "room", "roomId", "disabled", "deviceNetworkId", "lastActivity", "protocol",
@@ -27613,7 +27783,10 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     return { wrapped ->
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)
-    if (args.keySet().any { !(it in [idKey, 'steps', 'optionsFor', 'controlsFor', 'confirm', 'bestPracticeKey']) } || _exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
+    List validKeys = [idKey, 'steps', 'optionsFor', 'controlsFor', 'confirm', 'bestPracticeKey']
+    List unknownArgs = args.keySet().findAll { !(it in validKeys) }.collect { it.toString() }
+    if (unknownArgs) throw new IllegalArgumentException("Unknown args property: ${unknownArgs.join(', ')}. Valid: ${validKeys.join(', ')}.".toString())
+    if (_exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
     if (!(args.steps instanceof List) || args.steps.size() < 1 || args.steps.size() > 16) throw new IllegalArgumentException('Provide 1 through 16 open/submit steps')
     List optionsFor = args.optionsFor ?: [], controlsFor = args.controlsFor ?: []
     if (!(optionsFor instanceof List) || optionsFor.size() > 32 || optionsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('optionsFor must contain at most 32 field names')
@@ -31691,6 +31864,7 @@ private boolean _appConfigSecretName(name) {
     if (!(lower.contains("pass") || lower.contains("pwd") || lower.contains("secret") || lower.contains("token") ||
           lower.contains("key") || lower.contains("credential") || lower.contains("psk") || lower.contains("pin") || lower.contains("code") ||
           lower.contains("psw") || lower.contains("cookie") || lower.contains("session") || lower.contains("bearer"))) return false
+    if (lower ==~ /.*(?:(?:api|access|secret|private)key|passw(?:or)?d)/) return true
     String spaced = raw.replaceAll(/([a-z0-9])([A-Z])/, '$1 $2').replaceAll(/([A-Z]+)([A-Z][a-z])/, '$1 $2')
     List words = spaced.toLowerCase().split(/[^a-z]+/).findAll { part -> part }
     Set metadata = ["count", "counter", "cnt", "expiry", "expires", "expire", "expired", "expiration", "time",
@@ -31750,8 +31924,8 @@ private def _redactAccessTokens(value) {
         String text = value.toString()
         boolean clientTokens = text.contains("clientTokens")
         if (!clientTokens && !text.toLowerCase().contains("access")) return value
-        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
-                            .replaceAll(/(?i)("access_?token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2')
+        String masked = text.replaceAll(/(?i)(access_?token=(?:\\++["'])?+)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#\\]|\\(?!\\*+["']))++/, '$1' + marker)
+                            .replaceAll(/(?i)("access_?token\\*+"\s*:\s*\\*+")[^"\\]*+(?:\\++[^"\\]++)*+(\\*+")/, '$1' + marker + '$2')
         return clientTokens ? masked.replaceAll(/("token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2') : masked
     }
     return value
@@ -31888,6 +32062,8 @@ def getGatewayConfig() {
     return { wrapped ->
         def cached = _toolMetadataGet("getGatewayConfig")
         if (cached != null) return cached
+        String getRuleSummary = "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?"
+        String getRuleKeywords = "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors"
         def built = [
             hub_manage_custom_rules: [
                 description: "Legacy MCP custom-rule engine (sandbox rules that fire as installed apps but are NOT visible in Hubitat's RM UI): create, read, update, delete, test, export, import, and clone. Write ops (create/delete/export/import/clone) require the Custom Rule Engine toggle ON in MCP settings; when OFF only get/test (and the enabled toggle via update) work. For native Rule Machine rules visible in the hub UI use hub_manage_rule_machine / hub_manage_native_rules_and_apps instead. Read-only views are also in hub_read_rules.",
@@ -32138,14 +32314,14 @@ def getGatewayConfig() {
                     hub_get_custom_rule: "List MCP custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
                     hub_test_custom_rule: "Dry-run an MCP custom rule without executing actions. Args: ruleId",
                     hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
-                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
+                    hub_get_rule: getRuleSummary,
                     hub_get_visual_rule: "List Visual Rules Builder rules (omit appId) or read one rule's full JSON definition + format. Args: appId?"
                 ],
                 searchHints: [
                     hub_get_custom_rule: "read fetch inspect list show custom mcp sandbox rule automation diagnostics",
                     hub_test_custom_rule: "simulate preview validate check automation custom dry run",
                     hub_list_rules: "rule machine rules native builtin automation list enumerate",
-                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors",
+                    hub_get_rule: getRuleKeywords,
                     hub_get_visual_rule: "visual rules builder VRB read list show inspect automation json definition when then else nodes graph"
                 ]
             ],
@@ -32163,7 +32339,7 @@ def getGatewayConfig() {
                     hub_clone_native_app: "Clone an existing rule/app via Hubitat's first-party appCloner (deep: child apps and pause state copy too, so a clone of an ACTIVE or stopped rule lands running). Cheaper than rebuilding from scratch via the wizard. Args: appId (alias sourceAppId), newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
                     hub_export_native_app: "Export a rule/app to its canonical JSON shape via Hubitat's first-party appCloner. Args: appId (alias sourceAppId), saveAs (opt File Manager filename). Returns the JSON content (and writes to File Manager if saveAs given).",
                     hub_import_native_app: "Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner (pause state is kept, so an import of an ACTIVE or stopped rule lands running). Args: jsonContent | fromFile, parentHintAppId (existing rule under the target parent — used to seed the cloner), newName (opt), stageDisabled (opt: disable import + every descendant immediately), confirm. Returns newAppId.",
-                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?"
+                    hub_get_rule: getRuleSummary
                 ],
                 searchHints: [
                     hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
@@ -32176,7 +32352,7 @@ def getGatewayConfig() {
                     hub_clone_native_app: "copy duplicate clone existing rule app appCloner template surgical edit",
                     hub_export_native_app: "export serialize download rule app json appCloner backup transfer canonical shape",
                     hub_import_native_app: "import restore upload create rule app from json appCloner backup transfer round trip",
-                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors"
+                    hub_get_rule: getRuleKeywords
                 ]
             ],
             hub_manage_mcp: [
@@ -32279,7 +32455,7 @@ def getGatewayConfig() {
                     hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
                     hub_call_rule: "Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (a Visual Rule: pause, resume, and actions on a 2.0 rule). Args: ruleId (id or array of ids), action (actions/stop/start/pause/resume, required)",
                     hub_set_rule_private_boolean: "Set the private boolean of one or more Rule Machine rules or Button Rules. Args: ruleId (id or array of ids), value (bool)",
-                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
+                    hub_get_rule: getRuleSummary,
                     hub_delete_native_app: "Delete any classic native app incl. RM rules (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm.",
                     hub_get_visual_rule: "List Visual Rules Builder rules (omit appId) or read one rule's full JSON definition + format. Args: appId?",
                     hub_set_visual_rule: "Create or update a Visual Rules Builder rule — VRB is the primary rule engine; one JSON write with if/then/else gating. Use native document tools for supported RM structures. Args: appId (omit=create), name, definition, paused (opt), confirm.",
@@ -32290,7 +32466,7 @@ def getGatewayConfig() {
                     hub_list_rules: "rule machine rules native builtin automation list enumerate RM",
                     hub_call_rule: "trigger fire execute run actions native rule machine rule visual rule stop start pause resume unpause",
                     hub_set_rule_private_boolean: "private boolean flag rule machine rule condition",
-                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors",
+                    hub_get_rule: getRuleKeywords,
                     hub_delete_native_app: "remove delete destroy rule machine rule native app classic smartapp",
                     hub_get_visual_rule: "visual rules builder VRB read list show inspect automation json definition when then else nodes graph",
                     hub_set_visual_rule: "visual rules builder VRB create edit update make automation rule motion light contact alert schedule json primary engine if then else",
@@ -36944,15 +37120,15 @@ Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
-**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
+**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. A misspelt `privacyMode` is refused, so `public` never falls back to private mode, and so is a bad `issueType`, include flag or `logWindowSeconds`. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes the value after a name the server treats as a secret (password, token, API key, PIN, lock code, cookie and the like) is hidden, in the title and prose fields too. A short letters-only value after a colon or a spaced = (`clientSecret: swordfish`) and a credential in a sentence or under an unusual name stay, so read the report and remove them before filing. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
 
 **What to pass.** `llmClient` is the host app plus version (`Claude Code 2.1`, `Claude Desktop`, `Claude.ai web`, `ChatGPT desktop`, `Cursor`); `Claude` alone is not enough -- ask the user. When the server has no client self-report, or it names a transport wrapper (mcp-remote, mcp-proxy, fastmcp-remote, supergateway, or the Python SDK default identity those bridges send -- `mcp 0.1.0`, or `mcp` with no version), the result says so in missingContext: ask the user and never infer the host app or model from context. Wrapper detection reads only what THIS request self-reported; nothing is carried over from an earlier one. A legacy client names itself on `initialize` alone, so an ordinary tool call from one reports `not reported on this request` and the tool asks the user instead. `llmModel` is the model behind it (`Claude Opus 5`, `Sonnet 5`, `Haiku 4.5`, `GPT-5`); ask if unknown. `verbatimToolCalls` takes the exact failing call (tool name and args JSON) and the exact raw response or error text copied from the transcript -- never a paraphrase, the real wording is usually the diagnosis. `clientLogs` takes raw log lines from the client host for the failure window (Claude Desktop writes `mcp-server-*.log`; Claude Code has its own debug log), and also takes pasted `hub_get_logs` output. An `agent_behavior` report asks for `stepsToReproduce`, `verbatimToolCalls` and `clientLogs` exactly as a bug does, and renders the same sections.
 
-**Formatting the prose fields.** Put stack traces, JSON or tables in `expected`, `actual` or `stepsToReproduce` inside ``` fences, or indent every line -- an unfenced, unindented line over 100 characters is re-wrapped at word boundaries and a pasted payload loses its shape.
+**Formatting the prose fields.** Put stack traces, JSON or tables in `expected`, `actual` or `stepsToReproduce` inside ``` fences, or indent every line -- an unfenced, unindented line over 100 characters is re-wrapped at word boundaries and a pasted payload loses its shape. Line breaks in `title` become spaces, as an issue title is one line.
 
 **Log scoping.** `includeUnrelatedRecentLogs` defaults to false and only ever matters once the report is scoped: with no `failingTool`, `ruleId` or `nativeAppId` set, nothing is scoped out and the flag is a no-op.
 
-**What the report already carries.** The server reads the client name/version this very request declared and the protocol version it states (both visible in `hub_get_info.mcpClient`), whether the request came over the cloud relay or the LAN, and a snapshot of the app's toggles (read/write masters, developer mode, per-tool overrides, Origin enforcement, time budgets). Hub Security is reported as a boolean only. Long prose fields are word-wrapped; verbatim and log fields are not.
+**What the report already carries.** The server reads the client name/version this very request declared and the protocol version it states (both visible in `hub_get_info.mcpClient`), whether the request came over the cloud relay or the LAN, and a snapshot of the app's toggles (read/write masters, developer mode, per-tool overrides, local and cloud access, Origin enforcement, time budgets), the number of protected apps, the limits of a per-client token (its name in private mode only) and the hub's uptime, free memory, database size and safe mode. Hub Security is reported as a boolean only.
 
 
 ### hub_list_devices
