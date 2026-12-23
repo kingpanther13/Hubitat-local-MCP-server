@@ -723,6 +723,35 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.summary.showing.contains('3 of 10')
     }
 
+    @Unroll
+    def "via dispatch hub_get_memory_history refuses limit=#value before reading anything"() {
+        given:
+        settingsMap.enableRead = true
+
+        when:
+        def response = mcpDriver.callTool('hub_get_memory_history', [limit: value])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('limit must be a whole number of 0 or more')
+        hubGet.calls.empty
+
+        where:
+        value << ['5', 'abc', -1, 1.5G]
+    }
+
+    def "hub_get_memory_history limit 0 returns every entry"() {
+        given:
+        settingsMap.enableRead = true
+        def rows = (1..120).collect { i -> "2026-04-19 10:0${i},${100000 + i},0.1".toString() }
+        hubGet.register('/hub/advanced/freeOSMemoryHistory') { params -> rows.join('\n') }
+
+        expect:
+        script.toolGetMemoryHistory([limit: 0]).entries.size() == 120
+        script.toolGetMemoryHistory([:]).entries.size() == 100
+    }
+
     def "hub_get_memory_history handles empty response"() {
         given:
         settingsMap.enableRead = true

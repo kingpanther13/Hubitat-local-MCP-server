@@ -17996,6 +17996,9 @@ def updated() {}
         assert len(entries) <= 5, f"limit=5 but got {len(entries)} entries"
         summary = result["summary"]
         assert "totalEntries" in summary, "Summary missing 'totalEntries'"
+        for limit in (-1, "abc"):
+            self._expect_tool_refusal("hub_manage_diagnostics", {"tool": "hub_get_memory_history", "args": {"limit": limit}},
+                                      "limit must be a whole number of 0 or more")
 
     @test("system_tools")
     def test_get_logs_device_stats(self) -> None:

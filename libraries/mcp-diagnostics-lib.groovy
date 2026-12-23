@@ -1987,6 +1987,9 @@ def toolGetHubPerformance(args) {
 
 def toolGetMemoryHistory(args) {
 
+    if (args.limit != null && !_isWholeNumberIn(args.limit, 0L, Integer.MAX_VALUE)) {
+        throw new IllegalArgumentException("limit must be a whole number of 0 or more (0 returns all; got '${args.limit.toString().take(40)}').")
+    }
     def limit = args.limit != null ? args.limit : 100
 
     def rawText = hubInternalGet("/hub/advanced/freeOSMemoryHistory")
