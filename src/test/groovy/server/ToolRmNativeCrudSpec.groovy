@@ -765,6 +765,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.backup != null
         deletes == (force ? ['force'] : [])
         (force ? result.note : result.error).contains('read timed out')
+        force || result.note.contains('pass force=true')
 
         where:
         force << [false, true]

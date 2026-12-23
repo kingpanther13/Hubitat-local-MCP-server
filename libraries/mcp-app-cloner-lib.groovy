@@ -762,7 +762,7 @@ private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName
             try { disabled = toolSetAppDisabled([appId: newId, disabled: true]) } catch (Exception failure) { disabled = [error: failure.message] }
             if (disabled?.success != true) {
                 out.putAll([success: false, partial: true, error: "Rule ${newId} was restored, but it was disabled when it was backed up and could not be disabled: ${disabled?.error}".toString()])
-                out.note = "${out.note} Disable it with hub_set_app_disabled(disabled=true).".toString()
+                out.note = "${out.note} Disable it with hub_set_app_disabled(appId=${newId}, disabled=true).".toString()
             } else out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
         }
         return out
@@ -1519,7 +1519,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 out.success = false
                 out.partial = true
                 out.error = [out.error, "The rule was ${flag} when it was backed up, and rule ${ruleId} could not be ${flag}: ${r?.error}"].findAll { it }.join(" ").toString()
-                out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').".toString()
+                out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').${exists ? '' : ' Do not repeat the restore, which would create another copy.'}".toString()
             }
         }
         // Last: a disabled app's pages cannot be driven, and the steps above drive them.
@@ -1531,7 +1531,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 out.success = false
                 out.partial = true
                 out.error = [out.error, "App ${ruleId} was restored, but it was disabled when it was backed up and could not be disabled: ${off?.error}"].findAll { it }.join(" ").toString()
-                out.note = "${out.note} App ${ruleId} is enabled now: disable it with hub_set_app_disabled(appId=${ruleId}, disabled=true).".toString()
+                out.note = "${out.note} App ${ruleId} may be enabled: disable it with hub_set_app_disabled(appId=${ruleId}, disabled=true). Do not repeat the restore, which would create another copy.".toString()
             }
         }
         return out

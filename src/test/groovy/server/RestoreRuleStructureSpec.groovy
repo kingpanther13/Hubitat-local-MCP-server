@@ -1017,7 +1017,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         where:
         scenario                 | opts                                                                                   | error                   | note                                              | ruleId | recorded
         'unfinished rule stays'  | [refuse: "unfinished native rule model", deleteResult: [success: false]]               | "unfinished native"     | "200, is still there: delete it"                  | 200    | 0
-        'cannot be disabled'     | [disableResult: [success: false, error: "still enabled"]]                              | "could not be disabled: still enabled" | "hub_set_app_disabled(disabled=true)" | 200 | 1
+        'cannot be disabled'     | [disableResult: [success: false, error: "still enabled"]]                              | "could not be disabled: still enabled" | "hub_set_app_disabled(appId=200, disabled=true)" | 200 | 1
         'controller half done'   | [make: [success: false, partial: true, error: "event not set", note: "Rule 201 was opened"]] | "event not set"   | "Rule 201 was opened"                             | null   | 0
     }
 
@@ -1644,7 +1644,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         where:
         saved                                                      | works | partial | note
         [disabled: true]                                           | true  | false   | 'so it is disabled again'
-        [disabled: true]                                           | false | true    | 'hub_set_app_disabled(appId=200, disabled=true)'
+        [disabled: true]                                           | false | true    | 'hub_set_app_disabled(appId=200, disabled=true). Do not repeat the restore'
         [childApps: [[id: 251, label: "Desk <b>1</b> pushed"]]]    | true  | true    | "does not hold: 251 'Desk 1 pushed'"
         [childDevices: [[id: 45, name: "Movie scene"]]]            | true  | false   | "child devices: 45 'Movie scene'"
     }

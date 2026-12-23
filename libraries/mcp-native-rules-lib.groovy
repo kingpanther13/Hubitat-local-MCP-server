@@ -2747,7 +2747,7 @@ def toolDeleteNativeApp(args) {
         // After the backup, whose own refusal names an app that is missing or broken.
         if (unread && !force) return [success: false, appId: appId, mode: "delete", backup: backup,
             error: "Whether app ${appId} has child apps or child devices could not be read: ${unread}".toString(),
-            note: "Nothing was deleted, because the hub would delete them with it. Retry."]
+            note: "Nothing was deleted, because the hub would delete them with it. Retry, or pass force=true to delete the app with anything under it."]
 
         try {
             if (stateOnly) {
