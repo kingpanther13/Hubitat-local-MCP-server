@@ -17164,6 +17164,27 @@ def updated() {}
                              ({"recordSnapshot": "true"}, "recordSnapshot must be true or false"),
                              ({"trendPoints": "5"}, "trendPoints must be a whole number of 1 or more")):
             self._expect_tool_refusal("hub_manage_diagnostics", {"tool": "hub_get_metrics", "args": args}, needle)
+        # A history file that does not start with the trend header is refused, never overwritten.
+        name, foreign, saved = "mcp-performance-history.csv", "BAT_E2E not a trend history", None
+        listed = self.client.call_tool("hub_list_files", {"filter": name})
+        if any(f.get("name") == name for f in listed["files"]):
+            saved = self.client.call_tool("hub_read_file", {"fileName": name, "length": 60000})
+            assert saved.get("hasMore") is not True, f"{name} is too long to put back, so it was not touched: {saved.get('totalLength')}"
+        copies = []
+        try:
+            copies.append(self.client.call_tool("hub_write_file", {"fileName": name, "content": foreign, "confirm": True}).get("backupFile"))
+            refused = self.client.call_tool_failure("hub_manage_diagnostics", {"tool": "hub_get_metrics", "args": {"recordSnapshot": True}})
+            assert "does not start with the trend history header" in str(refused.get("error")) and refused.get("current"), refused
+            kept = self.client.call_tool("hub_read_file", {"fileName": name})
+            assert kept.get("content") == foreign, f"the refused snapshot changed the file: {kept}"
+        finally:
+            if saved is None:
+                gone = self.client.call_tool_result("hub_delete_file", {"fileName": name, "confirm": True})
+            else:
+                gone = self.client.call_tool_result("hub_write_file", {"fileName": name, "content": saved["content"], "confirm": True})
+            copies.append(gone.get("backupFile"))
+            for copy in filter(None, copies):
+                self.client.call_tool_result("hub_delete_file", {"fileName": copy, "confirm": True})
 
     @test("system_tools")
     def test_get_memory_history(self) -> None:
@@ -17488,6 +17509,9 @@ def updated() {}
             raise AssertionError(f"past logs {args} still in progress after 10 reads")
         def past_key(r):
             return (r.get("time") or r.get("name"), r.get("message"))
+        # Paging has no default limit: a full first page of a longer log leads on.
+        full = past_page(cursor="", pageSize=100)
+        assert (full["matched"] > 100) == bool(full.get("nextCursor")), f"{full['matched']} rows, cursor {full.get('nextCursor')}"
         first_past = past_page(fresh=True)
         assert first_past.get("nextCursor"), f"a past log of 3+ rows must offer a second page: {first_past}"
         expected_past = [past_key(r) for r in past_page(cursor=first_past["nextCursor"])["entries"]]
@@ -17571,6 +17595,8 @@ def updated() {}
         for args, needle in (({"mode": "past", "level": "warn", "minLevel": "info"}, "level and minLevel are mutually exclusive"),
                              ({"mode": "mcp", "summary": True, "cursor": "5"}, "summary returns counts, not pages: drop cursor"),
                              ({"mode": "mcp", "minLevel": "fatal"}, "minLevel must be one of"),
+                             ({"mode": "past", "deviceId": "0"}, "deviceId must be a positive whole number of at most 9 digits"),
+                             ({"mode": "past", "appId": "9999999999"}, "appId must be a positive whole number of at most 9 digits"),
                              ({"mode": "mcp", "summary": "true"}, "summary must be true or false"),
                              ({"mode": "hubEvents", "minLevel": "warn"}, "minLevel applies to past, mcp"),
                              ({"mode": "mcp", "fresh": True}, "Parameters fresh do not apply to log mode 'mcp'"),

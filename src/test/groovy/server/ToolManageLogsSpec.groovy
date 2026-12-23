@@ -415,8 +415,83 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
         then:
         result.truncated == true
-        result.note.contains('truncated')
+        result.note.contains('cut to 200 characters')
         result.entries.every { it.message.length() <= 200 }
+    }
+
+    def "hub_get_logs past with limit 0 keeps the newest rows that fit and counts the ones it left out"() {
+        given: 'more rows than fit even with their messages cut; quotes count twice over the relay'
+        settingsMap.enableRead = true
+        def lines = (1..1500).collect { i -> "2026-09-06 12:00:00.000\tINFO\tapp|1|A|row ${i} ${'"' * 300}".toString() }
+        hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(lines) }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_logs', [limit: 0])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        !inner.containsKey('responseTooLarge')
+        inner.truncated == true
+        inner.matched == 1500
+        inner.entries[0].message.startsWith('app|1|A|row 1500 ')
+        inner.count == inner.entries.size()
+        inner.count > 50
+        inner.rowsOmitted == 1500 - inner.count
+        inner.note.contains("oldest ${inner.rowsOmitted} of these rows were left out")
+    }
+
+    def "hub_get_logs past joins the rows the hub splits a multi-line message into"() {
+        given: 'rows as the hub sends them, one per line of a message'
+        settingsMap.enableRead = true
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson([
+                '2026-12-23 05:07:32.650\tINFO \tdev|7|Rig|AA one', 'AA two', 'AA three\ttab',
+                '2026-12-23 05:07:32.672\tWARN \tapp|7|Server|next',
+                '2026-12-23 05:07:32.700\tINFO \tplain hub line\twith a tab'
+            ])
+        }
+
+        when:
+        def result = script.toolGetHubLogs([:])
+        def later = script.toolGetHubLogs([pattern: 'AA two'])
+
+        then:
+        result.total == 3
+        result.entries*.message == ['plain hub line\twith a tab', 'app|7|Server|next', 'dev|7|Rig|AA one\nAA two\nAA three\ttab']
+        result.entries*.level == ['INFO', 'WARN', 'INFO']
+        later.entries*.name == ['Rig']
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_logs pages reach every row past the default limit, and a passed limit still caps them (#mode)"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson((1..130).collect { "2026-09-06 12:00:00.000\tINFO\tapp|1|A|row ${it}".toString() })
+        }
+        hubGet.register('/logs/json') { params ->
+            JsonOutput.toJson([deviceStats: (1..130).collect { [id: it, name: "D${it}".toString(), pct: it] }])
+        }
+
+        when:
+        def unpaged = script.toolGetHubLogs([mode: mode])
+        def first = script.toolGetHubLogs([mode: mode, cursor: ''])
+        def second = script.toolGetHubLogs([mode: mode, cursor: first.nextCursor])
+        def capped = script.toolGetHubLogs([mode: mode, cursor: '', pageSize: 50, limit: 60])
+        def cappedEnd = script.toolGetHubLogs([mode: mode, cursor: capped.nextCursor, pageSize: 50, limit: 60])
+
+        then:
+        unpaged.count == byDefault
+        first.count == 100
+        second.count == 30
+        !second.containsKey('nextCursor')
+        cappedEnd.count == 10
+        !cappedEnd.containsKey('nextCursor')
+
+        where:
+        mode      | byDefault
+        'past'    | 100
+        'devices' | 20
     }
 
     def "hub_get_logs handles empty hub response gracefully"() {
@@ -1041,7 +1116,10 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'past'           | [since: 'yesterday']            || 'Cannot parse since'
         'past'           | [since: '1h', until: '2h']      || 'until must be later than since'
         'past'           | [deviceId: '5', appId: '6']     || 'mutually exclusive'
-        'scheduledJobs'  | [appId: 'x']                    || 'appId must be numeric'
+        'scheduledJobs'  | [appId: 'x']                    || "appId must be a positive whole number of at most 9 digits (got 'x')"
+        'past'           | [appId: '0']                    || "appId must be a positive whole number of at most 9 digits (got '0')"
+        'past'           | [deviceId: '0']                 || "deviceId must be a positive whole number of at most 9 digits (got '0')"
+        'devices'        | [deviceId: '99999999999999999999'] || 'deviceId must be a positive whole number'
         'past'           | [patterns: ['ok', '(']]         || 'Invalid regex patterns[1]'
         'nope'           | [:]                             || 'Invalid log mode'
         'scheduledJobs'  | [pageSize: 0]                   || 'pageSize must be a whole number from 1 to 100'
@@ -4049,7 +4127,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         ])
 
         when:
-        def result = script.toolGetDebugLogs([component: 'rules'])
+        def result = script.toolGetDebugLogs([component: 'Rules'])
 
         then:
         result.count == 2
@@ -4154,6 +4232,19 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
         then:
         result.modes.mcp.entries*.message == ['second line']
+    }
+
+    def "hub_get_logs mode=mcp with a cursor pages every stored entry, not the default 50"() {
+        given:
+        seedDebugLogHistory([
+            entries: (1..60).collect { [timestamp: it as Long, level: 'info', component: 'c', message: "m${it}".toString()] },
+            config: [logLevel: 'debug', maxEntries: 100]
+        ])
+
+        expect:
+        script.toolGetHubLogs([mode: 'mcp']).count == 50
+        script.toolGetHubLogs([mode: 'mcp', cursor: '']).count == 60
+        script.toolGetHubLogs([mode: ['mcp', 'status']]).modes.mcp.count == 50
     }
 
     def "hub_get_logs mode=mcp with limit 0 returns every stored entry"() {

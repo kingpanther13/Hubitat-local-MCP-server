@@ -370,8 +370,7 @@ private Map _parseHubLogLine(String line) {
     if (!line?.trim()) return null
     def parts = line.split("\t", -1)
     if (parts.size() < 2) return null
-    if (parts.size() >= 3 && (parts.size() == 3 || parts[2].startsWith('app|') || parts[2].startsWith('dev|')) &&
-        (parts[0] ==~ /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?/)) {
+    if (parts.size() >= 3 && (parts[0] ==~ /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?/)) {
         String message = parts[2..-1].join("\t").trim()
         def source = message.split("\\|", 4)
         boolean identified = source.size() == 4 && (source[0] in ["app", "dev"])
@@ -778,8 +777,10 @@ private Map _logsQuery(Map args, String mode) {
     }
     String deviceId = args.deviceId?.toString()?.trim() ?: null
     String appId = args.appId?.toString()?.trim() ?: null
-    if (deviceId) _validateNativeDeviceId(deviceId)
-    if (appId && !appId.isInteger()) throw new IllegalArgumentException("appId must be numeric: ${appId}")
+    // The hub answers an id it cannot read, 0 included, with every owner's rows.
+    [deviceId: deviceId, appId: appId].each { key, id ->
+        if (id && !(id ==~ /[1-9]\d{0,8}/)) throw new IllegalArgumentException("${key} must be a positive whole number of at most 9 digits (got '${id}')")
+    }
     if (args.sortBy != null && !(args.sortBy in ["pct", "count", "total", "stateSize", "name"])) {
         throw new IllegalArgumentException("sortBy must be one of pct, count, total, stateSize, name (got '${args.sortBy}')")
     }
@@ -794,9 +795,11 @@ private Map _logsQuery(Map args, String mode) {
         throw new IllegalArgumentException("limit must be a whole number: 0 for every row, or the most rows to return (got '${args.limit}')")
     }
     _logsCheckPageSize(args.pageSize)
-    // Defaults: the newest 100 log lines and events, the 20 busiest stat rows, every other row.
+    // Defaults: the newest 100 log lines and events, the 20 busiest stat rows, every other row. A paged
+    // call has none, since its pages would end there as if the list did.
     int limit
     if (args.limit != null) limit = args.limit as Integer
+    else if (args.cursor != null || args.pageSize != null) limit = 0
     else if (mode in ["devices", "apps"]) limit = 20
     else if (mode in ["past", "locationEvents", "hubEvents"]) limit = 100
     else limit = 0
@@ -904,8 +907,8 @@ def toolGetHubLogs(args) {
                 Map tabArgs = args
                 if (m in ["mcp", "status"] && args.pageSize != null) {
                     tabArgs = args.subMap(args.keySet() - ["pageSize"])
-                    if (m == "mcp" && args.limit == null) tabArgs.limit = args.pageSize
                 }
+                if (m == "mcp" && args.limit == null) tabArgs = tabArgs + [limit: args.pageSize ?: 50]
                 Map r
                 try {
                     r = toolGetHubLogs(tabArgs + [mode: m] + paging)
@@ -1168,13 +1171,23 @@ private Map _pastLogs(Map args, Map query) {
             mcpLogError("monitoring", "/logs/past/json is not JSON", e)
         }
         if (!(rows instanceof List)) throw new IllegalStateException("Unexpected /logs/past/json response: expected a JSON array")
+        // The hub sends each line of a multi-line message as its own row; only the first starts with a time.
+        List lines = []
+        boolean timed = false
+        for (row in rows) {
+            String text = row?.toString() ?: ""
+            boolean starts = (text =~ /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?\t/).find()
+            if (timed && !starts) lines[-1] = lines[-1] + "\n" + text
+            else lines << text
+            timed = timed || starts
+        }
         // Current rows carry hub-local time; legacy five-column rows carry UTC.
         TimeZone hubZone = _hubTimeZone()
         List fields = _logsSearchFields("past")
         List entries = []
         int unparseable = 0
-        for (line in rows.reverse()) {
-            Map entry = _parseHubLogLine(line?.toString())
+        for (line in lines.reverse()) {
+            Map entry = _parseHubLogLine(line)
             if (entry == null) continue
             boolean hubLocal = entry.remove("hubLocalTime") == true
             entry.remove("sourceId")
@@ -1191,17 +1204,30 @@ private Map _pastLogs(Map args, Map query) {
         // are and _logsPage only limits and pages them.
         Map out = [mode: "past"] + (args.summary == true ? [matched: entries.size()] + _logsSummary(entries, "name") :
             _logsPage("past", entries, query + [patterns: [list: []], since: null, until: null, deviceId: null, appId: null]))
-        out.total = rows.size()
+        out.total = lines.size()
         if (unparseable > 0) out.timeFilterUnparseable = unparseable
         if (fetchedAt != null) out.snapshot = [fetchedAt: fetchedAt, ageMs: Math.max(0L, now() - (fetchedAt as Long))]
         if (args.summary == true) {
             _pastLogsNoiseNote(out, entries.count { _isBenignRmInternalNoise(it.message) } as int)
             return out
         }
-        if ((out.entries.sum(0) { (it.message?.length() ?: 0) + (it.name?.length() ?: 0) + 120 } as int) > _responseSizeLimitBytes()) {
+        int budget = _responseSizeLimitBytes() - 2048
+        if (_toolResultEnvelopeBytes(out) > budget) {
             out.entries.each { it.message = it.message?.take(200) }
             out.truncated = true
-            out.note = "Log messages truncated to fit response size limit"
+            out.note = "Messages cut to 200 characters to fit the response size limit."
+            // A page's rows fit once cut; an unpaged read drops its oldest rows until it fits.
+            int all = out.entries.size()
+            int bytes = _toolResultEnvelopeBytes(out)
+            while (query.cursor == null && bytes > budget && out.entries.size() > 1) {
+                out.entries = out.entries.take(Math.max(1, (int) (out.entries.size() * 0.95d * budget / bytes)))
+                bytes = _toolResultEnvelopeBytes(out)
+            }
+            if (out.entries.size() < all) {
+                out.count = out.entries.size()
+                out.rowsOmitted = all - out.count
+                out.note = out.note + " The oldest ${out.rowsOmitted} of these rows were left out; page with cursor '' to read them all.".toString()
+            }
         }
         _pastLogsNoiseNote(out, out.entries.count { _isBenignRmInternalNoise(it.message) } as int)
         return out
@@ -1829,6 +1855,8 @@ def toolGetHubPerformance(args) {
             if (existingBytes) {
                 def csvText = new String(existingBytes, "UTF-8")
                 def csvLines = csvText.split("\n")
+                // Not this tool's file: a write would destroy it.
+                if (csvText.trim() && !csvLines[0].startsWith("timestamp,")) throw new IllegalStateException("it does not start with the trend history header")
                 for (int i = 1; i < csvLines.size(); i++) {
                     if (csvLines[i]?.trim()) history << csvLines[i].trim()
                 }
@@ -1863,9 +1891,8 @@ def toolGetHubPerformance(args) {
         // Parse recent trend points for response
         def trends = []
         int skippedRows = 0
-        def startIdx = Math.max(0, history.size() - trendPoints)
-        for (int i = startIdx; i < history.size(); i++) {
-            def parts = history[i].split(",", -1)
+        for (row in history) {
+            def parts = row.split(",", -1)
             if (parts.size() < 5) skippedRows++
             else {
                 try {
@@ -1885,6 +1912,7 @@ def toolGetHubPerformance(args) {
                 }
             }
         }
+        trends = trends.drop(Math.max(0, trends.size() - (trendPoints as int)))
 
         mcpLog("info", "monitoring", "Hub performance snapshot recorded=${recordSnapshot && !saveError}, trendPoints=${trends.size()}")
         // Trend rows exist only where a call passed recordSnapshot=true; say so when they are missing
@@ -3356,7 +3384,7 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    mode: [anyOf: [[type: "string", enum: _logsModeArgs().keySet() as List], [type: "array", items: [type: "string", enum: _logsModeArgs().keySet() as List]]], default: "past", description: "A Logs page tab, or a list of them. past = log history; devices/apps = runtime stats; mcp = this app's own log; status = its level[[FLAT_TRIM]]; locationEvents = mode, HSM and variable changes; hubEvents = reboots and low memory. A list takes only arguments every listed tab accepts[[/FLAT_TRIM]]."],
+                    mode: [anyOf: [[type: "string", enum: _logsModeArgs().keySet() as List], [type: "array", items: [type: "string", enum: _logsModeArgs().keySet() as List]]], default: "past", description: "A Logs page tab, or a list of them. past = log history; devices/apps = runtime stats; mcp = this app's own log; status = its level[[FLAT_TRIM]]; locationEvents = mode, HSM and variable changes; hubEvents = reboots, backups and low memory. A list takes only arguments every listed tab accepts[[/FLAT_TRIM]]."],
                     level: [type: "string", enum: ["trace", "debug", "info", "warn", "error", "all"], description: "past and mcp."],
                     minLevel: [type: "string", enum: ["trace", "debug", "info", "warn", "error"], description: "past and mcp: this level and more severe. Not with level."],
                     summary: [type: "boolean", description: "past and mcp: byLevel and bySource counts instead of rows."],
@@ -3368,7 +3396,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     patternMode: [type: "string", enum: ["any", "all"], description: "Default any."],
                     since: [type: ["string", "integer"], description: "past and events: rows after this time[[FLAT_TRIM]], so a returned time never repeats[[/FLAT_TRIM]]. '90s', '30m', '2h', '7d', a time as rows show it, ISO-8601 with a zone, or epoch ms[[FLAT_TRIM]]; no zone = hub time[[/FLAT_TRIM]]."],
                     until: [type: ["string", "integer"], description: "Rows at or before this time."],
-                    sortBy: [type: "string", enum: ["pct", "count", "total", "stateSize", "name"], description: "devices and apps only: row order, default pct (% busy)."],
+                    sortBy: [type: "string", enum: ["pct", "count", "total", "stateSize", "name"], description: "devices and apps only: row order, default pct (share of all listed run time)."],
                     limit: [type: "integer", description: "Max rows; 0 = all."],
                     component: [type: "string", description: "mcp: component substring."],
                     ruleId: [type: "string", description: "mcp: custom rule id."],
@@ -3387,7 +3415,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     jobId: [type: "string", description: "Job id from hub_get_logs(mode='scheduledJobs')."],
                     appId: [type: ["string", "integer"], description: "scheduledJobs: delete every job of this app."],
                     deviceId: [type: ["string", "integer"], description: "scheduledJobs: delete every job of this device."],
-                    confirm: [type: "boolean", description: "Required true except for mcp."]
+                    confirm: [type: "boolean", description: "Required true except for mcp, which takes none."]
                 ],
                 required: ["mode"]
             ]

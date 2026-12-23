@@ -491,6 +491,53 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         'a bad row among good'    | ['notatime,1,2,3,4', "${1234567890000L - 60000L},1,2,3,4"]   || 1      | ''                               | 1
     }
 
+    def "unreadable history rows do not use up trendPoints"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 0G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '100000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '50' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '100' }
+        def rows = (1..4).collect { "${1234567890000L - (5 - it) * 1000L},${it},2,3,4".toString() } + ['junk', 'more junk']
+        script.metaClass.downloadHubFile = { String fileName -> (['timestamp,freeMemoryKB,internalTempC,databaseSizeMB,uptimeSeconds'] + rows).join('\n').getBytes('UTF-8') }
+
+        when:
+        def result = script.toolGetHubPerformance([trendPoints: 2])
+
+        then:
+        result.trends*.freeMemoryKB == [3, 4]
+        result.trendRowsSkipped == 2
+        result.trendPointsAvailable == 6
+    }
+
+    @Unroll
+    def "hub_get_metrics never overwrites a file that is not its trend history: #label"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 0G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '100000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '50' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '100' }
+        def uploads = 0
+        script.metaClass.downloadHubFile = { String fileName -> text.getBytes('UTF-8') }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> uploads++ }
+
+        when:
+        def result = script.toolGetHubPerformance([recordSnapshot: true])
+
+        then:
+        uploads == written
+        (result.success == false) == (written == 0)
+        (result.error ?: '').contains('does not start with the trend history header') == (written == 0)
+
+        where:
+        label             | text                || written
+        'one line'        | 'my notes'          || 0
+        'several lines'   | 'my notes\nline two' || 0
+        'an empty file'   | ''                  || 1
+        'a blank file'    | '\n'               || 1
+    }
+
     @Unroll
     def "hub_get_metrics says when a snapshot was not saved and keeps the history on file: #label"() {
         given:

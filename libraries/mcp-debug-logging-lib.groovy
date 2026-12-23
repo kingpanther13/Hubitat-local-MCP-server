@@ -8,7 +8,7 @@ def toolGetDebugLogs(args) {
     }
     List levels = _logsFilterArgs(args)
     // 0 = every entry: the log keeps at most 100, under the 200-entry cap.
-    int limit = 50
+    int limit = args.cursor != null ? 200 : 50
     if (args.limit != null) limit = (args.limit as Long) == 0L ? 200 : (Math.min(args.limit as Long, 200L) as int)
     def component = args.component
     def ruleId = args.ruleId
@@ -25,7 +25,8 @@ def toolGetDebugLogs(args) {
         logs = logs.findAll { it.level in levels }
     }
     if (component) {
-        logs = logs.findAll { it.component?.contains(component) }
+        String part = component.toString().toLowerCase()
+        logs = logs.findAll { it.component?.toString()?.toLowerCase()?.contains(part) }
     }
     if (ruleId) {
         logs = logs.findAll { it.ruleId == ruleId }
