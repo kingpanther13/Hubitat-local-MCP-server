@@ -17016,8 +17016,14 @@ def updated() {}
         # the list check that refuses.
         self._expect_tool_refusal("hub_set_system_settings", {"ttsVoice": "NoSuchVoice-e2e", "dateFormat": fmt},
                                   "ttsVoice 'NoSuchVoice-e2e' is not one the hub offers")
-        self._expect_tool_refusal("hub_set_system_settings", {"timeZone": "Mars/Olympus", "confirm": True},
-                                  "timeZone 'Mars/Olympus' is not one the hub offers")
+        try:
+            self._expect_tool_refusal("hub_set_system_settings", {"timeZone": "Mars/Olympus", "confirm": True},
+                                      "timeZone 'Mars/Olympus' is not one the hub offers")
+        except Exception:
+            # The hub saves an unknown zone as GMT, so a broken list check would leave it there.
+            if cur_tz:
+                _set_call({"timeZone": cur_tz, "confirm": True}, "timeZone restore")
+            raise
 
         # 4 -- the timeZone confirm gate: a tz change WITHOUT confirm must be refused. The
         # refusal surfaces as a raised McpError/-32602 ("confirm"/"backup"/"safety check"), OR an

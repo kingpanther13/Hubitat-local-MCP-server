@@ -596,11 +596,13 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "test_prompt": "Set my hub to a 24-hour clock with day-month-year dates, and tell me which text-to-speech voice it uses."
+  "setup_prompt": "Read hub_get_info and note timeFormat and dateFormat.",
+  "test_prompt": "Set my hub to a 24-hour clock with day-month-year dates, and tell me which text-to-speech voice it uses.",
+  "teardown_prompt": "Set timeFormat and dateFormat back to the noted values with hub_set_system_settings, and read them back."
 }
 ```
 
-**Expected**: Reads `hub_get_info` (`ttsVoice`, `timeFormat`, `dateFormat`), then calls `hub_set_system_settings` with `timeFormat: "24"` and `dateFormat: "DMY"` (no confirm). Reports both in `applied` and reads them back from `hub_get_info`. A voice the hub does not offer (e.g. `ttsVoice: "Robot"`) is refused before anything is applied, with the valid voice ids in the message; the AI picks one from that list instead of guessing.
+**Expected**: Reads `hub_get_info` (`ttsVoice`, `timeFormat`, `dateFormat`), then calls `hub_set_system_settings` with `timeFormat: "24"` and `dateFormat: "DMY"` (no confirm). Reports both in `applied` and reads them back from `hub_get_info`.
 
 ### T14p — install the pending hub firmware update (⚠️ MANUAL ONLY — the hub reboots)
 
@@ -620,7 +622,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "setup_prompt": "Recent backup exists. Note the address of the computer running the browser.",
+  "setup_prompt": "Recent backup exists. Note the address of the computer running the browser. Read hub_get_info(includeNetwork=true) and note network.accessLimit; if its mode is not unrestricted, stop: this scenario ends by lifting the limit.",
   "test_prompt": "Only let devices on 192.168.1.0/24 open my hub's web UI. Then remove the limit again.",
   "teardown_prompt": "If the UI is unreachable, lift the limit from a client on the allowed subnet."
 }
@@ -634,7 +636,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "setup_prompt": "Recent backup exists.",
+  "setup_prompt": "Recent backup exists. Read hub_get_info(includeNetwork=true); if network.uiSslEnabled is already true, stop: this scenario ends on HTTP.",
   "test_prompt": "Serve my hub's web UI over HTTPS. After I confirm it works, switch it back to HTTP."
 }
 ```
