@@ -1942,6 +1942,50 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         [enabled: true, refresh_secret: true]    | [source: 'new source', confirm: true] || 'Unknown oauth field: refresh_secret'
     }
 
+    def "hub_update_app refuses a non-boolean oauth flag, a non-string credential or a non-numeric appId before any hub call"() {
+        given:
+        enableWrite()
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new AssertionError('unexpected write') }
+        hubGet.register('/app/updateOAuth') { params -> throw new AssertionError('unexpected OAuth call') }
+
+        when:
+        script.toolUpdateAppCode([appId: appId, oauth: oauth, confirm: true] + extra)
+
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains(named)
+        !failure.message.contains('sec-value')
+        hubGet.calls.isEmpty()
+
+        where:
+        appId  | oauth                                    | extra                 || named
+        '174'  | [enabled: 'true']                        | [:]                   || "oauth.enabled must be a JSON boolean (true or false, unquoted), got 'true'"
+        '174'  | [enabled: 'true']                        | [source: 'new src']   || 'oauth.enabled must be a JSON boolean'
+        '174'  | [enabled: true, refreshSecret: 1]        | [:]                   || "oauth.refreshSecret must be a JSON boolean (true or false, unquoted), got '1'"
+        '174'  | [enabled: true, clientId: 5]             | [:]                   || 'oauth.clientId must be a string'
+        '174'  | [enabled: true, clientSecret: ['sec-value']] | [:]               || 'oauth.clientSecret must be a string'
+        'abc'  | [enabled: true]                          | [:]                   || "appId must be an integer app code id (got 'abc')"
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_app via dispatch refuses a string oauth.enabled before any hub call (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        hubGet.register('/app/updateOAuth') { params -> throw new AssertionError('unexpected OAuth call') }
+
+        when:
+        def response = mcpDriver.callTool('hub_update_app', [appId: '174', oauth: [enabled: 'true'], confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('oauth.enabled must be a JSON boolean')
+        hubGet.calls.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
     def "hub_update_app oauth-only enables OAuth and returns the (hub-generated) creds with no source change"() {
         given:
         enableWrite()

@@ -151,13 +151,14 @@ private boolean _isLegacyDashboardParentType(String t) {
     return t && t.startsWith("Hubitat") && t.endsWith("Dashboard")
 }
 
-// Dashboard ids are numeric; reject anything else so a bad value can't be spliced into a path.
+// Dashboard ids are app ids: digits within the Integer range. Anything else could be spliced into
+// a path, or overflow a later toInteger().
 private String _requireDashboardId(rawId, String param, String verbNote) {
     def s = rawId?.toString()?.trim()
     if (!s) {
         throw new IllegalArgumentException("${param} is required (the dashboard id${verbNote}). Call hub_list_dashboards to find it.")
     }
-    if (!(s ==~ /\d+/)) {
+    if (!(s ==~ /\d+/) || !s.isInteger()) {
         throw new IllegalArgumentException("${param} must be a numeric dashboard id; got '${rawId}'. Call hub_list_dashboards to find it.")
     }
     return s

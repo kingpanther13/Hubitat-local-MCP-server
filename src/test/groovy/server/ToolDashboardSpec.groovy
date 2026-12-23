@@ -512,6 +512,35 @@ class ToolDashboardSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
     }
 
+    def "#tool refuses a dashboard id outside the Integer range before any hub call"() {
+        given:
+        enableWrite()
+
+        when:
+        script.executeTool(tool, args)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "${param} must be a numeric dashboard id; got '4294967297'. Call hub_list_dashboards to find it."
+        hubGet.calls.isEmpty()
+
+        where:
+        tool                   | args                                                       | param
+        'hub_get_dashboard'    | [dashboardId: '4294967297']                                | 'dashboardId'
+        'hub_update_dashboard' | [dashboardId: '4294967297', name: 'X']                     | 'dashboardId'
+        'hub_delete_dashboard' | [dashboardId: '4294967297', confirm: true]                 | 'dashboardId'
+        'hub_create_dashboard' | [sourceId: '4294967297']                                   | 'sourceId'
+    }
+
+    def "the largest Integer dashboard id still passes the id check"() {
+        when:
+        def r = script.toolGetDashboard([dashboardId: '2147483647'])
+
+        then: 'it reaches the lookup and is simply not found'
+        r.success == false
+        r.error.contains('No dashboard found')
+    }
+
     def "get enriches a child-app-sourced match from /installedapp/configure/json (tiles, devices, pins)"() {
         given: 'the list is child-app-sourced (id+name only); the app-config page carries the full settings'
         hubGet.register('/dashboard/all') { params -> '[]' }
@@ -1446,6 +1475,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         def ok = callDashboard(gatewayMode, 'hub_read_dashboards', 'hub_get_dashboard', [dashboardId: '412'])
         def missing = callDashboard(gatewayMode, 'hub_read_dashboards', 'hub_get_dashboard', [dashboardId: '9999'])
         def bad = callDashboard(gatewayMode, 'hub_read_dashboards', 'hub_get_dashboard', [dashboardId: 'abc'])
+        def huge = callDashboard(gatewayMode, 'hub_read_dashboards', 'hub_get_dashboard', [dashboardId: '4294967297'])
 
         then:
         ok.result.isError != true
@@ -1461,6 +1491,8 @@ class ToolDashboardSpec extends ToolSpecBase {
         and: 'a bad id is a validation failure, not a protocol error'
         bad.result.isError == true
         resultText(bad).contains('numeric')
+        huge.result.isError == true
+        resultText(huge).contains("dashboardId must be a numeric dashboard id; got '4294967297'")
 
         where:
         gatewayMode << [true, false]
@@ -1560,6 +1592,24 @@ class ToolDashboardSpec extends ToolSpecBase {
 
         where:
         gatewayMode << [true, false]
+    }
+
+    def "#tool with an id outside the Integer range via dispatch (gateway=#gatewayMode) is a validation refusal before any hub call"() {
+        given:
+        enableWrite()
+
+        when:
+        def resp = callDashboard(gatewayMode, 'hub_manage_dashboards', tool, args)
+
+        then:
+        resp.result.isError == true
+        resultText(resp).contains("dashboardId must be a numeric dashboard id; got '4294967297'")
+        hubGet.calls.isEmpty()
+
+        where:
+        [gatewayMode, tool, args] << [[true, false], [
+            ['hub_update_dashboard', [dashboardId: '4294967297', name: 'X']],
+            ['hub_delete_dashboard', [dashboardId: '4294967297', confirm: true]]]].combinations().collect { g, ta -> [g, ta[0], ta[1]] }
     }
 
     def "an Easy copy warns when the source theme was unreadable (child-app fallback), and not when it was read"() {

@@ -228,9 +228,11 @@ def toolWriteFile(args) {
     requireDestructiveConfirm(args.confirm)
     if (!args.fileName) throw new IllegalArgumentException("fileName is required.")
     if (args.content == null) throw new IllegalArgumentException("content is required.")
+    // toString() on an object or list would save Groovy's map syntax, not JSON.
+    if (!(args.content instanceof String)) throw new IllegalArgumentException("content must be a string (serialize JSON yourself before writing); got: ${_describeValueForError(args.content)}")
     String fileName = args.fileName.toString()
     _filesRequireRootName(fileName, "hub_write_file")
-    String content = args.content.toString()
+    String content = args.content
 
     byte[] existingBytes = null
     String downloadError = "the hub returned no content"

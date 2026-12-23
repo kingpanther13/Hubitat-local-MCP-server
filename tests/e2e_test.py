@@ -6181,6 +6181,10 @@ class TestRunner:
             "tool": "hub_update_dashboard",
             "args": {"id": dash_id, "name": f"{dash_name} Bare", "deviceIds": upd_devices}},
             "Unknown hub_update_dashboard argument: id")
+        for tool, args in (("hub_update_dashboard", {"dashboardId": "4294967297", "name": f"{dash_name} Huge"}),
+                           ("hub_delete_dashboard", {"dashboardId": "4294967297", "confirm": True})):
+            self._expect_tool_refusal("hub_manage_dashboards", {"tool": tool, "args": args},
+                                      "dashboardId must be a numeric dashboard id; got '4294967297'")
         # An options key, value or shape the tool would ignore turns real settings off, so it is refused.
         before_bad_options = self._read_dashboard(dash_id)
         assert isinstance(before_bad_options, dict) and before_bad_options.get("name") == dash_name, \
@@ -13942,6 +13946,10 @@ def updated() {}
                 "appId": code_app_id, "oauth": {"refresh_secret": True}, "confirm": True}},
                 "Unknown oauth field: refresh_secret")
             assert "refreshSecret" in refusal, f"oauth old-name refusal does not list refreshSecret: {refusal[:300]}"
+            # A string flag is refused, not read as false (it used to turn OAuth off).
+            self._expect_tool_refusal("hub_manage_code", {"tool": "hub_update_app", "args": {
+                "appId": code_app_id, "oauth": {"enabled": "true"}, "confirm": True}},
+                "oauth.enabled must be a JSON boolean")
             # This asserts SUCCESS outright. It used to accept a structured failure as a pass,
             # which is exactly how a live 404 hid for months: the tool embedded the querystring
             # in the request PATH, which the platform's http client treats as literal path
@@ -16572,6 +16580,11 @@ def updated() {}
                     for tool, extra in (("hub_read_file", {}), ("hub_delete_file", {"confirm": True}),
                                         ("hub_write_file", {"content": "x", "confirm": True})):
                         self._expect_tool_refusal(tool, {"fileName": "my file.txt", **extra}, "Invalid file name 'my file.txt'")
+                    # An object would be saved as Groovy map text, not JSON, so it is refused unwritten.
+                    self._expect_tool_refusal("hub_write_file", {"fileName": name, "content": {"a": 1, "b": [2, 3]}, "confirm": True},
+                                              "content must be a string (serialize JSON yourself before writing)")
+                    kept = self.client.call_tool("hub_read_file", {"fileName": name})
+                    assert kept.get("content") == "version 0", f"a refused object write changed the file: {kept}"
                     # A leading underscore is a name the hub holds, so all three tools must take it. It
                     # falls outside the PREFIX purge, so this leg removes the file and its copy itself.
                     underscored = f"_{PREFIX}561_underscore.txt"

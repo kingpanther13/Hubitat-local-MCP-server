@@ -1973,6 +1973,7 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     // WITHOUT re-gating. OAuth-only is allowed (no source mode required).
     requireDestructiveConfirm(args.confirm)
     if (!args.appId) throw new IllegalArgumentException("appId is required")
+    if (!args.appId.toString().isInteger()) throw new IllegalArgumentException("appId must be an integer app code id (got '${args.appId}')".toString())
 
     def hasSourceMode = [args.resave, args.sourceFile, args.source, args.importUrl].count { it } > 0
     def result
@@ -1998,6 +1999,13 @@ private void _validateOAuthArg(oauth) {
     }
     List unknown = ((oauth as Map).keySet().collect { it.toString() } - ['enabled', 'clientId', 'clientSecret', 'refreshSecret']).sort()
     if (unknown) throw new IllegalArgumentException("Unknown oauth field${unknown.size() == 1 ? '' : 's'}: ${unknown.join(', ')}. Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.".toString())
+    // A string "true" used to read as false and turned OAuth off.
+    ['enabled', 'refreshSecret'].each { k ->
+        if (oauth[k] != null && !(oauth[k] instanceof Boolean)) throw new IllegalArgumentException("oauth.${k} must be a JSON boolean (true or false, unquoted), got '${oauth[k]}'. Nothing was changed.".toString())
+    }
+    ['clientId', 'clientSecret'].each { k ->
+        if (oauth[k] != null && !(oauth[k] instanceof String)) throw new IllegalArgumentException("oauth.${k} must be a string. Nothing was changed.".toString())
+    }
 }
 
 // Enable/configure OAuth on an app code definition via /app/updateOAuth (the UI's "Enable OAuth in

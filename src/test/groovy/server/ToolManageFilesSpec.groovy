@@ -655,6 +655,30 @@ class ToolManageFilesSpec extends ToolSpecBase {
         ex.message.contains('content is required')
     }
 
+    @spock.lang.Unroll
+    def "hub_write_file refuses non-string content #label before any read or write"() {
+        given:
+        enableWrite()
+        def touched = []
+        script.metaClass.downloadHubFile = { String name -> touched << "download:${name}"; null }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> touched << "upload:${name}" }
+
+        when:
+        script.toolWriteFile([fileName: 't.json', content: value, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "content must be a string (serialize JSON yourself before writing); got: ${rendered}".toString()
+        touched.isEmpty()
+
+        where:
+        label    | value              || rendered
+        'object' | [a: 1, b: [2, 3]]  || '[a:1, b:[2, 3]] (object)'
+        'list'   | [1, 2]             || '[1, 2] (list)'
+        'number' | 42                 || '42 (number)'
+        'bool'   | true               || 'true (boolean)'
+    }
+
     def "hub_write_file rejects invalid file names"() {
         given:
         enableWrite()
@@ -852,6 +876,28 @@ class ToolManageFilesSpec extends ToolSpecBase {
         response.result.isError == true
         mcpDriver.parseInner(response).error.contains('SAFETY CHECK FAILED')
         mcpDriver.parseInner(response).error.contains('confirm=true')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_write_file via dispatch refuses object content as a validation error (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        def uploads = []
+        script.metaClass.downloadHubFile = { String name -> null }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name }
+
+        when:
+        def response = mcpDriver.callTool('hub_write_file', [fileName: 't.json', content: [a: 1, b: [2, 3]], confirm: true])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('content must be a string (serialize JSON yourself before writing); got: ')
+        uploads.isEmpty()
 
         where:
         useGateways << [true, false]
