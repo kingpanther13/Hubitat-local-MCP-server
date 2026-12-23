@@ -349,8 +349,8 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). |
-| `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; does not record a new snapshot) |
+| `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). `minLevel` keeps a level and above, `summary=true` counts entries instead of listing them, and `fresh=true` reuses a cached read only if it is under about 5 s old. Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). |
+| `hub_get_metrics` | Retrieve hub metrics (memory, temperature, database size, CPU load, optional database table row counts) with CSV trend history (read-only by default; does not record a new snapshot) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
@@ -530,7 +530,7 @@ Whole-hub backup *creation* is the flat core tool `hub_create_backup`.
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). (also in `hub_read_diagnostics`) |
+| `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). `minLevel` keeps a level and above, `summary=true` counts entries instead of listing them, and `fresh=true` reuses a cached read only if it is under about 5 s old. Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). (also in `hub_read_diagnostics`) |
 | `hub_delete_logs` | Clear the MCP log (`mode='mcp'`); delete the hub's past logs (`mode='past'`, `confirm=true`; the hub writes no new past-log rows until it reboots, while `hub_reboot(confirm=true, purgeLogs=true)` clears them and keeps logging); delete one scheduled job like the Delete button on the Logs page (`mode='scheduledJobs'`, `jobId`, `confirm=true`) or every job of one app or device (`appId` or `deviceId` instead of `jobId`; returns `deletedJobIds` and `remainingJobIds`); or reset every app's runtime statistics, the busy time the per-app load limiter counts (`mode='appRuntimeStats'`, `confirm=true`; returns this app's App Stats row before and after), or every device's (`mode='deviceRuntimeStats'`, `confirm=true`) |
 | `hub_set_log_level` | Set MCP log level (debug/info/warn/error) |
 
@@ -543,7 +543,7 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; pass `recordSnapshot=true` to also record a new snapshot). (also in `hub_read_diagnostics`) |
+| `hub_get_metrics` | Retrieve hub metrics (memory, temperature, database size, CPU load, optional database table row counts) with CSV trend history (read-only by default; pass `recordSnapshot=true` to also record a new snapshot). (also in `hub_read_diagnostics`) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) (also in `hub_read_diagnostics`) |
 | `hub_call_gc` | Force JVM garbage collection; returns before/after free memory (Write master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) (also in `hub_read_diagnostics`) |
