@@ -1108,11 +1108,12 @@ private _modeActivate(target) {
     return { wrapped ->
         def s = target?.toString()?.trim()
         if (!s) throw new IllegalArgumentException("mode (the id or name of the mode to activate) is required")
-        def modeId = _findMode(s)?.id
+        def mode = _findMode(s)
+        def modeId = mode?.id
         if (modeId == null) {
             throw new IllegalArgumentException("Mode '${s}' not found. Available: ${location.modes?.collect { it.name }}")
         }
-        def name = location.modes?.find { it?.id == modeId }?.name
+        def name = mode.name
         // The hub activates by name, also from its own Modes page, and takes the first mode with that name.
         if (modeId.toString() == s && location.modes.count { it.name == name } > 1) {
             throw new IllegalArgumentException("Mode ${s} shares the name '${name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
