@@ -3422,6 +3422,11 @@ class TestRunner:
             bm = _bookmark_from(hist.get("events", []))
         assert bm is not None, \
             f"scaffold {dev_id} lacked two distinct event timestamps after native command seeding"
+        # A limit that leaves events out says so, in a window and in the recent-events read.
+        for window in ({"hoursBack": 168}, {}):
+            cut = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "limit": 1, **window})
+            assert cut.get("count") == 1 and cut.get("truncated") is True and cut.get("matchedCount", 0) >= 2, \
+                f"limit 1 must report the events it left out ({window}): {cut}"
         bookmark_ms, bookmark = bm
 
         # Round-trip: feed the recorded date string straight back as `since`. The window
