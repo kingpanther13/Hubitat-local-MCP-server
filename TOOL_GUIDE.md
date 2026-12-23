@@ -1033,6 +1033,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 
 ### hub_list_device_events
 - Higher limits (50+) may slow the hub; default limit applies otherwise.
+- When `limit` leaves out matching events, the result has `truncated: true` and `matchedCount` (all that matched). Raise `limit` (max 500), or read a shorter window with `since` and `until`.
 - With neither deviceId nor appId the call returns the location events and the hub's own events (the Logs page's Hub events: reboots, `lowMemory`, startup), newest first, each row tagged `kind: 'location'` or `kind: 'hub'`; `attribute: 'lowMemory'` finds low-memory restarts. A failed hub-events read keeps the location events and adds `hubEventsError`.
 
 - `attribute` filters by event name. For a device it is an attribute (e.g. `switch`); for location-level events it accepts one of `mode`, `hsmStatus`, `hsmAlert`, or `variable:<name>` for a hub variable.
