@@ -494,6 +494,76 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.source == 'hub'
     }
 
+    // A Boolean hub variable 'flag' with no connector; every other name is not a hub variable.
+    private void stubFlagVar(Map extra = [:]) {
+        script.metaClass.getGlobalVar = { String n -> n == 'flag' ? [name: 'flag', type: 'boolean', value: false] + extra : null }
+        script.metaClass.setGlobalVar = { String n, Object v -> false }
+    }
+
+    def "hub_set_variable trims the name, so a trailing space writes the hub variable"() {
+        given:
+        stubFlagVar()
+        modelRows.flag = modelRow('flag', [type: 'boolean', value: 'false'])
+        stubHubVarsPage()
+
+        when:
+        def result = script.toolSetVariable([name: 'flag ', value: true])
+
+        then:
+        result.success == true
+        result.name == 'flag'
+        result.source == 'hub'
+        varPosts*.body == [[name: 'flag', value: 'true', expectedValue: 'false']]
+        stateMap.ruleVariables == null
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: hub_set_variable with a trailing-space name writes the hub variable (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        stubFlagVar()
+        modelRows.flag = modelRow('flag', [type: 'boolean', value: 'false'])
+        stubHubVarsPage()
+
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: ' flag ', value: true])
+
+        then:
+        !response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.source == 'hub'
+        inner.name == 'flag'
+        varPosts*.body == [[name: 'flag', value: 'true', expectedValue: 'false']]
+        stateMap.ruleVariables == null
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_get_variable trims the name"() {
+        given:
+        stubFlagVar()
+
+        when:
+        def result = script.toolGetVariable([name: 'flag '])
+
+        then:
+        result.name == 'flag'
+        result.source == 'hub'
+    }
+
+    def "hub_set_variable newName is trimmed before the same-name check"() {
+        given:
+        stubFlagVar()
+
+        when:
+        script.toolSetVariable([name: 'flag', newName: 'flag '])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("newName is the variable's current name")
+    }
+
     // -------- toolSetVariable Hub Mesh sharing --------
 
     def "hub_set_variable shares a hub variable into the mesh (meshShared=true) and confirms via read-back"() {

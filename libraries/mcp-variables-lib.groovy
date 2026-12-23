@@ -122,7 +122,8 @@ def toolListVariables(args = null) {
 }
 
 def toolGetVariable(args) {
-    String name = args?.name
+    String name = args?.name?.toString()?.trim()
+    if (!name) throw new IllegalArgumentException("name is required")
     boolean includeDependents = args?.includeDependents == true
     boolean includeHistory = args?.includeHistory == true
 
@@ -1135,13 +1136,13 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     }
     // The hub accepts a rename to the same name, but the rules' Done then finds them still on variable:<name> and
     // reports a failure that did not happen. A case-only change is a real rename.
-    if (newName.toString() == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
+    String target = newName.toString().trim()
+    if (target == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
         return _hubVarsLookupFailure("hub_set_variable", name, e) + [name: name]
     }
     if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
-    String target = newName.toString()
     Map row
     try { row = _hubVarsCurrentRow(name) }
     catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
@@ -1287,10 +1288,9 @@ def toolSetVariable(Map args) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
         args = args ?: [:]
-        def name = args.name
-        if (name == null || name.toString().trim() == "") {
-            throw new IllegalArgumentException("name is required")
-        }
+        // Trimmed as create and delete trim it: an untrimmed name misses the hub variable.
+        String name = args.name?.toString()?.trim()
+        if (!name) throw new IllegalArgumentException("name is required")
         // A `value` key that is PRESENT (even null) is a value write -- omitting the key entirely is the
         // only way to skip the value leg. This preserves the legacy "set a rule_engine var to null" path
         // while still letting meshShared stand alone.
@@ -1308,17 +1308,17 @@ def toolSetVariable(Map args) {
             if (hasValue || hasMeshShared || args.containsKey("increment") || hasMeshSource) {
                 throw new IllegalArgumentException("newName runs on its own; send value, increment, meshShared or a new mesh source on a separate call.")
             }
-            return _renameHubVariable(name.toString(), args.newName, args.force == true)
+            return _renameHubVariable(name, args.newName, args.force == true)
         }
         if (args.containsKey("increment")) {
             if (hasValue || hasMeshShared || hasMeshSource) {
                 throw new IllegalArgumentException("increment runs on its own; send value, meshShared or a new mesh source on a separate call.")
             }
-            return _incrementHubVariable(name.toString(), args.increment)
+            return _incrementHubVariable(name, args.increment)
         }
         if (hasMeshSource) {
             if (hasValue || hasMeshShared) throw new IllegalArgumentException("meshSourceHubId and meshSourceName run on their own; send value or meshShared on a separate call.")
-            return _relinkMeshVariable(name.toString(), args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim(), args.force == true)
+            return _relinkMeshVariable(name, args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim(), args.force == true)
         }
         if (!hasValue && !hasMeshShared) {
             throw new IllegalArgumentException("Provide value, meshShared, or both (or increment, newName or meshSourceHubId + meshSourceName on its own).")
@@ -1372,7 +1372,7 @@ def toolSetVariable(Map args) {
             // Read-back against sharedHubVariables (THIS hub's own state, so a readable disagreement is a real
             // no-op, not lag). present: true/false readable, null unreadable.
             def sharedNames = _meshSharedHubVarNames()
-            Boolean present = (sharedNames != null) ? sharedNames.contains(name.toString()) : null
+            Boolean present = (sharedNames != null) ? sharedNames.contains(name) : null
             String verb = share ? 'share' : 'unshare'
             def valueLegNote = "${valueNote ? valueNote + ' ' : ''}The value leg${hasValue ? ' committed' : ' was not requested'}"
 
@@ -1425,7 +1425,7 @@ def toolSetVariable(Map args) {
 // Value-write leg. An existing hub variable is written only as a hub variable: a write the hub refuses
 // is a failure, never a silent rule_engine copy. Any other name keeps the legacy rule_engine fallback the
 // custom rule engine reads; with that engine off, only a rule_engine variable that already exists is set.
-private Map _setVariableValueLeg(name, value) {
+private Map _setVariableValueLeg(String name, value) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
         mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
@@ -1433,7 +1433,7 @@ private Map _setVariableValueLeg(name, value) {
                 error: "hub_set_variable: could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}",
                 note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
     }
-    if (hubVar != null) return _setHubVariableValue(name.toString(), hubVar, value)
+    if (hubVar != null) return _setHubVariableValue(name, hubVar, value)
     try {
         if (setGlobalVar(name, value)) {
             return [success: true, name: name, value: value, source: "hub"]

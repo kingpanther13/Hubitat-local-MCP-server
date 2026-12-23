@@ -15513,6 +15513,13 @@ def updated() {}
             "tool": "hub_get_variable", "args": {"name": var_name, "includeDependents": True}})
         assert detailed.get("meshShared") is False and detailed.get("linked") is False and "detailsError" not in detailed, \
             f"hub_get_variable(includeDependents) did not carry the Hub Variables page details: {detailed}"
+        # The name is trimmed, as create trims it: a trailing space still sets the hub variable.
+        spaced = self.client.call_tool("hub_manage_variables", {
+            "tool": "hub_set_variable", "args": {"name": f"{var_name} ", "value": "round-trip-v2"}})
+        assert spaced.get("source") == "hub" and spaced.get("name") == var_name, \
+            f"a trailing-space name did not set the hub variable: {spaced}"
+        reread = self.client.call_tool("hub_read_variables", {"tool": "hub_get_variable", "args": {"name": f" {var_name}"}})
+        assert reread.get("value") == "round-trip-v2", f"the trailing-space set did not reach the hub variable: {reread}"
 
         # DELETE -- response carries deleted/previousValue; the gone-check below binds
         # the real effect, so a relay 504 skips the response-shape assertions.
@@ -15530,7 +15537,7 @@ def updated() {}
             assert deleted.get("success") is True and deleted.get("deleted") is True, \
                 f"hub_delete_variable failed: {deleted}"
             assert deleted.get("source") == "hub", f"delete resolved the wrong namespace: {deleted}"
-            assert deleted.get("previousValue") == "round-trip-v1", \
+            assert deleted.get("previousValue") == "round-trip-v2", \
                 f"delete did not report the previous value: {deleted}"
             assert deleted.get("ruleEngineCopyDeleted") is False, \
                 f"a delete with no same-name rule-engine variable reported one: {deleted}"
