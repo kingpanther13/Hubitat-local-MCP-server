@@ -1515,23 +1515,20 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.warnings.any { it == 'REFERENCED BY 1 MCP RULE(S): Porch Rule (ID: 9). These rules WILL BREAK after deletion.' }
     }
 
-    def "hub_delete_device warns when the MCP rules cannot be listed at all"() {
+    def "hub_delete_device warns when the MCP rule check fails as a whole"() {
         given:
         enableWrite()
         deviceThenGone('42', plainDevice(42))
-        def accessor = me.biocomp.hubitat_ci.app.HubitatAppScript.getDeclaredField('childAppAccessor')
-        accessor.accessible = true
-        def original = accessor.get(script)
-        accessor.set(script, { String op, Object arg = null -> throw new IllegalStateException('offline') } as Closure)
+        childAppsList << new support.TestChildApp() {
+            @Override Map getRuleData() { throw new IllegalStateException('offline') }
+            @Override Long getId() { throw new IllegalStateException('offline') }
+        }
 
         when:
         def result = script.toolDeleteDevice([deviceId: '42', review: true])
 
         then:
         result.warnings.any { it == 'COULD NOT CHECK the MCP rule(s) for references to this device.' }
-
-        cleanup:
-        accessor?.set(script, original)
     }
 
     def "hub_delete_device warns when an MCP rule could not be checked for references"() {
