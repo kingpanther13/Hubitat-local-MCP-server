@@ -19220,7 +19220,7 @@ def updated() {}
                     cfg = st.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config",
                                                               "args": {"appId": int(other["id"]), "includeStatus": True}})
                     note = cfg.get("statusRedactionNote") or ""
-                    assert "always reads credential-named appState values, URL secrets inside appState strings and access tokens as redacted" in note, \
+                    assert "always reads credential-named appState values, URL secrets and lock codes inside appState strings and access tokens as redacted" in note, \
                         {k: cfg.get(k) for k in ("statusRedactionNote", "statusNote")}
                 finally:
                     manage({"action": "revoke", "clientId": reader["clientId"]})
