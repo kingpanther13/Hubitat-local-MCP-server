@@ -48,18 +48,9 @@ def toolSearchTools(args) {
 
     // The rest runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
-        // Apply the SAME visibility filter that getToolDefinitions() uses so that
-        // hub_search_tools never surfaces tools the LLM cannot actually invoke. Both
-        // consume getHiddenToolNames() -- the single source of truth covering the
-        // Read/Write masters, the custom-engine mode, and the #114 advanced overrides --
-        // so the catalog and the search corpus cannot drift (this also closes the
-        // pre-#113 gap where built-in-app-gated tools leaked into search).
+        // The same getHiddenToolNames() filter as getToolDefinitions(), so search never surfaces an uncallable tool.
         def searchHideByName = getHiddenToolNames()
-        // Filter corpus to only tools the current toggle state allows. Co-filter the cached
-        // full-corpus tokens in the SAME pass so docTokens[k] stays aligned with visibleCorpus[k]
-        // (docTokensAll[i] is the tokenization of corpus[i]; selecting both by the same surviving
-        // index i preserves the pairing). A plain findAll would drop the original index, so
-        // iterate with eachWithIndex and push both lists together.
+        // Corpus and cached tokens are filtered by the same index, so docTokens[k] stays the tokens of visibleCorpus[k].
         def visibleCorpus = []
         def docTokens = []
         corpus.eachWithIndex { entry, i ->
@@ -299,6 +290,9 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
     // apiDocs: {platformApiSearch?, platformApiPage?} -- the hub's own API documentation.
     // Checked before any truthiness test: 0, false, [] and {} would otherwise read as "omitted".
     if (section != null && !(section instanceof CharSequence)) throw new IllegalArgumentException("section must be a string, e.g. 'hub_admin_write_system'.")
+    ["platformApiSearch", "platformApiPage"].each { k ->
+        if (apiDocs?.get(k) != null && !(apiDocs[k] instanceof CharSequence)) throw new IllegalArgumentException("${k} must be a string.")
+    }
     if (apiDocs?.platformApiSearch != null || apiDocs?.platformApiPage != null) {
         if (section) throw new IllegalArgumentException("section and platformApiSearch / platformApiPage are separate lookups; send one.")
         if (apiDocs.platformApiSearch != null && apiDocs.platformApiPage != null) {
@@ -468,7 +462,7 @@ def _getAllToolDefinitions_partDiscovery() {
             // Tool Guide
             [
                 name: "hub_get_tool_guide",
-                description: "Get the deep-reference guide for an MCP tool topic[[FLAT_TRIM]] (exhaustive capability tables, wire formats, worked examples)[[/FLAT_TRIM]]. Read a write tool's section before calling it: it publishes the acknowledgment key the best-practice gate requires, and best_practice_reference maps each write tool to its section. A `<parent>_<part>` key (e.g. hub_admin_write_devices) returns that part of its parent section.[[FLAT_TRIM]] A parent's response lists its own sub-keys.[[/FLAT_TRIM]] Prefer a section: omitting it returns the key list and the first page of the whole guide (pages via nextCursor)[[FLAT_TRIM]], the largest response this tool produces, so on a timeout retry a specific section[[/FLAT_TRIM]].[[FLAT_TRIM]] platformApiSearch / platformApiPage read the hub's own Groovy API documentation instead.[[/FLAT_TRIM]]",
+                description: "Get the deep-reference guide for an MCP tool topic[[FLAT_TRIM]] (exhaustive capability tables, wire formats, worked examples)[[/FLAT_TRIM]]. Read a write tool's section before calling it: that section publishes the acknowledgment key the best-practice gate requires, and best_practice_reference maps each write tool to its section. A `<parent>_<part>` key (e.g. hub_admin_write_devices) returns that part of its parent section.[[FLAT_TRIM]] A parent's response lists its own sub-keys.[[/FLAT_TRIM]] Prefer a section: omitting it returns the key list and the first page of the whole guide (pages via nextCursor)[[FLAT_TRIM]], the largest response this tool produces, so on a timeout retry a specific section[[/FLAT_TRIM]].[[FLAT_TRIM]] platformApiSearch / platformApiPage read the hub's own Groovy API documentation instead.[[/FLAT_TRIM]]",
                 inputSchema: [
                     type: "object",
                     properties: [

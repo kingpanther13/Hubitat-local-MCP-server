@@ -19571,17 +19571,16 @@ def updated() {}
             msg = str(e)
             assert "999999999" in msg, f"error didn't name the offending id: {msg}"
             assert "Unknown device" in msg, f"error didn't say 'Unknown device': {msg}"
-        # A wrong key in place of mode would otherwise read as the default replace. The ids are the
-        # whole current scope, so a regression that ignores the key changes nothing.
-        if before_auth:
-            try:
-                self.client.call_tool("hub_manage_mcp", {
-                    "tool": "hub_update_mcp_settings",
-                    "args": {"settings": {"selectedDevices": {"action": "add", "ids": sorted(before_auth)}}, "confirm": True},
-                })
-                assert False, "Expected an isError refusal for an unknown selectedDevices key"
-            except McpToolError as e:
-                assert "Unknown selectedDevices keys: [action]" in str(e), f"refusal didn't name the unknown key: {e}"
+        # A wrong key in place of mode would otherwise read as the default replace. The id does not
+        # exist, so a regression that ignores the key is refused as an unknown device and writes nothing.
+        try:
+            self.client.call_tool("hub_manage_mcp", {
+                "tool": "hub_update_mcp_settings",
+                "args": {"settings": {"selectedDevices": {"action": "add", "ids": ["999999999"]}}, "confirm": True},
+            })
+            assert False, "Expected an isError refusal for an unknown selectedDevices key"
+        except McpToolError as e:
+            assert "Unknown selectedDevices keys: [action]" in str(e), f"refusal didn't name the unknown key: {e}"
         after = self._device_allowlist_inventory()
         after_auth = {str(d["id"]) for d in (after.get("devices") or []) if d.get("mcpAuthorized")}
         assert after_auth == before_auth, "scope changed despite a refused selectedDevices value"
@@ -20691,6 +20690,8 @@ def updated() {}
             page = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": hit["pageId"]})
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
+        self._expect_tool_refusal("hub_get_tool_guide", {"platformApiSearch": {}}, "platformApiSearch must be a string")
+        self._expect_tool_refusal("hub_get_tool_guide", {"platformApiPage": 5}, "platformApiPage must be a string")
 
     # -----------------------------------------------------------------------
     # GROUP 11: waitFor on hub_get_device / hub_list_devices (wall-clock coverage, I7)

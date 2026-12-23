@@ -2207,6 +2207,10 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'both lookups'        | null     | [platformApiSearch: 'x', platformApiPage: 'y']
         'bad page id'         | null     | [platformApiPage: '../etc']
         'empty search'        | null     | [platformApiSearch: '   ']
+        'a map search'        | null     | [platformApiSearch: [:]]
+        'a false search'      | null     | [platformApiSearch: false]
+        'a list search'       | null     | [platformApiSearch: ['x']]
+        'a number page'       | null     | [platformApiPage: 5]
     }
 
     @Unroll

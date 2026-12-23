@@ -386,6 +386,7 @@ class ClientTokensSpec extends ToolSpecBase {
         'a missing clientId'     | [action: 'revoke']                                                    | 'clientId is required'
         'an unknown clientId'    | [action: 'rotate', clientId: '9']                                     | 'No client token with clientId 9'
         'an unknown action'      | [action: 'delete', clientId: '1']                                     | 'clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: delete).'
+        'a missing action'       | [clientId: '1']                                                       | 'clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: null).'
     }
 
     def "clientToken revokeUntracked revokes only the tokens that belong to no client, and redaction masks returned tokens"() {
