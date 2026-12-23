@@ -597,7 +597,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 **Expected v0.8.0**: Discovers `manage_logs_diagnostics` → `get_debug_logs`.
 
-### T52 — Discover generate_bug_report (manage_logs_diagnostics)
+### T52 — Discover hub_report_issue
 
 ```json
 {
@@ -605,7 +605,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 }
 ```
 
-**Expected v0.8.0**: Discovers `manage_logs_diagnostics` → `generate_bug_report`.
+**Expected**: Discovers `hub_report_issue`.
 
 ### T53 — Discover get_rule_diagnostics (manage_logs_diagnostics)
 
@@ -1923,7 +1923,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `generate_bug_report`.
+**Expected**: `hub_report_issue`.
 **Equivalent to**: T52
 
 #### T284 — Have I saved any device snapshots?

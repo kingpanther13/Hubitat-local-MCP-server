@@ -16,7 +16,7 @@ body:
     id: agent_report
     attributes:
       label: Agent report output (optional)
-      description: If you used the `generate_bug_report` tool with issueType=enhancement, paste its output here.
+      description: If you used the `hub_report_issue` tool with issueType=enhancement, paste its output here.
       render: markdown
     validations:
       required: false
