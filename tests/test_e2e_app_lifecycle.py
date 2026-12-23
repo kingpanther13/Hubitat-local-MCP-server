@@ -82,6 +82,11 @@ class AppCodeClient:
                 # The server refuses an unknown oauth field before its confirm gate and any hub call.
                 raise et.McpToolError(tool, f"Unknown oauth field{'' if len(unknown_oauth) == 1 else 's'}: {', '.join(unknown_oauth)}. "
                                             "Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.")
+            for key in ("enabled", "refreshSecret"):
+                value = (args.get("oauth") or {}).get(key)
+                if value is not None and not isinstance(value, bool):
+                    raise et.McpToolError(tool, f"oauth.{key} must be a JSON boolean (true or false, unquoted), got '{value}'. "
+                                                "Nothing was changed.")
             if "oauth" in args:
                 result = {"oauth": {"success": True, "enabled": True, "clientId": "fixture"}}
             elif "expectedVersion" in args and args["expectedVersion"] != app["version"]:
@@ -142,7 +147,7 @@ def runner_for(client):
 
 
 @pytest.mark.parametrize("method,restore_count,update_count", [
-    ("test_update_app_code_lifecycle", 0, 6),
+    ("test_update_app_code_lifecycle", 0, 7),
     ("test_app_code_backup_restore_lifecycle", 4, 1),
 ])
 def test_app_lifecycle_scenarios_are_independent_and_clean_up(method, restore_count, update_count):
