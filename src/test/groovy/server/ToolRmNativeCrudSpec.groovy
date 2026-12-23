@@ -2198,24 +2198,31 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'hubitat' | 'Rule-5.1'            | false    || 'brings the state back'             | false
         'hubitat' | 'Button Rule-5.1'     | false    || 'brings the state back'             | false
         'hubitat' | 'Button Rule-5.1'     | true     || 'brings the state back'             | true
-        'hubitat' | 'Visual Rule Builder' | false    || "brings the rule's definition back" | false
+        'hubitat' | 'Visual Rule Builder 2.0' | false || "brings the rule's definition back" | false
         'hubitat' | 'Notifier'            | true     || 'settings only'                     | false
         'someone' | 'Rule-5.1'            | false    || 'settings only'                     | false
     }
 
-    def "stateOnly clears nothing when a Visual Rule's backup holds no definition"() {
+    @spock.lang.Unroll
+    def "stateOnly clears nothing when a Visual Rule could not be brought back: #type, definition missing #missing"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k', definitionMissing: true] }
-        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Visual Rule Builder 2.0']] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + (missing ? [definitionMissing: true] : [:]) }
+        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: type]] }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 100, stateOnly: true, confirm: true])
 
         then:
         result.success == false
+        result.error.contains(text)
         result.note.startsWith('Nothing was cleared')
         !hubGet.calls.any { it.path.contains('deleteState') }
+
+        where:
+        type                      | missing || text
+        'Visual Rule Builder 2.0' | true    || 'has no readable definition'
+        'Visual Rule Builder 1.0' | false   || 'which the hub keeps read-only'
     }
 
     @spock.lang.Unroll

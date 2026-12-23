@@ -20,7 +20,6 @@ class ToolVisualRule20Spec extends ToolSpecBase {
     private static final String GRAPH_NOT_FOUND = '{"success":false,"message":"Rule builder instance not found"}'
 
     // The per-version child-create routes the VRB parent (id 700 in registerAppsList) exposes.
-    private static final String CREATE_1_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 1.0/parent/700'
     private static final String CREATE_2_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/700'
 
     List rawPaths = []
@@ -96,19 +95,6 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         FakeHttpException(int status, String body) {
             super("status code: ${status}, reason phrase: refused, body: ${body}".toString())
             this.response = [status: status]
-        }
-    }
-
-    /** hubInternalGetRaw stub for firmware WITHOUT the versioned child types: createchild is REFUSED
-     *  (the transport throws the status), so the legacy builder-page route creates the child. */
-    private void stubLegacyCreateOnly(String html) {
-        def paths = rawPaths
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
-            paths << path
-            if (path.startsWith('/installedapp/createchild/')) {
-                throw new FakeHttpException(404, 'No such app type')
-            }
-            [status: 200, location: null, data: html]
         }
     }
 
@@ -636,6 +622,94 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         !result.containsKey('translatedFrom')
     }
 
+    def "a new rule that is to be paused is paused before its definition is saved, and only once"() {
+        given:
+        enableWrite()
+        registerAppsList([])
+        stubCreateChild(811)
+        def state = stubGraphChild(811)
+        def postsAtPause = []
+        hubGet.register('/app/ruleBuilderPause/811/true') { params -> postsAtPause << posts.size(); state.rulePaused = true; '{"success":true}' }
+
+        when:
+        def result = script.toolSetVisualRule([name: 'Hall light', definition: editorDefinition(), paused: true, confirm: true])
+
+        then:
+        postsAtPause == [0]
+        posts.size() == 1
+        result.success == true
+        result.rulePaused == true
+        result.verified == true
+    }
+
+    def "a full replacement whose read-back keeps the old name is not reported as saved"() {
+        given: 'rule 876 accepts the POST but goes on answering with its old name'
+        enableWrite()
+        def state = stubGraphChild(876)
+        state.name = 'Old name'
+        state.ruleJson = json(validGraph())
+        stubPostJson { path, body -> [name: 'Old name', ruleJson: state.ruleJson, validationErrors: []] }
+
+        when:
+        def result = script.toolSetVisualRule([appId: 876, name: 'New name', definition: validGraph(), confirm: true])
+
+        then:
+        posts.size() == 1
+        result.success == false
+        result.verified == false
+        result.error.contains('did not confirm')
+        result.error.contains('name ok: false')
+        !result.containsKey('definition')
+    }
+
+    def "a 1.0 rule's read fed straight back creates a 2.0 rule, and its envelope keys never reach the hub"() {
+        given: 'rule 61 is a 1.0 rule; the read carries name, rulePaused, rawName, promptHistory and success'
+        enableWrite()
+        hubGet.register('/app/ruleBuilder20Json/61') { params -> GRAPH_NOT_FOUND }
+        hubGet.register('/app/ruleBuilderJson/61') { params -> json(classicDefinition() + [name: 'Hall light', rulePaused: true, promptHistory: []]) }
+        def read = script.toolGetVisualRule([appId: 61])
+        registerAppsList([])
+        stubCreateChild(818)
+        stubGraphChild(818)
+
+        when:
+        def result = script.toolSetVisualRule([name: 'Hall light 2', definition: read, confirm: true])
+
+        then:
+        read.format == 'classic'
+        read.containsKey('rawName')
+        result.success == true
+        result.format == 'graph'
+        result.translatedFrom == 'classic'
+        result.name == 'Hall light 2'
+        result.rulePaused == false
+        def posted = new JsonSlurper().parseText(posts[0].body as String)
+        posted.keySet() == ['name', 'ruleJson'] as Set
+        !(posted.ruleJson as String).contains('rawName')
+        !(posted.ruleJson as String).contains('promptHistory')
+    }
+
+    def "a 1.0 read used to edit a 2.0 rule says which of its own name and pause state were ignored"() {
+        given:
+        enableWrite()
+        hubGet.register('/app/ruleBuilder20Json/62') { params -> GRAPH_NOT_FOUND }
+        hubGet.register('/app/ruleBuilderJson/62') { params -> json(classicDefinition() + [name: 'Other', rulePaused: true, promptHistory: []]) }
+        def read = script.toolGetVisualRule([appId: 62])
+        def state = stubGraphChild(877)
+        state.name = 'Kept'
+        state.ruleJson = json(validGraph())
+
+        when:
+        def result = script.toolSetVisualRule([appId: 877, definition: read, confirm: true])
+
+        then: 'the top-level arguments govern: the name and pause state stay as they were'
+        result.success == true
+        result.name == 'Kept'
+        result.rulePaused == false
+        result.preflightWarnings.any { it.contains("definition.name ('Other') was ignored") }
+        result.preflightWarnings.any { it.contains('definition.rulePaused (true) was ignored') }
+    }
+
     def "an editor definition whose composed graph fails pre-flight throws isError validation result BEFORE the child app is created"() {
         given: 'no triggers -> the composed graph has no trigger node'
         enableWrite()
@@ -660,7 +734,7 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         posts.isEmpty()
     }
 
-    def "a classic definition whose node lists are not arrays is refused BEFORE the 1.0 child is created"() {
+    def "a classic definition whose node lists are not arrays is refused BEFORE any child is created"() {
         given:
         enableWrite()
         registerAppsList([])
@@ -673,7 +747,7 @@ class ToolVisualRule20Spec extends ToolSpecBase {
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message == 'definition.whenNodes must be an array of node objects.'
+        e.message.contains('definition.whenNodes must be an array of node objects.')
         rawPaths.isEmpty()
         posts.isEmpty()
     }
@@ -710,12 +784,12 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         when:
         def result = script.toolSetVisualRule([name: 'Reconciled', definition: editorDefinition(), confirm: true])
 
-        then: 'the child the 5xx hid was adopted; /app/createVisualRuleBuilderRule was never called'
+        then: 'the child the 5xx hid was adopted, with no second create'
         result.success == true
         result.appId == 818
         result.createRoute == 'createchild'
         rawPaths == [CREATE_2_0]
-        !rawPaths.contains('/app/createVisualRuleBuilderRule')
+        rawPaths.count { it.startsWith('/installedapp/createchild/') } == 1
     }
 
     def "a 5xx on the versioned create with no child appearing refuses rather than taking the legacy route"() {
@@ -834,7 +908,7 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         when:
         def result = script.toolSetVisualRule([name: 'Mine', definition: editorDefinition(), confirm: true])
 
-        then: 'nothing was saved into the other rule, and the legacy route was NOT tried either'
+        then: 'nothing was saved into the other rule, and no second create was tried'
         result.success == false
         result.error.contains('not provably this request')
         result.error.contains('815')
@@ -864,47 +938,18 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         rawPaths.isEmpty()
     }
 
-    def "a classic definition creates a Visual Rule Builder 1.0 child and is NOT translated"() {
-        given: 'a hub that offers both builders'
+    def "a classic definition creates a 2.0 rule and is translated, and says so"() {
+        given: 'the hub keeps 1.0 rules read-only, so the create asks for a 2.0 child'
         enableWrite()
         registerAppsList([])
-        stubCreateChild(815)
-        def savedState = [:]
-        stubPostJson { path, body -> savedState.putAll(new JsonSlurper().parseText(body) as Map); null }
-        hubGet.register('/app/ruleBuilder20Json/815') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/815') { params -> json(savedState) }
-
-        when:
-        def result = script.toolSetVisualRule([name: 'Legacy import', definition: classicDefinition(), confirm: true])
-
-        then: 'the 1.0 route was taken, so nothing was converted'
-        rawPaths == [CREATE_1_0]
-        result.success == true
-        result.format == 'classic'
-        result.version == '1.0'
-        result.verified == true
-        !result.containsKey('translatedFrom')
-
-        and: 'the classic node lists went on the wire verbatim'
-        posts[0].path == '/app/ruleBuilderJson/815'
-        def body = new JsonSlurper().parseText(posts[0].body as String)
-        body.whenNodes*.triggerType == ['motion', 'daysOfWeek']
-        body.thenNodes[0].actionType == 'turnOn'
-        !body.containsKey('ruleJson')
-    }
-
-    def "a classic definition on a hub that can only create 2.0 children IS translated, and says so"() {
-        given: 'no versioned child type; the legacy route creates a graph child'
-        enableWrite()
-        registerAppsList([])
-        stubLegacyCreateOnly('<html>window.HubitatRuleBuilder20AppId = 817</html>')
+        stubCreateChild(817)
         stubGraphChild(817)
 
         when:
         def result = script.toolSetVisualRule([name: 'Legacy import', definition: classicDefinition(), confirm: true])
 
         then:
-        rawPaths == [CREATE_1_0, '/app/createVisualRuleBuilderRule']
+        rawPaths == [CREATE_2_0]
         result.success == true
         result.format == 'graph'
         result.version == '2.0'
@@ -918,27 +963,6 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         def graph = new JsonSlurper().parseText(body.ruleJson as String)
         graph.nodes.findAll { it.kind == 'trigger' }*.type == ['motion']
         graph.nodes.find { it.kind == 'decision' }.config.conditions*.type == ['daysOfWeek']
-    }
-
-    def "an editor definition on a hub that can only create 1.0 children is refused and the shell cleaned up"() {
-        given: 'no versioned child type; the legacy route creates a classic child'
-        enableWrite()
-        registerAppsList([])
-        stubLegacyCreateOnly('<html>window.HubitatRuleBuilderAppId = 816</html>')
-        hubGet.register('/installedapp/json/816') { params -> '' }
-        stubPostJson()
-
-        when:
-        def result = script.toolSetVisualRule([name: 'Too modern', definition: editorDefinition(), confirm: true])
-
-        then:
-        result.success == false
-        result.hubNativeFormat == 'classic'
-        result.error.contains('Visual Rule Builder 1.0')
-        result.error.contains('editor-format')
-        result.note.contains('whenNodes')
-        posts.isEmpty()
-        rawPaths == [CREATE_2_0, '/app/createVisualRuleBuilderRule', '/installedapp/forcedelete/816/quiet']
     }
 
     def "the editor map a graph READ returns is accepted verbatim as a definition"() {
@@ -1492,7 +1516,7 @@ class ToolVisualRule20Spec extends ToolSpecBase {
     }
 
     def "a classic body whose only when-row is a placeholder is refused WITH the sentence that explains why"() {
-        given: 'a 2.0 rule, so the classic body is translated (a 1.0 target stores it as-is)'
+        given: 'a 2.0 rule, so the classic body is translated (a 1.0 rule is read-only and refuses it)'
         enableWrite()
         def state = stubGraphChild(873)
         state.name = 'Live'
@@ -1640,41 +1664,6 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         posts.isEmpty()
     }
 
-    def "a versioned create that loses its Location adopts a fresh 1.0 shell when a classic definition asked for one"() {
-        given: 'createchild answers 200 with no Location; one new child typed 1.0 with a blank name appeared'
-        enableWrite()
-        def children = []
-        hubGet.register('/hub2/appsList') { params ->
-            json([apps: [[key: 700, data: [id: 700, appTypeId: 99, name: 'Visual Rules Builder', type: 'Visual Rules Builder', disabled: false],
-                          children: children.collect { [key: it, data: [id: it, name: '', type: 'Visual Rule Builder 1.0', disabled: false], children: []] }]]])
-        }
-        def paths = rawPaths
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
-            paths << path
-            if (path.startsWith('/installedapp/createchild/')) {
-                children << 816
-                return [status: 200, location: null, data: '<html>configure page</html>']
-            }
-            [status: 302, location: '/installedapp/list', data: null]
-        }
-        def savedState = [:]
-        stubPostJson { path, body -> savedState.putAll(new JsonSlurper().parseText(body) as Map); null }
-        hubGet.register('/installedapp/json/816') { params -> json([id: 816, name: '', type: 'Visual Rule Builder 1.0', disabled: false, user: false]) }
-        hubGet.register('/app/ruleBuilder20Json/816') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/816') { params -> savedState ? json(savedState) : '{}' }
-
-        when:
-        def result = script.toolSetVisualRule([name: 'Adopted 1.0', definition: classicDefinition(), confirm: true])
-
-        then:
-        result.success == true
-        result.appId == 816
-        result.version == '1.0'
-        result.format == 'classic'
-        rawPaths == [CREATE_1_0]
-        posts[0].path == '/app/ruleBuilderJson/816'
-    }
-
     def "a rename re-posts the ruleJson bytes the hub returned, ahead of its parsed graphDocument"() {
         given: 'ruleJson and graphDocument disagree (a stale parsed view)'
         enableWrite()
@@ -1736,37 +1725,6 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         renamed.error.contains('definition counts ok: false')
         edited.success == false
         edited.error.contains('definition counts ok: false')
-    }
-
-    def "a classic read fed straight back as the definition is accepted (its envelope keys are ignored)"() {
-        given: 'a 1.0 rule and the flat body hub_get_visual_rule returns for it'
-        enableWrite()
-        def savedState = [name: 'Hall', rulePaused: false, whenNodes: classicDefinition().whenNodes, thenNodes: classicDefinition().thenNodes, elseNodes: []]
-        stubPostJson { path, body -> savedState.putAll(new JsonSlurper().parseText(body) as Map); null }
-        hubGet.register('/app/ruleBuilder20Json/869') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/869') { params -> json(savedState) }
-        def read = script.toolGetVisualRule([appId: 869])
-
-        when:
-        def result = script.toolSetVisualRule([appId: 869, confirm: true, definition: read])
-
-        then:
-        read.format == 'classic' && read.containsKey('rawName') && read.containsKey('success')
-        result.success == true
-        posts.size() == 1
-        !new JsonSlurper().parseText(posts[0].body as String).containsKey('rawName')
-        !result.containsKey('preflightWarnings')
-
-        when: 'the fed-back envelope carries a different name and pause flag'
-        def edited = read + [name: 'Other', rulePaused: true]
-        def again = script.toolSetVisualRule([appId: 869, confirm: true, definition: edited])
-
-        then: 'both are ignored -- the top-level arguments govern -- and the response says so'
-        again.success == true
-        new JsonSlurper().parseText(posts[1].body as String).name == 'Hall'
-        new JsonSlurper().parseText(posts[1].body as String).rulePaused == false
-        again.preflightWarnings.any { it.contains("definition.name ('Other') was ignored") }
-        again.preflightWarnings.any { it.contains('definition.rulePaused (true) was ignored') }
     }
 
     // ==================== hub_get_visual_rule: editor + version ====================
