@@ -269,7 +269,7 @@ The server has 109 tools total. To keep the MCP `tools/list` manageable, **13 co
 | `hub_get_info` | Comprehensive hub info: hardware, health, MCP stats. PII (name, IP, location) is included whenever the Read master is ON (the default) |
 | `hub_list_modes` | List location modes (with the active one) + Mode Manager state |
 | `hub_manage_mode` | Create, rename, delete, or activate a location mode (`action` enum; delete needs `confirm`) |
-| `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app) + update its per-mode conditions |
+| `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app/none) + update its per-mode conditions |
 | `hub_get_hsm_status` | Get Hubitat Safety Monitor (HSM) arm status and last alert |
 | `hub_set_hsm` | Arm or disarm HSM, or send it another command |
 | `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, admin-UI dark mode, and network config (static IP / DHCP / Ethernet autoneg / WiFi). A timeZone change reboots the hub and any network change can disconnect it; both need `confirm` |

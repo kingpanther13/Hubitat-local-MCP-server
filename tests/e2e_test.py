@@ -15565,6 +15565,11 @@ def updated() {}
                 rt = self.client.call_tool("hub_set_hsm", {"armCommand": same})
                 assert rt.get("success") is True and rt.get("status") == hsm.get("status"), f"no-change set_hsm: {rt}"
                 assert "nothing was sent" in (rt.get("note") or ""), f"no-change set_hsm should send nothing: {rt}"
+            # cancelAlerts arms nothing, so this really sends a command; no status shows its effect.
+            if hsm.get("status") in ("disarmed", "allDisarmed"):
+                sent = self.client.call_tool("hub_set_hsm", {"armCommand": "cancelAlerts"})
+                assert sent.get("success") is True and sent.get("status") == hsm.get("status"), f"cancelAlerts: {sent}"
+                assert "not confirmed" in (sent.get("note") or ""), f"cancelAlerts should say it is not confirmed: {sent}"
 
     @test("system_tools")
     def test_get_network_settings(self) -> None:
@@ -16067,7 +16072,7 @@ def updated() {}
         #     id (confirmed result), then activate it again (already active: nothing sent)
         #   5 set_mode_manager applies manager + conditions in ONE call (both asserted)
         #   6 rejection gates (cheap, fail before any hub write): delete-without-confirm, missing/unknown
-        #     action, activate missing/unknown, rename unknown target, invalid manager, no-arg manager,
+        #     action, activate missing/unknown/same-name id, rename unknown target, invalid manager, no-arg manager,
         #     conditions that are not an object or name an unknown mode, and (when the hub reports no such
         #     app) selecting the app and legacy managers
         #   7 delete WITH confirm -> asserts success + deletedModeId + the mode is gone; the conditions it leaves can be sent back
@@ -16211,6 +16216,18 @@ def updated() {}
             _expect_rejected(lambda: self.client.call_tool("hub_manage_mode", {"action": "activate"}), "required", "activate without a mode")
             _expect_rejected(lambda: self.client.call_tool("hub_manage_mode", {"action": "activate", "mode": f"{PREFIX}NoSuchMode"}),
                              "not found", "activate an unknown mode")
+            # The hub accepts a second mode of one name, then activates only the first whichever id is sent.
+            twin = _mode_call("hub_manage_mode", {"action": "create", "name": renamed2}, "create a mode of the same name")
+            assert twin.get("success") is True, f"second mode of one name was not created: {twin}"
+            twin_id = next((str(m.get("id")) for m in _mode_call("hub_list_modes", {}, "list same-name modes").get("modes") or []
+                            if m.get("name") == renamed2 and str(m.get("id")) != created_id), None)
+            assert twin_id, "the second mode of one name is not listed"
+            try:
+                _expect_rejected(lambda: self.client.call_tool("hub_manage_mode", {"action": "activate", "mode": twin_id}),
+                                 "shares the name", "activate an id whose name is shared")
+            finally:
+                gone = _mode_call("hub_manage_mode", {"action": "delete", "mode": twin_id, "confirm": True}, "delete the same-name mode")
+                assert gone.get("success") is True, f"same-name mode {twin_id} was not deleted: {gone}"
             _expect_rejected(lambda: self.client.call_tool("hub_manage_mode", {"action": "rename", "mode": f"{PREFIX}NoSuchMode", "name": "X"}),
                              "not found", "rename an unknown target")
             _expect_rejected(lambda: self.client.call_tool("hub_set_mode_manager", {"manager": "bogus"}),

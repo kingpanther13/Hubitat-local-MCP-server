@@ -283,6 +283,25 @@ class ToolModeSpec extends ToolSpecBase {
         'name' | 'night'
     }
 
+    def "hub_manage_mode activate refuses id #target when another mode has its name"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: 'Day'], [id: 2, name: 'Night'], [id: 9, name: 'Day']]
+        def sent = stubActivate { '1' }
+
+        when:
+        script.toolManageMode([action: 'activate', mode: target])
+
+        then:
+        def error = thrown(IllegalArgumentException)
+        error.message.contains("Mode ${target} shares the name 'Day'")
+        error.message.contains('Nothing was changed')
+        sent.isEmpty()
+
+        where:
+        target << ['1', '9']
+    }
+
     def "hub_manage_mode activate fails when the hub shows another mode afterwards"() {
         given:
         enableWrite()
@@ -879,6 +898,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         seedManagers(0, 0)
+        hubGet.register('/modes/easyModeManager/json') { params -> '{}' }
         def posted = false
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> posted = true; [success: true] }
 
@@ -904,7 +924,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         seedManagers()
-        hubGet.register('/modes/easyModeManager/json') { params -> if (body == null) throw new RuntimeException('relay down'); body }
+        hubGet.register('/modes/easyModeManager/json') { params -> body }
         def posted = false
         script.metaClass.hubInternalPostJson = { String path, String b, int t = 420, boolean r = false -> posted = true; [success: true] }
 
@@ -920,7 +940,31 @@ class ToolModeSpec extends ToolSpecBase {
         label     | stored                   | body
         'accepts' | 'still stores them'      | '{"9":[],"alt-9":[]}'
         'refuses' | 'does not store them'    | '{"1":[]}'
-        'refuses' | 'cannot be read'         | null
+    }
+
+    def "hub_set_mode_manager says the stored conditions could not be checked when #label"() {
+        given:
+        enableWrite()
+        seedManagers()
+        hubGet.register('/modes/easyModeManager/json') { params -> if (body == null) throw new RuntimeException('relay down'); body }
+        def posted = false
+        script.metaClass.hubInternalPostJson = { String path, String b, int t = 420, boolean r = false -> posted = true; [success: true] }
+
+        when:
+        def result = script.toolSetModeManager([manager: 'builtIn', conditions: ['1': [], '9': []]])
+
+        then:
+        result.success == false
+        result.error.contains('key(s) 9 match no current mode')
+        result.error.contains(reason)
+        result.error.contains('Nothing was changed')
+        !posted
+        !hubGet.calls*.path.any { it.startsWith('/modes/setModeManager') }
+
+        where:
+        label                        | body   | reason
+        'the read fails'             | null   | 'relay down'
+        'the reply is not an object' | '[]'   | 'did not return an object'
     }
 
     def "hub_set_mode_manager refuses to switch managers when Mode Manager app #appId is protected"() {
@@ -1298,7 +1342,7 @@ class ToolModeSpec extends ToolSpecBase {
         try { script.toolSetHsm([armCommand: cmd]) } catch (IllegalArgumentException e) { error = e.message }
 
         then:
-        (error?.contains("App ${protectedId} is protected: cannot send ${cmd} to HSM.") ?: false) == refused
+        (error?.contains("App ${protectedId} is protected: cannot send ${cmd} to HSM${protectedId == '28' ? ', which acts on this HSM rule' : '.'}") ?: false) == refused
         events.empty == refused
 
         where:
@@ -1309,6 +1353,8 @@ class ToolModeSpec extends ToolSpecBase {
         'disarmAll'    | '28'        | true
         'disarm'       | '28'        | true
         'armAway'      | '28'        | false
+        'armHome'      | '28'        | false
+        'armNight'     | '28'        | false
         'disarm'       | '40'        | false
         'armAway'      | '40'        | false
         label = refused ? 'refused' : 'sent'
@@ -1329,6 +1375,8 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('Nothing was sent')
+        result.error.contains(appsListFails ? 'Read timed out' : 'HSM was not found')
+        !result.containsKey('outcomeUnknown')
         events.empty
 
         where:
@@ -1337,6 +1385,21 @@ class ToolModeSpec extends ToolSpecBase {
         'HSM is not installed'      | 'http://127.0.0.1:8080/installedapp/list?section=apps' | false
         'the redirect was followed' | null                                                | false
         'HSM is not in the list'    | 'http://127.0.0.1:8080/installedapp/configure/99'   | false
+    }
+
+    def "hub_set_hsm does not look HSM up when only this app is protected"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 -> throw new AssertionError("unexpected GET ${path}") }
+        def events = recordHsmEvents { 'armedAway' }
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'armAway'])
+
+        then:
+        result.success == true
+        events.size() == 1
     }
 
     // Live: /app/hubitatSafetyMonitor answers 302 to the HSM app's configure page, or to the app list

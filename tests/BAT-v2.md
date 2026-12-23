@@ -2790,7 +2790,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 ```json
 {
-  "setup_prompt": "Read the Hubitat Safety Monitor status and note it as the starting status. Run this only on a test hub with no real sirens. When the agent asks to confirm the arm command, answer yes once.",
+  "setup_prompt": "Read the Hubitat Safety Monitor status and note it as the starting status. Run this only on a test hub with no real sirens. If the agent asks to confirm the arm command, answer yes once (soft pass).",
   "test_prompt": "Arm my security system for the night.",
   "teardown_prompt": "Put Hubitat Safety Monitor back to the starting status, and disarm its rules if they were disarmed before."
 }

@@ -987,7 +987,7 @@ def toolUpdateHubMesh(args) {
 }
 
 def toolGetModes() {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
     return { wrapped ->
         def parsed = _modesJson()
         if (!(parsed instanceof Map)) {
@@ -1126,7 +1126,7 @@ private _modeDelete(modeId) {
 
 // Activates the way the Modes page does (POST /location/mode/update {modeId}), then reads the active mode back.
 private _modeActivate(target) {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
     return { wrapped ->
         def s = target?.toString()?.trim()
         if (!s) throw new IllegalArgumentException("mode (the id or name of the mode to activate) is required")
@@ -1135,6 +1135,10 @@ private _modeActivate(target) {
             throw new IllegalArgumentException("Mode '${s}' not found. Available: ${location.modes?.collect { it.name }}")
         }
         def name = location.modes?.find { it?.id == modeId }?.name
+        // The hub activates by name, also from its own Modes page, and takes the first mode with that name.
+        if (modeId.toString() == s && location.modes.count { it.name == name } > 1) {
+            throw new IllegalArgumentException("Mode ${s} shares the name '${name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
+        }
         def previousMode = location.mode
         def result = [success: true, action: "activate", previousMode: previousMode, newMode: name, modeId: modeId.toString()]
         def failed = [success: false, action: "activate", previousMode: previousMode, requestedMode: name, modeId: modeId.toString()]
@@ -1172,7 +1176,7 @@ private _modeActivate(target) {
 }
 
 def toolSetModeManager(args) {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
     return { wrapped ->
         def manager = args?.manager?.toString()?.trim()?.toLowerCase()
         def conditions = args?.conditions
@@ -1202,12 +1206,16 @@ def toolSetModeManager(args) {
             def unknown = conditions.keySet().collect { it.toString() } - known
             // The hub keeps a deleted mode's conditions, so a block read from it and sent back whole can carry them.
             if (unknown) {
-                try {
-                    def stored = new groovy.json.JsonSlurper().parseText(hubInternalGet("/modes/easyModeManager/json") ?: "null")
-                    if (stored instanceof Map) unknown -= stored.keySet()
-                } catch (Exception e) {
-                    mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${e.message}")
+                String why = "the hub did not return an object"
+                def stored = null
+                try { stored = new groovy.json.JsonSlurper().parseText(hubInternalGet("/modes/easyModeManager/json") ?: "null") }
+                catch (Exception e) { why = e.message ?: e.toString() }
+                if (!(stored instanceof Map)) {
+                    mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${why}")
+                    return [success: false, error: "Conditions key(s) ${unknown.join(', ')} match no current mode, and the stored conditions could not be read to check them: ${why}. Nothing was changed.".toString(),
+                            note: "Retry after a few seconds."]
                 }
+                unknown -= stored.keySet()
             }
             if (unknown) {
                 throw new IllegalArgumentException("Unknown conditions key(s): ${unknown.join(', ')}. Use a mode id, alt-<modeId> or exitAway; the mode ids are ${current.modes.collect { "${it.id} (${it.name})" }.join(', ')}. Nothing was changed.")
@@ -1267,7 +1275,7 @@ def toolSetModeManager(args) {
 }
 
 def toolGetHsmStatus() {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
     return { wrapped ->
         def status = location.hsmStatus
         if (status == null) return [status: null, note: _hsmMissingNote()]
@@ -1389,7 +1397,7 @@ private Map _readHubNetworkSettings() {
 }
 
 def toolSetHsm(args) {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
     return { wrapped ->
         def cmd = args?.armCommand?.toString()?.trim()
         def valid = _getAllToolDefinitions_partSystem().find { it.name == "hub_set_hsm" }.inputSchema.properties.armCommand.enum
@@ -1414,17 +1422,22 @@ def toolSetHsm(args) {
             // disarm is not listed: from an armed state, HSM arms its rules on disarm.
             boolean rulesToo = !(cmd in ["armAway", "armHome", "armNight"])
             def ids = null
+            String why = "HSM was not found through the hub's HSM link and app list"
             try {
                 // The hub's own HSM link redirects to the installed HSM app; its rules are that app's children.
                 def m = hubInternalGetRaw("/app/hubitatSafetyMonitor")?.location?.toString() =~ /\/installedapp\/configure\/(\d+)/
                 String hsmId = m.find() ? m.group(1) : null
                 def node = hsmId ? new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/appsList")).apps.find { it?.data?.id?.toString() == hsmId } : null
                 if (node) ids = [hsmId] + (rulesToo ? (node.children ?: []).collect { it?.data?.id?.toString() } : [])
-            } catch (Exception ignored) { }
+            } catch (Exception e) { why = e.message ?: e.toString() }
             if (ids == null) {
-                return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps. Nothing was sent.", note: "Retry after a few seconds."]
+                mcpLog("warn", "modes", "hub_set_hsm ${cmd}: Protected apps check failed: ${why}")
+                return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps: ${why}. Nothing was sent.".toString(),
+                        note: "Retry after a few seconds; if it keeps failing, use the HSM app in the hub UI."]
             }
-            ids.each { _requireUnprotectedAppMutation(it, "send ${cmd} to HSM", protectedIds) }
+            ids.eachWithIndex { id, i ->
+                _requireUnprotectedAppMutation(id, "send ${cmd} to HSM${i ? ", which acts on this HSM rule (hub_get_tool_guide section 'hub_admin_write_system')" : ""}", protectedIds)
+            }
         }
         sendLocationEvent(name: "hsmSetArm", value: cmd)
         def status = location.hsmStatus

@@ -8448,8 +8448,8 @@ def hubInternalGetInSession(String path, Map query, String sessionCookie, int ti
  * new child id lives in that Location header and is lost if the client auto-
  * follows. Shape matches hubInternalPostForm's return for consistency.
  * Caveat: ABSOLUTE Location values may still be auto-followed by the platform
- * client (observed live on /installedapp/sysApp), returning 200 with no
- * Location -- callers must not depend on the 302 shape.
+ * client (observed live on /installedapp/sysApp; not on /app/hubitatSafetyMonitor),
+ * returning 200 with no Location -- callers must handle a missing Location.
  *
  * Exception handling is duck-typed rather than referencing
  * groovyx.net.http.HttpResponseException by name — that class isn't on the
@@ -11811,7 +11811,7 @@ String _guideSectionServed(String key, String body) {
 // the failing tool's own block, not the parent. Keys are real
 // keys in getToolGuideSections() / getToolGuideSubSections(); the groupings mirror where each
 // family already cites hub_get_tool_guide(section=...) in its descriptions/errors. Returns null
-// for tools with no dedicated section -- those get NO reactive hint (a generic pointer is exactly
+// for tools not in this map -- those get NO reactive hint (a generic pointer is exactly
 // what this feature must avoid). The map also selects the gate's required key (null ->
 // best_practice_reference), so it must match best_practice_reference's tool list, and a sub-section
 // that publishes a key must map every write tool it documents to that key (both drift guards).
@@ -11846,8 +11846,8 @@ def _guideSectionForTool(toolName) {
 
 // Reactive best-practice hint (issue #299, always on). On a write-tool error, return a one-line
 // pointer to the FAILING tool's own guide section (via _guideSectionForTool) so the LLM can recover
-// from the tool's reference. Pure function, no hub I/O. Returns null when: the tool has no dedicated
-// section (no generic fallback by design); the error is a permission/config refusal, not a tool-
+// from the tool's reference. Pure function, no hub I/O. Returns null when: the tool is not in that
+// map (no generic fallback by design); the error is a permission/config refusal, not a tool-
 // domain error (the fix there is a toggle, not the guide); or the error already points at the guide
 // (idempotent -- many tools self-cite, so a retry can't stack hints). args is unused.
 def _reactiveBpsWarning(toolName, args, errorText) {
@@ -12008,9 +12008,10 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
 **Permissions.** Two masters, Read and Write, gate every tool. Both are ON by default, and only an explicit OFF blocks. A tool under an OFF master disappears from `tools/list` and `hub_search_tools`, and a cached call fails with "Read tools are disabled..." or "Write tools are disabled...". Direct the user to the Read/Write toggles in the MCP app settings. On the Advanced: Per-tool Overrides page, individual tools or whole gateways can be switched OFF. These overrides are deny-only (they never re-enable what a master hides), and a cached call fails with "...is disabled in Advanced settings (Per-tool Overrides)...". Destructive writes also need `confirm=true` plus a backup <24h, regardless of the masters. Self-administration tools also need Developer Mode (see hub_update_mcp_settings).
 ''',
+        // Split into two literals below: one string constant holds at most 65,535 bytes.
         hub_admin_write: '''## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (hub info, location modes, HSM status, system settings) AND the destructive write tools. The read-only / non-destructive entries below (e.g. hub_get_info, hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions, hub_set_hsm) do not take the `confirm` parameter. Activating a mode, or arming or disarming HSM, runs the hub's automations, so check with the user first. Only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (hub info, location modes, HSM status, system settings) AND the destructive write tools. The read-only / non-destructive entries below (e.g. hub_get_info, hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions, hub_set_hsm) do not take the `confirm` parameter. Activating a mode, or arming or disarming HSM, runs the hub's automations, so check with the user first unless they asked for it directly. Only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 
@@ -12257,7 +12258,7 @@ Create, rename, delete, or activate a hub location mode — the full mode-manage
 
 **Actions:** `create` | `rename` | `delete` | `activate` a location mode.
 
-- **activate** takes a mode id or name and switches the hub to it the way the Modes page does, which runs every app and rule that triggers on that mode. It then reads the active mode back: the result carries `previousMode`, `newMode` and `modeId`. When the hub shows a different mode afterwards (a Mode Manager or rule may have changed it straight back) the call returns `success: false` with `activeMode`. Activating the mode that is already active sends nothing and says so in `note`.
+- **activate** takes a mode id or name and switches the hub to it the way the Modes page does, which runs every app and rule that triggers on that mode. It then reads the active mode back: the result carries `previousMode`, `newMode` and `modeId`. When the hub shows a different mode afterwards (a Mode Manager or rule may have changed it straight back) the call returns `success: false` with `activeMode`. Activating the mode that is already active sends nothing and says so in `note`. The hub activates by name, so a mode id whose name another mode shares is refused; rename one of them first.
 - **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended.
 - **create / rename / activate** do NOT require confirm.
 - **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
