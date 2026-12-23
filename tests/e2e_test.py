@@ -3668,7 +3668,8 @@ class TestRunner:
             f"troubleshootingCenter must carry an integer findingsWithheld: {list(tc)}"
         assert "recentlyResolved" not in tc, "recentlyResolved must appear only when resolvedSinceHours is set"
 
-        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24})
+        # One scan serves both the resolved list and the paged findings.
+        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24, "troubleshootingCursor": ""})
         self._assert_health_probe_transport()
         tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
         assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
@@ -3679,10 +3680,6 @@ class TestRunner:
                 f"recentlyResolved entry carries unexpected keys: {entry}"
             assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
         assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
-        paged = self._call_health_probe({"includeTroubleshooting": True, "troubleshootingCursor": ""})
-        self._assert_health_probe_transport()
-        tc = paged.get("troubleshootingCenter") if isinstance(paged, dict) else None
-        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
         rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings"))
         assert isinstance(tc.get("total"), int) and rows == min(50, tc["total"]), \
             f"troubleshootingCursor must page the findings 50 at a time: total={tc.get('total')}, rows={rows}"
@@ -5948,18 +5945,18 @@ def updated() {}
             # The window must have elapsed: elapsedMs >= stableForMs on a clean convergence.
             assert int(wf.get("elapsedMs", 0)) >= 300, f"stableForMs waitFor converged before the 300ms window: {wf}"
 
-            # Over the relay a device command runs in the background, so its 30 s confirmation wait runs
-            # to its timeout and the call continues instead of being dropped. A read's waitFor runs in its
+            # Over the relay a device command runs in the background, so a 12 s confirmation wait, longer than the
+            # relay holds one request, runs to its timeout and the call continues instead of being dropped. A read's waitFor runs in its
             # request: a stableForMs that cannot settle in the time left is refused before it polls.
             if self._client_source() == "cloud":
                 long_wait = self.client.call_tool("hub_call_device_command", {
                     "deviceId": sw_id, "command": target,
-                    "waitFor": {"attribute": "switch", "expectedValue": f"{PREFIX}never", "timeoutMs": 30000},
+                    "waitFor": {"attribute": "switch", "expectedValue": f"{PREFIX}never", "timeoutMs": 12000},
                 })
                 lw = long_wait.get("waitFor") if isinstance(long_wait, dict) else None
                 assert isinstance(lw, dict) and lw.get("converged") is False and lw.get("timedOut") is True \
                     and not lw.get("budgetLimited") and (long_wait.get("mrtr") or {}).get("continued") is True, \
-                    f"a 30 s waitFor over the relay should run to its timeout and continue: {long_wait}"
+                    f"a 12 s waitFor over the relay should run to its timeout and continue: {long_wait}"
                 self._expect_tool_refusal("hub_get_device", {
                     "deviceId": sw_id,
                     "waitFor": {"attribute": "switch", "expectedValue": target, "stableForMs": 20000, "timeoutMs": 30000}},
@@ -8253,9 +8250,8 @@ preferences {
 }
 
 def mainPage() {
-    // The first render after a Done that saved note "fail" throws, so the update's read-back fails.
-    if (state.failUntil && now() < state.failUntil) {
-        state.remove("failUntil")
+    // After a Done that saved note "fail" every render throws, so the update's read-back fails, until page "second" is shown.
+    if (state.failing) {
         throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/ with code ${state.spent} then ${state.code}, login ${state.spentLogin} then ${state.login}")
     }
     // Renaming itself on every render undoes each label posted, so the server's two repairs both fail.
@@ -8284,6 +8280,7 @@ def mainPage() {
 
 def second() {
     if (note == "break") throw new IllegalStateException("second page broke")
+    state.remove("failing")
     dynamicPage(name: "second", title: "Second") { section { paragraph "second" } }
 }
 
@@ -8295,7 +8292,7 @@ def updated() {
     state.code = settings["cpVal1.1"]
     state.spentLogin = state.login
     state.login = brokerPw
-    if (note == "fail") state.failUntil = now() + 15000
+    if (note == "fail") state.failing = true
 }
 """
 
@@ -8411,6 +8408,11 @@ def updated() {
             def repairs() -> set:
                 return {(e.get("timestamp"), e.get("message")) for e in logged(f"App {own_name}: the hub's mode write left an older label")}
 
+            def show_second() -> None:
+                # Ends the failure a note of "fail" starts, so the test never waits for it to pass.
+                shown = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": own_name, "pageName": "second"}})
+                assert (shown.get("page") or {}).get("name") == "second", f"the second page did not render: {shown}"
+
             repaired_before = repairs()
             broken = self._native_app("form", {"steps": [self._native_app_step(
                 form, {"note": "break", "label": "Own Name Four", "mode[mode]": []}, self._rm_control(form, kind="href"))]}, own_name, refused=True)
@@ -8431,9 +8433,7 @@ def updated() {
                 and lost == ("put back an older label" in str(unread.get("error"))) \
                 and (not repairs() - repaired_before or unread.get("labelRestored") is True or lost), \
                 f"the failed read-back should keep the label report: {unread}"
-            deadline = time.monotonic() + 30
-            while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
-                time.sleep(2)
+            show_second()
             form = self._native_app_form(own_name, {"kind": "open"})
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
             # Fields the hub saves while the page that shows them throws still get their Done: updated() clears the error.
@@ -8477,9 +8477,7 @@ def updated() {
             replaced = self._native_app("update", {"fields": {"note": "fail", "cpVal1.1": "519374", "brokerPw": "E2ELASTPW"}}, own_name, refused=True)
             assert "reading it back failed" in str(replaced.get("error")) and "with code" in str(replaced.get("error")) \
                 and ", login" in str(replaced.get("error")), replaced
-            deadline = time.monotonic() + 30
-            while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
-                time.sleep(2)
+            show_second()
             # A form opened in one call and submitted in the next masks the password that submit replaces, too.
             form = self._native_app_form(own_name, {"kind": "open"})
             split = self._native_app_form(own_name, self._native_app_step(form, {"note": "quote", "brokerPw": "E2EFORMPW"}))
@@ -8501,11 +8499,10 @@ def updated() {
                 "The hub's mode write put back an older label, and posting 'Own Name Eight' again on its own did not change it.", \
                 f"a label the app always takes back should be reported lost: {kept}"
             # Neither does the page error the failed read-back above quoted reach the reply or the log with its password.
-            # Only the page check's own line is read: the opens that wait above can log a code this app prints but no longer stores.
             unmasked = [f"{where}: {text}" for where, text in (
                 ("repair log", str(repairs())), ("read-back reply", str(unread)), ("read-back log", str(logged(f"reading back app {own_name} failed"))),
                 ("replaced-code reply", str(replaced)), ("split form reply", str(split)), ("lost name reply", str(kept)),
-                ("page check reply", str(checked)), ("page check log", str([e for e in logged(f"form failed for app {own_name}") if "before navigating" in str(e.get("message"))])))
+                ("page check reply", str(checked)), ("form log", str(logged(f"form failed for app {own_name}"))))
                 if "E2EURLPW" in text or any(code in text for code in (
                     "E2EPAGEPW", "739182", "648205", "519374", "E2EFIRSTPW", "E2ENEXTPW", "E2ELASTPW", "E2EFORMPW", "E2EBADPW", "E2EKEEPPW"))]
             assert not unmasked, f"a password or lock code was returned or logged: {unmasked}"
@@ -13099,15 +13096,15 @@ def updated() {}
     def _mrtr_device_batch_continues(self) -> None:
         """A device-command batch slower than one request continues by itself and sends each entry once.
 
-        A throwaway driver pauses 2.5 s per command, so four commands outrun one cloud request: the
+        A throwaway driver pauses 1.5 s per command, so four commands outrun one cloud leg (4.5 s at most): the
         batch pauses with its untried tail and continues through requestState. On a transport with
         no request budget it runs in one request; the outcome is the same either way.
         """
         name = "Deadman Test Target Slow Switch"  # the prefix every purge sweeps, should cleanup not run
         driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
             f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") {{ capability "Switch" }} }}\n'
-            'def on() { pauseExecution(2500); sendEvent(name: "switch", value: "on") }\n'
-            'def off() { pauseExecution(2500); sendEvent(name: "switch", value: "off") }\n'}})
+            'def on() { pauseExecution(1500); sendEvent(name: "switch", value: "on") }\n'
+            'def off() { pauseExecution(1500); sendEvent(name: "switch", value: "off") }\n'}})
         assert driver.get("driverId"), f"creating the slow driver failed: {driver}"
         dni = ""
         try:
@@ -13126,7 +13123,7 @@ def updated() {}
                 f"a modern batch must never hand its remainder back: {result}"
             if self.client.is_cloud:
                 assert rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
-                    f"a 10 s batch over the relay should have continued: rounds={rounds} {result}"
+                    f"a 6 s batch over the relay should have continued: rounds={rounds} {result}"
         finally:
             # Best effort: a failed delete is reported, not raised, so it never replaces the result.
             cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
