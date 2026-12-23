@@ -1,5 +1,6 @@
 package server
 
+import support.HubHttpException
 import support.TestLocation
 import support.ToolSpecBase
 import spock.lang.Shared
@@ -116,6 +117,19 @@ class ToolModeSpec extends ToolSpecBase {
         result.name == 'Vacation'
     }
 
+    def "hub_manage_mode create of a name already in use returns the new mode's id, not the old one's"() {
+        given:
+        enableWrite()
+        seedModes()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
+            sharedLocation.modes = sharedLocation.modes + [[id: 7, name: 'Night']]
+            [success: true]
+        }
+
+        expect:
+        script.toolManageMode([action: 'create', name: 'night']).modeId == '7'
+    }
+
     def "hub_manage_mode create of a numeric name returns the new mode's id, not a mode whose id is that number"() {
         given:
         enableWrite()
@@ -139,8 +153,8 @@ class ToolModeSpec extends ToolSpecBase {
         seedModes()
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
 
-        when:
-        def result = script.toolManageMode([action: 'create', name: 'Vacation'])
+        when: 'the name is an older mode\'s, whose id must not be reported either'
+        def result = script.toolManageMode([action: 'create', name: 'Night'])
 
         then:
         result.success == true
@@ -205,6 +219,75 @@ class ToolModeSpec extends ToolSpecBase {
         result.success == true
         result.newMode == 'Night'
         sharedLocation.modeSetCalls.contains('Night')
+    }
+
+    def "hub_manage_mode activate takes a mode id"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: 'Day'], [id: 2, name: 'Night'], [id: 3, name: 'Away']]
+
+        when:
+        def result = script.toolManageMode([action: 'activate', mode: '3'])
+
+        then:
+        result.success == true
+        result.newMode == 'Away'
+        sharedLocation.modeSetCalls == ['Away']
+    }
+
+    def "hub_manage_mode activate by id #id is refused while two modes share the name"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: 'Day'], [id: 2, name: 'Night'], [id: 3, name: 'Night']]
+
+        when:
+        script.toolManageMode([action: 'activate', mode: id])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("shares the name 'Night'")
+        ex.message.contains('Nothing was changed')
+        sharedLocation.modeSetCalls == []
+
+        where:
+        id << ['2', '3']
+    }
+
+    def "hub_manage_mode activate by a shared name still activates"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 2, name: 'Night'], [id: 3, name: 'Night']]
+
+        when:
+        def result = script.toolManageMode([action: 'activate', mode: 'Night'])
+
+        then:
+        result.success == true
+        sharedLocation.modeSetCalls == ['Night']
+    }
+
+    def "hub_manage_mode #action picks the mode with that id over an earlier mode named like it"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: '2'], [id: 2, name: 'Night']]
+        def calls = []
+        hubGet.register('/modes/jsonDelete/2') { params -> calls << 'delete 2'; '{"success":true}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
+            calls << "${path} ${new groovy.json.JsonSlurper().parseText(body).id}".toString(); [success: true]
+        }
+
+        when:
+        def result = script.toolManageMode([action: action, mode: '2'] + extra)
+
+        then:
+        result.success == true
+        calls + sharedLocation.modeSetCalls == expected
+
+        where:
+        action     | extra           | expected
+        'delete'   | [confirm: true] | ['delete 2']
+        'rename'   | [name: 'Late']  | ['/modes/jsonUpdate 2']
+        'activate' | [:]             | ['Night']
     }
 
     def "hub_manage_mode rejects an unknown target mode"() {
@@ -527,29 +610,69 @@ class ToolModeSpec extends ToolSpecBase {
         entries.clear()
         formMap('NATIVE_FORM_CONTEXTS').putAll(['a|50': [appId: 50L, page: [name: 'p'], expires: 0L], 'b|77': [appId: 77L, page: [name: 'p'], expires: 0L]])
         formMap('NATIVE_FORM_OVERSIZED')['c|77'] = [appId: 77L, page: 'big', expires: 0L]
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> if (lost) throw new RuntimeException('Read timed out'); [success: true] }
-        hubGet.register('/modes/jsonDelete/2') { params -> if (lost) throw new RuntimeException('relay down'); '{"success":true}' }
+        def answer = { if (lost instanceof Exception) throw lost; lost }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> lost == null ? [success: true] : answer() ?: null }
+        hubGet.register('/modes/jsonDelete/2') { params -> lost == null ? '{"success":true}' : answer() }
 
         when:
         def thrown = null
-        try { script.toolManageMode(args) } catch (RuntimeException failure) { thrown = failure }
+        def result = null
+        try { result = script.toolManageMode(args) } catch (RuntimeException failure) { thrown = failure }
 
         then:
-        (thrown != null) == raises
+        thrown == null
+        result.success == (lost == null)
+        !(lost instanceof Exception) || result.error == "Mode ${args.action} failed: ${lost.message}".toString()
+        lost == null || result.note == "The ${args.action} may or may not have landed: read the modes with hub_list_modes before trying again.".toString()
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
-        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a rename or delete of mode 'Night' (id 2) may have landed" }
+        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a change to mode ${mode} may have landed".toString() }
 
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
 
         where:
-        label                        | lost  | raises | args
-        'rename that landed'         | false | false  | [action: 'rename', mode: 'Night', name: 'Evening']
-        'rename by id'               | false | false  | [action: 'rename', mode: '2', name: 'Evening']
-        'rename with no reply'       | true  | true   | [action: 'rename', mode: 'Night', name: 'Evening']
-        'delete that landed'         | false | false  | [action: 'delete', mode: 'Night', confirm: true]
-        'delete by id'               | false | false  | [action: 'delete', mode: '2', confirm: true]
-        'delete with a failed reply' | true  | false  | [action: 'delete', mode: 'Night', confirm: true]
+        label                          | lost                                              | mode             | args
+        'create that landed'           | null                                              | "'Evening'"      | [action: 'create', name: 'Evening']
+        'create with no reply'         | new RuntimeException('Read timed out')            | "'Evening'"      | [action: 'create', name: 'Evening']
+        'create answered 500'          | new HubHttpException(500)                         | "'Evening'"      | [action: 'create', name: 'Evening']
+        'create with an empty reply'   | ''                                                | "'Evening'"      | [action: 'create', name: 'Evening']
+        'create with a non-JSON reply' | [_unparseable: true, message: 'non-JSON body']    | "'Evening'"      | [action: 'create', name: 'Evening']
+        'rename that landed'           | null                                              | "'Night' (id 2)" | [action: 'rename', mode: 'Night', name: 'Evening']
+        'rename by id'                 | null                                              | "'Night' (id 2)" | [action: 'rename', mode: '2', name: 'Evening']
+        'rename with no reply'         | new RuntimeException('Read timed out')            | "'Night' (id 2)" | [action: 'rename', mode: 'Night', name: 'Evening']
+        'rename with an empty reply'   | ''                                                | "'Night' (id 2)" | [action: 'rename', mode: 'Night', name: 'Evening']
+        'delete that landed'           | null                                              | "'Night' (id 2)" | [action: 'delete', mode: 'Night', confirm: true]
+        'delete by id'                 | null                                              | "'Night' (id 2)" | [action: 'delete', mode: '2', confirm: true]
+        'delete with a failed reply'   | new RuntimeException('relay down')                | "'Night' (id 2)" | [action: 'delete', mode: 'Night', confirm: true]
+        'delete with an empty reply'   | ''                                                | "'Night' (id 2)" | [action: 'delete', mode: 'Night', confirm: true]
+        'delete with an HTML reply'    | '<html>login</html>'                              | "'Night' (id 2)" | [action: 'delete', mode: 'Night', confirm: true]
+    }
+
+    def "a mode #action the hub refuses (HTTP #status) keeps every kept form page and says nothing changed"() {
+        given:
+        enableWrite()
+        seedModes()
+        formMap('NATIVE_FORM_CONTEXTS')['a|50'] = [appId: 50L, page: [name: 'p'], expires: 0L]
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> if (status) throw new HubHttpException(status); [success: false, message: 'refused by the hub'] }
+        hubGet.register('/modes/jsonDelete/2') { params -> if (status) throw new HubHttpException(status); '{"success":false,"message":"refused by the hub"}' }
+
+        when:
+        def result = script.toolManageMode(args)
+
+        then:
+        result.success == false
+        result.error == (status ? "Mode ${action} failed: status code: ${status}, reason phrase: Error".toString() : 'refused by the hub')
+        result.note.contains(action == 'delete' ? 'Nothing was deleted' : 'Nothing was changed')
+        result.note.contains('Hub Security credentials')
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == ['a|50'] as Set
+
+        cleanup:
+        formMap('NATIVE_FORM_CONTEXTS').clear()
+
+        where:
+        [action, status] << [['create', 'rename', 'delete'], [null, 401, 400]].combinations()
+        args = [create: [action: 'create', name: 'Evening'], rename: [action: 'rename', mode: 'Night', name: 'Evening'],
+                delete: [action: 'delete', mode: 'Night', confirm: true]][action]
     }
 
     def "hub_manage_mode keeps every kept form page for #action"() {
@@ -572,7 +695,7 @@ class ToolModeSpec extends ToolSpecBase {
 
         where:
         action                         | refused | args
-        'a create'                     | false   | [action: 'create', name: 'Evening']
+        'a create without a name'      | true    | [action: 'create']
         'an activate'                  | false   | [action: 'activate', mode: 'Night']
         'a rename of an unknown mode'  | true    | [action: 'rename', mode: 'Nope', name: 'Evening']
         'a rename without a name'      | true    | [action: 'rename', mode: 'Night']
