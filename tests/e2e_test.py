@@ -3339,6 +3339,10 @@ class TestRunner:
         assert isinstance(fut, dict) and fut.get("count") == 0 and fut.get("events") == [], \
             f"future since should yield an empty list, not: {fut}"
 
+        # An appId with no installed app is refused: the hub's own answer is an empty list.
+        self._expect_tool_refusal("hub_list_device_events", {"appId": 999999999, "hoursBack": 1},
+                                  "No app with id 999999999 is installed")
+
         # Location mode also carries the hub's own events (reboots, low memory, startup), each row
         # tagged with its kind; the hub events read must not fail.
         loc = self.client.call_tool("hub_list_device_events", {"hoursBack": 168, "limit": 50})

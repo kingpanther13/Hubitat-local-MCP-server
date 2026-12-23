@@ -9,7 +9,7 @@ import support.TestLocation
 import support.ToolSpecBase
 
 /**
- * Spec for the hub_manage_logs gateway tools (libraries/mcp-diagnostics-lib.groovy, mcp-debug-logging-lib.groovy):
+ * Spec for the hub_manage_logs gateway tools (libraries/mcp-diagnostics-lib.groovy, mcp-debug-logging-lib.groovy; hub_list_device_events in mcp-devices-lib.groovy):
  *
  * - toolGetHubLogs         -> hub_get_logs          (additional coverage beyond ToolGetHubLogsSpec)
  * - toolGetHubLogs         -> hub_get_logs (Logs page tabs: events, stats, jobs, hub actions)
@@ -35,6 +35,11 @@ import support.ToolSpecBase
  * with level/source/limit/empty-response/deviceId/appId/truncation cases.
  */
 class ToolManageLogsSpec extends ToolSpecBase {
+
+    def setup() {
+        // App 974 is the one installed app the appId cases read.
+        script.metaClass.getAppByAppId = { Long id -> id == 974L ? [id: id] : null }
+    }
 
     private void nativeDeviceEvents(TestDevice device, Closure rows) {
         hubGet.register("/device/fullJson/${device.id}") {
@@ -1240,6 +1245,35 @@ class ToolManageLogsSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('numeric')
+    }
+
+    def "hub_list_device_events refuses an appId with no installed app before reading events"() {
+        // No endpoint registered: the hub answers an empty list for such an id, which would read as no events.
+        when:
+        script.toolGetDeviceHistory([appId: 975])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('No app with id 975 is installed')
+        ex.message.contains("hub_list_apps(scope:'instances')")
+        !hubGet.calls.any { it.path.startsWith('/installedapp/eventsJson') }
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_device_events via dispatch refuses an appId with no installed app (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_list_device_events', [appId: 975])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('No app with id 975 is installed')
+
+        where:
+        useGateways << [true, false]
     }
 
     @spock.lang.Unroll

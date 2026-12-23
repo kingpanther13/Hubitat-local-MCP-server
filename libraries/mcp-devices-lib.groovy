@@ -2682,6 +2682,8 @@ def toolGetDeviceHistory(args) {
         if (!appIdStr.isInteger()) {
             throw new IllegalArgumentException("appId must be numeric: ${appIdStr}")
         }
+        // The hub answers an empty list for an id with no app, which would read as "no events".
+        if (getAppByAppId(appIdStr as Long) == null) throw new IllegalArgumentException("${_rmNoAppText([appIdStr])}; find app ids with hub_list_apps(scope:'instances').")
         def rawJson
         try {
             rawJson = hubInternalGet("/installedapp/eventsJson/${appIdStr}")
