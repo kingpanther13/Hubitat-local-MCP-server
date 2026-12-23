@@ -71,7 +71,7 @@ Requires Write master + confirm=true + recent hub backup.""",
                 properties: [
                     appId: [type: "integer", description: "Installed-app ID."],
                     force: [type: "boolean", description: "true = also delete the app's child apps and child devices, and force the delete. Default false."],
-                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state. A Rule Machine rule loses its triggers and actions until its backup is restored; for any app but a Rule Machine 5.1 rule, Button Rule or Visual Rule 2.0 the cleared state CANNOT be restored."],
+                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state, which empties a rule. Only a Rule Machine 5.1 rule, Button Rule or Visual Rule 2.0 can get it back from its backup; for any other app it is lost."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["appId", "confirm"]
