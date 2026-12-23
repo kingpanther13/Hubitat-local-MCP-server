@@ -9350,19 +9350,32 @@ def updated() {}
                 return {str(row.get("id")): row.get("disabled") for row in rows}
             self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
             assert states().get(str(source)) is False, "staging a copy disabled its source"
-            # A Group's label follows its name setting, so newName must reach the setting: opening the page redraws the label.
-            group = self._native_app("create", {"appType": "groups_scenes", "name": f"{PREFIX}GroupSrc"}).get("appId")
-            assert group, "the group create returned no appId"
-            copies.append(str(group))
-            self.created_native_app_ids.append(str(group))
-            named = f"{PREFIX}GroupCopy_{_run_artifact_suffix()}"
-            clone = self.client.call_tool("hub_clone_native_app", {"appId": group, "newName": named, "confirm": True})
+            # A Scene's label follows its name setting, so newName must reach the setting: opening the page redraws the label.
+            scene = self._native_app("create", {"appType": "scene", "name": f"{PREFIX}SceneSrc"}).get("appId")
+            assert scene, "the scene create returned no appId"
+            copies.append(str(scene))
+            self.created_native_app_ids.append(str(scene))
+            named = f"{PREFIX}SceneCopy_{_run_artifact_suffix()}"
+            clone = self.client.call_tool("hub_clone_native_app", {"appId": scene, "newName": named, "confirm": True})
             if clone.get("newAppId"):
                 copies.append(str(clone["newAppId"]))
                 self.created_native_app_ids.append(copies[-1])
             assert clone.get("success") is True and f"renamed to '{named}'" in clone["note"], clone
             label(copies[-1])
-            assert label(copies[-1]).startswith(named), f"the group's copy went back to its old name: {label(copies[-1])}"
+            assert label(copies[-1]).startswith(named), f"the scene's copy went back to its old name: {label(copies[-1])}"
+            # The scene's own device goes with it, so a plain delete is refused; the restored scene makes a new one, and says so.
+            refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": scene, "confirm": True})
+            assert "has 1 child device(s): " in str(refused.get("error")), refused
+            deleted = self.client.call_tool("hub_delete_native_app", {"appId": scene, "force": True, "confirm": True})
+            assert deleted.get("success") is True and "1 child device(s): " in deleted["note"], deleted
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+            if restored.get("ruleId"):
+                copies.append(str(restored["ruleId"]))
+                self.created_native_app_ids.append(copies[-1])
+            assert restored.get("success") is True and "A device the app made again has a new id" in restored["note"], restored
+            copies.remove(str(scene))
+            self._untrack_native_app(scene)
             # A rule from hub_set_native_app has no actions page state yet; its first hub_set_rule edit still lands.
             bare = self._native_app("create", {"appType": "rule_machine", "name": f"{PREFIX}BareRule"}).get("appId")
             assert bare, "the rule create returned no appId"

@@ -11561,7 +11561,7 @@ private void _requireUiNavigationValid(Integer appId, String action, Map schema,
 /**
  * Build the form body for /installedapp/update/json from a flat settings
  * map. For each key, emit:
- *   settings[<key>] = <value>      (List → CSV for capability-multi, JSON-array for enum-multi)
+ *   settings[<key>] = <value>      (List → CSV for capability-multi, JSON-array for any other multi)
  *   <key>.type     = <input type>  (if schema says so)
  *   <key>.multiple = true          (if multi)
  *
@@ -11582,7 +11582,7 @@ private void _requireUiNavigationValid(Integer appId, String action, Map schema,
  * caller remembered or not.
  *
  * settingsMap values: String/Number/Boolean for scalars; List for
- * multi-value (device-id list for capability, option list for enum).
+ * multi-value (device-id list for capability, option list for the rest).
  */
 private Map _rmBuildSettingsBody(Integer appId, Map settingsMap, Map schema) {
     def body = [id: appId.toString()]

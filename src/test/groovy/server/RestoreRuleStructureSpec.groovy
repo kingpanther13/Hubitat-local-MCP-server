@@ -972,6 +972,31 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.note.contains("so it is disabled again")
     }
 
+    def "a rule recreated by settings replay is disabled only after its pages were driven"() {
+        given: 'a rule that was paused and disabled when it was backed up'
+        nativeStubs()
+        appGone()
+        atomicStateMap.parentAppIds = [rule_machine: 21]
+        List order = []
+        hubGet.register('/installedapp/configure/json/200') { params -> '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapp/configure/200"] }
+        script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{"status":"success"}'] }
+        script.metaClass._rmReconcileRuleStructure = { Integer id, Map snap -> order << 'structure'; [:] }
+        script.metaClass._rmTogglePaused = { Integer id, String action -> order << action; [success: true] }
+        script.metaClass.toolSetAppDisabled = { Map args -> order << 'disable'; [success: true] }
+        def snapshot = nativeSnapshot(nativeExport: null)
+        snapshot.configJson.app = (snapshot.configJson.app ?: [:]) + [disabled: true]
+        snapshot.statusJson.appState = [[name: 'paused', value: true]]
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
+
+        then:
+        order.last() == 'disable'
+        order.contains('pause')
+        out.note.contains('so it is disabled again')
+    }
+
     def "a settings-replay recreate of a password-redacted backup asks for the passwords again"() {
         given:
         def rec = nativeStubs()
@@ -1397,7 +1422,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         snapshot.configJson.settings = [modes: ["2"]]
         snapshot.statusJson = [appSettings: [[name: "modes", type: "mode", multiple: true, value: '["2"]']]]
         snapshot.configJson.app = [appType: [name: "Notifier"]] + (saved.disabled ? [disabled: true] : [:])
-        if (saved.childApps) snapshot.configJson.childApps = saved.childApps
+        ['childApps', 'childDevices'].each { if (saved[it]) snapshot.configJson[it] = saved[it] }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
@@ -1414,6 +1439,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         [disabled: true]                                           | true  | false   | 'so it is disabled again'
         [disabled: true]                                           | false | true    | 'disabling it failed (hub busy)'
         [childApps: [[id: 251, label: "Desk <b>1</b> pushed"]]]    | true  | true    | "does not hold: 251 'Desk 1 pushed'"
+        [childDevices: [[id: 45, name: "Movie scene"]]]            | true  | false   | "child devices: 45 'Movie scene'"
     }
 
     def "a rule whose deletion cannot be cleared is refused before anything is imported, pointing at preserveRuleId"() {

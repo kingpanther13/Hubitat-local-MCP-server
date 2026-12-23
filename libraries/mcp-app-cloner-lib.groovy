@@ -1387,15 +1387,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             out.partial = true
             out.note = "${out.note} The app had child apps, which this backup does not hold: ${_naRowNames(lostChildren)}. Restore each from a backup of its own (hub_list_backups) or create it again.".toString()
         }
-        if (!exists && snapshot?.configJson?.app?.disabled == true) {
-            Map off
-            try { off = toolSetAppDisabled([appId: ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
-            if (off?.success == true) out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
-            else {
-                out.partial = true
-                out.note = "${out.note} It was disabled when it was backed up and is enabled now, because disabling it failed (${off?.error}): use hub_set_app_disabled.".toString()
-            }
-        }
+        List lostDevices = !exists && snapshot?.configJson?.childDevices instanceof List ? snapshot.configJson.childDevices : []
+        if (lostDevices) out.note = "${out.note} The app had child devices: ${_naRowNames(lostDevices)}. A device the app made again has a new id, so rules, dashboards and apps that used the old one need it picked again.".toString()
         if (settingsCleared) {
             out.settingsCleared = settingsCleared
             out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()
@@ -1482,6 +1475,16 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 out.partial = true
                 out.error = [out.error, "The rule was ${flag} when it was backed up, and rule ${ruleId} could not be ${flag}: ${r?.error}"].findAll { it }.join(" ").toString()
                 out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').".toString()
+            }
+        }
+        // Last: a disabled app's pages cannot be driven, and the steps above drive them.
+        if (!exists && snapshot?.configJson?.app?.disabled == true) {
+            Map off
+            try { off = toolSetAppDisabled([appId: ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
+            if (off?.success == true) out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
+            else {
+                out.partial = true
+                out.note = "${out.note} It was disabled when it was backed up and is enabled now, because disabling it failed (${off?.error}): use hub_set_app_disabled.".toString()
             }
         }
         return out
