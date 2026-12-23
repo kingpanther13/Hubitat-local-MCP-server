@@ -1,6 +1,7 @@
 package server
 
 import spock.lang.Shared
+import spock.lang.Unroll
 import support.TestHub
 import support.TestLocation
 import support.ToolSpecBase
@@ -91,6 +92,52 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         !response.result.instructions.isEmpty()
         response.result.instructions.toLowerCase().contains('gateway')
         response.result.instructions.toLowerCase().contains('pagination')
+    }
+
+    @Unroll
+    def "traffic logging masks a secret in a request: #shape"() {
+        given:
+        settingsMap.debugLogging = true
+        script.log.messages.clear()
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 1, method: 'tools/call', params: [name: 'hub_no_such_tool', arguments: arguments]])
+
+        when:
+        script.handleMcpRequest()
+
+        then: 'the request is logged, without the secret, and the reply does not log it either'
+        def lines = script.log.messages.findAll { it.startsWith('debug:MCP ') }
+        lines.count { it.startsWith('debug:MCP Request: ') && it.contains('hub_no_such_tool') } == 1
+        lines.count { it.startsWith('debug:MCP Response: ') } == 1
+        lines[0].contains('<redacted>')
+        !lines.any { it.contains('canary') }
+
+        where:
+        shape                          | arguments
+        'a top-level argument'         | [cloudBackupPassword: 'canary horse, battery']
+        'inside a gateway call'        | [tool: 'hub_set_system_settings', args: [network: [wifiSsid: 'x', wifiPassword: 'canary "quoted"']]]
+        'an app setting'               | [settings: [mqttPassword: [type: 'password', value: 'canary']]]
+        'a named value'                | [name: 'apiKey', value: 'canary']
+        'its name past the 500th char' | [value: 'canary', note: 'n' * 200, name: 'apiKey']
+        'cut off mid-value'            | [note: 'n' * 350, wifiPassword: 'canary' * 40]
+        'an access token in a URL'     | [importUrl: 'http://hub/apps/api/1/mcp?access_token=canary']
+    }
+
+    def "traffic logging masks a secret in a response, and logs nothing while it is off"() {
+        given:
+        script.log.messages.clear()
+
+        when:
+        script.logMcpTraffic('Response', '{"result":{"content":[{"type":"text","text":"{\\"wifiPassword\\":\\"canary\\",\\"battery\\":90}"}]}}')
+
+        then:
+        !script.log.messages.any { it.contains('MCP Response') }
+
+        when:
+        settingsMap.debugLogging = true
+        script.logMcpTraffic('Response', '{"result":{"content":[{"type":"text","text":"{\\"wifiPassword\\":\\"canary\\",\\"battery\\":90}"}]}}')
+
+        then:
+        script.log.messages.last() == 'debug:MCP Response: {"result":{"content":[{"type":"text","text":"{\\"wifiPassword\\":\\"<redacted>\\",\\"battery\\":90}"}]}}'
     }
 
     def "initialize instructions in flat mode do not tell the client to call gateways"() {

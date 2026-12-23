@@ -420,7 +420,7 @@ def mainPage() {
                   options: ["debug": "Debug (verbose)", "info": "Info (normal)", "warn": "Warnings only", "error": "Errors only (recommended)"],
                   defaultValue: "error", required: false
             input "debugLogging", "bool", title: "Log MCP request/response traffic", defaultValue: false,
-                  description: "Writes every MCP request, response and notification to Hubitat's log viewer. Other debug output follows the MCP Debug Log Level above."
+                  description: "Writes the start of every MCP request and response, and each notification, to Hubitat's log viewer, with passwords, codes and tokens hidden where they are recognized. Other debug output follows the MCP Debug Log Level above."
             input "maxCapturedStates", "number", title: "Max Captured States",
                   description: "Maximum temporary legacy-rule captures (default: 20); lost on hub restart or app code reload",
                   defaultValue: 20, range: "1..100", required: false
@@ -1979,7 +1979,7 @@ def _handleMcpRequestBody() {
         return render(contentType: "application/json", data: groovy.json.JsonOutput.toJson(errResp))
     }
 
-    logMcpTraffic("MCP Request: ${requestBody.toString().take(500)}${requestBody.toString().length() > 500 ? '...[truncated]' : ''}")
+    logMcpTraffic("Request", requestBody)
 
     // ---- Era split: the header's VALUE, never its presence ----
     // MCP-Protocol-Version is REQUIRED on every request after initialize in both revisions, so a legacy
@@ -2105,7 +2105,7 @@ def _handleMcpRequestBody() {
         httpStatus = null
     }
 
-    logMcpTraffic("MCP Response: ${jsonResponse.take(500)}${jsonResponse.length() > 500 ? '...[' + jsonResponse.length() + ' bytes total]' : ''}")
+    logMcpTraffic("Response", jsonResponse)
     def renderArgs = [contentType: "application/json", data: jsonResponse]
     if (httpStatus != null) renderArgs.status = httpStatus
     return render(renderArgs)
@@ -2610,7 +2610,7 @@ def _unwrapPreserialized(item) {
 }
 
 def handleNotification(msg) {
-    logMcpTraffic("MCP Notification: ${msg.method}")
+    logMcpTraffic("Notification", msg.method)
 }
 
 
@@ -9659,10 +9659,11 @@ def jsonRpcError(id, code, message, data = null) {
 
 // Per-call MCP traffic stays out of mcpLog on purpose: at debug level it would flush the
 // 100-entry MCP history within about 50 calls. Read it through hub_get_logs mode=past.
-def logMcpTraffic(msg) {
-    if (settings.debugLogging) {
-        log.debug msg
-    }
+// Secrets are masked as in a bug report, and before the cut: the name that marks a value can follow it.
+def logMcpTraffic(String kind, payload) {
+    if (!settings.debugLogging) return
+    String text = payload instanceof CharSequence ? payload.toString() : groovy.json.JsonOutput.toJson(payload)
+    log.debug "MCP ${kind}: ${_bugReportScrubSecrets(text.take(4000)).take(500)}${text.length() > 500 ? "...[${text.length()} characters total]" : ''}".toString()
 }
 
 // ==================== MCP DEBUG LOGGING SYSTEM ====================
