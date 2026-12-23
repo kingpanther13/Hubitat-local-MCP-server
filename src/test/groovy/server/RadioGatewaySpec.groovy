@@ -3196,6 +3196,9 @@ class RadioGatewaySpec extends ToolSpecBase {
 
     // ---- Fuzz findings on a legacy-stack hub (2.5.3.158) ----
 
+    // hub_call_zwave actions that send a JSON body (hubInternalPostJson); the rest send GETs, forms or bare POSTs.
+    private static final List JSON_POST_ACTIONS = ['grant_keys', 'grant_code', 'node_replace', 'smartstart_delete']
+
     // Every write route the radio tools send, stubbed with one reply: GETs, form POSTs, JSON POSTs and bare POSTs.
     private List stubAllRadioWrites(String reply) {
         def posts = []
@@ -3204,8 +3207,12 @@ class RadioGatewaySpec extends ToolSpecBase {
          '/hub/zwave2/antennaTestContinue', '/hub/rebootZigbeeRadio', '/hub/rebuildZigbeeNetwork', '/hub/matter/enable/true',
          '/hub/matter/enable/false', '/hub/matter/openPairingWindow'].each { path -> hubGet.register(path) { p -> reply } }
         script.metaClass.hubInternalPostForm = { String path, Map body, int t = 420, boolean retry = false -> posts << path; [data: reply] }
+        // As the real helper answers: parsed JSON, null for an empty body, and an _unparseable map for any other text.
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
-            posts << path; reply.startsWith('{') ? new JsonSlurper().parseText(reply) : reply
+            posts << path
+            if (!reply) return null
+            reply.startsWith('{') ? new JsonSlurper().parseText(reply) :
+                [_unparseable: true, message: "hub returned a non-JSON body from ${path}: ${reply}".toString()]
         }
         script.metaClass.hubInternalPost = { String path, Map body = null, int t = 30, boolean r = false -> posts << path; reply }
         return posts
@@ -3227,6 +3234,11 @@ class RadioGatewaySpec extends ToolSpecBase {
             assert r.note.endsWith('before repeating it.')
             assert r.response == [success: false, message: 'x']
             assert r.nodeId == args.nodeId?.toString()
+        } else if (action in JSON_POST_ACTIONS) {
+            // These routes go through hubInternalPostJson, which turns a text body into _unparseable: a refusal.
+            assert r.success == false
+            assert r.error.startsWith("The hub refused ${action}: ".toString())
+            assert r.response._unparseable == true
         } else {
             assert r.success == true
             assert r.response == 'OK'
