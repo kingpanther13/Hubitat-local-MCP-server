@@ -967,8 +967,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
         where:
         label             | args                                 | expected                                  | useGateways
-        'a missing id'    | [type: 'app']                        | 'id'                                      | true
-        'a missing id'    | [type: 'app']                        | 'id'                                      | false
+        'a missing id'    | [type: 'app']                        | 'id must be a positive integer'           | true
+        'a missing id'    | [type: 'app']                        | 'id must be a positive integer'           | false
         'a text id'       | [type: 'driver', id: 'abc']          | 'id must be a positive integer'           | true
         'a text id'       | [type: 'driver', id: 'abc']          | 'id must be a positive integer'           | false
         'the old appId'   | [type: 'app', appId: '5']            | 'appId'                                   | true
@@ -979,10 +979,10 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         'offset -5'       | [type: 'app', id: '5', offset: -5]   | 'offset must be an integer of at least 0' | false
         'length 0'        | [type: 'driver', id: '5', length: 0] | 'length must be an integer of at least 1' | true
         'length 0'        | [type: 'driver', id: '5', length: 0] | 'length must be an integer of at least 1' | false
-        'a missing type'  | [id: '5']                            | 'type'                                    | true
-        'a missing type'  | [id: '5']                            | 'type'                                    | false
-        'an unknown type' | [type: 'bundle', id: '5']            | 'type'                                    | true
-        'an unknown type' | [type: 'bundle', id: '5']            | 'type'                                    | false
+        'a missing type'  | [id: '5']                            | 'type is required and must be one of'     | true
+        'a missing type'  | [id: '5']                            | 'type is required and must be one of'     | false
+        'an unknown type' | [type: 'bundle', id: '5']            | 'type is required and must be one of'     | true
+        'an unknown type' | [type: 'bundle', id: '5']            | 'type is required and must be one of'     | false
     }
 
     def "hub_get_source app reads ajax/code and never the record that keeps hub memory"() {

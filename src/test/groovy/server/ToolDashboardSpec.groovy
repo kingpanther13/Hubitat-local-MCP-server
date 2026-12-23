@@ -1031,17 +1031,22 @@ class ToolDashboardSpec extends ToolSpecBase {
         call.params.dashboardPin == '4242'
     }
 
-    def "update flags pinPreserveFailed when it can't read the config to preserve an omitted PIN"() {
+    @spock.lang.Unroll
+    def "update flags pinPreserveFailed when it can't read the config to preserve an omitted PIN (options #options)"() {
         given: 'the caller omits the PIN and the preservation read fails (/installedapp/configure/json/412 unmocked -> throws)'
         enableWrite()
 
         when:
-        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['12', '34'], options: [theme: 'dark']])
+        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['12', '34'], options: options])
 
         then: 'the update applies but FLAGS that an omitted PIN may have been cleared -- the clear is not silent'
         r.success == true
         r.pinPreserveFailed == true
+        r.localOnlyPreserveFailed == true
         r.note != null
+
+        where: 'a null counts as omitted'
+        options << [[theme: 'dark'], [theme: 'dark', dashboardPin: null, hsmPin: null, localOnly: null]]
     }
 
     def "update preserves an existing hsmPin the caller didn't pass (exercises the hsmPin preservation line)"() {
@@ -2671,8 +2676,9 @@ class ToolDashboardSpec extends ToolSpecBase {
         !rawPaths.any { it.contains('forcedelete') }
     }
 
-    def "copy legacy: a layout save whose echo is empty reports the copy's layout unconfirmed"() {
-        given: 'the copy is created and has a token, but the layout POST echoes nothing (dropped body)'
+    @spock.lang.Unroll
+    def "copy legacy: a layout save that #outcome is a failure naming the copy"() {
+        given: 'the copy is created and has a token, but the layout POST does not answer with a layout'
         enableWrite()
         hubGet.register('/dashboard/all') { params ->
             JsonOutput.toJson([legacyRow(700, 'Studio', [deviceIds: [16, 4]])])
@@ -2685,8 +2691,11 @@ class ToolDashboardSpec extends ToolSpecBase {
         registerLegacyStatus('882', [accessToken: 'tok-882', label: 'Studio (copy)'])
         registerLegacyMint('882')
         script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean r = false, Map q = null ->
+            if (failure) throw failure
             null
         }
+        def errors = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'error') errors << message }
 
         when:
         def r = script.toolCreateDashboard([sourceId: '700'])
@@ -2694,7 +2703,14 @@ class ToolDashboardSpec extends ToolSpecBase {
         then:
         r.success == false
         r.id == '882'
-        r.error.toLowerCase().contains('unconfirmed')
+        r.error.contains(expected)
+        errors.any { it.contains('legacy copy layout save failed') } == (failure != null)
+
+        where:
+        outcome                   | failure                          | expected
+        'echoes nothing'          | null                             | 'unconfirmed'
+        'throws'                  | new RuntimeException('no route') | 'no route'
+        'throws without a reason' | new NullPointerException()       | 'NullPointerException'
     }
 
     def "list: the legacy parent type matches without the trademark glyph (encoding-tolerant walker)"() {

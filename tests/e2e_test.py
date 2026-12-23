@@ -22070,7 +22070,7 @@ def updated() {}
         except Exception as exc:
             print(f"  [WARN] Dashboard sweep failed: {exc}")
 
-        # Layer 9: File Manager files: this run's BAT_E2E_ ones, plus two kinds the runs leave behind and never read again:
+        # Layer 9: File Manager files: every BAT_E2E_ one, plus two kinds the runs leave behind and never read again:
         #   e2e-*_backup_<ts>*  copies hub_write_file took of the harness's own control files
         #   mcp-rm-backup-*     hub_set_rule's edit baselines, whose rules the suite has deleted
         # Every one makes a File Manager listing longer (the copies alone were 459 of 767 files on 2026-08-10), until a no-cursor
@@ -22100,7 +22100,8 @@ def updated() {}
         def _sweepable(nm: str) -> bool:
             return nm.startswith(PREFIX) or _is_litter(nm)
 
-        # Copies go first because deleting one leaves nothing behind, so the budget is spent on net removals.
+        # Names with _backup_ go first: most are copies, whose delete leaves nothing behind. A look-alike leaves a
+        # copy, which the last pass removes.
         for backups_pass in (True, False, True):
             try:
                 names, authoritative = self._list_all_file_names()
@@ -22110,8 +22111,8 @@ def updated() {}
                 for nm in names:
                     if not _sweepable(nm) or ("_backup_" in nm) != backups_pass:
                         continue
-                    # Budget applies ONLY to the harness-litter classes. This run's own
-                    # BAT_E2E_ litter is always swept in full -- deferring that would leave
+                    # Budget applies ONLY to the harness-litter classes. BAT_E2E_
+                    # litter is always swept in full -- deferring that would leave
                     # fixtures behind for the next run to trip over.
                     if _is_litter(nm):
                         litter_seen += 1

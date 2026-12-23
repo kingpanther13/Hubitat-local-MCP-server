@@ -2464,15 +2464,11 @@ def toolListInstalledApps(args) {
     }
 
     try {
-        def responseText = hubInternalGet("/hub2/appsList")
-        if (!responseText) {
-            return [success: false, error: "Empty response from /hub2/appsList", note: "Hub internal API may be transiently unavailable."]
-        }
         def parsed
         try {
-            parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        } catch (Exception parseErr) {
-            return [success: false, error: "Failed to parse /hub2/appsList response: ${parseErr.message}", note: "Hubitat firmware may have changed the endpoint format."]
+            parsed = _codeListJson("/hub2/appsList")
+        } catch (Exception e) {
+            return _codeListFailure("hub_list_apps", "installed apps list", e.message)
         }
         if (!(parsed instanceof Map) || !(parsed.apps instanceof List)) return _codeListFailure("hub_list_apps", "installed apps list", "the answer had no app list")
         def apps = parsed.apps
@@ -2553,13 +2549,9 @@ def toolListInstalledApps(args) {
         mcpLogError("installed-apps", "hub_list_apps internal invariant violated", e)
         throw e
     } catch (Exception e) {
-        // The Built-in-App-Tools gate has already passed by the time we reach here, so
-        // do not blame it in the note. Failures at this point come from the hub transport
-        // (network blip, firmware change to /hub2/appsList) or the flatten/filter pipeline
-        // (unexpected shape in a child entry). The error message itself will usually
-        // distinguish the two.
+        // The read itself has its own failure answer above, so this is an unexpected shape inside an app entry.
         mcpLogError("installed-apps", "hub_list_apps failed", e)
-        return [success: false, error: "Failed to list installed apps: ${e.message}", note: "Hub transport error or unexpected /hub2/appsList response shape -- retry; if persistent, inspect the raw response for firmware-side drift."]
+        return [success: false, error: "Failed to list installed apps: ${e.message}", note: "The hub's app list had an unexpected entry. Retry; if it keeps failing, report it with hub_report_issue."]
     }
 }
 

@@ -393,7 +393,7 @@ private Map _createDashboard(Map args) {
 }
 
 // The hub's create stores showEdit and showNavigation as true and drops navigationSelection, whatever it is
-// sent, so a create that sets any of them re-sends the same config as an update. The dashboard exists either
+// sent, so a create that turns either switch off or sets the third re-sends the same config as an update. The dashboard exists either
 // way, so a failed follow-up stays a success with a warning naming the settings.
 private Map _applyEasyCreateIgnoredSettings(Map created, Map q) {
     def off = ["showEdit", "showNavigation"].findAll { q.get(it) == "false" }
@@ -666,7 +666,10 @@ private Map _copyLegacyDashboard(String sourceId, Map src, String name) {
             if (!post.sent) saveError = "Could not mint a dashboard requestToken (the dashboard page render failed), so the layout was not saved."
             else if (post.saved == null) saveError = "the layout endpoint did not echo a saved layout (outcome unconfirmed)"
             else notStored = _layoutFieldsNotStored(src.layout as Map, post.saved as Map)
-        } catch (Exception e) { saveError = e.message }
+        } catch (Exception e) {
+            mcpLogError("dashboard", "legacy copy layout save failed", e)
+            saveError = e.message ?: e.toString()
+        }
     } else {
         saveError = "the new dashboard's access token was unreadable"
     }

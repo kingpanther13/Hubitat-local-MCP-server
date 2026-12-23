@@ -604,13 +604,17 @@ class ToolListInstalledAppsSpec extends ToolSpecBase {
     def "returns success=false with empty-response error when hub body is empty"() {
         given:
         hubGet.register('/hub2/appsList') { params -> '' }
+        def records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
 
         when:
         def result = script.toolListInstalledApps([:])
 
-        then:
+        then: 'logged like every other failed code list'
         result.success == false
-        result.error?.toLowerCase()?.contains('empty') == true
+        result.error == 'Could not read the installed apps list from the hub: the hub returned an empty response.'
+        result.note.contains('Retry')
+        records.any { it.level == 'error' && it.message.startsWith('hub_list_apps could not read installed apps list') }
     }
 
     @spock.lang.Unroll
@@ -642,7 +646,8 @@ class ToolListInstalledAppsSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error != null
+        result.error == "Could not read the installed apps list from the hub: the hub's answer was not JSON."
+        result.note.contains('Retry')
     }
 
     @spock.lang.Unroll
@@ -659,7 +664,7 @@ class ToolListInstalledAppsSpec extends ToolSpecBase {
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error != null
+        inner.error.contains("the hub's answer was not JSON")
 
         where:
         useGateways << [true, false]
