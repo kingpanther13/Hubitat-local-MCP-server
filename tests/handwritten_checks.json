@@ -369,6 +369,8 @@
  "libraries/mcp-system-lib.groovy": {
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
   "toolGetHubInfo | /\\((\\d+)\\)/": "reads-hub",
+  "toolSetHsm | !(cmd in [\"armAway\", \"armHome\", \"armNight\"]": "arg",
+  "toolSetHsm | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "toolSetSystemSettings | !(args.temperatureScale?.toString() in [\"F\", \"C\"]": "arg"
  },
  "libraries/mcp-variables-lib.groovy": {
