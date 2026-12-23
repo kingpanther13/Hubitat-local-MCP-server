@@ -3545,6 +3545,21 @@ class NativeFormsSpec extends ToolSpecBase {
         appId << [4294967338L, '4294967338', 42.5, 0]
     }
 
+    @Unroll
+    def 'an unknown argument is named before the id is checked (#label)'() {
+        when:
+        script.toolCallAppForm(args, tool)
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == expected
+        calls.empty
+        where:
+        label                       | tool                  | args                                                                      | expected
+        'valid id'                  | 'hub_set_native_app'  | [appId: 42, confirm: true, steps: [[kind: 'open']], page: 'x']             | 'Unknown args property: page. Valid: appId, steps, optionsFor, controlsFor, confirm, bestPracticeKey.'
+        'bad id too'                | 'hub_set_native_app'  | [appId: 0, confirm: true, steps: [[kind: 'open']], foo: 1, bar: 2]         | 'Unknown args property: foo, bar. Valid: appId, steps, optionsFor, controlsFor, confirm, bestPracticeKey.'
+        'the other tool id key'     | 'hub_set_rule'        | [appId: 42, confirm: true, steps: [[kind: 'open']]]                        | 'Unknown args property: appId. Valid: ruleId, steps, optionsFor, controlsFor, confirm, bestPracticeKey.'
+    }
+
     def 'sequential explicit opens reuse one caller workflow beyond eight apps'() {
         given:
         List outcomes = []
