@@ -102,6 +102,19 @@ private Set _mcpAuthorizedIds(List children) {
     return _bypassEnabled() ? null : _selectedAndChildIds(children)
 }
 
+// How many devices the MCP tools reach. With the allowlist bypassed that is the hub's Devices page; when it cannot be
+// read, error says why and the count covers the selected and MCP-managed devices only.
+Map _mcpDeviceReach() {
+    List children = getChildDevices() ?: []
+    Set reachable = _mcpAuthorizedIds(children)
+    if (reachable != null) return [count: reachable.size()]
+    try {
+        return [count: (_readDevicesPage().collect { it.id } as Set).size(), bypassed: true]
+    } catch (Exception e) {
+        return [count: _selectedAndChildIds(children).size(), bypassed: true, error: e.message]
+    }
+}
+
 private List _listDeviceFieldNames() {
     ["id", "label", "name", "driver", "room", "roomId", "disabled", "deviceNetworkId", "lastActivity", "protocol",
      "parentDeviceId", "mcpManaged", "linked", "tags", "notes", "source", "currentStates", "capabilities", "attributes", "commands",
