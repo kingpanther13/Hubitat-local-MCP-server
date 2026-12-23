@@ -668,7 +668,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
     private List stubMqtt(Object reply) {
         hubGet.register('/device/mqttImport/sourcesJson') { params -> MQTT_SOURCES }
         hubGet.register('/device/mqttImport/capabilitiesJson') { params -> '[{"name":"Switch","attributes":["switch"],"commands":["off","on"],"attributeDetails":[{"name":"switch","values":["on","off"],"defaultValueMappings":{"on":"ON","off":"OFF"}}],"optionalAttributes":[],"optionalAttributeDetails":[]}]' }
-        ['ha', 'zigbee', 'tasmota'].each { t -> hubGet.register("/device/mqttImport/${t}/detectedDevicesJson") { params -> '{"sourceKey":"s1","devices":[]}' } }
+        ['ha', 'zigbee', 'tasmota'].each { t -> hubGet.register("/device/mqttImport/${t}/detectedDevicesJson") { params -> '{"sourceKey":"s1","devices":[{"sourceId":"a","rootTopic":"t"},{"sourceId":"b","rootTopic":"u"}]}' } }
         def posts = []
         script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420, boolean isRetry = false ->
             posts << [path: path, body: new groovy.json.JsonSlurper().parseText(body)]
@@ -1190,6 +1190,44 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         result.success == true
         result.deviceIds == ['41', '43']
         result.warnings.any { it.contains('41') && it.contains('43') && it.contains('settings locked') }
+    }
+
+    @spock.lang.Unroll
+    def "mqttImport #type refuses a row the hub has not detected before anything is sent (#wanted)"() {
+        given: 'the hub makes a dead device for an unknown rootTopic, and half-imports an ha list with an unknown sourceId'
+        def posts = stubMqtt([success: true, deviceId: 42, devices: [], error: null])
+
+        when:
+        script.toolCreateDevice([mqttImport: [type: type, sourceKey: 's1'] + args, confirm: true])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("is not a detected device on this connection: ${wanted}.")
+        e.message.contains('Nothing was imported.')
+        posts.isEmpty()
+
+        where:
+        type      | args                                                                                                || wanted
+        'zigbee'  | [rootTopic: 'typo', label: 'L', capabilities: ['Switch']]                                          || 'typo'
+        'zigbee'  | [rootTopic: ' t ', label: 'L', capabilities: ['Switch']]                                           || ' t '
+        'tasmota' | [rootTopic: 'typo', label: 'L', capabilities: ['Switch'], commandPrefix: 'cmnd', relayCount: 1]    || 'typo'
+        'ha'      | [sourceIds: ['a', 'bogus']]                                                                         || 'bogus'
+    }
+
+    def "mqttImport ha that fails does not list an already imported row as failed"() {
+        given:
+        stubMqtt([success: false, devices: null, error: 'b is no longer available'])
+        hubGet.register('/device/mqttImport/ha/detectedDevicesJson') { params ->
+            '{"sourceKey":"s1","devices":[{"sourceId":"a","imported":true,"deviceId":41},{"sourceId":"b","imported":false}]}'
+        }
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == false
+        result.alreadyImported == [[sourceId: 'a', deviceId: '41']]
+        result.failedSourceIds == ['b']
     }
 
     def "mqttImport ha says so when the hub reports failure but created every device"() {

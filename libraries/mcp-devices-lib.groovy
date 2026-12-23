@@ -1549,6 +1549,39 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
     return out
 }
 
+// The hub deletes a device's child devices with it, at any depth, so a delete counts the apps using
+// those too. children: [{id, label}]; childrenUnread: the ones whose apps could not be read.
+private Map _deleteDependents(String deviceId, Map fullJson) {
+    return { wrapped ->
+        Map out = _deviceDependents(deviceId, fullJson, null)
+        out.children = []
+        out.childrenUnread = []
+        def seen = [deviceId]
+        def pending = [fullJson]
+        while (pending) {
+            def raw = pending.remove(0)?.childDevices
+            // The device page keys the list by parent id.
+            def rows = (raw instanceof Map ? raw.values().flatten() : raw instanceof List ? raw : []).findAll { it instanceof Map && it.id != null }
+            rows.each { child ->
+                String childId = child.id.toString()
+                if (childId in seen) return
+                seen << childId
+                def read = _deleteReadFullJson(childId)
+                if (read.missing) return
+                out.children << [id: childId, label: stripAppConfigHtml(child.label ?: child.name)]
+                if (!read.json) { out.childrenUnread << childId; return }
+                def its = _deviceDependents(childId, read.json, null)
+                if (its.platformLookup || its.appsUsingError) out.childrenUnread << childId
+                def added = its.appsUsing.findAll { a -> !out.appsUsing.any { it.id?.toString() == a.id?.toString() } }
+                out.appsUsing += added.collect { it + [childDeviceId: childId] }
+                out.appsUsingCount += added.size()
+                pending << read.json
+            }
+        }
+        out
+    }.call(null)
+}
+
 private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, sections, fields = null, dependentsCursor = null) {
     if (mode == 'configuration') return _deviceConfigurationResult(deviceId, identity, fj, fields)
     Map d = fj?.device instanceof Map ? fj.device : [:]
@@ -3809,6 +3842,11 @@ private Map _createDeviceMqtt(Map args) {
             if (type != 'manual') {
                 def d = _mqttGetJson("${type}/detectedDevicesJson", [sourceKey: key])
                 if (!(d instanceof Map && d.devices instanceof List)) throw new IllegalStateException(_mqttNoList(d, 'detected device'))
+                // The hub creates a dead device for a rootTopic it has not detected, and an ha import with one
+                // unknown sourceId creates the others but reports only the failure.
+                def undetected = (type == 'ha' ? payload.sourceIds : [payload.rootTopic.toString()]) -
+                    d.devices.findAll { it instanceof Map }.collect { (type == 'ha' ? it.sourceId : it.rootTopic)?.toString() }
+                if (undetected) throw new IllegalArgumentException("mqttImport.${type == 'ha' ? 'sourceIds' : 'rootTopic'} is not a detected device on this connection: ${undetected.join(', ')}. Copy it from mqttRead={type:'${type}', sourceKey}. Nothing was imported.")
                 d.devices.findAll { it instanceof Map && (it.imported == true || _isCreatedDeviceId(it.deviceId)) }.each {
                     already.put(type == 'ha' ? it.sourceId?.toString() : it.rootTopic?.toString(), it.deviceId?.toString())
                 }
@@ -3845,7 +3883,7 @@ private Map _createDeviceMqtt(Map args) {
         if (type == 'ha') {
             def rows = (resp.devices instanceof List ? resp.devices : []).findAll { it instanceof Map }
             def returned = rows.findAll { _isCreatedDeviceId(it.deviceId) }.collect { [sourceId: it.sourceId?.toString(), deviceId: it.deviceId.toString()] }
-            def missingIds = payload.sourceIds.findAll { sid -> !returned.any { it.sourceId == sid } }
+            def missingIds = payload.sourceIds.findAll { sid -> !returned.any { it.sourceId == sid } && !already.containsKey(sid) }
             def made = returned.findAll { !already.containsKey(it.sourceId) }
             def selectWarning = made ? _selectCreatedDevice(made.collect { it.deviceId }) : null
             if (selectWarning) warnings << selectWarning
@@ -3854,7 +3892,7 @@ private Map _createDeviceMqtt(Map args) {
                 return [success: false, partial: made ? true : null,
                         error: resp.error ?: (missingIds ? "The hub imported no device for sourceIds ${missingIds.join(', ')}." : "The hub reported the import as failed but returned a device for every sourceId."),
                         devices: made ?: null, alreadyImported: alreadyImported ?: null, failedSourceIds: missingIds ?: null, warnings: warnings ?: null,
-                        note: missingIds ? "Check the sourceIds with mqttRead={type:'ha', sourceKey}; re-send only failedSourceIds, without any the hub's error names." : "Check the listed devices with hub_get_device; do not re-send."]
+                        note: missingIds ? "mqttRead={type:'ha', sourceKey} shows which rows were imported; re-send only failedSourceIds, without any the hub's error names." : "Check the listed devices with hub_get_device; do not re-send."]
             }
             mcpLog("info", "device", "hub_create_device: imported ${made.size()} Home Assistant MQTT device(s) from ${key}")
             return [success: true, type: type, sourceKey: key, devices: made, deviceIds: made.collect { it.deviceId }, alreadyImported: alreadyImported ?: null,
@@ -4185,16 +4223,21 @@ def toolDeleteDevice(args) {
         // made itself stay listed (notAddedByUser) but are not counted, so they need no acknowledgement;
         // Protected apps still applies to them.
         String selfId = app?.id?.toString()
-        def dependents = _deviceDependents(deviceId, fullJson, null)
+        def dependents = _deleteDependents(deviceId, fullJson)
         def appsUsing = dependents.appsUsing.findAll { it.id?.toString() != selfId }.collect {
             def row = [id: it.id?.toString(), label: stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)]
             if (it.notAddedByUser) row.notAddedByUser = true
+            if (it.childDeviceId) row.childDeviceId = it.childDeviceId
             row
         }
         int ignored = dependents.appsUsing.size() - appsUsing.count { !it.notAddedByUser }
         int appsUsingCount = (dependents.appsUsingCount as int) - ignored
         // Every failed lookup is kept: each one is a reason the app check is incomplete.
         List unchecked = dependents.platformLookup || dependents.appsUsingError ? ["the hub's app lookup failed"] : []
+        if (dependents.childrenUnread) unchecked << "the apps using child device(s) ${dependents.childrenUnread.join(', ')} could not be read"
+        if (dependents.children) {
+            warnings << "HAS ${dependents.children.size()} CHILD DEVICE(S): ${dependents.children.collect { "${it.label} (${it.id})" }.join(', ')}. The hub deletes them with this device."
+        }
         if (_deviceFlag(deviceInfo.linkedDevice)) {
             warnings << "LINKED MESH DEVICE: This is a Hub Mesh linked device (a local proxy for a device shared by a peer hub). Deleting it removes ONLY the local link; the source device on the peer hub is untouched."
             def pageRows = fullJson.appsUsing
@@ -4223,7 +4266,8 @@ def toolDeleteDevice(args) {
         }
         String uncheckedText = unchecked ? unchecked.join('; ') : null
         if (unchecked) warnings << "COULD NOT CHECK every app that uses this device (${uncheckedText}); deleting it may break apps that reference it."
-        def usingText = appsUsing.findAll { !it.notAddedByUser }.collect { it.id ? "${it.label} (app ${it.id})" : it.label }.join(', ')
+        def appText = { (it.id ? "${it.label} (app ${it.id})" : it.label) + (it.childDeviceId ? ", through child device ${it.childDeviceId}" : '') }
+        def usingText = appsUsing.findAll { !it.notAddedByUser }.collect(appText).join(', ')
         if (appsUsingCount > 0) {
             warnings << "IN USE BY ${appsUsingCount} APP(S): ${usingText}. Deleting the device removes it from them."
         }
@@ -4268,15 +4312,16 @@ def toolDeleteDevice(args) {
         try {
             def childApps = getChildApps()
             def referencingRules = []
+            def refIds = [deviceId] + dependents.children*.id
             // Recursive search for device ID references without serializing to JSON
             def containsDeviceRef
             containsDeviceRef = { obj ->
                 if (obj == null) return false
-                if (obj instanceof String) return obj == deviceId
-                if (obj instanceof Number) return obj.toString() == deviceId
+                if (obj instanceof String) return obj in refIds
+                if (obj instanceof Number) return obj.toString() in refIds
                 if (obj instanceof Map) return obj.values().any { containsDeviceRef(it) }
                 if (obj instanceof Collection) return obj.any { containsDeviceRef(it) }
-                return obj.toString() == deviceId
+                return obj.toString() in refIds
             }
             childApps?.each { childApp ->
                 try {
@@ -4308,7 +4353,7 @@ def toolDeleteDevice(args) {
             blocked = [error: "Device ${deviceId} belongs to app ${parentAppId}${parentApp?.label ? " (${parentApp.label})" : ''}, which is on Protected apps; nothing was deleted.",
                        note: "Remove the app from Protected apps on the MCP app's Advanced page, or delete the device from that app."]
         } else if (protectedUsers) {
-            blocked = [error: "Device ${deviceId} is used by ${protectedUsers.collect { it.id ? "${it.label} (app ${it.id})" : it.label }.join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted.",
+            blocked = [error: "Device ${deviceId} is used by ${protectedUsers.collect(appText).join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted.",
                        note: "Remove the device from those apps, or remove them from Protected apps on the MCP app's Advanced page."]
         } else if (unchecked && otherProtected) {
             blocked = [error: "Could not check whether an app on Protected apps uses device ${deviceId} (${uncheckedText}); nothing was deleted.",
@@ -4317,7 +4362,7 @@ def toolDeleteDevice(args) {
 
         if (review) {
             return [success: true, review: true, deviceId: deviceId, deviceName: deviceName, radio: radio,
-                    appsUsing: appsUsing, appsUsingCount: appsUsingCount, parentApp: parentApp, warnings: warnings, blocked: blocked?.error,
+                    appsUsing: appsUsing, appsUsingCount: appsUsingCount, parentApp: parentApp, childDevices: dependents.children ?: null, warnings: warnings, blocked: blocked?.error,
                     note: blocked ? blocked.note : "Nothing was deleted. To delete, call again with confirm=true" + (appsUsingCount > 0 || unchecked ? " and acknowledgeAppsUsing=true." : ".")]
         }
         if (blocked) {
@@ -4759,7 +4804,7 @@ If no exact device match: suggest similar devices and get user confirmation befo
             name: "hub_delete_device",
             description: """⚠️ MOST DESTRUCTIVE: Permanently delete a device. NO UNDO.[[FLAT_TRIM]] Requires Write master + confirm. For ghost/orphaned/stuck devices only.[[/FLAT_TRIM]]
 
-PRE-FLIGHT: 1) Backup <24h 2) review=true for the warnings[[FLAT_TRIM]] (apps using it, radio, activity)[[/FLAT_TRIM]] 3) Warn user 4) Z-Wave/Zigbee → exclusion first 5) Get confirmation. Device + history lost, automations break.[[FLAT_TRIM]] A device apps use is refused without acknowledgeAppsUsing. An app's child device is deleted through its app. Refused when its app or an app using it is on Protected apps. A Hub Mesh LINKED device unlinks locally only. See hub_get_tool_guide(section='hub_admin_write_destructive').[[/FLAT_TRIM]]""",
+PRE-FLIGHT: 1) Backup <24h 2) review=true for the warnings[[FLAT_TRIM]] (apps using it, radio, activity)[[/FLAT_TRIM]] 3) Warn user 4) Z-Wave/Zigbee → exclusion first 5) Get confirmation. Device + history lost, automations break.[[FLAT_TRIM]] A device apps use is refused without acknowledgeAppsUsing. An app's child device is deleted through its app. Its own child devices are deleted too, and apps using them count. Refused when its app or an app using it is on Protected apps. A Hub Mesh LINKED device unlinks locally only. See hub_get_tool_guide(section='hub_admin_write_destructive').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [

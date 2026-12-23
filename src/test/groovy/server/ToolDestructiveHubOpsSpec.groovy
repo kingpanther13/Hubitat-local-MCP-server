@@ -1448,6 +1448,55 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         'the apps list is unreadable' | '55' | plainDevice(55) + [linkedDevice: true]     | [:]                        | '{"localLinkedDevices":[{"id":55,"appsUsing":["Kitchen Rule"]}]}'  || 'used by 1 app(s): Kitchen Rule.'
     }
 
+    // The hub deletes a device's children with it (read live: the parent's own appsUsing does not name their apps).
+    private void parentWithChild(Map childPage) {
+        deviceThenGone('42', plainDevice(42), [childDevices: ['42': [[id: 43, label: 'Outlet 1', name: 'Virtual Switch', parentDeviceId: 42]]], hasChildren: true])
+        hubGet.register('/device/fullJson/43') { p ->
+            if (childPage == null) throw new RuntimeException('offline')
+            groovy.json.JsonOutput.toJson([device: plainDevice(43)] + childPage)
+        }
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device refuses a parent whose child device #scenario"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: protectedIds]
+        parentWithChild(childPage)
+
+        when:
+        def review = script.toolDeleteDevice([deviceId: '42', review: true])
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true] + ack)
+
+        then:
+        review.childDevices == [[id: '43', label: 'Outlet 1']]
+        review.warnings.any { it == 'HAS 1 CHILD DEVICE(S): Outlet 1 (43). The hub deletes them with this device.' }
+        result.success == false
+        result.error.contains(error)
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
+
+        where:
+        scenario                      | childPage                                                  | protectedIds | ack                          || error
+        'an app uses'                 | [appsUsing: [[id: 301, name: 'Porch']], appsUsingCount: 1] | []           | [:]                          || 'used by 1 app(s): Porch (app 301), through child device 43.'
+        'a protected app uses'        | [appsUsing: [[id: 301, name: 'Porch']], appsUsingCount: 1] | ['301']      | [acknowledgeAppsUsing: true] || 'used by Porch (app 301), through child device 43, on Protected apps'
+        'cannot be read'              | null                                                       | []           | [:]                          || 'the apps using child device(s) 43 could not be read'
+        'cannot be read, one protected' | null                                                     | ['301']      | [acknowledgeAppsUsing: true] || 'Could not check whether an app on Protected apps uses device 42'
+    }
+
+    def "hub_delete_device deletes a parent with an unused child without an acknowledgement, naming the child"() {
+        given:
+        enableWrite()
+        parentWithChild([appsUsing: [], appsUsingCount: 0])
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == true
+        result.warnings.any { it.contains('HAS 1 CHILD DEVICE(S): Outlet 1 (43)') }
+    }
+
     def "hub_delete_device names the MCP rules that reference the device"() {
         given:
         enableWrite()

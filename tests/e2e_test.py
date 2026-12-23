@@ -5209,10 +5209,11 @@ def updated() {}
 
     @test("devices")
     def test_delete_devices_an_app_owns_or_uses(self) -> None:
-        # Another app's child goes through the hub's parent-app route, and deleting one of this server's
-        # virtual devices names the app it was in.
+        # Another app's child goes through the hub's parent-app route, deleting one of this server's virtual
+        # devices names the app it was in, and an app using a device's child counts as using the device,
+        # because the hub deletes the child too.
         made: dict = {}
-        dni = ""
+        dni = driver_id = parent_id = ""
         try:
             app_id = self._create_throwaway_app(self.CHILD_OWNER_APP, made)
             child_name = f"BAT_E2E_Owned_Child_{app_id}"
@@ -5224,8 +5225,31 @@ def updated() {}
             dni = self._last_created_dni
             assert switch_id and dni, "creating the virtual switch failed"
             self.created_device_dnis.append(dni)
-            used = self._native_app("update", {"fields": {"sw": [switch_id]}}, app_id)
-            assert used.get("success") is True, f"giving the throwaway app its switch failed: {used}"
+            driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
+                f'metadata {{ definition(name: "Deadman Test Target Parent-{time.time_ns()}", namespace: "mcptest", author: "ci") {{ capability "Actuator" }} }}\n'
+                f'def installed() {{ addChildDevice("hubitat", "Virtual Switch", "BAT_E2E_part_${{device.id}}", [label: "{PREFIX}Part_${{device.id}}"]) }}\n'}})
+            driver_id = str(driver.get("driverId") or "")
+            assert driver_id, f"creating the parent driver failed: {driver}"
+            parent_id = str(self.client.call_tool("hub_manage_devices", {"tool": "hub_create_device", "args": {
+                "deviceTypeId": driver_id, "label": f"{PREFIX}Parent", "confirm": True}}).get("deviceId") or "")
+            part = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": f"{PREFIX}Part_{parent_id}"})
+            assert parent_id and len(part.get("devices") or []) == 1, f"the parent device made no child: {part}"
+            part_id = str(part["devices"][0]["id"])
+
+            used = self._native_app("update", {"fields": {"sw": [switch_id, part_id]}}, app_id)
+            assert used.get("success") is True, f"giving the throwaway app its switches failed: {used}"
+
+            destroy = {"tool": "hub_delete_device", "args": {"deviceId": parent_id, "confirm": True}}
+            refused = self.client.call_tool_failure("hub_manage_destructive_ops", destroy)
+            assert f"through child device {part_id}" in str(refused.get("error")), refused
+            destroy["args"]["acknowledgeAppsUsing"] = True
+            cascaded = self.client.call_tool("hub_manage_destructive_ops", destroy)
+            assert cascaded.get("success") is True, cascaded
+            parent_id = ""
+            assert any("HAS 1 CHILD DEVICE(S)" in str(w) for w in cascaded.get("warnings") or []), cascaded
+            left = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": f"{PREFIX}Part_"})
+            assert part_id not in [str(d.get("id")) for d in left.get("devices") or []], left
+
             deleted = self.client.call_tool("hub_manage_virtual_device", {
                 "action": "delete", "deviceNetworkId": dni, "confirm": True})
             assert deleted.get("success") is True, deleted
@@ -5239,6 +5263,15 @@ def updated() {}
                 and gone.get("deleteStatus") == "success", gone
         finally:
             self._delete_throwaway_app(made)
+            for tool, args in (
+                ("hub_delete_device", {"deviceId": parent_id, "confirm": True, "acknowledgeAppsUsing": True} if parent_id else None),
+                ("hub_delete_item", {"type": "driver", "itemId": driver_id, "confirm": True} if driver_id else None),
+            ):
+                if args:
+                    try:
+                        self.client.call_tool(tool, args)
+                    except (McpError, McpToolError, requests.RequestException) as exc:
+                        print(f"  [WARN] parent device cleanup: {tool} failed: {exc}")
 
     @test("devices")
     def test_create_device_mqtt_read_and_refusals(self) -> None:

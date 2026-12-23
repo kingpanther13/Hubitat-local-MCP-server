@@ -227,13 +227,13 @@ def toolDeleteVirtualDevice(args) {
 
         // The hub takes a deleted device out of every app that uses it, so a protected app refuses the delete.
         def protectedIds = _protectedAppIds().findAll { it != app?.id?.toString() }
-        def dependents = _deviceDependents(deviceId, fullJson, null)
-        boolean unchecked = !fullJson || dependents.platformLookup || dependents.appsUsingError
+        def dependents = _deleteDependents(deviceId, fullJson)
+        boolean unchecked = !fullJson || dependents.platformLookup || dependents.appsUsingError || dependents.childrenUnread
         if (protectedIds) {
             def users = dependents.appsUsing.findAll { it.id?.toString() in protectedIds }
             if (users || unchecked) {
                 return [success: false, deviceId: deviceId, deviceNetworkId: dni, deviceLabel: deviceLabel,
-                    error: users ? "Device ${deviceId} is used by ${users.collect { "${stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)} (app ${it.id})" }.join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted."
+                    error: users ? "Device ${deviceId} is used by ${users.collect { "${stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)} (app ${it.id})" + (it.childDeviceId ? ", through child device ${it.childDeviceId}" : '') }.join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted."
                         : "Could not check whether an app on Protected apps uses device ${deviceId}; nothing was deleted.",
                     note: users ? "Remove the device from those apps, or remove them from Protected apps on the MCP app's Advanced page."
                         : "Retry; if it keeps failing, delete the device on the hub's Devices page."]
@@ -242,8 +242,9 @@ def toolDeleteVirtualDevice(args) {
 
         // What the delete takes the device out of; dashboards the hub made itself are not the user's.
         def appsUsing = dependents.appsUsing.findAll { it.id?.toString() != app?.id?.toString() && !it.notAddedByUser }
-            .collect { [id: it.id?.toString(), label: stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)] }
+            .collect { [id: it.id?.toString(), label: stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)] + (it.childDeviceId ? [childDeviceId: it.childDeviceId] : [:]) }
         def warnings = appsUsing ? ["The hub removed the device from ${appsUsing.size()} app(s) that used it; check appsUsing."] : []
+        if (dependents.children) warnings << "The hub also deleted its ${dependents.children.size()} child device(s): ${dependents.children.collect { "${it.label} (${it.id})" }.join(', ')}."
         if (unchecked) warnings << "Could not check every app that used this device; one may have lost it."
 
         mcpLog("warn", "device", "DELETE VIRTUAL DEVICE: Deleting '${deviceLabel}' (ID: ${deviceId}, DNI: ${dni})")

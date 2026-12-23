@@ -419,6 +419,30 @@ class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
         result.warnings == ['The hub removed the device from 1 app(s) that used it; check appsUsing.']
     }
 
+    @Unroll
+    def 'virtual delete counts an app using a child device (protected #isProtected)'() {
+        given:
+        owned('77')
+        atomicStateMap.protectedAppsPolicy = [ids: isProtected ? ['50'] : []]
+        models['77'].childDevices = ['77': [[id: 78, label: 'Outlet 1']]]
+        hubGet.register('/device/fullJson/78') { p ->
+            groovy.json.JsonOutput.toJson([device: [id: 78, name: 'Outlet 1'], appsUsing: [[id: 50, name: 'Hall']], appsUsingCount: 1])
+        }
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def result = script.toolDeleteVirtualDevice([deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        result.success == !isProtected
+        deletions == (isProtected ? [] : ['mcp-77'])
+        isProtected ? result.error.contains('used by Hall (app 50), through child device 78, on Protected apps')
+            : result.appsUsing == [[id: '50', label: 'Hall', childDeviceId: '78']] && result.warnings.any { it == 'The hub also deleted its 1 child device(s): Outlet 1 (78).' }
+
+        where:
+        isProtected << [false, true]
+    }
+
     def 'virtual delete does not report a dashboard the hub made itself'() {
         given:
         owned('77')
