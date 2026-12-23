@@ -19703,20 +19703,29 @@ def updated() {}
             assert result.get("success") is True, f"flip to {value} did not succeed: {result}"
             assert result.get("updated") == {"debugLogging": value}, f"updated field mismatch for {value}: {result}"
             assert "Updated 1 setting" in (result.get("message") or ""), f"message missing 'Updated 1 setting': {result}"
-        # With it on, the hub log gets each request. A password argument must not go with it (the call itself is refused).
-        canary = f"e2eCanary{int(time.time())}"
-        self._expect_tool_refusal("hub_set_system_settings", {"network": {"wifiPassword": canary}, "confirm": True}, "requires network.wifiSsid")
+        # With it on, the hub log gets each request. A password argument must not go with it. An unknown tool changes
+        # nothing, and its unique name finds this request's own line.
+        stamp = str(int(time.time()))
+        marker, canary = f"hub_e2e_log_{stamp}x", f"e2eCanary{stamp}"
+        try:
+            refused = self.client.call_tool(marker, {"wifiPassword": canary})
+        except McpError as exc:
+            assert "Unknown tool" in str(exc), f"{marker} was refused for another reason: {exc}"
+        else:
+            raise AssertionError(f"an unknown tool must be refused, got: {refused}")
         rows: list = []
         for _ in range(5):
-            # The search is logged too, so it must neither name the canary nor match itself.
+            # The search is logged too: [x] keeps it from matching itself.
             page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
-                "mode": "past", "pattern": "MCP Request.*wifiPassword.{3}<redacted>", "since": "5m", "limit": 20}})
+                "mode": "past", "pattern": f"MCP Request.*hub_e2e_log_{stamp}[x]", "since": "5m", "limit": 20}})
             rows = page.get("entries") or []
             if rows:
                 break
             time.sleep(2.0)
-        assert rows, "the refused Wi-Fi call was not logged with its password masked"
-        assert canary not in json.dumps(rows), "a Wi-Fi password argument reached the hub log unmasked"
+        assert rows, "the refused call was not logged"
+        logged = json.dumps(rows)
+        assert canary not in logged, "a password argument reached the hub log unmasked"
+        assert "<redacted>" in logged, f"the logged request must show the password as masked: {logged[:400]}"
 
     @test("developer_mode")
     def test_t221_update_mcp_settings_ui_only_rejection(self) -> None:
