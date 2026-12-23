@@ -3680,9 +3680,9 @@ class TestRunner:
                 f"recentlyResolved entry carries unexpected keys: {entry}"
             assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
         assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
-        rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings"))
+        rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings", "recentlyResolved"))
         assert isinstance(tc.get("total"), int) and rows == min(50, tc["total"]), \
-            f"troubleshootingCursor must page the findings 50 at a time: total={tc.get('total')}, rows={rows}"
+            f"troubleshootingCursor must page the findings and resolved ones 50 at a time: total={tc.get('total')}, rows={rows}"
         assert ("nextCursor" in tc) == (tc["total"] > 50), f"nextCursor must appear only when a page is left: {tc}"
         # Each refusal is a validation error; none runs a probe.
         for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
