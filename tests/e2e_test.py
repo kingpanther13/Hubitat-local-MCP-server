@@ -844,7 +844,7 @@ class HubitatMcpClient:
         last_exc: Exception | None = None
         data: dict | None = None
         resp = None
-        # The flat catalog (about 111 KB) is the largest response the relay carries, so it sits
+        # The flat catalog (about 115 KB) is the largest response the relay carries, so it sits
         # nearest the time ceiling. Pure read: extra attempts cost only time.
         _attempts = 6 if method == "tools/list" else 3
         for attempt in range(_attempts):
@@ -2315,7 +2315,7 @@ class TestRunner:
                 mesh = self.client.call_tool("hub_get_hub_mesh")
                 snapshot["mesh"] = {"enabled": mesh.get("hubMeshEnabled"),
                                     "fullRefreshInterval": mesh.get("fullRefreshInterval")}
-                for key in ("peers", "sharedDevices", "localLinkedDevices"):
+                for key in ("hubList", "sharedDevices", "localLinkedDevices"):
                     snapshot["mesh"][key + "Count"] = len(mesh.get(key, []))
         except Exception as exc:
             snapshot["diagnosticError"] = type(exc).__name__
@@ -2939,7 +2939,7 @@ class TestRunner:
 
     # DISABLED (kept for future use, not deleted): when this test was written its flat tools/list
     # 504'd on every run, ~342s each, at about 119 KB, probably by escaping past the relay's
-    # 128,000-byte limit. The catalog is now about 111 KB (120 KB escaped) and
+    # 128,000-byte limit. The catalog now escapes to just under that limit (a unit test pins it) and
     # test_metadata_after_mode_switch reads it over the relay; the unit lane builds, measures and
     # marker-checks it on every push, and test_flat_leaf_dispatch_still_works proves flat leaf
     # dispatch without flipping the hub. Re-enable by restoring the @test decorator below.
@@ -14658,14 +14658,12 @@ def updated() {}
             assert "Open the native form first" in str(stale.get("error")), f"a kept form page survived the rename: {stale}"
             assert stale.get("reopenRequired") is True and stale.get("partial") is False, \
                 f"a submit with no kept page must ask for a reopen and send nothing: {stale}"
-            # Every variable selector lists every hub variable, so renaming or deleting one the rule does not use
-            # drops its kept page too.
+            # Every variable selector lists every hub variable, so creating, renaming or deleting one the rule does not
+            # use drops its kept page too: a kept page would refuse the new variable as an invalid choice.
             other_name = f"{ren_name}_Other"
             self.created_variable_names.extend([other_name, f"{other_name}_New"])
-            made_other = self.client.call_tool("hub_manage_variables", {
-                "tool": "hub_create_variable", "args": {"name": other_name, "type": "String", "value": "x", "confirm": True}})
-            assert made_other.get("success") is True, f"{other_name} create failed: {made_other}"
-            for change, change_args in (("rename", {"tool": "hub_set_variable", "args": {"name": other_name, "newName": f"{other_name}_New"}}),
+            for change, change_args in (("create", {"tool": "hub_create_variable", "args": {"name": other_name, "type": "String", "value": "x", "confirm": True}}),
+                                        ("rename", {"tool": "hub_set_variable", "args": {"name": other_name, "newName": f"{other_name}_New"}}),
                                         ("delete", {"tool": "hub_delete_variable", "args": {"name": f"{other_name}_New", "confirm": True}})):
                 reopened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                     "args": {"steps": [{"kind": "open"}]}, "confirm": True})
@@ -14677,7 +14675,7 @@ def updated() {}
                 assert "Open the native form first" in str(other_stale.get("error")) and other_stale.get("reopenRequired") is True \
                     and other_stale.get("partial") is False, \
                     f"a kept page of a rule that does not use the variable survived its {change}: {other_stale}"
-            # A mode selector on any page lists every mode, so a mode rename or delete drops kept pages the same way.
+            # A mode selector on any page lists every mode, so a mode create, rename or delete drops kept pages the same way.
             # A run stopped before its finally leaves its mode behind, and no purge sweeps modes, so this fixture's own
             # namespace is cleared first.
             for leftover in self.client.call_tool("hub_list_modes", {}).get("modes") or []:
@@ -14687,16 +14685,15 @@ def updated() {}
                     except Exception as exc:
                         print(f"[WARN] deleting leftover mode {leftover.get('name')} failed: {exc}")
             mode_left = form_mode
-            made_mode = self.client.call_tool("hub_manage_mode", {"action": "create", "name": form_mode})
-            assert made_mode.get("success") is True, f"mode fixture {form_mode} create failed: {made_mode}"
-            for change, change_args in (("rename", {"action": "rename", "mode": form_mode, "name": f"{form_mode}2"}),
+            for change, change_args in (("create", {"action": "create", "name": form_mode}),
+                                        ("rename", {"action": "rename", "mode": form_mode, "name": f"{form_mode}2"}),
                                         ("delete", {"action": "delete", "mode": f"{form_mode}2", "confirm": True})):
                 reopened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                     "args": {"steps": [{"kind": "open"}]}, "confirm": True})
                 assert reopened.get("success") is True and reopened.get("closed") is not True, f"reopen before the mode {change} failed: {sorted(reopened)}"
                 changed = self.client.call_tool("hub_manage_mode", change_args)
                 assert changed.get("success") is True, f"the mode {change} failed: {changed}"
-                mode_left = None if change == "delete" else f"{form_mode}2"
+                mode_left = None if change == "delete" else (f"{form_mode}2" if change == "rename" else form_mode)
                 mode_stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                     "args": {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"]}]}, "confirm": True})
                 assert "Open the native form first" in str(mode_stale.get("error")) and mode_stale.get("reopenRequired") is True \
@@ -14730,7 +14727,7 @@ def updated() {}
                 f"a refused rename to a bad name changed the variable: {kept_bad}"
             # A set with nothing to do names what it takes.
             self._expect_tool_refusal("hub_set_variable", {"name": ren_new},
-                                      "Provide value, meshShared, or both (or increment or newName on its own).")
+                                      "Provide value, meshShared, or both (or increment, newName or meshSourceHubId + meshSourceName on its own).")
             self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "value": "x", "force": True},
                                       "force applies only to a rename (newName)")
             # Sharing over Hub Mesh lists the hub's Hub Mesh app among the variable's users; that app is
@@ -15178,6 +15175,48 @@ def updated() {}
             listed_conn = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "String"}})
             conn_row = next((v for v in listed_conn.get("hubVariables") or [] if v.get("name") == var_name), None)
             assert conn_row and conn_row.get("connectorType") == "Variable", f"the list row lacks connectorType: {conn_row}"
+            # A second create of the same type is a no-op; a type the hub does not offer for a String is refused.
+            again = self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                "name": var_name, "connectorType": "Variable", "confirm": True}})
+            assert again.get("success") is True and again.get("alreadyExists") is True and again.get("connectorType") == "Variable", \
+                f"a same-type connector create must be an alreadyExists no-op: {again}"
+            self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                "name": var_name, "connectorType": "Dimmer", "confirm": True}}, "Unsupported connector type 'Dimmer'")
+            kept_conn = read()
+            assert kept_conn.get("connectorType") == "Variable" and kept_conn.get("deviceId") == linked.get("deviceId"), \
+                f"a refused connector create changed the connector: {kept_conn}"
+            # A Boolean offers several types: an offered type other than the existing connector's is refused, and it stays.
+            bool_name = f"{PREFIX}ConnBool_{_run_artifact_suffix()}"
+            self._create_hub_variable_visible(bool_name, "Boolean", False)
+            try:
+                def bool_id():
+                    return self.client.call_tool("hub_read_variables", {
+                        "tool": "hub_get_variable", "args": {"name": bool_name}}).get("deviceId")
+
+                # A type in another case creates the hub's own type.
+                made_conn = self._soft_write(
+                    lambda: self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                        "name": bool_name, "connectorType": "variable", "confirm": True}}),
+                    bool_id, f"hub_create_connector({bool_name})")
+                assert made_conn["relayDropped"] or made_conn["response"].get("connectorType") == "Variable", \
+                    f"Boolean connector create failed: {made_conn}"
+                conn_id = bool_id()
+                assert conn_id is not None, f"no connector linked to {bool_name}"
+                untyped = self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                    "name": bool_name, "confirm": True}})
+                assert untyped.get("alreadyExists") is True, f"a create with no type must be a no-op: {untyped}"
+                # The refusal names the hub's spelling, which the advised delete and create needs.
+                mismatch = self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                    "name": bool_name, "connectorType": "switch", "confirm": True}},
+                    f"already has a 'Variable' connector (deviceId={conn_id}), not 'Switch'")
+                assert "delete the connector with hub_delete_connector" in mismatch, \
+                    f"the refusal must say how to change the type: {mismatch}"
+                bool_row = self.client.call_tool("hub_read_variables", {
+                    "tool": "hub_get_variable", "args": {"name": bool_name, "includeDependents": True}})
+                assert bool_row.get("connectorType") == "Variable" and bool_row.get("deviceId") == conn_id, \
+                    f"a refused type change altered the connector: {bool_row}"
+            finally:
+                self._delete_variable_safe(bool_name)
 
             # The connector's attribute reads the URL with its secrets masked, waitFor.finalValue included, while the wait
             # and stateFilter compare the stored value: a wrong guess does not match.
@@ -15272,6 +15311,8 @@ def updated() {}
         # confirm backup message): the suite ensures a recent backup at startup, so requireDestructiveConfirm
         # passes and the mesh validation is what fires -- accepting "backup"/"confirm" here would let a run
         # with no backup green without ever exercising the mesh contract. NOTHING is created either way.
+        print("    [E2E-GAP] a link that lands or fails is NOT e2e-tested -- it needs a peer hub sharing a variable; "
+              "ToolHubVariablesSpec and NativeHubVariablesSpec cover it.")
         probe = f"{PREFIX}MeshLinkProbe_{int(time.time())}"
         for args, needle, label in (
             ({"meshSourceHubId": "HUB-A", "meshSourceName": probe, "name": probe, "confirm": True},
@@ -15297,7 +15338,8 @@ def updated() {}
         # skip counts as a failure in _print_summary and would fail the whole run). Share a permanent
         # hub variable, confirm it lands in hub_get_hub_mesh sharedHubVariables, unshare it,
         # confirm it drops off AND the result note carries the stale-copy / unlink-first teardown
-        # caution. A bailed cycle is unshared in finally so no standing mesh state is left on the hub.
+        # caution. A bailed cycle is unshared in finally so no standing mesh state is left on the hub. Then the same
+        # cycle on a temporary variable whose name needs URL encoding.
         mesh = self.client.call_tool("hub_get_hub_mesh")
         assert isinstance(mesh, dict) and mesh.get("success") is True, \
             f"hub_get_hub_mesh did not succeed: {mesh}"
@@ -15307,6 +15349,17 @@ def updated() {}
              "+ reboot) or this test cannot run.")
 
         var_name = self._ensure_perm_variables("mesh_share")["mesh_share"]
+        # Linking to another source needs a variable linked from a peer, which this hub lacks: only the refusals run.
+        print("    [E2E-GAP] a relink that lands, one refused because its new name is taken or a protected or other app uses the "
+              "variable, the note on a write whose source is gone, and unlinking a variable whose connector is in use need a peer hub; NativeHubVariablesSpec covers them.")
+        for relink_args, needle in (({"meshSourceHubId": "e2e-no-such-hub"}, "needs BOTH meshSourceHubId and meshSourceName"),
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x"}, "is not a linked Hub Mesh variable"),
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "value": "y"}, "run on their own"),
+                                    # force goes with a new source as it does with newName, but overrides none of these checks.
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "force": True}, "is not a linked Hub Mesh variable"),
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "force": "yes"}, "force must be a boolean"),
+                                    ({"value": "y", "force": True}, "or a new mesh source (meshSourceHubId + meshSourceName)")):
+            self._expect_tool_refusal("hub_set_variable", {"name": var_name, **relink_args}, needle)
         unshared_ok = False
         try:
             # SHARE into the mesh.
@@ -15315,7 +15368,7 @@ def updated() {}
             assert shared.get("meshShared") is True, f"share did not report meshShared=true: {shared}"
             assert self._poll_mesh_shared(var_name, want=True), \
                 f"{var_name} never appeared in hub_get_hub_mesh sharedHubVariables after sharing"
-            # Both reads show the share from the Hub Variables page; a shared variable is not a linked mirror.
+            # Both reads show the share from the Hub Variables page; a shared variable is not a linked one.
             detailed = self.client.call_tool("hub_read_variables", {
                 "tool": "hub_get_variable", "args": {"name": var_name, "includeDependents": True}})
             assert detailed.get("meshShared") is True and detailed.get("linked") is False, \
@@ -15342,6 +15395,28 @@ def updated() {}
                     self.client.call_tool("hub_set_variable", {"name": var_name, "meshShared": False})
                 except Exception:
                     pass
+
+        # A name with '?' and '/' reaches the hub encoded as its own page sends it: a raw '?' was refused, a raw '/' a 404.
+        odd_name = f"{PREFIX}Mesh?A/B #1_{_run_artifact_suffix()}"
+        self._create_hub_variable_visible(odd_name, "String", "x")
+        odd_shared = True
+        try:
+            shared = self.client.call_tool("hub_set_variable", {"name": odd_name, "meshShared": True})
+            assert shared.get("success") is not False and shared.get("meshShareConfirmed") is True, \
+                f"sharing {odd_name!r} failed: {shared}"
+            assert self._poll_mesh_shared(odd_name, want=True), f"{odd_name!r} never appeared in sharedHubVariables"
+            unshared = self.client.call_tool("hub_set_variable", {"name": odd_name, "meshShared": False})
+            assert unshared.get("success") is not False and unshared.get("meshShareConfirmed") is True, \
+                f"unsharing {odd_name!r} failed: {unshared}"
+            assert self._poll_mesh_shared(odd_name, want=False), f"{odd_name!r} still in sharedHubVariables after unsharing"
+            odd_shared = False
+        finally:
+            if odd_shared:
+                try:
+                    self.client.call_tool("hub_set_variable", {"name": odd_name, "meshShared": False})
+                except Exception:
+                    pass
+            self._delete_variable_safe(odd_name)
 
     @test("devices")
     def test_hub_create_device_mesh_link_validation(self) -> None:
@@ -16025,37 +16100,66 @@ def updated() {}
 
     @test("system_tools")
     def test_mode_create_numeric_name_returns_its_own_id(self) -> None:
-        # A mode named like another mode's id: create must report the NEW mode's id. The cleanup
-        # deletes by that id (an id resolves before a name, so deleting by the name would hit the
-        # other mode).
-        modes = self.client.call_tool("hub_list_modes", {}).get("modes") or []
-        names = {str(m.get("name")) for m in modes}
-        taken = next((str(m.get("id")) for m in modes if str(m.get("id")) not in names), None)
-        if taken is None:
-            raise SkipTest("every mode id is also a mode name on this hub")
-        new_id = None
+        # Modes named like another mode's id (the hub accepts them, and several of one name): an id
+        # picks the mode with that id, and a create reports the NEW mode's id. A name the hub refuses
+        # changes nothing. The id used as the name belongs to an anchor mode this test makes, so modes
+        # left by a run stopped midway are recognisable.
+        anchor_name, early_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly"
+        too_long = "x" * 600
+
+        def listed() -> list:
+            return self.client.call_tool("hub_list_modes", {}).get("modes") or []
+
+        def mode(action: str, **args: Any) -> dict:
+            res = self.client.call_tool("hub_manage_mode", {"action": action, **args})
+            assert isinstance(res, dict) and res.get("success") is True, f"{action} {args} failed: {res}"
+            return res
+
+        def delete_made(modes: list, names: set) -> None:
+            # The anchor goes last: without it the modes named after its id cannot be recognised.
+            for m in sorted((m for m in modes if str(m.get("name")) in names), key=lambda m: m.get("name") == anchor_name):
+                mode("delete", mode=str(m["id"]), confirm=True)
+
+        modes = listed()
+        anchors = {str(m["id"]) for m in modes if m.get("name") == anchor_name}
+        delete_made(modes, anchors | {anchor_name, early_name})
+        modes = listed()
+        known = {str(m.get("id")) for m in modes}
+        taken = None
         try:
-            cr = self.client.call_tool("hub_manage_mode", {"action": "create", "name": taken})
-            assert isinstance(cr, dict) and cr.get("success") is True, f"create of mode {taken!r} failed: {cr}"
-            listed = self.client.call_tool("hub_list_modes", {}).get("modes") or []
-            new_id = next((str(m.get("id")) for m in listed if str(m.get("name")) == taken), None)
-            assert new_id and new_id != taken, f"created mode {taken!r} not listed under its own id: {listed}"
-            assert str(cr.get("modeId")) == new_id, \
-                f"create of mode {taken!r} returned modeId {cr.get('modeId')!r}, not the new mode's id {new_id}"
+            # Made before the anchor, so it is listed before it: a lookup that takes the first match finds this one.
+            early = str(mode("create", name=early_name).get("modeId"))
+            taken = str(mode("create", name=anchor_name).get("modeId"))
+            made = {str(m["id"]): m.get("name") for m in listed() if str(m["id"]) not in known}
+            assert made == {early: early_name, taken: anchor_name}, f"the creates returned ids {early} and {taken}: {made}"
+            if taken in {str(m.get("name")) for m in modes}:
+                raise SkipTest(f"this hub already has a mode named {taken}, the id the anchor mode got")
+            mode("rename", mode=early, name=taken)
+            # `early` is now named like the anchor's id: the id must still pick the anchor.
+            mode("rename", mode=taken, name=anchor_name)
+            made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
+            assert made == {early: taken, taken: anchor_name}, f"mode {taken!r} must be the mode with that id: {made}"
+
+            new_id = str(mode("create", name=taken).get("modeId"))
+            made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
+            assert new_id not in (early, taken) and made == {early: taken, taken: anchor_name, new_id: taken}, \
+                f"a second mode {taken!r} must return its own id, not {new_id}: {made}"
+            # The hub activates by name, so it cannot tell two modes of one name apart.
+            current = self.client.call_tool("hub_list_modes", {}).get("currentMode")
+            try:
+                self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": new_id}, "shares the name")
+            finally:
+                if self.client.call_tool("hub_list_modes", {}).get("currentMode") != current:
+                    mode("activate", mode=current)
+            refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": too_long})
+            assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
+            assert {str(m.get("id")) for m in listed()} == known | set(made), "a refused create must leave the modes as they were"
         finally:
-            if not new_id:
-                # The read-back failed: find the created mode by its exact name, never the id-taken one.
-                try:
-                    again = self.client.call_tool("hub_list_modes", {}).get("modes") or []
-                    new_id = next((str(m.get("id")) for m in again
-                                   if str(m.get("name")) == taken and str(m.get("id")) != taken), None)
-                except Exception as exc:
-                    print(f"    [WARN] numeric-name mode cleanup could not list modes: {exc}")
-            if new_id:
-                try:
-                    self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": new_id, "confirm": True})
-                except Exception as exc:
-                    print(f"    [WARN] numeric-name mode cleanup failed (delete id {new_id}): {exc}")
+            # A failed delete stops here with the anchor still in place, so the next run can finish the job.
+            try:
+                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, taken, too_long})
+            except Exception as exc:
+                print(f"    [WARN] numeric-name mode cleanup failed: {exc}")
 
     @test("system_tools")
     def test_mode_lifecycle(self) -> None:
@@ -16067,12 +16171,12 @@ def updated() {}
         # Coverage by portion:
         #   1 create WITH icon -> list read-back asserts name+icon round-trip + modeManager block shape
         #   2 rename (by name) WITH a new icon -> read-back asserts new name landed, old gone, icon changed
-        #   3 resolve target by NUMERIC id (rename) + case-insensitive name (activate)
+        #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate)
         #   4 currentMode/currentModeId read-back reflects the activate; restore the original mode by numeric
         #     id (confirmed result), then activate it again (already active: nothing sent)
         #   5 set_mode_manager applies manager + conditions in ONE call (both asserted)
         #   6 rejection gates (cheap, fail before any hub write): delete-without-confirm, missing/unknown
-        #     action, activate missing/unknown/same-name id, rename unknown target, invalid manager, no-arg manager,
+        #     action, activate missing/unknown, rename unknown target, invalid manager, no-arg manager,
         #     conditions that are not an object or name an unknown mode, and (when the hub reports no such
         #     app) selecting the app and legacy managers
         #   7 delete WITH confirm -> asserts success + deletedModeId + the mode is gone; the conditions it leaves can be sent back
@@ -16080,9 +16184,9 @@ def updated() {}
         # the runtime statistics via the watchdog and retries once (the limiter contract the dispatch
         # tests use) -- coverage is unchanged, only a limited call is retried. The hub is sacrificial +
         # watchdog-recoverable; the runner's startup backup satisfies the delete confirm gate.
-        # NOTE: the unreadable-/modes/json failure of hub_list_modes, the activate read-back mismatch and
-        # the structured create/delete write-FAILURE contracts need fault injection / firmware-dependent
-        # states (a duplicate-name or delete-current refusal), so they are proven in ToolModeSpec, not here.
+        # NOTE: the unreadable-/modes/json failure of hub_list_modes, the activate read-back mismatch, a lost
+        # reply and the structured create/delete write-FAILURE contracts need fault injection, so they are
+        # proven in ToolModeSpec, not here.
         import time as _time
         STEP = 0.2      # spacing between actions inside a portion
         PORTION = 1.0   # pause between portions (keeps a limiter trip localisable to a portion)
@@ -16155,13 +16259,16 @@ def updated() {}
             ren = next((m for m in after if m.get("name") == renamed), None)
             assert ren and ren.get("icon") == "fa-sun", f"rename icon did not round-trip: {ren}"
 
-            # PORTION 3 -- resolve by NUMERIC id (rename), then case-insensitive name (activate)
+            # PORTION 3 -- resolve by NUMERIC id (rename, activate), then case-insensitive name (activate)
             _time.sleep(PORTION)
             print("    [MODE PORTION 3] numeric-id resolution + case-insensitive activate")
             rn2 = _mode_call("hub_manage_mode", {"action": "rename", "mode": created_id, "name": renamed2}, "rename by numeric id")
             assert rn2.get("success") is True, f"rename by numeric id ({created_id}) failed: {rn2}"
             _time.sleep(STEP)
             assert renamed2 in _mode_names(), "rename-by-id did not persist"
+            _time.sleep(STEP)
+            act = _mode_call("hub_manage_mode", {"action": "activate", "mode": created_id}, "activate by numeric id")
+            assert act.get("success") is True and act.get("newMode") == renamed2, f"activate by numeric id failed: {act}"
             _time.sleep(STEP)
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": renamed2.lower()}, "activate (case-insensitive)")
             assert act.get("success") is True and act.get("newMode") == renamed2, f"case-insensitive activate failed: {act}"
@@ -16216,18 +16323,6 @@ def updated() {}
             _expect_rejected(lambda: self.client.call_tool("hub_manage_mode", {"action": "activate"}), "required", "activate without a mode")
             _expect_rejected(lambda: self.client.call_tool("hub_manage_mode", {"action": "activate", "mode": f"{PREFIX}NoSuchMode"}),
                              "not found", "activate an unknown mode")
-            # The hub accepts a second mode of one name, then activates only the first whichever id is sent.
-            twin = _mode_call("hub_manage_mode", {"action": "create", "name": renamed2}, "create a mode of the same name")
-            assert twin.get("success") is True, f"second mode of one name was not created: {twin}"
-            twin_id = next((str(m.get("id")) for m in _mode_call("hub_list_modes", {}, "list same-name modes").get("modes") or []
-                            if m.get("name") == renamed2 and str(m.get("id")) != created_id), None)
-            assert twin_id, "the second mode of one name is not listed"
-            try:
-                _expect_rejected(lambda: self.client.call_tool("hub_manage_mode", {"action": "activate", "mode": twin_id}),
-                                 "shares the name", "activate an id whose name is shared")
-            finally:
-                gone = _mode_call("hub_manage_mode", {"action": "delete", "mode": twin_id, "confirm": True}, "delete the same-name mode")
-                assert gone.get("success") is True, f"same-name mode {twin_id} was not deleted: {gone}"
             _expect_rejected(lambda: self.client.call_tool("hub_manage_mode", {"action": "rename", "mode": f"{PREFIX}NoSuchMode", "name": "X"}),
                              "not found", "rename an unknown target")
             _expect_rejected(lambda: self.client.call_tool("hub_set_mode_manager", {"manager": "bogus"}),
@@ -16276,7 +16371,7 @@ def updated() {}
                     _mode_call("hub_set_mode_manager", {"manager": original_mgr}, "restore manager")
                 except Exception as exc:
                     print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' failed: {exc}")
-            # restore the original mode (a current mode is undeletable), then sweep any leftover BAT mode
+            # restore the original mode (the hub deletes a current mode too, and picks another by itself), then sweep any leftover BAT mode
             if original_mode:
                 try:
                     _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode (finally)")
@@ -16823,8 +16918,7 @@ def updated() {}
     def test_hub_mesh_read(self) -> None:
         # Hub Mesh is Hubitat's hub-to-hub device/variable sharing between hubs on the same LAN --
         # NOT the Z-Wave/Zigbee radio mesh (that is hub_get_radio_details). READ-ONLY coverage: the
-        # e2e hub is shared CI infrastructure, so nothing in this file ever enables/disables mesh,
-        # retargets mode-following, or stores a peer token (see test_hub_mesh_update_validation).
+        # e2e hub is shared CI infrastructure, and test_hub_mesh_update_validation says what may be written.
         # Parameters were renamed to camelCase with no aliases: a client still sending the old
         # snake_case name must be refused and pointed at the new one, not silently ignored. The
         # refusal fires before the hub is read, so it runs on a hub without Hub Mesh too.
@@ -16837,21 +16931,28 @@ def updated() {}
             f"hub_get_hub_mesh did not return a boolean success: {sorted(res)}"
 
         if not res["success"]:
-            # Firmware that predates Hub Mesh (or an unreachable endpoint) must degrade to the
-            # structured runtime-error contract, never a bare failure.
+            # An unreadable hub must degrade to the structured runtime-error contract.
             assert res.get("error"), f"success=false without an error: {sorted(res)}"
             assert res.get("note"), f"success=false without an actionable note: {sorted(res)}"
             print("    [E2E-GAP] this hub did not serve /hub2/hubMeshJson -- only the structured "
                   f"success:false contract was exercised: {res.get('error')}")
             return
 
-        for k in ("hubMeshEnabled", "fullRefreshInterval", "modeHubId", "peers",
-                  "privateDeviceCount", "localHubVariableCount", "note"):
+        # The hub's own keys pass through under the hub's own names (hubList, not a renamed copy).
+        for k in ("hubMeshEnabled", "fullRefreshInterval", "modeHubId", "hubList",
+                  "migrationSourceHubs", "migrationDestinationHubs", "alwaysFetchOnFullRefresh",
+                  "privateDeviceCount", "localHubVariableCount"):
             assert k in res, f"hub_get_hub_mesh missing '{k}': {sorted(res)}"
-        for k in ("peers", "sharedDevices", "localLinkedDevices", "availableLinkedDevices",
+        assert "peers" not in res, "hub_get_hub_mesh still returns the retired 'peers' key"
+        for k in ("hubList", "sharedDevices", "localLinkedDevices", "availableLinkedDevices",
                   "sharedHubVariables", "localLinkedHubVariables", "availableLinkedHubVariables"):
             assert isinstance(res.get(k), list), f"{k} is not a list: {res.get(k)!r}"
         assert isinstance(res["modeHubId"], str), f"modeHubId is not a string: {res['modeHubId']!r}"
+        assert isinstance(res["alwaysFetchOnFullRefresh"], bool), \
+            f"the always-fetch switch was not read: {res['alwaysFetchOnFullRefresh']!r}"
+        # A note appears only when Hub Mesh is off, and then says how to turn it on.
+        if res["hubMeshEnabled"] is False:
+            assert "hub_update_hub_mesh" in (res.get("note") or ""), f"disabled mesh without a note: {res.get('note')!r}"
 
         # The unshared-device set and the local hub variables come back as COUNTS only -- the full
         # lists live in hub_list_devices / hub_list_variables and would blow the response budget.
@@ -16875,25 +16976,77 @@ def updated() {}
         assert "hubMeshToken" in with_token, \
             "hub_get_hub_mesh(includeToken=true) did not surface the hubMeshToken key"
 
+        page = self.client.call_tool("hub_get_hub_mesh", {"cursor": ""})
+        assert len(page["hubList"]) == len(res["hubList"]), \
+            "a cursor page dropped hubList"
+        assert len(page["availableLinkedDevices"]) <= 50, "a cursor page is longer than 50 rows"
+        longest = max(len(v) for k, v in res.items()
+                      if isinstance(v, list) and k.startswith(("shared", "localLinked", "availableLinked")))
+        assert page.get("nextCursor") == ("50" if longest > 50 else None), \
+            f"longest list has {longest} rows but nextCursor is {page.get('nextCursor')!r}"
+        for cursor, needle in (("abc", "nextcursor"), ("999999", "start again with cursor=''")):
+            try:
+                self.client.call_tool("hub_get_hub_mesh", {"cursor": cursor})
+            except McpError as exc:
+                assert needle in str(exc).lower(), f"cursor {cursor!r}: unexpected rejection {exc}"
+            else:
+                raise AssertionError(f"hub_get_hub_mesh(cursor={cursor!r}) must be rejected")
 
     @test("system_tools")
     def test_hub_mesh_update_validation(self) -> None:
-        # NO state-changing Hub Mesh write is ever made against the shared CI hub: enable/disable
-        # needs a hub reboot, and follow-modes / peer tokens are hub-wide settings other tests would
-        # inherit. What IS proven live is the validation contract -- every rejection fires BEFORE
-        # any hub call and surfaces as an isError validation result, so a caller can correct and
-        # retry safely.
-        print("    [E2E-GAP] hub_update_hub_mesh state changes (enable/disable, sync interval, "
-              "follow-modes, peer token) are intentionally NOT e2e-tested -- they mutate shared hub "
-              "state and enable/disable needs a reboot; ToolHubMeshSpec covers them against a mocked hub.")
+        # The shared CI hub's mesh settings are never changed: enable/disable needs a reboot, and
+        # follow-modes / peer tokens are hub-wide. Every rejection must fire before any change and
+        # surface as an isError validation result, so a caller can correct and retry safely.
+        print("    [E2E-GAP] hub_update_hub_mesh changes (enable/disable, a new sync interval or always-fetch value, follow-modes, "
+              "peer token, reconnect, regenerate token, migrate) are NOT e2e-tested -- they alter "
+              "shared hub state; ToolHubMeshSpec covers them against a mocked hub.")
+        # Writing a current value back runs the apply path and its read-back on a live hub and changes nothing.
+        before = self.client.call_tool("hub_get_hub_mesh", {})
+        for key in ("fullRefreshInterval", "alwaysFetchOnFullRefresh"):
+            res = self.client.call_tool("hub_update_hub_mesh", {key: before[key]})
+            assert res.get("success") is True and res.get("applied") == [key], f"same-value {key} write did not apply: {res}"
+        after = self.client.call_tool("hub_get_hub_mesh", {})
+        for key in ("fullRefreshInterval", "alwaysFetchOnFullRefresh"):
+            assert after[key] == before[key], f"{key} changed from {before[key]!r} to {after[key]!r}"
+        # A full sync changes no setting. While Hub Mesh is off the hub still answers ok, so the tool refuses.
+        if before.get("hubMeshEnabled"):
+            synced = self.client.call_tool("hub_update_hub_mesh", {"refreshNow": True})
+            assert synced.get("success") is True and synced.get("applied") == ["refreshNow"], f"refreshNow did not apply: {synced}"
+        else:
+            for action in ("refreshNow", "reconnect"):
+                self._expect_tool_refusal("hub_update_hub_mesh", {action: True}, "while Hub Mesh is off")
         for args, needle, label in (
             # Each needle is the value check's own wording, which an unknown-argument refusal
             # naming the parameter would not carry.
             ({}, "at least one field", "no settable field"),
-            ({"fullRefreshInterval": 42}, "fullRefreshInterval must be one of", "out-of-set interval"),
-            ({"fullRefreshInterval": 300.5}, "fullRefreshInterval must be one of", "fractional interval"),
+            ({"fullRefreshInterval": -1}, "fullRefreshInterval must be a whole number", "negative interval"),
+            ({"fullRefreshInterval": 300.5}, "fullRefreshInterval must be a whole number", "fractional interval"),
             ({"peerHubId": "12"}, "must be provided TOGETHER", "peerHubId without peerToken"),
             ({"enabled": "true"}, "enabled must be a boolean", "non-boolean enabled"),
+            ({"alwaysFetchOnFullRefresh": "true"}, "alwaysFetchOnFullRefresh must be a boolean", "non-boolean always-fetch"),
+            # refreshNow, reconnect and regenerateToken take only true; regenerateToken and
+            # migrateLinkedDevices need confirm and a recent backup, which the suite makes at startup.
+            # Each is refused before any change; the unknown ids read the mesh lists first.
+            ({"refreshNow": False}, "refreshNow=false does nothing", "refreshNow false"),
+            ({"reconnect": False}, "reconnect=false does nothing", "reconnect false"),
+            ({"regenerateToken": False}, "regenerateToken=false does nothing", "regenerateToken false"),
+            ({"migrateLinkedDevices": {"sourceHubId": "e2e-no-such-hub", "targetHubId": "e2e-no-such-hub"},
+              "confirm": True}, "is not in this hub's migrationSourceHubs", "unknown migrate hub"),
+            # The unknown modeHubId keeps the token safe if the confirm check ever regresses.
+            ({"regenerateToken": True, "modeHubId": "e2e-no-such-hub"}, "must set confirm=true", "regenerateToken without confirm"),
+            ({"migrateLinkedDevices": {"sourceHubId": "a", "targetHubId": "b"}}, "must set confirm=true",
+             "migrateLinkedDevices without confirm"),
+            ({"migrateLinkedDevices": {"sourceHub": "a", "targetHubId": "b"}, "confirm": True},
+             "unknown key(s): sourceHub", "migrateLinkedDevices unknown key"),
+            ({"modeHubId": "e2e-no-such-hub"}, "is not in this hub's hubList", "unknown modeHubId"),
+            ({"peerHubId": "e2e-no-such-hub", "peerToken": "x"}, "is not in this hub's hubList", "unknown peerHubId"),
+            ({"peerHubId": "e2e-no-such-hub", "peerToken": "No token defined yet"}, "not a token", "the no-token text as peerToken"),
+            ({"reconnect": "true"}, "reconnect must be true when given", "non-boolean reconnect"),
+            ({"regenerateToken": True, "modeHubId": "e2e-no-such-hub", "confirm": "true"}, "confirm must be a boolean", "non-boolean confirm"),
+            ({"migrateLinkedDevices": "a", "confirm": True}, "migrateLinkedDevices must be an object",
+             "migrateLinkedDevices not an object"),
+            ({"migrateLinkedDevices": {"sourceHubId": "a"}, "confirm": True},
+             "migrateLinkedDevices.targetHubId must be a non-empty string", "migrateLinkedDevices missing id"),
         ):
             try:
                 detail = self.client.call_tool("hub_update_hub_mesh", args)
@@ -16901,6 +17054,9 @@ def updated() {}
                 assert needle.lower() in str(exc).lower(), \
                     f"{label}: expected '{needle}' in the rejection, got: {exc}"
                 continue
+            if "modeHubId" in args:
+                # The hub stores an id it does not know, so put the old one back.
+                self.client.call_tool("hub_update_hub_mesh", {"modeHubId": before.get("modeHubId") or "none"})
             raise AssertionError(
                 f"{label}: hub_update_hub_mesh({args}) must be rejected by validation, got: {detail}")
 
