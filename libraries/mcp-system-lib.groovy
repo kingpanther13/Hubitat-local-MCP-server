@@ -172,6 +172,12 @@ private boolean _firmwareInstallIdle(status) {
     return status?.toString() in ["IDLE", "RUNNING_LATEST", "DOWNLOAD_FAILED", "UPDATE_FAILED", "UPDATE_CANCELED"]
 }
 
+String _hubUptimeText(seconds) {
+    if (!(seconds instanceof Number)) return null
+    long s = seconds.longValue()
+    return "${s.intdiv(86400)}d ${(s % 86400).intdiv(3600)}h ${(s % 3600).intdiv(60)}m".toString()
+}
+
 def toolGetHubInfo(args = null) {
     // A non-boolean option would be left out of the result without a word.
     _requireBooleanOptions(args, ["identifyHub", "includeUpdateStatus", "includeHealthAlerts", "includeAppUpdate", "includeNetwork", "includeSubscriptions"])
@@ -203,11 +209,8 @@ def toolGetHubInfo(args = null) {
     try {
         def uptimeSec = hub?.uptime
         if (uptimeSec && uptimeSec instanceof Number) {
-            def days = (uptimeSec / 86400).toInteger()
-            def hours = ((uptimeSec % 86400) / 3600).toInteger()
-            def mins = ((uptimeSec % 3600) / 60).toInteger()
             info.uptimeSeconds = uptimeSec
-            info.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+            info.uptimeFormatted = _hubUptimeText(uptimeSec)
         }
     } catch (Exception e) { info.uptimeSeconds = "unavailable" }
 
@@ -258,20 +261,10 @@ def toolGetHubInfo(args = null) {
     info.setupCurrent = SETUP_CURRENT
     info.setupVersion = state.setupVersion
     info.mcpClient = mcpClientIdentity()
-    // Every device the MCP tools reach: the selected devices plus the MCP-managed virtual devices,
-    // or with the allowlist bypassed every device on the hub's Devices page.
-    List children = getChildDevices() ?: []
-    Set reachable = _mcpAuthorizedIds(children)
-    if (reachable == null) {
-        info.deviceAllowlistBypassed = true
-        try {
-            reachable = _readDevicesPage().collect { it.id } as Set
-        } catch (Exception e) {
-            info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${e.message}); the count covers the selected and MCP-managed devices only.".toString()
-            reachable = _selectedAndChildIds(children)
-        }
-    }
-    info.mcpDeviceCount = reachable.size()
+    Map reach = _mcpDeviceReach()
+    if (reach.bypassed) info.deviceAllowlistBypassed = true
+    if (reach.containsKey("error")) info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${reach.error}); the count covers the selected and MCP-managed devices only.".toString()
+    info.mcpDeviceCount = reach.count
     info.mcpRuleCount = getChildApps()?.size() ?: 0
     // Counted only once the MCP log history is loaded (hub_get_logs mode=mcp loads it): loading it
     // here would make this read wait on the hub's whole past-log history.
