@@ -1220,6 +1220,8 @@ class ToolBackupSpec extends ToolSpecBase {
         'cloud on, stored password kept'      | 7        | 's3cret'  | [hour: 4]                                              || 7         | 's3cret'
         'cloud off, stored password kept'     | 0        | 's3cret'  | [hour: 4]                                              || 0         | 's3cret'
         'a null one does not replace it'      | 7        | 's3cret'  | [hour: 4, cloudBackupPassword: null]                   || 7         | 's3cret'
+        'turning cloud off, password kept'    | 7        | 's3cret'  | [cloudBackupFrequency: 0]                              || 0         | 's3cret'
+        'turning cloud off, none set'         | 7        | null      | [cloudBackupFrequency: 0]                              || 0         | ''
         'turning cloud on with the stored one'| 0        | 's3cret'  | [cloudBackupFrequency: 7]                              || 7         | 's3cret'
         'turning cloud on with a new one'     | 0        | null      | [cloudBackupFrequency: 7, cloudBackupPassword: 'new']  || 7         | 'new'
         'none set, cloud stays on'            | 7        | null      | [hour: 4]                                              || 7         | ''
