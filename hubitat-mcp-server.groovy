@@ -7193,6 +7193,8 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
                 // the recent-N route below would otherwise silently drop appId.
                 if (args.deviceId != null && args.appId != null)
                     throw new IllegalArgumentException("deviceId and appId are mutually exclusive. Pass deviceId for device events, appId for events emitted by an installed app/rule, or neither for location events.")
+                if (args.limit != null && (!(args.limit instanceof Number) || args.limit < 1 || args.limit != Math.floor(args.limit as double)))
+                    throw new IllegalArgumentException("limit must be a whole number of at least 1; values over 500 read 500 (got: ${_describeValueForError(args.limit)})")
                 // since/until bound a window -- like hoursBack/attribute they route to windowed
                 // history mode, not the recent-N path.
                 if (args.deviceId != null && args.hoursBack == null && args.attribute == null && args.since == null && args.until == null)

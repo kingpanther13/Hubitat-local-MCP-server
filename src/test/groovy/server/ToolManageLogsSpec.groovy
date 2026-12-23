@@ -1318,6 +1318,45 @@ class ToolManageLogsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    @spock.lang.Unroll
+    def "hub_list_device_events via dispatch refuses limit #limit before any read (#route)"() {
+        given: 'no endpoint registered: a read would fail on the unstubbed path instead'
+        settingsMap.useGateways = false
+
+        when:
+        def response = mcpDriver.callTool('hub_list_device_events', args + [limit: limit])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('limit must be a whole number of at least 1')
+        hubGet.calls.empty
+
+        where:
+        route      | args                      | limit
+        'recent'   | [deviceId: '42']          | 0
+        'recent'   | [deviceId: '42']          | -5
+        'recent'   | [deviceId: '42']          | 1.5
+        'recent'   | [deviceId: '42']          | 'abc'
+        'window'   | [deviceId: '42', hoursBack: 1] | 0
+        'location' | [hoursBack: 1]            | -5
+        'app'      | [appId: 974]              | 2.5
+    }
+
+    def "hub_list_device_events reads a whole-valued decimal limit as that number"() {
+        given:
+        hubGet.register('/installedapp/eventsJson/974') { params ->
+            JsonOutput.toJson((1..3).collect { [name: 'pushed', value: "${it}".toString(), date: '2009-02-13T22:00:00.000+0000'] })
+        }
+
+        when:
+        def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_list_device_events', [appId: 974, limit: 2.0]))
+
+        then:
+        inner.count == 2
+        inner.truncated == true
+    }
+
     def "hub_list_device_events returns events for a selected device"() {
         given: 'a selected device whose native event endpoint returns 2 events'
         def fixedDate = new Date(1234567880000L)

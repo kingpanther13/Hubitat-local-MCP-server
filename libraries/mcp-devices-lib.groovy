@@ -2355,7 +2355,7 @@ def convertParamElements(List params, List declaredTypes = []) {
 }
 
 def toolGetDeviceEvents(deviceId, limit) {
-    int capped = Math.min((limit == null || limit < 1 ? 10 : limit) as int, 500)
+    int capped = Math.min((limit == null ? 10 : limit) as int, 500)
     _requireDeviceToolAccess(deviceId)
     def full = _fetchDeviceFullJson(deviceId)
     if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
@@ -2659,7 +2659,7 @@ def toolGetDeviceHistory(args) {
         }
         hoursBack = args.hoursBack
     }
-    def limit = Math.min(args.limit ?: 100, 500)
+    int limit = Math.min((args.limit ?: 100) as int, 500)
     def attributeFilter = args.attribute
     def (sinceDate, sinceMode, effectiveHoursBack, sinceEcho) = _resolveSinceWindow(args, hoursBack)
     // Optional window END (inclusive), in the same formats as since: a bounded history slice.

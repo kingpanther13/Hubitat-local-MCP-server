@@ -3339,6 +3339,10 @@ class TestRunner:
         assert isinstance(fut, dict) and fut.get("count") == 0 and fut.get("events") == [], \
             f"future since should yield an empty list, not: {fut}"
 
+        # A limit below 1 or not a whole number is refused, not read as the default.
+        for bad in (0, 1.5):
+            self._expect_tool_refusal("hub_list_device_events", {"deviceId": dev_id, "limit": bad},
+                                      "limit must be a whole number of at least 1")
         # An appId with no installed app is refused: the hub's own answer is an empty list.
         self._expect_tool_refusal("hub_list_device_events", {"appId": 999999999, "hoursBack": 1},
                                   "No app with id 999999999 is installed")
