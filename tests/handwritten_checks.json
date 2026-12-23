@@ -147,6 +147,7 @@
  },
  "libraries/mcp-devices-lib.groovy": {
   "_checkDeviceEditValue | (field in ['name', 'deviceNetworkId']": "arg",
+  "_createDeviceMqtt | (type in ['zigbee', 'tasmota']": "arg",
   "_deviceAttributeHidden | /(?i)access_?token/": "arg",
   "_deviceConfigurationDriverSource | d.deviceTypeType) in ['sys', 'system']": "copies-hub",
   "_deviceConfigurationSecretKey | normalized in ['psk', 'psw']": "arg",
@@ -191,11 +192,11 @@
   "normalizeCommandParams | (declaredTypes[0]?.toString()?.toUpperCase() in ['STRING', 'ENUM']": "copies-hub",
   "toolCreateDevice | !(matches[0].type in ['sys', 'usr']": "copies-hub",
   "toolCreateDevice | (ctype in [\"ZWV\", \"ZGB\"]": "copies-hub",
-  "toolDeleteDevice | /^[0-9A-Fa-f]{2}$/": "arg",
+  "toolDeleteDevice | deleteStatus in [\"success\", \"unknown\"]": "reads-hub",
   "toolGetDevice | (!(selectedMode in ['summary', 'configuration', 'details']": "arg",
   "toolGetDevice | /\\d*/": "arg",
   "toolGetDeviceHistory | Date.parse(\"yyyy-MM-dd'T'HH:mm:ss.SSSZ\"": "reads-hub",
-  "toolListDevices | (echoKey in [\"labelFilter\", \"capabilityFilter\", \"roomFilter\", \"disabled\", \"staleHours\", \"stateFilter\", \"changedSince\"]": "arg"
+  "toolListDevices | (echoKey in [\"labelFilter\", \"capabilityFilter\", \"roomFilter\", \"tagFilter\", \"disabled\", \"staleHours\", \"stateFilter\", \"changedSince\"]": "arg"
  },
  "libraries/mcp-diagnostics-lib.groovy": {
   "_logsOwner | /^\\/(installedapp\\/configure|device\\/edit)\\/(\\d+)$/": "reads-hub",
