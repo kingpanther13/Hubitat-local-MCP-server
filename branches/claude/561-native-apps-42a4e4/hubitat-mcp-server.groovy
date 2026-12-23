@@ -14633,8 +14633,9 @@ def toolGetVariable(args) {
         mcpLog("debug", "hub-vars", "Hub variable '${name}' lookup threw ${e.class.simpleName}: ${e.message}")
     }
     if (found == null) {
-        def ruleVar = state.ruleVariables?.get(name)
-        if (ruleVar != null) found = [name: name, value: ruleVar, source: "rule_engine"]
+        String key = _ruleVarKey(args.name, name)
+        def ruleVar = state.ruleVariables?.get(key)
+        if (ruleVar != null) found = [name: key, value: ruleVar, source: "rule_engine"]
     }
     if (found == null && hubReadError != null) {
         return [success: false, isError: true, name: name,
@@ -14645,6 +14646,9 @@ def toolGetVariable(args) {
     if (includeDependents && found.source == "hub") _attachHubVarDependents(found, name)
     if (includeHistory && found.source == "hub") _attachHubVarHistory(found, name)
     return found
+}
+private String _ruleVarKey(given, String name) {
+    state.ruleVariables?.containsKey(given?.toString()) ? given.toString() : name
 }
 private void _attachHubVarHistory(Map found, String name) {
     String readError = null
@@ -15611,7 +15615,7 @@ def toolSetVariable(Map args) {
                     "Create it with hub_create_variable first, or drop meshShared.")
             }
         }
-        def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
+        def result = hasValue ? _setVariableValueLeg(name, args.value, args.name) : [success: true, name: name, source: "hub"]
         if (result.success != true) return result
         if (hasMeshShared) {
             String valueNote = result.note
@@ -15666,7 +15670,7 @@ def toolSetVariable(Map args) {
         return result
     }.call(null)
 }
-private Map _setVariableValueLeg(String name, value) {
+private Map _setVariableValueLeg(String name, value, given) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
         mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
@@ -15682,6 +15686,7 @@ private Map _setVariableValueLeg(String name, value) {
     } catch (Exception e) {
         mcpLog("debug", "hub-vars", "setGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
     }
+    name = _ruleVarKey(given, name)
     if (settings.enableCustomRuleEngine != true && !(state.ruleVariables?.containsKey(name))) {
         return [success: false, name: name,
                 error: "No variable named '${name}' exists, and nothing was set.".toString(),
@@ -15787,6 +15792,7 @@ def toolDeleteHubVariable(args) {
     requireDestructiveConfirm(args?.confirm as Boolean)
     def varName = args?.name?.toString()?.trim()
     if (!varName) throw new IllegalArgumentException("name is required")
+    varName = _ruleVarKey(args.name, varName)
     def force = args?.force == true
     def hubVar = null
     try { hubVar = getGlobalVar(varName) }
@@ -21302,7 +21308,7 @@ private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName
             try { disabled = toolSetAppDisabled([appId: newId, disabled: true]) } catch (Exception failure) { disabled = [error: failure.message] }
             if (disabled?.success != true) {
                 out.putAll([success: false, partial: true, error: "Rule ${newId} was restored, but it was disabled when it was backed up and could not be disabled: ${disabled?.error}".toString()])
-                out.note = "${out.note} Disable it with hub_set_app_disabled(disabled=true).".toString()
+                out.note = "${out.note} Disable it with hub_set_app_disabled(appId=${newId}, disabled=true).".toString()
             } else out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
         }
         return out
@@ -21950,7 +21956,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 out.success = false
                 out.partial = true
                 out.error = [out.error, "The rule was ${flag} when it was backed up, and rule ${ruleId} could not be ${flag}: ${r?.error}"].findAll { it }.join(" ").toString()
-                out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').".toString()
+                out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').${exists ? '' : ' Do not repeat the restore, which would create another copy.'}".toString()
             }
         }
         if (!exists && snapshot?.configJson?.app?.disabled == true) {
@@ -21958,8 +21964,10 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             try { off = toolSetAppDisabled([appId: ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
             if (off?.success == true) out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
             else {
+                out.success = false
                 out.partial = true
-                out.note = "${out.note} It was disabled when it was backed up and is enabled now, because disabling it failed (${off?.error}): use hub_set_app_disabled.".toString()
+                out.error = [out.error, "App ${ruleId} was restored, but it was disabled when it was backed up and could not be disabled: ${off?.error}"].findAll { it }.join(" ").toString()
+                out.note = "${out.note} App ${ruleId} may be enabled: disable it with hub_set_app_disabled(appId=${ruleId}, disabled=true). Do not repeat the restore, which would create another copy.".toString()
             }
         }
         return out
@@ -24414,8 +24422,7 @@ Map _rmRestoreRequiredExpression(Integer appId, Map snapshot) {
 }
 private String _naChildren(Integer appId) {
     return { wrapped ->
-        Map read
-        try { read = _rmFetchConfigJson(appId) as Map } catch (Exception unread) { return null }
+        Map read = _rmFetchConfigJson(appId) as Map
         [childApps: 'child app(s)', childDevices: 'child device(s)'].collect { key, kind ->
             List rows = read.get(key) instanceof List ? read.get(key) : []
             rows ? "${rows.size()} ${kind}: ".toString() + _naRowNames(rows) : null
@@ -24445,7 +24452,9 @@ def toolDeleteNativeApp(args) {
         if (stateOnly && force) throw new IllegalArgumentException("stateOnly keeps the app, so it cannot be combined with force")
         if (stateOnly) _requireUnprotectedAppMutation(appId, "clear the state of")
         else _requireUnprotectedAppDeletion(appId)
-        String children = stateOnly ? null : _naChildren(appId)
+        String children = null
+        String unread = null
+        try { if (!stateOnly) children = _naChildren(appId) } catch (Exception failed) { unread = failed.message ?: failed.toString() }
         if (children && !force) return [success: false, appId: appId, mode: "delete",
             error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
             note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
@@ -24458,6 +24467,9 @@ def toolDeleteNativeApp(args) {
                 note: "Nothing was changed: the backup snapshot could not be taken. Check that hub_get_app_config(appId=${appId}) and hub_list_backups answer, then retry.".toString()]
             throw backupErr
         }
+        if (unread && !force) return [success: false, appId: appId, mode: "delete", backup: backup,
+            error: "Whether app ${appId} has child apps or child devices could not be read: ${unread}".toString(),
+            note: "Nothing was deleted, because the hub would delete them with it. Retry, or pass force=true to delete the app with anything under it."]
         try {
             if (stateOnly) {
                 def app = getAppByAppId(appId as Long)
@@ -24513,7 +24525,7 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: force ? "forcedelete" : "delete",
                 backup: backup,
-                note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+                note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
                     backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
                         (backup.nativeExportSkipped ? " The backup holds the rule's settings but no App Cloner copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + _rmRetentionSuffix(backup)).toString()
@@ -25212,6 +25224,7 @@ private Map _naGroup(Long id, List groups) {
 private Map _naSetType(Long id, Long typeId) {
     return { wrapped ->
         _requireUnprotectedAppMutation(id, 'change the type of')
+        if (getEffectiveDisabledTools().contains('hub_update_app')) throw new IllegalArgumentException('set_type saves app code, which needs hub_update_app, and that tool is disabled in Advanced settings (Per-tool Overrides). Nothing was changed.')
         def own = _resolveSelfAppClassId()
         if (own == null) throw new IllegalArgumentException("set_type cannot check appTypeId: this server's own app type could not be read from the hub's Apps Code list. Nothing was changed; retry.")
         if (own.toString() == typeId.toString()) throw new IllegalArgumentException("appTypeId ${typeId} is the MCP Rule Server's own app type, which no other app can be moved to".toString())
@@ -25485,7 +25498,7 @@ operation:"group" with appId (the parent) and args:{groups:[{id?,name,appIds}]} 
 
 ### set_type
 
-operation:"set_type" with appId and args:{appTypeId} makes an installed user or community app run another user app type's code, such as a fork of it. hub_list_apps(scope='types') lists the type ids. Only a user app can move, and only to a user type; a built-in app, this server's own app and its type are refused, and so is a per-client token. Settings and state are kept, and they may not suit the other code. The hub stores the new type but keeps running the old code until app code is saved, so the tool also saves the new type's code again, unchanged, and reports success only once the app reads back as the new type. success:false with partial:true means the type may be stored but is not confirmed in effect: repeat the call to finish it. The new code's updated() has not run: set any field of the page with update, which presses its Done. An app that already has the type is left alone (changed:false).
+operation:"set_type" with appId and args:{appTypeId} makes an installed user or community app run another user app type's code, such as a fork of it. hub_list_apps(scope='types') lists the type ids. Only a user app can move, and only to a user type; a built-in app, this server's own app and its type are refused, and so are a per-client token and any call while hub_update_app is disabled. Settings and state are kept, and they may not suit the other code. The hub stores the new type but keeps running the old code until app code is saved, so the tool also saves the new type's code again, unchanged, and reports success only once the app reads back as the new type. success:false with partial:true means the type may be stored but is not confirmed in effect: repeat the call to finish it. The new code's updated() has not run: set any field of the page with update, which presses its Done. An app that already has the type is left alone (changed:false).
 
 ### config
 
@@ -38030,7 +38043,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 The `force` flag selects which hub admin-layer endpoint performs the delete:
 
 - **force=false (default)** — soft delete via `/installedapp/delete`. An app with child apps or child devices is refused and the error lists them: the hub deletes them with the app, and its backup does not hold them. If the hub itself refuses, `hubMessage` says why.
-- **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. The app's child apps and child devices are deleted too, and the note lists them.
+- **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. The app's child apps and child devices are deleted too, and the note lists them, or says they could not be read. Without force, an app whose children cannot be read is not deleted.
 
 `stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule 2.0 its definition; a Visual Rule 1.0 is refused, because the hub keeps those read-only. A restore of any other app puts back its settings, not its state. An unfinished rule (an IF or Repeat with no end) whose backup holds no App Cloner export, as for every Button Rule, is refused with nothing cleared. Enable a disabled rule before it is restored in place, then disable it again. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
 
