@@ -1152,7 +1152,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.appId == 974
         !result.containsKey('device')
         !result.containsKey('deviceId')
-        result.hoursBack == 6
+        !result.containsKey('truncated')
 
         and: 'relative mode is labelled and does not echo a since'
         result.sinceMode == 'relative'
@@ -1204,11 +1204,13 @@ class ToolManageLogsSpec extends ToolSpecBase {
         when:
         def result = script.toolGetDeviceHistory([appId: 974, attribute: 'switch', limit: 3])
 
-        then: 'limit is enforced while collecting (before the response is built)'
+        then: 'limit is enforced while collecting, and the result counts the matches it left out'
         result.count == 3
         result.events.size() == 3
         result.events.every { it.name == 'switch' }
         result.attributeFilter == 'switch'
+        result.truncated == true
+        result.matchedCount == 5
     }
 
     def "hub_list_device_events returns an error map when /installedapp/eventsJson fetch fails"() {

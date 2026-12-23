@@ -2355,15 +2355,17 @@ def convertParamElements(List params, List declaredTypes = []) {
 }
 
 def toolGetDeviceEvents(deviceId, limit) {
-    if (limit == null || limit < 1) limit = 10
+    int capped = Math.min((limit == null || limit < 1 ? 10 : limit) as int, 500)
     _requireDeviceToolAccess(deviceId)
     def full = _fetchDeviceFullJson(deviceId)
     if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
     def label = _bypassDeviceLabel(full, deviceId)
     def rows = _fetchBypassDeviceEvents(deviceId)
     if (rows == null) return [success: false, error: "Device event history fetch failed (/device/eventsJson/${deviceId})", device: label, note: 'Check the native device Events page and retry.']
-    def events = rows.take(limit as Integer).collect { _mapBypassEventRow(it) }
-    return [device: label, events: events, count: events.size()]
+    def events = rows.take(capped).collect { _mapBypassEventRow(it) }
+    Map recent = [device: label, events: events, count: events.size()]
+    if (rows.size() > events.size()) recent.putAll([truncated: true, matchedCount: rows.size()])
+    return recent
 }
 
 // The per-value match logic of every waitFor. Returns [matched, numeric]: matched is the boolean
@@ -2699,6 +2701,7 @@ def toolGetDeviceHistory(args) {
         }
 
         def appResults = []
+        int appMatched = 0
         def timeFilterUnparseable = 0
         for (evt in appRows) {
             if (!(evt instanceof Map)) continue
@@ -2716,13 +2719,13 @@ def toolGetDeviceHistory(args) {
             // boundary this is a deliberate tightening from the prior inclusive behaviour.
             if (evtDate != null && !evtDate.after(sinceDate)) continue
             if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
+            if (++appMatched > limit) continue
             appResults << [
                 name: evt.name,
                 value: _devicePublicAttributeValue(evt.name, evt.value),
                 description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
                 date: evt.date
             ]
-            if (appResults.size() >= limit) break
         }
 
         mcpLog("info", "monitoring", "Retrieved ${appResults.size()} app history event${appResults.size() == 1 ? '' : 's'} for app ${appIdStr} (${sinceMode} window since ${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")}) from /installedapp/eventsJson")
@@ -2744,6 +2747,10 @@ def toolGetDeviceHistory(args) {
         // Mirror the hub-log path: surface rows that escaped the time window
         // because their date would not parse (the window is always active here).
         if (timeFilterUnparseable > 0) appResult.timeFilterUnparseable = timeFilterUnparseable
+        if (appMatched > appResults.size()) {
+            appResult.truncated = true
+            appResult.matchedCount = appMatched
+        }
         return appResult
     }
 
@@ -2869,6 +2876,7 @@ private Map _deviceHistoryBypass(args, Map fj, sinceDate, sinceMode, effectiveHo
                 note: "The native device event store could not be read. Check the device Events page and retry."]
     }
     def results = []
+    int matched = 0
     def timeFilterUnparseable = 0
     for (evt in rows) {
         if (!(evt instanceof Map)) continue
@@ -2880,8 +2888,8 @@ private Map _deviceHistoryBypass(args, Map fj, sinceDate, sinceMode, effectiveHo
         catch (Exception ignored) { timeFilterUnparseable++ }
         if (evtDate != null && !evtDate.after(sinceDate)) continue
         if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
+        if (++matched > limit) continue
         results << _mapBypassEventRow(evt)
-        if (results.size() >= limit) break
     }
     mcpLog("info", "monitoring", "Retrieved ${results.size()} history event${results.size() == 1 ? '' : 's'} for ${deviceLabel} via allowlist bypass (${sinceMode} window since ${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")})")
     def deviceResult = [
@@ -2898,6 +2906,10 @@ private Map _deviceHistoryBypass(args, Map fj, sinceDate, sinceMode, effectiveHo
     else deviceResult.since = sinceEcho
     if (untilDate != null) deviceResult.untilTimestamp = untilDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
     if (timeFilterUnparseable > 0) deviceResult.timeFilterUnparseable = timeFilterUnparseable
+    if (matched > results.size()) {
+        deviceResult.truncated = true
+        deviceResult.matchedCount = matched
+    }
     return deviceResult
 }
 
