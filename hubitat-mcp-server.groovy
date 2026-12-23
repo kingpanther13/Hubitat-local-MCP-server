@@ -3124,7 +3124,7 @@ def handleToolsCall(msg) {
                 _mrtrMarkRejoined(completion.result, rejoined), completion.isError == true)
         } catch (IllegalArgumentException e) {
             if (rec instanceof Map && claim?.outcome == "claimed") {
-                _mrtrAbandon(stateId, rec, claim, "validation_error")
+                _mrtrAbandon(stateId, rec, claim, e.message)
             }
             mcpLog("error", "server", "Validation error in ${reactiveToolName}: ${e.message}", null,
                 [details: _toolLogDetails(reactiveToolName, toolName, args, [error: e.message])])
@@ -5016,6 +5016,9 @@ def _mrtrRecentOperations(int limit = 10) {
                 (rec.terminalResult instanceof Map && rec.terminalResult.status == "in_progress" ? "accepted" : "finished")
         } else if (status == "active") {
             phase = (rec.claimId != null) ? "running" : "paused_resuming"
+        } else if (status == "abandoned") {
+            // Refused in the request after its claim: nothing ran, and the guide lists no abandoned status.
+            phase = "finished_with_error"
         } else {
             phase = status ?: "unknown"
         }
@@ -5028,6 +5031,10 @@ def _mrtrRecentOperations(int limit = 10) {
                 if (result.containsKey(it)) row.put(it, result.get(it))
             }
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
+            // A refusal the worker's own argument checks made carries only its message.
+            if (result.__workerValidation != null) row.putAll([success: false, error: result.__workerValidation.toString()])
+        } else if (status == "abandoned") {
+            row.putAll([success: false, error: rec.reason?.toString() ?: "refused before it ran"])
         }
         rows << row
     }

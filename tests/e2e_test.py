@@ -5315,6 +5315,12 @@ class TestRunner:
         rows = [r for r in info.get("recentWrites") or [] if r.get("tool") == "hub_manage_virtual_device"
                 and str(r.get("deviceId")) == str(self.virtual_switch_id)]
         assert rows and rows[0].get("status") == "finished", f"recentWrites lacks the finished create: {info.get('recentWrites')}"
+        # A refused write is on record too, with success false and why it was refused.
+        self._expect_tool_refusal("hub_call_device_command", {"deviceId": self.virtual_switch_id}, "command is required")
+        refused = [r for r in self.client.call_tool("hub_get_info", {}).get("recentWrites") or []
+                   if r.get("tool") == "hub_call_device_command"]
+        assert refused and refused[0].get("status") == "finished_with_error" and refused[0].get("success") is False \
+            and "command is required" in str(refused[0].get("error")), f"recentWrites must say why the write was refused: {refused}"
         logs = self.client.call_tool("hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100})
         records = [e.get("details") or {} for e in logs.get("entries", [])
                    if (e.get("details") or {}).get("tool") == "hub_manage_virtual_device"

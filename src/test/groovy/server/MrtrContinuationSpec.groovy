@@ -4513,6 +4513,25 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._toolResultEnvelopeBytes([recentWrites: rows]) < script._responseSizeLimitBytes()
     }
 
+    def "recentWrites says why a refused write failed, for a worker refusal and an in-request one"() {
+        given:
+        long t = script.now()
+        seedMrtrRecords([
+            'mrtr-worker-refused-01': [status: 'terminal', leafTool: 'hub_call_device_command', terminalIsError: true,
+                terminalResult: [__workerValidation: 'command is required'], startedAt: t, updatedAt: t + 2L, expiresAt: t + 600000L],
+            'mrtr-abandoned-000001': [status: 'abandoned', leafTool: 'hub_update_app', reason: 'appId must be numeric',
+                startedAt: t, updatedAt: t + 1L, expiresAt: t + 60000L]])
+
+        when:
+        List rows = script._mrtrRecentOperations() as List
+
+        then: 'both read as a listed status, with success false and the refusal text'
+        rows*.tool == ['hub_call_device_command', 'hub_update_app']
+        rows*.status == ['finished_with_error', 'finished_with_error']
+        rows*.success == [false, false]
+        rows*.error == ['command is required', 'appId must be numeric']
+    }
+
     def "recentWrites keeps a short error whole"() {
         given:
         seedMrtrRecords([s1: [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1L, updatedAt: 2L,
