@@ -60,6 +60,9 @@ class AppCodeClient:
             result = {"appId": app_id, "version": 1}
         elif tool == "hub_get_source":
             result = deepcopy(self.apps[str(args["id"])])
+            if getattr(self, "settings", {}).get("redactAccessTokens"):
+                # The setting hides a token between escaped quotes too.
+                result["source"] = re.sub(r'(access_token(?:\\":|=)\\")[^"\\]*', r"\1***redacted (access token)***", result["source"])
             if "offset" in args:
                 # Offsets count UTF-16 units, and an emoji cut by the end of a chunk stays whole in it.
                 units = result["source"].encode("utf-16-le")
