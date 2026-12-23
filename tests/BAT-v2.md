@@ -4615,7 +4615,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: the pause is `hub_call_rule(ruleId=N, action='pause')`; `hub_get_visual_rule` then reads `paused=true` and `hub_list_rules` `status='paused'`. The rename is `hub_set_visual_rule` with `ruleId`, `name` and no `definition`: it re-saves the stored document under the new name and keeps the pause. `hub_call_rule(action='resume')` resumes it. The read-back shows `name='BAT VRB Renamed'`, `paused=false`, and the original nodes and edges intact.
 
-**Failure modes**: the rename wipes the nodes (an empty `definition` after the rename). The AI sends `paused` to `hub_set_visual_rule` with a `ruleId` (refused: `paused` is for a new rule). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`ruleId` with no `definition`/`name`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
+**Failure modes**: the rename wipes the graph (no trigger or action node, or no path from the trigger to the action, after the rename — the re-save dropped the existing definition). The AI sends `paused` to `hub_set_visual_rule` with a `ruleId` (refused: `paused` is for a new rule). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`ruleId` with no `definition`/`name`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
 
 ### T706 — A Visual Rule 2.0 create the hub would not activate is not left behind
 
