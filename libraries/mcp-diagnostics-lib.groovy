@@ -1310,7 +1310,7 @@ private void _requireJobOwnerAccess(String type, String ownerId, String jobId) {
 }
 
 // mode='scheduledJobs' with appId or deviceId: the hub's deleteAppJobs/deleteDeviceJobs reply "done"
-// for any id, so the jobs list read before and after is the only proof of what went.
+// for any id, so the jobs list read before and after is the only evidence of what went.
 private Map _deleteOwnerJobs(Map args, String idKey) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
