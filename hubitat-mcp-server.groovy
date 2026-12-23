@@ -13206,7 +13206,7 @@ Write op. `type` selects the kind: `easy` (default) or `legacy`.
 
 - **Easy** — needs >=1 device. The tile toggles (`showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile`, `showTutorial`) default off; `showEdit` and `showNavigation` default on, the hub's own default; theme defaults to `legacy` (the theme name, unrelated to the dashboard kind). The hub's create turns `showEdit` and `showNavigation` on whatever it is sent, so when either is set to `false` the create is followed by an update that turns it off; the result lists them in `offAfterCreate`. If that update fails, the result is still `success: true` with the new `id` and a warning naming the settings; set them with `hub_update_dashboard`.
 
-  **`options` (optional config object; an unknown key, or a toggle that is not true or false, is refused before anything is written):**
+  **`options` (optional config object; a null value counts as omitted, and an unknown key or a toggle that is not true or false is refused before anything is written):**
   - `showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile` (bool)
   - `showEdit`, `showNavigation`, `showTutorial` (bool)
   - `navigationSelection` — dashboard ids, as an array or comma-separated; anything else is refused. An id the hub does not have is not shown, and a warning names it when the hub's dashboard list can be read. The hub's create ignores this one, so the create is followed by an update that sets it
