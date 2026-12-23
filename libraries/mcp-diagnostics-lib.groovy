@@ -1520,10 +1520,7 @@ def toolGetHubPerformance(args) {
 
     try { current.uptimeSeconds = location.hub?.uptime } catch (Exception e) { current.uptimeSeconds = "unavailable" }
     if (current.uptimeSeconds && current.uptimeSeconds instanceof Number) {
-        def days = (current.uptimeSeconds / 86400).toInteger()
-        def hours = ((current.uptimeSeconds % 86400) / 3600).toInteger()
-        def mins = ((current.uptimeSeconds % 3600) / 60).toInteger()
-        current.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+        current.uptimeFormatted = _hubUptimeText(current.uptimeSeconds)
     }
 
     // CSV history management. The database column holds the hub's MB figure; the reader skips the

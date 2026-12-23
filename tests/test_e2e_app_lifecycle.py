@@ -60,6 +60,9 @@ class AppCodeClient:
             result = {"appId": app_id, "version": 1}
         elif tool == "hub_get_source":
             result = deepcopy(self.apps[str(args["id"])])
+            if getattr(self, "settings", {}).get("redactAccessTokens"):
+                # The setting hides a token between escaped quotes too.
+                result["source"] = re.sub(r'(access_token(?:\\":|=)\\")[^"\\]*', r"\1***redacted (access token)***", result["source"])
         elif tool == "hub_update_app":
             app_id = str(args["appId"])
             app = self.apps[app_id]

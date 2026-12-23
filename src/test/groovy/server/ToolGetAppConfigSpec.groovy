@@ -3007,6 +3007,9 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'bearerToken'           | true
         'bearer'                | true
         'mqttPsw'               | true
+        'APIkey'                | true
+        'PASSwd'                | true
+        'sortKey'               | false
         'hubSecurityCookieExpiry' | false
         'sessionCount'          | false
         'cookieTimeout'         | false

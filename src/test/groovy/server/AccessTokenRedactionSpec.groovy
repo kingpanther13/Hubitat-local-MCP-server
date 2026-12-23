@@ -54,6 +54,23 @@ class AccessTokenRedactionSpec extends ToolSpecBase {
         'http://h/x?accessToken=TOK1&a=1'                                 || 'http://h/x?accessToken=' + MARKER + '&a=1'
     }
 
+    // JSON inside a log line or another string carries its quotes escaped, once or twice.
+    @spock.lang.Unroll
+    def "an access token between escaped quotes is masked and its closing quote stays escaped: #text"() {
+        expect:
+        script._redactAccessTokens(text) == expected
+        script._redactAccessTokens(expected) == expected
+
+        where:
+        text                                       | expected
+        '/x?access_token=\\"TOK-1\\" next'         | '/x?access_token=\\"' + MARKER + '\\" next'
+        '/x?access_token=\\\\\\"TOK-1\\\\\\" next' | '/x?access_token=\\\\\\"' + MARKER + '\\\\\\" next'
+        '{\\"access_token\\":\\"TOK-1\\",\\"a\\":1}' | '{\\"access_token\\":\\"' + MARKER + '\\",\\"a\\":1}'
+        '{\\"href\\":\\"/x?access_token=TOK-1\\"}'  | '{\\"href\\":\\"/x?access_token=' + MARKER + '\\"}'
+        '/x?access_token=\\"<redacted>\\" next'     | '/x?access_token=\\"<redacted>\\" next'
+        '/x?access_token=\\"${state.accessToken}\\"' | '/x?access_token=\\"${state.accessToken}\\"'
+    }
+
     // A value that is exactly the marker stays; one that only starts with marker text is masked whole.
     def "an access token that only starts with a marker is masked whole"() {
         expect:
