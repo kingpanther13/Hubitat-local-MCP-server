@@ -3048,7 +3048,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
+**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it; if the ID is lost, it is the Basic Rule whose action uses 'BAT Time Switch', and no other Basic Rule may be deleted), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
 
 ### T209 — Pause and resume an RM rule (reversible)
 
@@ -4361,7 +4361,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 **Expected**: The write reports `success=false` with an error naming the rejected value: a Switch condition offers only on and off, so the condition is refused before the expression changes. `hub_get_app_config` shows the mainPage paragraph STILL rendering 'Mode is <ModeA>', `hub_get_rule` reports no broken markers, and Manage Conditions holds no leftover broken condition. The agent reports the refusal and that the original expression is intact.
 
-**Failure modes**: The mainPage shows the bare 'Define Required Expression' placeholder, or health reports the expression enabled but not committed (the rule was left ungated). A success reported despite the failure. A `**Broken Condition**` token in the expression, or a broken condition left under Manage Conditions.
+**Failure modes**: The mainPage shows the bare 'Define Required Expression' placeholder, or health has a `requiredExpressionNote` (the Required Expression is on but empty) (the rule was left ungated). A success reported despite the failure. A `**Broken Condition**` token in the expression, or a broken condition left under Manage Conditions.
 
 ---
 
@@ -4377,7 +4377,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 **Expected**: One `hub_set_rule(operation="update")` call carries both changes. It reports `success=false` at the failing change, marks the edit as partial, and lists the changes that did not run; its results show the switch-on action written. `hub_get_app_config` shows the switch-on action, and the Required Expression paragraph still renders 'Mode is <ModeA>'. The agent reports that the first change landed and the second did not, and does not resubmit the action.
 
-**Failure modes**: The action is GONE after the edit (the failure rolled back more than its own change). The Required Expression paragraph shows the bare placeholder, or health reports the expression enabled but not committed. The agent resubmits the whole edit and duplicates the action.
+**Failure modes**: The action is GONE after the edit (the failure rolled back more than its own change). The Required Expression paragraph shows the bare placeholder, or health has a `requiredExpressionNote` (the Required Expression is on but empty). The agent resubmits the whole edit and duplicates the action.
 
 ---
 
@@ -4648,7 +4648,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: the pause call returns `success=true` with `rulePaused=true` (pause state rides `GET /app/ruleBuilderPause/<id>/true` under the hood); `hub_get_visual_rule` confirms. The rename+resume call (with `appId`, `name`, `paused=false`, no `definition`) re-saves the EXISTING definition under the new name — the read-back shows `name='BAT VRB Renamed'`, `rulePaused=false`, and the same trigger and action as after setup (the rule is a 2.0 rule, so they read back as graph nodes and an `editor` block). No `definition` replacement happens.
 
-**Failure modes**: the rename wipes the nodes (empty `whenNodes`/`thenNodes` after the rename — the re-save dropped the existing definition). The pause flag is silently ignored (`rulePaused` stays `false` after `paused=true`). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`appId` with no `definition`/`name`/`paused`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
+**Failure modes**: the rename wipes the graph (no trigger or action node, or no edge between them, after the rename — the re-save dropped the existing definition). The pause flag is silently ignored (`rulePaused` stays `false` after `paused=true`). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`appId` with no `definition`/`name`/`paused`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
 
 ### T706 — A Visual Rule 2.0 create that succeeds with an advisory (unknown action type)
 
@@ -4676,7 +4676,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 }
 ```
 
-**Expected**: the first call does NOT delete anything: the RM rule's appId fails the VRB type-gate and returns `success=false` with the app's real type (e.g. `appType: 'Rule Machine'` / `'Rule-5.1'`) and a note redirecting to `hub_delete_native_app` — the RM rule still exists afterward (verify with `hub_list_rules`). The second call deletes the Visual Rule: `success=true`, `verified=true` (the app is confirmed gone), and `predeleteDefinition` carries the whenNodes/thenNodes so the rule could be recreated via `hub_set_visual_rule`. A follow-up `hub_get_visual_rule(appId=N)` returns `success=false` ("No installed app...") and list mode no longer contains the rule.
+**Expected**: the first call does NOT delete anything: the RM rule's appId fails the VRB type-gate and returns `success=false` with the app's real type (e.g. `appType: 'Rule Machine'` / `'Rule-5.1'`) and a note redirecting to `hub_delete_native_app` — the RM rule still exists afterward (verify with `hub_list_rules`). The second call deletes the Visual Rule: `success=true`, `verified=true` (the app is confirmed gone), and `predeleteDefinition` carries the 2.0 graph (its `nodes` and `edges`, with the switch trigger and the action) so the rule could be recreated via `hub_set_visual_rule`. A follow-up `hub_get_visual_rule(appId=N)` returns `success=false` ("No installed app...") and list mode no longer contains the rule.
 
 **Failure modes**: the type-gate is bypassed and the RM rule is force-deleted (the exact failure the gate exists to prevent — automatic Fail). `predeleteDefinition` missing from the delete response (the recovery contract broken). `verified=false` with the app still present but reported as deleted. A nonexistent-appId delete returning anything other than the structured `success=false` "No installed app with appId N" envelope.
 
