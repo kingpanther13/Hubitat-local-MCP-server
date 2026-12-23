@@ -464,7 +464,7 @@ class HealthMrtrSpec extends ToolSpecBase {
 
         then:
         response.result.isError == true
-        mcpDriver.parseInner(response).error.startsWith("A Zigbee channel scan takes about 20 seconds and cannot be answered over the cloud by this client. Call the hub's LAN address, or use an MCP 2026-07-28 client with the cloud time budget on.")
+        mcpDriver.parseInner(response).error == "A Zigbee channel scan takes about 20 seconds and cannot be answered in one response over the cloud. Call the hub's LAN address, or use an MCP 2026-07-28 client with the cloud time budget on. If the cloud time budget is already on, the hub could not start the background read; try again."
         hubGet.calls.empty
         runInMillisCalls.empty
 
@@ -497,6 +497,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         mrtrRecords().isEmpty()
     }
 
+    // The unscheduled fallback runs the read in its request, where the cloud refusal applies with the budget on.
     def 'a channel scan that cannot be scheduled returns the error and keeps no record'() {
         given:
         RUN_IN_MILLIS_OVERRIDE.set({ List scheduled -> throw new IllegalStateException('scheduler unavailable') })
@@ -507,7 +508,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         then:
         response.result.isError == true
         response.result.requestState == null
-        mcpDriver.parseInner(response).error != null
+        mcpDriver.parseInner(response).error == "A Zigbee channel scan takes about 20 seconds and cannot be answered in one response over the cloud. Call the hub's LAN address, or use an MCP 2026-07-28 client with the cloud time budget on. If the cloud time budget is already on, the hub could not start the background read; try again."
         hubGet.calls.empty
         mrtrRecords().isEmpty()
     }

@@ -3572,6 +3572,16 @@ class TestRunner:
         self._expect_tool_refusal("hub_call_thread", {"action": "disable"}, "SAFETY CHECK FAILED")
         self._expect_tool_refusal("hub_call_thread", {"action": "network_detach"}, "SAFETY CHECK FAILED")
         self._expect_tool_refusal("hub_call_thread", {"action": "scan"}, "Unknown action 'scan'")
+        # A stray argument is named before the confirm gate, which still holds if that check regressed.
+        self._expect_tool_refusal("hub_call_thread", {"action": "disable", "channel": 15, "confirm": False},
+                                  "channel does not apply to action 'disable'. Nothing was changed. Valid: action, confirm.")
+        # A channel scan is Zigbee-only; the other radios refuse it before any read.
+        for radio in ("zwave", "matter", "thread"):
+            self._expect_tool_refusal("hub_get_radio_details", {"radio": radio, "includeChannelScan": True},
+                                      "includeChannelScan applies to radio 'zigbee' or an omitted radio.")
+        # cancel_pair of a node id the hub could never report: refused before the cancel request.
+        self._expect_tool_refusal("hub_call_matter", {"action": "cancel_pair", "nodeId": "no such node"},
+                                  "nodeId must be the Matter node id the hub reports")
         # With Thread off the hub itself refuses the channel change, so nothing is written.
         if thread_data.get("enabled") is False:
             self._expect_tool_refusal("hub_call_thread", {"action": "set_channel", "channel": 15},
@@ -3868,6 +3878,20 @@ class TestRunner:
             if isinstance(unlisted.get("zwaveData"), dict):
                 assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
                     f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
+        # Argument checks that refuse before any hub call. The firmware legs carry confirm=false, so a
+        # regressed check still stops at the confirm gate.
+        self._expect_tool_refusal("hub_get_radio_details", {"radio": "zwave", "nodeId": "abc"},
+                                  "nodeId must be a decimal Z-Wave node number, got 'abc'.")
+        self._expect_tool_refusal("hub_set_zwave", {"region": 7},
+                                  "region must be a region code as text, such as 'US' or 'EU', got: 7")
+        self._expect_tool_refusal("hub_set_zwave", {"longRangeChannel": 7},
+                                  "longRangeChannel must be 255 (Auto), 0 (Channel A) or 1 (Channel B), got: 7")
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_start",
+                                                               "nodeId": "1", "fileName": 5, "confirm": False},
+                                  "fileName must be text (a file name from hub_get_radio_details(includeFirmware=true)), got: 5.")
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_start_available",
+                                                               "nodeId": "1", "updateId": [1], "confirm": False},
+                                  "updateId must be text or a number")
         # Z-Wave JS-only actions are refused on the legacy stack before anything is sent.
         if isinstance(details.get("zwaveData"), dict) and details["zwaveData"].get("zwaveJS") is False:
             self._expect_tool_refusal("hub_call_zwave", {"action": "reinterview", "nodeId": "3999"},
@@ -21619,7 +21643,7 @@ def updated() {}
                 expectation = _tool_validation_log_expectation(exc.content_text)
                 if expectation is not None:
                     self.client._expected_validation_logs.append(expectation)
-                assert "cannot be answered over the cloud by this client" in str(exc), f"wrong refusal: {exc}"
+                assert "cannot be answered in one response over the cloud" in str(exc), f"wrong refusal: {exc}"
 
     @test("legacy_protocol")
     def test_legacy_unfiltered_device_list_pages_within_the_budget(self) -> None:

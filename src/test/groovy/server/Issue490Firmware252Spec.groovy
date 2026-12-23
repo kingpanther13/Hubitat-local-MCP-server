@@ -740,15 +740,15 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message == "confirm must be true or false (got '${confirm}'): send the JSON boolean, not text or a number."
+        ex.message == "confirm must be true or false (got ${shown}): send the JSON boolean, not text or a number."
         calls.isEmpty()
 
-        where:
-        action                  | extra                                          | confirm
-        'local_backup_download' | [jobId: 'job-9']                               | 'false'
-        'local_backup_download' | [jobId: 'job-9']                               | 1
-        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'false'
-        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'true'
+        where: 'text is quoted, a number is not'
+        action                  | extra                                          | confirm | shown
+        'local_backup_download' | [jobId: 'job-9']                               | 'false' | "'false'"
+        'local_backup_download' | [jobId: 'job-9']                               | 1       | '1'
+        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'false' | "'false'"
+        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'true'  | "'true'"
     }
 
     @Unroll
