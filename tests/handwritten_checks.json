@@ -406,10 +406,12 @@
  },
  "libraries/mcp-system-lib.groovy": {
   "_firmwareInstallIdle | status?.toString() in [\"IDLE\", \"RUNNING_LATEST\", \"DOWNLOAD_FAILED\", \"UPDATE_FAILED\", \"UPDATE_CANCELED\"]": "reads-hub",
+  "_meshAlwaysFetch | (!(answer in [\"true\", \"false\"]": "reads-hub",
   "_requireTrueFalse | !(from[f]?.toString()?.toLowerCase() in [\"true\", \"false\"]": "arg",
   "_validateAccessLimit | !(it in [\"mode\", \"entries\"]": "arg",
   "_validateAccessLimit | (!(al.mode in [\"unrestricted\", \"addresses\", \"subnets\"]": "arg",
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
+  "toolGetHubMesh | (!(k in [\"hubMeshToken\", \"privateDevices\", \"localHubVariables\"]": "arg",
   "toolSetSystemSettings | !(args.dateFormat?.toString() in [\"MDY\", \"DMY\", \"YMD\"]": "arg",
   "toolSetSystemSettings | !(args.temperatureScale?.toString() in [\"F\", \"C\"]": "arg",
   "toolSetSystemSettings | !(args.timeFormat?.toString() in [\"12\", \"24\"]": "arg",

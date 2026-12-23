@@ -484,6 +484,10 @@ abstract class HarnessSpec extends Specification {
         target.metaClass.hubInternalGet = { String p, Map pp = [:], Integer t = 30 ->
             hubGetRef.call(p, pp, t)
         }
+        // An already-encoded path goes to the same stub, registered under its encoded form.
+        target.metaClass.hubInternalGetEncoded = { String p, Integer t = 30 ->
+            hubGetRef.call(p, [:])
+        }
         if (stubBackupIndexStore()) {
             def storeRef = backupIndexStore
             target.metaClass._readItemBackupIndexStore = { ->
