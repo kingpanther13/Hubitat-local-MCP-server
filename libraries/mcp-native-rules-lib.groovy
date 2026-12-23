@@ -1737,7 +1737,9 @@ private Map _rmDecodeRuleExport(Integer ruleId, Object raw) {
 Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, String activePage = null) {
     // Strict edit capture never renders the editor before its recovery point is saved.
     def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage)
-    return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
+    Map saved = _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
+    _appClonerNameLeftover(saved, built.leftoverClonerId)
+    return saved
 }
 
 // Secret settings (_appConfigIsSecretSetting) never reach a File Manager snapshot: their values are dropped and their
@@ -1976,9 +1978,11 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
 
     // A snapshot whose config carries no type name also lands on rule_machine above, so the export, which
     // a restore imports as a rule, is gated on the hub's own Rule Machine type name.
+    def leftoverClonerId = null
     boolean ruleMachineExport = detectedAppType == "rule_machine" && config != null && (configAppName?.toString() ==~ /Rule-[0-9.]+/)
     if (ruleMachineExport) {
         def nat = _rmNativeExportForBackup(ruleId)
+        if (nat?.leftoverClonerId != null) leftoverClonerId = nat.leftoverClonerId
         if (nat?.json) {
             // An export that cannot be parsed cannot be checked for passwords, so it is not stored.
             try { snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted) }
@@ -1987,7 +1991,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
     }
     if (redacted) snapshot.redactedSettings = redacted.toList().sort()
 
-    return [snapshot: snapshot]
+    return [snapshot: snapshot, leftoverClonerId: leftoverClonerId]
 }
 
 private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapshot, String protectedKey = null) {
@@ -2040,6 +2044,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     return (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
         (snapshot.appType == 'visual_rule' && !snapshot.vrbDefinition && !snapshot.vrbRuleJson ? [definitionMissing: true] : [:]) +
         (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
+        (snapshot.nativeExportSkipped ? [nativeExportSkipped: snapshot.nativeExportSkipped] : [:]) +
         [backupKey: backupKey,
             baselineReused: false,
             rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
@@ -2723,15 +2728,6 @@ def toolDeleteNativeApp(args) {
         if (force) {
             _rmForceDeleteApp(appId)
             _rmForgetDeletedParent(appId)
-            return [
-                success: true,
-                appId: appId,
-                mode: "forcedelete",
-                backup: backup,
-                note: ("App force-deleted. " + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
-                    backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
-                    "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id).") + _rmRetentionSuffix(backup)).toString()
-            ]
         } else {
             def resp = _rmSoftDeleteApp(appId)
             // Soft delete returns {success: bool, message: ...} when it
@@ -2748,16 +2744,22 @@ def toolDeleteNativeApp(args) {
                 ]
             }
             _rmForgetDeletedParent(appId)
-            return [
-                success: true,
-                appId: appId,
-                mode: "delete",
-                backup: backup,
-                note: "App deleted."
-            ]
         }
+        return [
+            success: true,
+            appId: appId,
+            mode: force ? "forcedelete" : "delete",
+            backup: backup,
+            note: ((force ? "App force-deleted. " : "App deleted. ") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+                backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
+                "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
+                    (backup.nativeExportSkipped ? " The backup holds the rule's settings but no App Cloner copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + _rmRetentionSuffix(backup)).toString()
+        ]
     } catch (Exception e) {
         mcpLogError("rm-native", "hub_delete_native_app failed for app ${appId}", e)
+        // Every failure of the clear itself is answered above, so this one came before it.
+        if (stateOnly) return [success: false, appId: appId, mode: "clearState", error: e.message ?: e.toString(), backup: backup,
+            note: "Nothing was cleared. Check the hub with hub_get_info, then retry."]
         return [
             success: false,
             appId: appId,
@@ -2997,7 +2999,7 @@ Map toolSetNativeApp(Map request) {
 private Map _naFit(Map result) {
     Map sent = _redactsAccessTokens() ? _redactAccessTokens(result) : result
     if (_toolResultEnvelopeBytes(sent) <= _responseSizeLimitBytes() - 2048) return sent
-    // A room turned off answers an empty config, so what is dropped here is only the older copy of a long one.
+    // A room turned off answers an empty config, and previousConfig is then the only record of its settings: keep it.
     if (sent.previousConfig && sent.config != [:]) return sent.findAll { key, value -> key != 'previousConfig' } + [note: "${sent.note ? sent.note + ' ' : ''}previousConfig was left out to fit the response limit.".toString()]
     _nfCountDefaults(sent)
 }
@@ -3854,7 +3856,7 @@ operation:"config" writes the settings of two built-in apps whose settings are n
 
 Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused (ceilingFans is accepted even when absent), and the hub's own check of the values is relayed. configApplied lists what was saved, and previousConfig holds the values it replaced. Add the scheduler itself with hub_create_app(codeAppId), the Climate scheduler id from hub_list_apps(scope='types').
 
-Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too.
+Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too. For both apps, a reply too long to send leaves previousConfig out and its note says so, so read a long config first if you may want it back.
 
 ### Room Lighting
 

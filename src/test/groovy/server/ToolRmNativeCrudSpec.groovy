@@ -2252,25 +2252,49 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a force delete promises a restore only where one works (#flags)"() {
+    def "a delete promises a restore only where one works (#flags, force #force)"() {
         given:
         enableWrite()
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + flags }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: '/installedapps', data: ''] }
+        hubGet.register('/installedapp/delete/100') { params -> '{"success":true}' }
 
         when:
-        def result = script.toolDeleteNativeApp([appId: 100, force: true, confirm: true])
+        def result = script.toolDeleteNativeApp([appId: 100, force: force, confirm: true])
 
         then:
         result.success == true
+        result.mode == (force ? 'forcedelete' : 'delete')
+        result.note.startsWith(force ? 'App force-deleted. ' : 'App deleted. ')
         result.note.contains(expected)
-        result.note.contains('comes back under a new id') == flags.isEmpty()
+        result.note.contains('comes back under a new id') == returns
+        result.note.contains('check the triggers and actions') == flags.containsKey('nativeExportSkipped')
 
         where:
-        flags                     || expected
-        [:]                       || "backupKey='k'"
-        [settingsOnly: true]      || 'add the app again (a built-in app with Add Built-In App, a user app from its code)'
-        [definitionMissing: true] || 'cannot bring it back'
+        [force, [flags, expected, returns]] << [[true, false], [
+            [[:], "backupKey='k'", true],
+            [[inPlaceOnly: true], "backupKey='k'", true],
+            [[inPlaceOnly: true, nativeExportSkipped: 'cloner failed'], 'no App Cloner copy (cloner failed)', true],
+            [[settingsOnly: true], 'add the app again (a built-in app with Add Built-In App, a user app from its code)', false],
+            [[definitionMissing: true], 'cannot bring it back', false]]].combinations()
+    }
+
+    def "stateOnly says nothing was cleared when its check of the rule fails"() {
+        given:
+        enableWrite()
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k', inPlaceOnly: true] }
+        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Button Rule-5.1']] }
+        script.metaClass._nrState = { Long id -> throw new java.net.SocketTimeoutException('Read timed out') }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 100, stateOnly: true, confirm: true])
+
+        then:
+        result.success == false
+        result.mode == 'clearState'
+        result.error == 'Read timed out'
+        result.note.startsWith('Nothing was cleared')
+        !hubGet.calls.any { it.path.contains('deleteState') }
     }
 
     def "stateOnly clears nothing when its backup fails"() {

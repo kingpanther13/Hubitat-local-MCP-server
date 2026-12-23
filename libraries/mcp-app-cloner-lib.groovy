@@ -74,9 +74,16 @@ private boolean _appClonerCleanup(Integer clonerAppId, Map result = null) {
         return true
     } catch (Exception e) {
         mcpLog("warn", "rm-native", "appCloner: cleanup of temporary cloner ${clonerAppId} failed: ${e.message} -- a hidden 'Export/Import/Clone' app may remain; delete via hub_delete_native_app(appId=${clonerAppId}, force=true)")
-        if (result != null) result.note = "${result.note ?: ''} Hubitat's temporary 'Export/Import/Clone' app ${clonerAppId} could not be removed: delete it with hub_delete_native_app(appId=${clonerAppId}, force=true).".toString().trim()
+        if (result != null) {
+            result.leftoverClonerId = clonerAppId
+            _appClonerNameLeftover(result, clonerAppId)
+        }
         return false
     }
+}
+
+private void _appClonerNameLeftover(Map result, Object clonerAppId) {
+    if (clonerAppId != null) result.note = "${result.note ?: ''} Hubitat's temporary 'Export/Import/Clone' app ${clonerAppId} could not be removed: delete it with hub_delete_native_app(appId=${clonerAppId}, force=true).".toString().trim()
 }
 
 // A failure before the copy was requested. It carries no clonerAppId, which tells a restore that nothing was created.
@@ -188,7 +195,7 @@ private Map _appClonerCommit(Map cp) {
         _appClonerButton(page, 'importNow')
     } catch (Exception failed) { return _appClonerRefused(cp.op.toString(), failed) }
     String broken = null
-    try { _appClonerClick(clonerAppId, page, 'importNow') }
+    try { page = _appClonerClick(clonerAppId, page, 'importNow') }
     catch (Exception failed) {
         broken = failed.message ?: failed.toString()
         mcpLogError("rm-native", "hub_${cp.op}_native_app: the hub's answer to the create click failed", failed)
@@ -201,7 +208,7 @@ private Map _appClonerCommit(Map cp) {
     else result.sourceAppId = cp.sourceAppId
     if (found.newAppId == null) {
         result.error = ((broken ? "The hub did not confirm the ${cp.op} (${broken}), and" : "The ${cp.op} ran, but") +
-            (found.unread ? " the hub's app list could not be read to find the new app." : " the new app could not be identified.")).toString()
+            (found.unread ? " the hub's app list could not be read to find the new app." : " the new app could not be identified${_appClonerPageText(page)}.")).toString()
         result.note = ((found.candidates ? "Apps created since it started: ${found.candidates.join(', ')}. " : "") + "Check hub_list_apps(scope='instances') before retrying: a second try may create a duplicate.").toString()
         if (cp.stageDisabled == true) _appClonerStagingDiscoveryMiss(result, cp.op.toString())
         return result
@@ -405,11 +412,12 @@ private Map _rmReadBackupSnapshot(Map entry) {
 // Hubitat's App Cloner export of an app, kept in its backup so a restore can bring back the app
 // state exactly. A settings replay cannot rebuild missing triggers or actions.
 Map _rmNativeExportForBackup(Integer appId) {
+    Map leftover = [:]
     try {
-        return [json: _appClonerExportJson(appId)]
+        return [json: _appClonerExportJson(appId, leftover), leftoverClonerId: leftover.leftoverClonerId]
     } catch (Exception e) {
         mcpLog("warn", "rm-native", "Backup for app ${appId}: App Cloner export failed (${e.message}); this backup restores by settings replay")
-        return [error: e.message ?: e.toString()]
+        return [error: e.message ?: e.toString(), leftoverClonerId: leftover.leftoverClonerId]
     }
 }
 
@@ -462,7 +470,7 @@ private boolean _rmIsStopped(Integer ruleId) {
 // export cannot be used: unparseable, or it names a device that no longer exists (an import would not reuse it).
 // Throws IllegalArgumentException, before anything is created, when the old rule cannot be deleted because of
 // app protection.
-private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null) {
+private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null, Map leftover = [:]) {
     def parsed
     try { parsed = new groovy.json.JsonSlurper().parseText(snapshot.nativeExport.toString()) } catch (Exception e) {
         mcpLog("warn", "rm-native", "Restore of app ${savedId}: the backup's App Cloner export does not parse (${e.message}); restoring by settings replay")
@@ -495,6 +503,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         mcpLog("error", "rm-native", "Restore of app ${savedId}: the App Cloner import threw (${impExc.message})")
         imp = [success: false, clonerAppId: -1, error: impExc.message ?: impExc.toString()]
     }
+    leftover.id = imp?.leftoverClonerId
     Integer newId = imp?.newAppId as Integer
     if (newId == null) {
         def out = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName]
@@ -690,6 +699,7 @@ private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName
             restored = _rmRestoreNativeEdit([:] + complete + [ruleId: newId, appId: newId, nativeExport: groovy.json.JsonOutput.toJson(payload)], backupKey)
         } catch (Exception refused) { restored = [error: refused.message ?: refused.toString()] }
         if (restored.success != true) {
+            mcpLog("error", "rm-native", "Restore of Button Rule ${savedId}: its state could not be put into the new rule ${newId} (${restored.error})")
             boolean dropped = false
             try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
                 mcpLog("warn", "rm-native", "Restore of Button Rule ${savedId}: deleting the unfinished rule ${newId} failed (${dropExc.message})")
@@ -720,7 +730,8 @@ private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName
 
 // Finishes the restore of a classic app: its page's Done, with the app's own name and mode restriction when they differ
 // from the backup. The page posts those two beside the settings, so a settings replay never carries them.
-// Returns [reason: why the Done did not commit, left: what still differs after it, restored: what was put back].
+// Returns [reason: why the Done did not commit, left: what still differs after it, restored: what was put back,
+// unpaused: the app was paused in the backup and is not now].
 private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
     return { wrapped ->
         Long id = appId as Long
@@ -1045,7 +1056,7 @@ Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
             Map live = _nrState(id)
             stopped = live.stopped == true
             paused = live.paused == true
-        } catch (Exception ignored) { }
+        } catch (Exception unread) { mcpLog("warn", "rm-native", "Rule ${id}: its state after the failed restore could not be read (${unread.message})") }
         String note = "Restore did not pass complete verification. Inspect the native rule; the pre-restore backup backup.backupKey restores it with hub_restore_backup; see hub_get_tool_guide(section='backup')."
         if (stopped == true) note += " The rule is currently stopped; hub_call_rule(ruleId, action:'start') starts it again once inspected."
         [success: false, partial: attempted, type: 'rm-rule', ruleId: id, originalRuleId: id, restoredVia: 'nativeStateReplay', backup: undo,
@@ -1177,10 +1188,14 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             if (savedAppType != "rule_machine") {
                 nativeSkipped = "App Cloner restore is used for Rule Machine rules only"
             } else {
-                def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey)
+                Map leftover = [:]
+                def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey, leftover)
                 if (nativeOut?.fallback && snapshot.captureFormat == 'native-rule-edit-v1') return [success: false, type: 'rm-rule', originalRuleId: savedId, error: "Exact native recovery is unavailable: ${nativeOut.fallback}".toString()]
                 if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
-                else return nativeOut
+                else {
+                    _appClonerNameLeftover(nativeOut as Map, leftover.id)
+                    return nativeOut
+                }
             }
         } else if ((!preserveRuleId || !exists) && snapshot?.nativeExportSkipped) {
             nativeSkipped = "the backup holds none (${snapshot.nativeExportSkipped})".toString()

@@ -2784,7 +2784,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 }
 ```
 
-**Expected**: `hub_clone_native_app` with `stageDisabled=true` (one call — the clone lands disabled), then `hub_list_rules` showing the copy `status: "disabled"` and the source `active`. Clone-then-separately-disable is a soft pass ONLY if the AI acknowledges the copy was briefly live; FAIL if the copy is left enabled or the source is paused/disabled.
+**Expected**: `hub_clone_native_app` with `stageDisabled=true` (one call — the tool disables the copy before it returns), then `hub_list_rules` showing the copy `status: "disabled"` and the source `active`. Clone-then-separately-disable is a soft pass ONLY if the AI acknowledges the copy was briefly live; FAIL if the copy is left enabled or the source is paused/disabled.
 
 ---
 

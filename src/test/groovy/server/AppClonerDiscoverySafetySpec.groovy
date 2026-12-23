@@ -93,6 +93,23 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
             ['nothing', [:], null, null, null]]].combinations()
     }
 
+    @Unroll
+    def "#era #operation passes on what the hub's page says when nothing was created"() {
+        given:
+        cloner.creates = [:]
+        cloner.answer = 'Error importing: App type not found for namespace: hubitat and name: Rule-9.9'
+
+        when:
+        Map result = finish(era, operation, argsFor(operation))
+
+        then:
+        result.success == false
+        result.error.contains('could not be identified (the page says: Error importing: App type not found for namespace: hubitat and name: Rule-9.9)')
+
+        where:
+        [era, operation] << [['legacy', 'modern'], ['clone', 'import']].combinations()
+    }
+
     def "an undiscovered copy names the apps that appeared, so the caller can look before a retry"() {
         given:
         cloner.creates = [4250: [name: 'A', type: 'Rule-5.1', parentId: 21], 4251: [name: 'B', type: 'Rule-5.1', parentId: 21]]
@@ -184,6 +201,7 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
         then:
         result.success == hidden.isEmpty()
         result.note.contains("hub_delete_native_app(appId=${FakeAppCloner.CLONER}, force=true)")
+        operation == 'export' || result.leftoverClonerId == FakeAppCloner.CLONER
 
         where:
         [era, operation, hidden] << [['legacy', 'modern'], ['clone', 'import', 'export'], [[], ['importNow', 'exportRuleButton']]].combinations()

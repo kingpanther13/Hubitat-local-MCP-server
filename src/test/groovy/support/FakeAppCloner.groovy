@@ -33,6 +33,8 @@ class FakeAppCloner {
     boolean uploadDisabled = false
     /** What the commit creates: id -> app row. Null means one copy beside the source. */
     Map<Integer, Map> creates
+    /** What the page says once the create click is done, as when the hub could not import the file. */
+    String answer
     /** Runs before the copy is created; a throw here means it never was. */
     Closure onCommit = {}
     /** Runs after the copy exists; a throw here is an answer the hub lost. */
@@ -153,7 +155,8 @@ class FakeAppCloner {
         String label = upload ? upload.appReplacements.values().first().appLabel : apps[source].name
         List inputs = [[name: "newName${copied()}".toString(), type: 'text', title: 'Edit cloned app name', defaultValue: "${label} clone".toString(), submitOnChange: true]]
         if (++importRenders > 1) inputs << [name: 'importNow', type: 'button', title: 'Clone']
-        page('importRule', '%5B%22main%22%5D', inputs.findAll { !(it.name in hiddenButtons) }, [])
+        page('importRule', '%5B%22main%22%5D', inputs.findAll { !(it.name in hiddenButtons) },
+            answer && creates != null && importRenders > 2 ? [[element: 'paragraph', type: 'paragraph', title: '', description: answer]] : [])
     }
 
     private static String page(String name, String trail, List inputs, List body) {

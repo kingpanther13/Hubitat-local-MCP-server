@@ -12748,6 +12748,8 @@ def updated() {}
             # Clearing the rule's state drops its definition; the backup puts it back under the same id.
             cleared = self.client.call_tool("hub_delete_native_app", {"appId": int(app_id), "stateOnly": True, "confirm": True})
             assert cleared.get("success") is True and cleared.get("mode") == "clearState", cleared
+            emptied = self._get_visual_rule(app_id)
+            assert not emptied.get("definition"), f"the clear left the definition in place: {emptied}"
             restored = self.client.call_tool("hub_restore_backup", {
                 "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
             if str(restored.get("ruleId") or app_id) != str(app_id):
