@@ -34,7 +34,7 @@ def _getAllToolDefinitions_partNativeRM() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    ruleId: [type: ["integer", "array"], items: [type: "integer"], description: "Rule ID from hub_list_rules (a Button Rule's from hub_list_apps(nameFilter:'Button Rule')), or an array of rule IDs to set together"],
+                    ruleId: [type: ["integer", "array"], items: [type: "integer"], description: "Rule ID from hub_list_rules (a Button Rule's from hub_list_apps(nameFilter:'Button Rule')), or an array of rule IDs to set together. Rule Machine rules only"],
                     value: [type: "boolean", description: "Target value for the rule's Private Boolean."]
                 ],
                 required: ["ruleId", "value"]
@@ -2714,7 +2714,8 @@ def toolDeleteNativeApp(args) {
             success: false,
             appId: appId,
             error: e.message ?: e.toString(),
-            backup: backup
+            backup: backup,
+            note: "The delete may have landed. Check hub_list_apps(scope:'instances') before retrying; the backup is kept either way."
         ]
     }
 }

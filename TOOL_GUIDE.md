@@ -734,7 +734,7 @@ NOTE: this section describes the LEGACY custom MCP rule engine (custom_* tools).
 
 Read-only inspect of an existing custom rule. It stays usable when the Custom Rule Engine toggle is OFF (read-only mode): you can still list and inspect existing custom rules, while create/modify/delete are hidden.
 
-If a custom-rule tool that takes a rule id (get, export, clone, update, delete, test) is given the id of a Hubitat built-in rule app (Rule Machine, Room Lighting, Basic Rules, Visual Rules Builder), its "Rule not found" error names the app type and points at the native tool: hub_get_app_config to read it, hub_set_rule(operation='update') or hub_set_rule(operation='form') to modify it, hub_delete_native_app to delete it, and, for Rule Machine only, hub_call_rule to run it. The hint is best-effort: if the hub's app list can't be read, you get a plain "Rule not found".
+If a custom-rule tool that takes a rule id (get, export, clone, update, delete, test) is given the id of a Hubitat built-in rule app (Rule Machine, Room Lighting, Basic Rules, Visual Rules Builder), its "Rule not found" error names the app type and points at the native tool: hub_get_app_config to read it, hub_set_rule to modify a Rule Machine rule, hub_set_visual_rule a Visual Rule and hub_set_native_app the others, hub_delete_native_app to delete it, and, for Rule Machine only, hub_call_rule to run it. The hint is best-effort: if the hub's app list can't be read, you get a plain "Rule not found".
 
 ### hub_create_custom_rule
 
@@ -1281,7 +1281,7 @@ The hub keeps existing 1.0 rules read-only. `hub_get_visual_rule` reads one (`de
 - A 2.0 save is one POST, as the builder makes, plus one more to save the previous document back when an edit would break a working rule; the result is the hub's answer: `success` means the hub stored the document; `activated` says whether the hub made it live; `validationErrors` / `validationIssues` (`{nodeId, field, message}`), `activationError`, `storageError`, `deviceTrackingError`, `revision` and `referencedDeviceIds` are passed through when the hub sends them.
 - Stored is not running. The hub stores a document that fails validation as an inactive draft and does not run it:
   - a create whose document has validation errors, or that the hub does not store, is deleted again and returns `success: false` with the hub's errors, so no broken rule is left behind; a create stored but not activated for another reason (`activationError`) is kept and returns `activated: false` with a note;
-  - an edit that would break a working rule, paused or not, is undone: the previous document and name are saved back, and the result is `success: false` with the hub's errors and `restored: true|false`;
+  - an edit that would break a working rule, paused or not, is undone: the previous document and name are saved back, and the result is `success: false` with the hub's errors and `restored: true|false`. A rule whose stored document already has `validationErrors` (a device it uses was deleted) keeps running only until the next save, so its old document cannot be put back: fix those errors in the same edit. `hub_restore_backup` over a rule that still exists is undone the same way;
   - an edit of a rule that was not activated keeps the draft and returns `activated: false` with a note.
 - Write master, `confirm=true` and a hub backup from the last 24 hours are required. Make tool calls one at a time.
 

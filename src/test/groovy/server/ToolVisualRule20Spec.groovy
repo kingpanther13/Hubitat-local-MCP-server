@@ -153,6 +153,8 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         result.error.contains('did not store it (too large)')
         result.storageError == 'too large'
         result.note.contains('hub_delete_native_app(appId=801')
+        result.note.contains('Retry once the hub can store')
+        !result.note.contains('validationErrors')
     }
 
     @Unroll
@@ -319,12 +321,13 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         result.activated == false
     }
 
-    def "a save-back the hub stores but does not activate says the previous document is not running"() {
+    @Unroll
+    def "a save-back the hub stores but does not activate says the previous document is not running and why (#field)"() {
         given:
         enableWrite()
         registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
         stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']],
-                   [success: true, storedSuccessfully: true, activatedSuccessfully: false, activationError: 'scheduler busy']])
+                   [success: true, storedSuccessfully: true, activatedSuccessfully: false, (field): value]])
 
         when:
         def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
@@ -333,8 +336,14 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         result.success == false
         result.restored == false
         result.note.contains('The previous document was saved back but is not running')
-        result.note.contains('scheduler busy')
+        result.note.contains(why)
+        result.validationErrors == ['bad type']
         result.activated == false
+
+        where:
+        field              | value                              | why
+        'activationError'  | 'scheduler busy'                   | 'scheduler busy'
+        'validationErrors' | ["references missing device '59'"] | "references missing device '59'"
     }
 
     def "a running rule whose stored string is blank is rolled back with the hub's graphDocument"() {

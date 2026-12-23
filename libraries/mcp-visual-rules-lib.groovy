@@ -115,7 +115,7 @@ private String _vrbBareName(Object raw, boolean paused) {
 }
 
 private String _vrbStoredName(String name, boolean paused) {
-    return paused ? "${name}${_vrbPausedSuffix()}".toString() : name
+    return paused ? "${name ?: ''}${_vrbPausedSuffix()}".toString() : name
 }
 
 private Map _vrbParentNode(boolean install = false) {
@@ -135,7 +135,7 @@ private Map _vrbParentNode(boolean install = false) {
         return _vrbParentNode()
     }
     if (parent == null) {
-        throw new IllegalStateException("The Visual Rules Builder app is not installed on this hub. Install it in the hub UI (Automations -> Add Automation -> Visual Rules Builder), then retry.")
+        throw new IllegalStateException("The Visual Rules Builder app is not on this hub (a create tries to add it first). Install it in the hub UI (Automations -> Add Automation -> Visual Rules Builder), then retry.")
     }
     return parent
 }
@@ -245,6 +245,16 @@ private Map _vrbVerdictFields(Map verdict) {
 
 private boolean _vrbHasValidationErrors(Map verdict) {
     return (verdict.validationErrors instanceof List && verdict.validationErrors) || (verdict.validationIssues instanceof List && verdict.validationIssues)
+}
+
+// What to do about a save the hub did not store or did not activate.
+private String _vrbFixText(Map verdict) {
+    return _vrbHasValidationErrors(verdict) ? "Fix the document; validationErrors names each problem." : "Retry once the hub can store and activate the rule."
+}
+
+// Why a save left the rule without a runtime.
+private String _vrbInactiveReason(Map verdict) {
+    return verdict.activationError ?: (verdict.validationErrors ? verdict.validationErrors.join('; ') : 'no active runtime')
 }
 
 private Map _vrbSetPaused(Integer appId, boolean paused) {
@@ -424,15 +434,26 @@ private Map _vrbFromClassic(Map classic, List notes) {
     return doc
 }
 
-// A new rule that is to be paused is paused before its document is saved, so it never runs in between.
-// Returns why the pause did not take, or null.
-private String _vrbPauseNewRule(Integer appId) {
+// Pauses or resumes a rule; null once the change landed, else why not. The hub can answer an error for a change
+// that landed (it does when a rule never saved is paused), so without its success the rule's own flag decides.
+// Never throws: a create or restore must not lose track of the rule it is working on.
+private String _vrbPauseTo(Integer appId, boolean target) {
+    Map sent
     try {
-        def pause = _vrbSetPaused(appId, true)
-        return pause.confirmed == true ? null : (pause.error ?: "the pause endpoint gave no verdict")
+        sent = _vrbSetPaused(appId, target)
     } catch (Exception e) {
-        return "the pause request failed (${e.message})"
+        sent = [error: "the ${target ? 'pause' : 'resume'} request failed (${e.message})"]
     }
+    if (sent.confirmed == true) return null
+    def actual = null
+    String unread = "the rule did not read back"
+    try {
+        actual = _vrbFetchGraph(appId)?.rulePaused
+    } catch (Exception e) {
+        unread = "its pause state could not be read: ${e.message}"
+    }
+    if (actual == target) return null
+    return sent.error ?: (actual == null ? unread : "it is still ${actual ? 'paused' : 'not paused'}")
 }
 
 def toolGetVisualRule(args) {
@@ -451,7 +472,7 @@ def toolGetVisualRule(args) {
     def out = [success: true, ruleId: ruleId, name: d.name, version: detected.format == "graph" ? "2.0" : "1.0", paused: d.rulePaused == true]
     if (detected.format == "classic") {
         out.definition = [whenNodes: d.whenNodes, thenNodes: d.thenNodes, elseNodes: d.elseNodes]
-        out.note = "${detected.neverSaved ? 'This rule has no document yet (created, never saved). ' : ''}${_vrbReadOnlyText()}".toString()
+        out.note = "${detected.neverSaved ? 'This rule has no document: it was never saved, or its stored state was cleared (a backup can bring it back). ' : ''}${_vrbReadOnlyText()}".toString()
         return out
     }
     out.definition = d.definition
@@ -459,7 +480,7 @@ def toolGetVisualRule(args) {
         out.definitionError = d.definitionParseError
         out.ruleJson = d.ruleJson
     } else if (d.definition == null) {
-        out.note = "This rule has no document yet (created, never saved)."
+        out.note = "This rule has no document: it was never saved, or its stored state was cleared (a backup can bring it back)."
     }
     ["revision", "validationErrors", "validationIssues", "referencedDeviceIds"].each { k -> if (d[k] != null) out[k] = d[k] }
     if (d.containsKey("runtimeActive")) out.activated = d.runtimeActive
@@ -479,6 +500,7 @@ def toolSetVisualRule(args) {
         throw new IllegalArgumentException("name or definition contains a redaction marker: the stored value holds a secret that reads hide. Send the real value in its place; nothing was written.")
     }
     if (args?.ruleId == null) {
+        if (args?.paused != null && !(args.paused instanceof Boolean)) throw new IllegalArgumentException("paused must be true or false (a Boolean), got: ${args.paused}. Nothing was written.")
         if (!name) throw new IllegalArgumentException("name is required when creating a Visual Rule (ruleId omitted).")
         if (doc == null) throw new IllegalArgumentException("definition is required when creating a Visual Rule. See hub_get_tool_guide(section='visual_rule_reference').")
         return _vrbConverted(_vrbCreate(name, doc, args.paused == true), notes, args.definition)
@@ -538,10 +560,10 @@ private Map _vrbCreate(String name, Map doc, boolean paused) {
     } catch (Exception e) {
         mcpLog("error", "vrb", "hub_set_visual_rule create failed: ${e.message}")
         return [success: false, error: "Creating the Visual Rule failed: ${e.message}",
-                note: "Before retrying, check hub_list_rules for an empty unnamed Visual Rule and delete it with hub_delete_native_app; if there is none, nothing was written."]
+                note: "Before retrying, check hub_list_rules for an empty unnamed Visual Rule and delete it with hub_delete_native_app; if there is none, no rule was created."]
     }
     Integer id = created.appId
-    String notPaused = paused ? _vrbPauseNewRule(id) : null
+    String notPaused = paused ? _vrbPauseTo(id, true) : null
     if (notPaused) {
         return [success: false, error: "Creating the Visual Rule failed: the new rule could not be paused (${notPaused}), so its document was not saved.".toString(),
                 note: "${_vrbTryCleanupShell(id)} Retry the create.".toString()]
@@ -556,7 +578,7 @@ private Map _vrbCreate(String name, Map doc, boolean paused) {
         out.remove("activated")
         out.note = verdict.stored == null ?
                 "The hub's answer to the save was lost. ${_vrbTryCleanupShell(id)} Retry the create.".toString() :
-                "${_vrbTryCleanupShell(id)} Fix the document and create it again; validationErrors names each problem. See hub_get_tool_guide(section='visual_rule_reference').".toString()
+                "${_vrbTryCleanupShell(id)} ${_vrbFixText(verdict)} See hub_get_tool_guide(section='visual_rule_reference').".toString()
         return out
     }
     def out = [success: true, ruleId: id, name: name, version: "2.0", created: true, paused: paused] + _vrbVerdictFields(verdict)
@@ -575,6 +597,38 @@ private String _vrbStoredJson(Map d) {
     def parsed = null
     try { parsed = stored?.trim() ? new groovy.json.JsonSlurper().parseText(stored) : null } catch (Exception ignored) { }
     return (parsed instanceof Map && parsed.nodes instanceof List && parsed.nodes) ? stored : _vrbPretty(d.definition as Map)
+}
+
+// The hub keeps a document it cannot activate as an inactive draft, which would break a working rule, paused
+// or not: d, the rule as it was read before the save, goes back as it was stored. out becomes the failure.
+private void _vrbUndo(Integer ruleId, Map d, Map verdict, Map out, String sent) {
+    boolean paused = d.rulePaused == true
+    Map back = _vrbPostGraph(ruleId, (d.rawName ?: "").toString(), _vrbStoredJson(d))
+    boolean restored = back.stored == true && back.activated != false
+    out.success = false
+    out.restored = restored
+    // These describe the rule as it now is, not the refused document.
+    if (back.stored == true) {
+        out.name = d.name
+        ["revision", "referencedDeviceIds"].each { k ->
+            out.remove(k)
+            if (back[k] != null) out[k] = back[k]
+        }
+    }
+    if (back.stored != false) out.activated = back.activated
+    if (out.activated == null) out.remove("activated")
+    out.error = "The hub stored the ${sent} but did not activate the rule, so the rule would no longer run: ${_vrbInactiveReason(verdict)}.".toString()
+    String fix = _vrbFixText(verdict)
+    if (restored) {
+        out.note = "The previous document and name were saved back and the rule ${paused ? 'is still paused' : 'is active again'}. ${fix}".toString()
+    } else if (back.stored == true) {
+        out.note = "The previous document was saved back but is not running: the hub did not activate it either (${_vrbInactiveReason(back)}). Read the rule with hub_get_visual_rule(ruleId=${ruleId}). ${fix}".toString()
+    } else if (back.stored == false) {
+        out.note = "Saving the previous document back failed (${back.error}): the rule is stored as an inactive draft and is NOT running. ${fix}${out.previousDefinition != null ? ' Saving the previous document again also restores the rule.' : ''}".toString()
+    } else {
+        out.note = "Whether the previous document was saved back is unknown (${back.error}); read the rule with hub_get_visual_rule(ruleId=${ruleId}) before retrying.".toString()
+    }
+    if (!restored) mcpLog("warn", "vrb", "Visual Rule ${ruleId} save not activated; save-back stored=${back.stored}, activated=${back.activated} (${_vrbInactiveReason(back)}): the rule is not active or its state is unknown")
 }
 
 private Map _vrbEditGraph(Integer ruleId, Map d, String name, Map doc) {
@@ -610,34 +664,7 @@ private Map _vrbEditGraph(Integer ruleId, Map d, String name, Map doc) {
         out.error = "The hub did not store the rule: ${verdict.error}.".toString()
         out.note = "The rule's previous name and document are unchanged. See hub_get_tool_guide(section='visual_rule_reference')."
     } else if (verdict.activated == false && d.runtimeActive == true) {
-        // The hub keeps a document it cannot activate as an inactive draft, which would break a working
-        // rule, paused or not: the previous document and name go back as they were stored.
-        Map back = _vrbPostGraph(ruleId, (d.rawName ?: d.name).toString(), _vrbStoredJson(d))
-        boolean restored = back.stored == true && back.activated != false
-        out.success = false
-        out.restored = restored
-        // These describe the rule as it now is, not the refused document.
-        if (back.stored == true) {
-            out.name = d.name
-            ["revision", "referencedDeviceIds"].each { k ->
-                out.remove(k)
-                if (back[k] != null) out[k] = back[k]
-            }
-        }
-        if (back.stored != false) out.activated = back.activated
-        if (out.activated == null) out.remove("activated")
-        out.error = "The hub stored the ${doc != null ? 'new document' : 'new name'} but did not activate the rule, so the rule would no longer run: ${verdict.activationError ?: (verdict.validationErrors ? verdict.validationErrors.join('; ') : 'no active runtime')}.".toString()
-        String fix = _vrbHasValidationErrors(verdict) ? "Fix the document; validationErrors names each problem." : "Retry once the hub can activate the rule."
-        if (restored) {
-            out.note = "The previous document and name were saved back and the rule ${paused ? 'is still paused' : 'is active again'}. ${fix}".toString()
-        } else if (back.stored == true) {
-            out.note = "The previous document was saved back but is not running: the hub did not activate it either (${back.activationError ?: 'no active runtime'}). Read the rule with hub_get_visual_rule(ruleId=${ruleId}). ${fix}".toString()
-        } else if (back.stored == false) {
-            out.note = "Saving the previous document back failed (${back.error}): the rule is stored as an inactive draft and is NOT running. ${fix}${doc != null ? ' Saving the previous document again also restores the rule.' : ''}".toString()
-        } else {
-            out.note = "Whether the previous document was saved back is unknown (${back.error}); read the rule with hub_get_visual_rule(ruleId=${ruleId}) before retrying.".toString()
-        }
-        if (!restored) mcpLog("warn", "vrb", "Visual Rule ${ruleId} edit not activated; save-back stored=${back.stored}, activated=${back.activated}: the rule is not active or its state is unknown")
+        _vrbUndo(ruleId, d, verdict, out, doc != null ? 'new document' : 'new name')
     } else if (verdict.activated == false) {
         out.note = "Stored as an inactive draft: the hub did not activate it${_vrbHasValidationErrors(verdict) ? ' because of the validation errors listed' : (verdict.activationError ? " (${verdict.activationError})" : '')}. The rule was not active before this save; fix the document and save again to activate it.".toString()
     } else if (paused) {
@@ -701,10 +728,14 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         }
         recreated = existing == null
         targetId = recreated ? _vrbCreateChild().appId : savedId
-        boolean pausedNow = existing?.data?.rulePaused == true
-        if (recreated && pausedWanted) {
-            String notPaused = _vrbPauseNewRule(targetId)
-            if (notPaused) return fail("The recreated rule could not be paused (${notPaused}), so its document was not saved.", "${_vrbTryCleanupShell(targetId)} Restore again.")
+        boolean pausedBefore = existing?.data?.rulePaused == true
+        boolean pausedNow = pausedBefore
+        if (pausedWanted && !pausedNow) {
+            String notPaused = _vrbPauseTo(targetId, true)
+            if (notPaused) {
+                return recreated ? fail("The recreated rule could not be paused (${notPaused}), so its document was not saved.", "${_vrbTryCleanupShell(targetId)} Restore again.") :
+                        fail("Visual Rule ${targetId} could not be paused (${notPaused}), so the backup's document was not saved.", "The rule keeps its document. Check whether it is paused with hub_get_visual_rule(ruleId=${targetId}) before retrying.")
+            }
             pausedNow = true
         }
         def out = [type: "visual-rule", ruleId: targetId, originalRuleId: savedId, recreated: recreated, backupFile: fileName, version: "2.0", name: name]
@@ -716,7 +747,26 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         if (format == "classic") out.convertedFrom = "1.0"
         if (notes) out.conversionNotes = notes
         out.paused = pausedNow
-        if (stored && pausedWanted != pausedNow) _vrbRestorePause(targetId, pausedWanted, out)
+        if (stored && verdict.activated == false && existing?.data?.runtimeActive == true) {
+            // The backup's document would stop a working rule: undone, as an edit is.
+            Map before = existing.data
+            if (before.definition instanceof Map) out.previousDefinition = before.definition
+            _vrbUndo(targetId, before + [rawName: _vrbStoredName(before.name?.toString(), pausedNow)], verdict, out, "backup's document")
+            if (pausedNow != pausedBefore) {
+                String notResumed = _vrbPauseTo(targetId, false)
+                out.paused = notResumed != null
+                if (notResumed) out.note += " The rule was paused for the restore and is not confirmed running again (${notResumed}): resume it with hub_call_rule(action:'resume').".toString()
+            }
+            return _vrbFitPrevious(out)
+        }
+        if (stored && pausedNow && !pausedWanted) {
+            String notResumed = _vrbPauseTo(targetId, false)
+            out.paused = notResumed != null
+            if (notResumed) {
+                out.success = false
+                out.error = "The document was restored but the rule is not confirmed running (${notResumed}).".toString()
+            }
+        }
         if (out.success) {
             out.note = recreated ? "The Visual Rule was deleted; it was recreated as app ${targetId} with its document." : "The Visual Rule's document was restored in place."
             if (out.activated == false) out.note += " It is stored but NOT activated: ${out.activationError ?: (out.validationErrors ? 'validationErrors names the problems' : 'the hub reports no active runtime')}.".toString()
@@ -726,7 +776,7 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
             out.recreated = false
             out.note = "${_vrbTryCleanupShell(targetId)} Check hub_list_rules before retrying, so a retry does not make a second copy.".toString()
         } else if (stored) {
-            out.note = "The document was restored as app ${targetId}; set its pause state with hub_call_rule(action:'${pausedWanted ? 'pause' : 'resume'}') and confirm with hub_get_visual_rule(ruleId=${targetId}).".toString()
+            out.note = "The document was restored as app ${targetId}; resume it with hub_call_rule(action:'resume') and confirm with hub_get_visual_rule(ruleId=${targetId}).".toString()
         } else {
             out.note = "Read the rule with hub_get_visual_rule(ruleId=${targetId}) to see what the hub kept.".toString()
         }
@@ -746,36 +796,6 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
             out.note = "Check hub_list_rules before retrying, so a retry does not make a second copy; or recreate the rule with hub_set_visual_rule."
         }
         return out
-    }
-}
-
-// Sets a restored 2.0 rule's pause state and reports the state the hub really has.
-private void _vrbRestorePause(Integer targetId, boolean pausedWanted, Map out) {
-    // The document is already stored: a lost answer here must not reach the caller's cleanup, which deletes the rule.
-    def pause
-    try { pause = _vrbSetPaused(targetId, pausedWanted) } catch (Exception e) { pause = [success: false, error: "pause endpoint failed: ${e.message}"] }
-    if (pause.success != true) {
-        out.success = false
-        out.error = "The document was restored but setting the rule ${pausedWanted ? 'paused' : 'running'} failed (${pause.error}).".toString()
-        return
-    }
-    if (pause.confirmed == true) {
-        out.paused = pausedWanted
-        return
-    }
-    // The endpoint gave no verdict: read the rule's paused flag back.
-    def actual = null
-    String why = null
-    try { actual = _vrbFetchGraph(targetId)?.rulePaused } catch (Exception e) { why = e.message }
-    if (actual == null) {
-        out.success = false
-        out.error = "The document was restored but whether the rule is ${pausedWanted ? 'paused' : 'running'} could not be confirmed (${why ?: 'the rule did not read back'}).".toString()
-        return
-    }
-    out.paused = actual == true
-    if (out.paused != pausedWanted) {
-        out.success = false
-        out.error = "The document was restored but the rule is still ${out.paused ? 'paused' : 'not paused'}: the pause endpoint did not change it.".toString()
     }
 }
 
@@ -842,7 +862,7 @@ The hub keeps existing 1.0 rules read-only. `hub_get_visual_rule` reads one (`de
 - A 2.0 save is one POST, as the builder makes, plus one more to save the previous document back when an edit would break a working rule; the result is the hub's answer: `success` means the hub stored the document; `activated` says whether the hub made it live; `validationErrors` / `validationIssues` (`{nodeId, field, message}`), `activationError`, `storageError`, `deviceTrackingError`, `revision` and `referencedDeviceIds` are passed through when the hub sends them.
 - Stored is not running. The hub stores a document that fails validation as an inactive draft and does not run it:
   - a create whose document has validation errors, or that the hub does not store, is deleted again and returns `success: false` with the hub's errors, so no broken rule is left behind; a create stored but not activated for another reason (`activationError`) is kept and returns `activated: false` with a note;
-  - an edit that would break a working rule, paused or not, is undone: the previous document and name are saved back, and the result is `success: false` with the hub's errors and `restored: true|false`;
+  - an edit that would break a working rule, paused or not, is undone: the previous document and name are saved back, and the result is `success: false` with the hub's errors and `restored: true|false`. A rule whose stored document already has `validationErrors` (a device it uses was deleted) keeps running only until the next save, so its old document cannot be put back: fix those errors in the same edit. `hub_restore_backup` over a rule that still exists is undone the same way;
   - an edit of a rule that was not activated keeps the draft and returns `activated: false` with a note.
 - Write master, `confirm=true` and a hub backup from the last 24 hours are required. Make tool calls one at a time.
 

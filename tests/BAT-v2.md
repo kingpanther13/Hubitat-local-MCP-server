@@ -4581,7 +4581,7 @@ After the measured window, an independent high-level `hub_get_app_config(include
 
 ## Section 16: Visual Rules Builder Tests (hub_get_visual_rule / hub_set_visual_rule)
 
-The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (the read, `hub_get_visual_rule`, is also in `hub_read_rules`). Visual Rules are listed by `hub_list_rules` (`kind: 'visualRule'`, with `version`), paused and resumed with `hub_call_rule`, and deleted with `hub_delete_native_app`. Reads require the Read master; `hub_set_visual_rule` and the delete require the Write master + `confirm=true` + a hub backup within 24h. The Visual Rules Builder parent app must be installed on the hub (a create returns an actionable error if not).
+The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (the read, `hub_get_visual_rule`, is also in `hub_read_rules`). Visual Rules are listed by `hub_list_rules` (`kind: 'visualRule'`, with `version`), paused and resumed with `hub_call_rule`, and deleted with `hub_delete_native_app`. Reads require the Read master; `hub_set_visual_rule` and the delete require the Write master + `confirm=true` + a hub backup within 24h. A create adds the Visual Rules Builder app when the hub lacks it, and returns an error only if that does not work.
 
 ### Safety Rules for Section 16
 

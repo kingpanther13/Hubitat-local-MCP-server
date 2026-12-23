@@ -16,7 +16,8 @@ import support.ToolSpecBase
  *   _rmRestoreFromBackup     -- routes appType=="visual_rule" snapshots to
  *                              _vrbRestoreFromSnapshot before any registry/createchild logic.
  *   _vrbRestoreFromSnapshot  -- in-place vs recreate, format-mismatch contracts,
- *                              snapshot pause-state replay, read-back verification.
+ *                              snapshot pause-state replay, undo of a restore that would
+ *                              stop a working rule. The hub's save answer is the result.
  *
  * Mocking (docs/testing.md cheat sheet): hubInternalGet routes through hubGet.register;
  * hubInternalGetRaw / hubInternalPostJson / uploadHubFile / downloadHubFile are purely
@@ -252,7 +253,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         !snap.containsKey('vrbRuleJson')
     }
 
-    def "backup capture (graph VRB child): vrbRuleJson keeps the raw double-encoded string"() {
+    def "backup capture (graph VRB child): vrbRuleJson holds the rule's document as a JSON string"() {
         given: 'configure/json is unavailable (live VRB shape) but the graph endpoint answers'
         stubUploads()
         def ruleJsonStr = json(graphDefinition())
@@ -930,11 +931,16 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         hubGet.register('/installedapp/json/670') { params -> json([id: 670, name: 'r', type: 'Visual Rule Builder 2.0', disabled: false, user: false]) }
         def state = [paused: true]
         hubGet.register('/app/ruleBuilder20Json/670') { params ->
-            json([name: "Drifted <span class='text-red'>(Paused)</span>", rulePaused: state.paused, ruleJson: json(graphDefinition()), validationErrors: []])
+            if (state.saved && readFails) throw new RuntimeException('Read timed out')
+            json([name: "Drifted <span class='text-red'>(Paused)</span>", rulePaused: state.paused, ruleJson: json(graphDefinition()), validationErrors: [], runtimeGraph: [nodes: []]])
         }
-        hubGet.register('/app/ruleBuilderPause/670/false') { params -> if (lands) state.paused = false; pauseAnswer }
+        hubGet.register('/app/ruleBuilderPause/670/false') { params ->
+            if (lands) state.paused = false
+            if (pauseAnswer == null) throw new RuntimeException('connection reset')
+            pauseAnswer
+        }
         stubRawPage('<html>should never be fetched</html>')
-        stubPostJson { path, body -> [success: true, storedSuccessfully: true, activatedSuccessfully: false] }
+        stubPostJson { path, body -> state.saved = true; [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
 
         when:
         def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-670-t.json'])
@@ -946,17 +952,150 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         new JsonSlurper().parseText(posts[0].body as String).name == "Hall light <span class='text-red'>(Paused)</span>"
         hubGet.calls.any { it.path == '/app/ruleBuilderPause/670/false' }
         result.recreated == false
+        result.activated == true
         result.success == success
         result.paused == paused
         success || result.error.contains(fragment)
         success || result.note.contains("hub_call_rule(action:'resume')")
 
         where:
-        label                     | pauseAnswer                              | lands | success | paused | fragment
-        'confirmed'               | '{"success":true}'                       | true  | true    | false  | null
-        'refused'                 | '{"success":false,"message":"nope"}'     | false | false   | true   | 'nope'
-        'unconfirmed, landed'     | '{}'                                     | true  | true    | false  | null
-        'unconfirmed, not landed' | '{}'                                     | false | false   | true   | 'still paused'
+        label                     | pauseAnswer                          | lands | readFails | success | paused | fragment
+        'confirmed'               | '{"success":true}'                   | true  | false     | true    | false  | null
+        'refused'                 | '{"success":false,"message":"nope"}' | false | false     | false   | true   | 'nope'
+        'request throws'          | null                                 | false | false     | false   | true   | 'connection reset'
+        'unconfirmed, landed'     | '{}'                                 | true  | false     | true    | false  | null
+        'unconfirmed, not landed' | '{}'                                 | false | false     | false   | true   | 'still paused'
+        'unconfirmed, unreadable' | '{}'                                 | false | true      | false   | true   | 'could not be read: Read timed out'
+    }
+
+    @Unroll
+    def "a paused backup restored over a running rule pauses it before the document is saved (#label)"() {
+        given:
+        def snapshot = vrbSnapshot(675, [appLabel: 'Hall light', vrbFormat: 'graph', vrbRulePaused: true, vrbRuleJson: json(graphDefinition())])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/installedapp/configure/json/675') { params -> throw new RuntimeException('Vue child') }
+        hubGet.register('/installedapp/json/675') { params -> json([id: 675, name: 'r', type: 'Visual Rule Builder 2.0']) }
+        hubGet.register('/app/ruleBuilder20Json/675') { params ->
+            json([name: 'Drifted', rulePaused: false, ruleJson: json(graphDefinition()), runtimeGraph: [nodes: []]])
+        }
+        def order = []
+        hubGet.register('/app/ruleBuilderPause/675/true') { params -> order << 'pause'; pauseAnswer }
+        stubRawPage('<html>should never be fetched</html>')
+        stubPostJson { path, body -> order << 'save'; [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-675-t.json'])
+
+        then:
+        order == expected
+        result.success == success
+        result.paused == (success ?: null)
+        success || (result.error.contains('nope') && result.note.contains('keeps its document'))
+
+        where:
+        label     | pauseAnswer                          | success | expected
+        'lands'   | '{"success":true}'                   | true    | ['pause', 'save']
+        'refused' | '{"success":false,"message":"nope"}' | false   | ['pause']
+    }
+
+    @Unroll
+    def "an in-place restore that would stop a working rule is undone (#label)"() {
+        given: "the backup's document uses a device deleted since"
+        def current = graphDefinition()
+        current.nodes[3].config.switches = [77]
+        def snapshot = vrbSnapshot(676, [appLabel: 'Hall light', vrbFormat: 'graph', vrbRulePaused: pausedBackup, vrbRuleJson: json(graphDefinition())])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/installedapp/configure/json/676') { params -> throw new RuntimeException('Vue child') }
+        hubGet.register('/installedapp/json/676') { params -> json([id: 676, name: 'r', type: 'Visual Rule Builder 2.0']) }
+        boolean pausedNow = false
+        hubGet.register('/app/ruleBuilder20Json/676') { params ->
+            json([name: 'Current', rulePaused: pausedNow, ruleJson: json(current), runtimeGraph: [nodes: []]])
+        }
+        def order = []
+        hubGet.register('/app/ruleBuilderPause/676/true') { params -> order << 'pause'; pausedNow = true; '{"success":true}' }
+        hubGet.register('/app/ruleBuilderPause/676/false') { params -> order << 'resume'; resumeAnswer }
+        stubRawPage('<html>should never be fetched</html>')
+        stubPostJson { path, body ->
+            order << 'save'
+            posts.size() == 1 ? [success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ["references missing device '59'"]] :
+                [success: true, storedSuccessfully: true, activatedSuccessfully: true]
+        }
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-676-t.json'])
+
+        then:
+        order == expected
+        result.success == false
+        result.restored == true
+        result.activated == true
+        result.name == 'Current'
+        result.previousDefinition == current
+        result.error.contains("stored the backup's document but did not activate")
+        result.error.contains('missing device')
+        result.paused == paused
+        result.note.contains('not confirmed running again') == paused
+        with(new JsonSlurper().parseText(posts[1].body as String)) {
+            name == storedName
+            new JsonSlurper().parseText(ruleJson) == current
+        }
+
+        where:
+        label                     | pausedBackup | resumeAnswer                         | paused | storedName                                       | expected
+        'running backup'          | false        | null                                 | false  | 'Current'                                        | ['save', 'save']
+        'paused backup'           | true         | '{"success":true}'                   | false  | "Current <span class='text-red'>(Paused)</span>" | ['pause', 'save', 'save', 'resume']
+        'paused backup, no resume' | true        | '{"success":false,"message":"nope"}' | true   | "Current <span class='text-red'>(Paused)</span>" | ['pause', 'save', 'save', 'resume']
+    }
+
+    @Unroll
+    def "a recreated 2.0 rule whose document no longer validates is kept and says why (from a #format backup)"() {
+        given:
+        def classic = classicDefinition()
+        classic.whenNodes << [index: 1, type: 'when', triggerType: 'sampleTrigger']
+        def snapshot = vrbSnapshot(677, [appLabel: 'Hall light', vrbFormat: format, vrbRulePaused: false] +
+            (format == 'graph' ? [vrbRuleJson: json(graphDefinition())] : [vrbDefinition: classic]))
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/installedapp/configure/json/677') { params -> throw new RuntimeException('410 -- rule gone') }
+        hubGet.register('/installedapp/json/677') { params -> throw new HubHttpException(404) }
+        registerVrbParent()
+        stubCreateChild(678)
+        stubPostJson { path, body -> [success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ["references missing device '59'"]] }
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-677-t.json'])
+
+        then:
+        result.success == true
+        result.ruleId == 678
+        result.activated == false
+        result.validationErrors == ["references missing device '59'"]
+        result.note.contains('NOT activated: validationErrors names the problems')
+        (result.conversionNotes ?: []).size() == notes
+
+        where:
+        format    | notes
+        'graph'   | 0
+        'classic' | 1
+    }
+
+    def "a 1.0 backup that cannot be converted writes nothing"() {
+        given:
+        def snapshot = vrbSnapshot(679, [appLabel: 'Hall light', vrbFormat: 'classic', vrbRulePaused: false,
+                                         vrbDefinition: [whenNodes: [[switches: [59]]], thenNodes: []]])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/installedapp/configure/json/679') { params -> throw new RuntimeException('410 -- rule gone') }
+        stubRawPage('<html>should never be fetched</html>')
+        stubPostJson()
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-679-t.json'])
+
+        then:
+        result.success == false
+        result.error.contains('could not be converted to 2.0')
+        result.note.contains('Nothing was written')
+        rawPaths.isEmpty()
+        posts.isEmpty()
     }
 
     @Unroll

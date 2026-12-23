@@ -596,6 +596,26 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.content.contains('native names')
     }
 
+    def "a native-app delete whose request fails says it may have landed and keeps the backup"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/200') { params -> ruleConfigJson(200, "to-delete") }
+        hubGet.register('/installedapp/statusJson/200') { params -> statusJson(200) }
+        def files = [:]
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> files.put(fn, b) }
+        script.metaClass.downloadHubFile = { String fn -> files.get(fn) }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('Read timed out')
+        result.note.contains('may have landed')
+        result.backup?.backupKey?.startsWith('rm-rule_200_')
+    }
+
     def "delete_rm_rule snapshots, then force-deletes when force=true"() {
         given:
         enableWrite()

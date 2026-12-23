@@ -17,8 +17,8 @@ import support.ToolSpecBase
  *                                                   or {"success":false,...} for every other id
  *   GET  /app/ruleBuilderJson/<id>               -> raw state of ANY app ({} when nonexistent); only the
  *                                                   whenNodes+thenNodes shape identifies a 1.0 rule
- *   GET  /installedapp/createchild/hubitat/Visual Rule Builder <v>/parent/<id> -> 302 to the new child
  *                                                   (GET only: the 1.0 builder is read-only)
+ *   GET  /installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/<id> -> 302 to the new child
  *   GET  /installedapp/forcedelete/<id>/quiet    -> delete
  *   GET  /installedapp/json/<id>                 -> {id,name,type,disabled,user}
  *
@@ -320,6 +320,8 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         label                 | args                                  | message
         'create without name' | [definition: graphDefinition()]       | 'name is required'
         'create without doc'  | [name: 'X']                           | 'definition is required'
+        'paused as a string'  | [name: 'X', definition: graphDefinition(), paused: 'true'] | 'paused must be true or false'
+        'paused as a number'  | [name: 'X', definition: graphDefinition(), paused: 1]      | 'paused must be true or false'
         'edit with nothing'   | [ruleId: 31]                          | 'Nothing to change'
         'edit with paused'    | [ruleId: 31, name: 'X', paused: true] | 'with hub_call_rule; nothing was written'
     }
@@ -360,11 +362,12 @@ class ToolVisualRulesSpec extends ToolSpecBase {
                 // index gives the order, which the list need not be in
                 [index: 3, type: 'when', triggerType: 'sampleTrigger'],
                 [index: 2, type: 'when', triggerType: 'timeIsBetween', triggerCondition: 'sunsetToSunrise'],
+                [index: 4, type: 'when', kind: 'when', triggerType: 'daysOfWeek', days: ['Monday']],
                 [index: 1, type: 'when', triggerType: 'switchCondition', switches: [60], deviceIds: [60], switchState: 'on'],
                 [index: 0, type: 'when', id: 'old', triggerType: 'switch', switches: [59], deviceIds: [59], switchEvent: 'Turns on',
                  description: 'Hall turns on', result: true]],
             thenNodes: [[index: 0, type: 'then', actionType: 'turnOn', switches: [122], deviceIds: [122]],
-                        [index: 1, type: 'then', actionType: 'wait', waitMinutes: 5]],
+                        [index: 1, type: 'then', actionType: 'wait', waitMinutes: 5, predefinedColor: 'Red']],
             elseNodes: [[index: 0, type: 'else', actionType: 'turnOff', switches: [122], deviceIds: [122]]]]
 
         when:
@@ -382,7 +385,8 @@ class ToolVisualRulesSpec extends ToolSpecBase {
                     [id: 'trigger-merge', kind: 'merge', type: 'triggerMerge', config: [:]],
                     [id: 'decision', kind: 'decision', type: 'all', config: [conditions: [
                         [id: 'condition-1', type: 'switchCondition', config: [switches: [60], switchState: 'on']],
-                        [id: 'condition-2', type: 'timeIsBetween', config: [triggerCondition: 'sunsetToSunrise']]]]],
+                        [id: 'condition-2', type: 'timeIsBetween', config: [triggerCondition: 'sunsetToSunrise']],
+                        [id: 'condition-3', type: 'daysOfWeek', config: [days: ['Monday']]]]]],
                     [id: 'then-1', kind: 'action', type: 'turnOn', config: [switches: [122]]],
                     [id: 'then-2', kind: 'action', type: 'wait', config: [waitMinutes: 5]],
                     [id: 'else-1', kind: 'action', type: 'turnOff', config: [switches: [122]]]],
@@ -433,6 +437,25 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         posts[0].body.name == "New <span class='text-red'>(Paused)</span>"
     }
 
+    def "a pause the hub answers with an error but applies does not fail the create"() {
+        given: "what a hub on 2.5.3.158 answers for a rule never saved"
+        enableWrite()
+        registerAppsList([])
+        stubRaw(801)
+        hubGet.register('/app/ruleBuilderPause/801/true') { '{"success":false,"message":"Internal error occurred"}' }
+        registerGraph(801, [rulePaused: true, ruleJson: '', validationErrors: ['Rule JSON is empty']])
+        stubPostJson { path, body -> [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
+
+        when:
+        def result = script.toolSetVisualRule([name: 'New', definition: graphDefinition(), paused: true, confirm: true])
+
+        then:
+        result.success == true
+        result.paused == true
+        posts.size() == 1
+        rawPaths == [CREATE_2_0]
+    }
+
     @Unroll
     def "a rule that cannot be created paused (#label) is not saved and not left behind"() {
         given:
@@ -441,6 +464,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         stubRaw(801)
         stubPostJson()
         hubGet.register('/app/ruleBuilderPause/801/true') { answer() }
+        registerGraph(801, [rulePaused: false, ruleJson: ''])
         hubGet.register('/installedapp/json/801') { throw new HubHttpException(404) }
 
         when:
@@ -457,7 +481,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         where:
         label        | fragment         | answer
         'refused'    | 'nope'           | { '{"success":false,"message":"nope"}' }
-        'no verdict' | 'no verdict'     | { '{}' }
+        'no verdict' | 'still not paused' | { '{}' }
         'throws'     | 'Read timed out' | { throw new RuntimeException('Read timed out') }
     }
 
@@ -611,7 +635,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         result.version == '1.0'
         result.paused == false
         result.definition == [whenNodes: [], thenNodes: [], elseNodes: []]
-        result.note.startsWith('This rule has no document yet (created, never saved). The hub keeps Visual Rule Builder 1.0 rules read-only')
+        result.note.startsWith('This rule has no document: it was never saved, or its stored state was cleared (a backup can bring it back). The hub keeps Visual Rule Builder 1.0 rules read-only')
     }
 
     def "a 2.0 rule whose read fails is reported unreadable, never as not a Visual Rule"() {

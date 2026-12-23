@@ -187,6 +187,11 @@ Supporting files:
   call 1.0 rules read-only and point to a migration tool that moves a rule to
   2.0. Pause has its own endpoint (`/app/ruleBuilderPause/<id>/<bool>`), which
   still pauses and resumes a 1.0 rule there (observed the same day).
+- **Pausing a 2.0 rule that was never saved can answer an error and still pause it.**
+  `/app/ruleBuilderPause/<id>/true` answered `{"success":false,"message":"Internal
+  error occurred"}` while `/app/ruleBuilder20Json/<id>` then read
+  `rulePaused:true`; a missing id gets the same answer (observed 2026-12-23,
+  platform 2.5.3.158). Read the flag rather than trusting the answer.
 
 ### On the "Rule Machine is a black box" note
 
@@ -284,9 +289,10 @@ The three `ruleBuilder20*` endpoints do not appear in the shell itself.
 user-facing app type ("Visual Rules Builder" parent; children are hidden type
 109, type string "Visual Rule Builder"):
 
-- **`VisualRuleBuilder`** (v1.1) — the when/then/else node-list editor that
-  current firmware ships. Wire format: `{whenNodes, thenNodes, elseNodes}` via
-  `GET/POST /app/ruleBuilderJson/<id>`, including the AI-generate flow
+- **`VisualRuleBuilder`** (v1.1) — the older when/then/else node-list editor (1.0
+  rules). Wire format: `{whenNodes, thenNodes, elseNodes}` via
+  `GET/POST /app/ruleBuilderJson/<id>` (the POST answers 405 on 2.5.3.158, so 1.0
+  rules are read-only there), including the AI-generate flow
   (`/app/ruleBuilderGenerateRule`, Gemini cloud).
 - **`VisualRuleBuilder20`** — a graph editor (`nodes`/`edges`) backed by
   `/app/ruleBuilder20Json/<id>`. **Live and OUT OF BETA on the 2.5.1 stable

@@ -894,6 +894,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_get_source'      | 'File Manager'
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
+        'hub_get_visual_rule' | 'Open the rule on the hub'
         'hub_list_rooms'      | 'narrow your query'
         'hub_update_device'   | 'instead of repeating the write'
         'unknown_tool_xyz'    | 'instead of repeating the write'

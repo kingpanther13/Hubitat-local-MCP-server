@@ -8235,7 +8235,7 @@ def updated() {}
                 "appId": rule_id, "pageName": "selectActions"})
             assert page.get("success") is True and "E2E button rule" in json.dumps(page), page
             # A Button Rule is named after its button, so hub_list_apps finds it by its type; hub_list_rules
-            # lists Rule Machine's own rules only.
+            # lists Rule Machine's own rules and Visual Rules only.
             by_type = self.client.call_tool("hub_list_apps", {"scope": "instances", "nameFilter": "Button Rule"})
             assert str(rule_id) in {str(r.get("id")) for r in by_type.get("apps") or []}, by_type
             listed_rules = self.client.call_tool("hub_list_rules", {})
@@ -12641,6 +12641,9 @@ def updated() {}
             {"definition": self._vrb_definition(switch_id, "Turns off"), "confirm": True}, "name is required")
         self._set_visual_rule_refused({"name": refused_name, "confirm": True}, "definition is required")
         self._set_visual_rule_refused(
+            {"name": refused_name, "definition": self._vrb_definition(switch_id, "Turns off"), "paused": "true", "confirm": True},
+            "paused must be true or false")
+        self._set_visual_rule_refused(
             {"name": refused_name, "definition": {"nodes": {"a": 1}, "edges": []}, "confirm": True},
             "definition.nodes must be a list")
         self._set_visual_rule_refused(
@@ -12710,6 +12713,12 @@ def updated() {}
             assert "Rename refused" in str(refused.get("error")) and "missing device" in str(refused.get("error")), refused
             after = self._get_visual_rule(orphan_id)
             assert after.get("activated") is True and after.get("name") == orphan_name, f"a refused rename must change nothing: {after}"
+            # A new document with its own mistake stops this rule: the old one cannot go back either, and the note says why.
+            stopped = self.client.call_tool_failure("hub_manage_rule_machine", {
+                "tool": "hub_set_visual_rule",
+                "args": {"ruleId": int(orphan_id), "confirm": True, "definition": self._vrb_graph_of_types(types)}})
+            assert stopped.get("restored") is False and stopped.get("activated") is False, stopped
+            assert "missing device" in str(stopped.get("note")) and "bogusType" in str(stopped.get("error")), stopped
         finally:
             self._delete_visual_rule(orphan_id)
 
