@@ -659,6 +659,22 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         script._rmCheckRuleHealth(100).broken == false
     }
 
+    def "a new Button Rule is read again once its own check has stored its state"() {
+        given:
+        int reads = 0
+        seed(100)
+        hubGet.register('/app/ruleBuilder20Json/100') { '{"success":false}' }
+        hubGet.register('/app/ruleBuilderJson/100') { reads++ ? JsonOutput.toJson([broken: false]) : '{}' }
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.broken == false
+        h.disabledActions == []
+        !h.checkErrors.any { it.contains('is not Rule Machine state') }
+    }
+
     def "a rule whose compiled read answers with no Rule Machine state is a failed check"() {
         given:
         hubGet.register('/app/ruleBuilderJson/100') { JsonOutput.toJson([lvList: [], private: true]) }

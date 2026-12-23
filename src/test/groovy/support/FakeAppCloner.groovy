@@ -59,6 +59,8 @@ class FakeAppCloner {
             if (clicked == 'importNow') commit()
             importRulePage()
         }
+        // A copy's own page: no name setting, so its label is the one the cloner gave it.
+        [COPY, COPY + 1].each { id -> hubGet.register("/installedapp/configure/json/${id}".toString()) { JsonOutput.toJson([app: [id: id], configPage: [sections: []], settings: [:]]) } }
         script.metaClass.getAppByAppId = { id -> apps[id as Integer] ? [id: id, label: apps[id as Integer].name, appType: [name: apps[id as Integer].type, namespace: 'hubitat']] : null }
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
             if (path.startsWith('/installedapp/forcedelete/')) {

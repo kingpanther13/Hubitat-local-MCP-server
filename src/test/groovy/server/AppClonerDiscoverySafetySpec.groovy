@@ -110,6 +110,48 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
         [era, operation] << [['legacy', 'modern'], ['clone', 'import']].combinations()
     }
 
+    def "a clone the cloner's page fails on names an app that has no name yet"() {
+        given: 'a Basic Rule before its first Done'
+        script.metaClass.getAppByAppId = { id -> [id: id, label: named ? 'Source Rule' : null] }
+        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 -> [status: 200, data: '{"configPage":{"error":"null object"}}'] }
+
+        when:
+        Map result = start('legacy', 'clone', argsFor('clone'))
+
+        then:
+        result.success == false
+        result.error.startsWith('The clone did not start: ')
+        result.error.contains('App 100 has no name yet') == !named
+
+        where:
+        named << [true, false]
+    }
+
+    @Unroll
+    def "a copy that keeps its name in a setting is renamed there (#operation, #outcome)"() {
+        given: 'a Scene, whose label comes from its name setting'
+        cloner.creates = [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21]]
+        hubGet.register('/installedapp/configure/json/4250') { params -> JsonOutput.toJson([app: [id: 4250], configPage: [name: 'mainPage', sections: []], settings: stored]) }
+        List updates = []
+        script.metaClass.toolSetNativeApp = { Map args -> updates << args; answer }
+
+        when:
+        Map result = start('legacy', operation, argsFor(operation, [newName: 'Copy']))
+
+        then:
+        result.success == true
+        updates == (updated ? [[operation: 'update', appId: 4250, args: ['fields': [name: 'Copy']], confirm: true]] : [])
+        (result.partial == true) == result.note.contains("could not be changed to 'Copy': page busy")
+        result.note.contains("(renamed to 'Copy')") == (outcome != 'refused')
+
+        where:
+        [operation, [outcome, stored, updated, answer]] << [['clone', 'import'], [
+            ['renamed', [name: 'Source Rule'], true, [success: true]],
+            ['refused', [name: 'Source Rule'], true, [success: false, error: 'page busy']],
+            ['already named', [name: 'Copy'], false, null],
+            ['no name setting', [origLabel: 'Copy'], false, null]]].combinations()
+    }
+
     def "an undiscovered copy names the apps that appeared, so the caller can look before a retry"() {
         given:
         cloner.creates = [4250: [name: 'A', type: 'Rule-5.1', parentId: 21], 4251: [name: 'B', type: 'Rule-5.1', parentId: 21]]

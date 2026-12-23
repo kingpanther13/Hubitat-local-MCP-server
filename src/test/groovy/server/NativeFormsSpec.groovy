@@ -904,6 +904,17 @@ class NativeFormsSpec extends ToolSpecBase {
         !batch.fields.any { it.containsKey('defaultValue') }
     }
 
+    def 'opening a page the app does not have is a failure that names it'() {
+        given: 'the hub answers an unknown page with one that has no name'
+        model.configPage = [name: null, sections: []]
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'open', page: 'nosuch']], confirm: true])
+        then:
+        result.success == false
+        result.error == "App 42 has no page named 'nosuch'"
+        result.completed == []
+    }
+
     def 'a sub-page opened directly with from offers its Done back to that parent'() {
         given: 'a direct render carries an empty breadcrumb trail and no Done of its own'
         model.pageBreadcrumbs = '%5B%5D'

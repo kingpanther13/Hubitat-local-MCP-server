@@ -86,11 +86,17 @@ private void _appClonerNameLeftover(Map result, Object clonerAppId) {
     if (clonerAppId != null) result.note = "${result.note ?: ''} Hubitat's temporary 'Export/Import/Clone' app ${clonerAppId} could not be removed: delete it with hub_delete_native_app(appId=${clonerAppId}, force=true).".toString().trim()
 }
 
+// The cloner's page fails with a bare null error for an app that has no name yet, as a Basic Rule before its first Done.
+private String _appClonerReason(Exception failed, Integer appId) {
+    String reason = failed.message ?: failed.toString()
+    getAppByAppId(appId as Long)?.label == null ? "App ${appId} has no name yet, and Hubitat's App Cloner needs one: finish the app's page first (${reason})".toString() : reason
+}
+
 // A failure before the copy was requested. It carries no clonerAppId, which tells a restore that nothing was created.
-private Map _appClonerRefused(String op, Exception failed) {
+private Map _appClonerRefused(String op, Exception failed, sourceAppId = null) {
     if (failed instanceof IllegalArgumentException) throw failed
     mcpLogError("rm-native", "hub_${op}_native_app failed before creating anything", failed)
-    [success: false, error: "The ${op} did not start: ${failed.message ?: failed.toString()}".toString(),
+    [success: false, error: "The ${op} did not start: ${op == 'import' || sourceAppId == null ? (failed.message ?: failed.toString()) : _appClonerReason(failed, sourceAppId as Integer)}".toString(),
      note: "No copy was created. If the error is a failed or timed-out hub read, check the hub with hub_get_info and retry."]
 }
 
@@ -126,7 +132,7 @@ private Map _appClonerStart(String op, Map args) {
     } catch (Exception failed) {
         _appClonerCleanup(clonerAppId, leftover)
         if (failed instanceof IllegalArgumentException && leftover.note) throw new IllegalArgumentException("${failed.message} ${leftover.note}".toString(), failed)
-        Map refused = _appClonerRefused(op, failed)
+        Map refused = _appClonerRefused(op, failed, source.id)
         if (leftover.note) refused.note = "${refused.note} ${leftover.note}".toString()
         return refused
     }
@@ -138,9 +144,10 @@ private Map _appClonerStart(String op, Map args) {
 // The export JSON of an import request, with the id, label and types of the app it was exported from.
 private Map _appClonerReadUpload(Map args) {
     String json = args?.jsonContent?.toString()
+    if (json && args?.fromFile) throw new IllegalArgumentException("Pass jsonContent or fromFile, not both. Nothing was created.")
     if (!json && args?.fromFile) {
         try { json = new String(downloadHubFile(args.fromFile.toString()), "UTF-8") }
-        catch (Exception e) { throw new IllegalArgumentException("Cannot read fromFile '${args.fromFile}': ${e.message}") }
+        catch (Exception e) { throw new IllegalArgumentException("Cannot read fromFile '${args.fromFile}': ${e.message == args.fromFile.toString() ? 'File Manager has no file of that name (hub_list_files lists them)' : e.message}") }
     }
     if (!json) throw new IllegalArgumentException("jsonContent or fromFile is required")
     String from = args?.jsonContent ? 'jsonContent' : 'fromFile'
@@ -193,7 +200,7 @@ private Map _appClonerCommit(Map cp) {
         String name = newName ?: _appClonerPlainName(label)
         if (name) page = _appClonerFill(clonerAppId, page, "newName${cp.sourceAppId}".toString(), name)
         _appClonerButton(page, 'importNow')
-    } catch (Exception failed) { return _appClonerRefused(cp.op.toString(), failed) }
+    } catch (Exception failed) { return _appClonerRefused(cp.op.toString(), failed, cp.sourceAppId) }
     String broken = null
     try { page = _appClonerClick(clonerAppId, page, 'importNow') }
     catch (Exception failed) {
@@ -213,16 +220,34 @@ private Map _appClonerCommit(Map cp) {
         if (cp.stageDisabled == true) _appClonerStagingDiscoveryMiss(result, cp.op.toString())
         return result
     }
+    // A Group or Scene draws its label from its own name setting, which the hub copies unchanged.
+    String unnamed = newName ? _appClonerRename(found.newAppId as Integer, newName) : null
+    if (unnamed) result.partial = true
     if (broken) {
         result.partial = true
         result.error = "App ${found.newAppId} was created, but the hub did not confirm the ${cp.op} finished: ${broken}".toString()
     }
     result.note = ((importing ? "Imported '${_rmLabelName(label) ?: 'app'}' as new app ${found.newAppId}" : "Cloned app ${cp.sourceAppId} as new app ${found.newAppId}") +
-        (newName ? " (renamed to '${found.name?.toString()?.replace('&lt;', '<')}')" : "") +
+        (newName && !unnamed ? " (renamed to '${newName}')" : "") + (unnamed ? ". Its name could not be changed to '${newName}': ${unnamed}" : "") +
         (found.newParentAppId != null ? " under app ${found.newParentAppId}, which the hub created for it" : "") +
         (broken ? ". Check the new app before using it, and delete it before trying again." :
             ". Use hub_set_rule for RM rules and hub_set_native_app for other classic apps." + (importing ? "" : " A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."))).toString()
     return result
+}
+
+// Sets the name setting of a new Group or Scene; null when that is done or the app has none, else what went wrong.
+private String _appClonerRename(Integer appId, String newName) {
+    return { wrapped ->
+        try {
+            def kept = _rmFetchConfigJson(appId)?.settings?.get('name')
+            if (kept == null || kept.toString() == newName) return null
+            Map set = toolSetNativeApp([operation: 'update', appId: appId, args: ['fields': [name: newName]], confirm: true]) as Map
+            return set?.success == true ? null : (set?.error ?: 'the hub did not store it').toString()
+        } catch (Exception failed) {
+            mcpLogError("rm-native", "renaming new app ${appId} failed", failed)
+            return (failed.message ?: failed.toString()).toString()
+        }
+    }.call(null)
 }
 
 private Map _appClonerRun(String op, Map args) {
@@ -258,7 +283,7 @@ def toolExportNativeApp(args) {
     try { json = _appClonerExportJson(appId, leftover) }
     catch (Exception failed) {
         mcpLogError("rm-native", "hub_export_native_app failed for app ${appId}", failed)
-        return [success: false, sourceAppId: appId, error: "The export failed: ${failed.message ?: failed.toString()}".toString(),
+        return [success: false, sourceAppId: appId, error: "The export failed: ${_appClonerReason(failed, appId)}".toString(),
                 note: "The app was not changed. If the error is a failed or timed-out hub read, check the hub with hub_get_info and retry. ${leftover.note ?: ''}".toString().trim()]
     }
     Map result = [success: true, sourceAppId: appId, sourceLabel: source.label?.toString() ?: "app-${appId}".toString(),
@@ -1356,6 +1381,20 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         if (!isRm && finished.unpaused) {
             out.partial = true
             out.note = "${out.note} The app was paused when it was backed up and is not paused now: pause it on its page if it should not run.".toString()
+        }
+        List lostChildren = !exists && snapshot?.configJson?.childApps instanceof List ? snapshot.configJson.childApps : []
+        if (lostChildren) {
+            out.partial = true
+            out.note = "${out.note} The app had child apps, which this backup does not hold: ${_naRowNames(lostChildren)}. Restore each from a backup of its own (hub_list_backups) or create it again.".toString()
+        }
+        if (!exists && snapshot?.configJson?.app?.disabled == true) {
+            Map off
+            try { off = toolSetAppDisabled([appId: ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
+            if (off?.success == true) out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
+            else {
+                out.partial = true
+                out.note = "${out.note} It was disabled when it was backed up and is enabled now, because disabling it failed (${off?.error}): use hub_set_app_disabled.".toString()
+            }
         }
         if (settingsCleared) {
             out.settingsCleared = settingsCleared

@@ -254,7 +254,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.appType == 'notifier'
         !result.containsKey('appId')
         result.error.contains(message)
-        result.error.contains('The new app was removed, so nothing was created.')
+        result.error.contains('The new app was removed, so no notifier was created.')
         result.note.contains("hub_get_tool_guide(section='set_native_app_reference')")
         deleted == [90]
         posts.isEmpty()
@@ -317,7 +317,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         result.error.contains("renders no label input (origLabel, name or the app's own label)")
-        result.error.contains('The new app was removed, so nothing was created.')
+        result.error.contains('The new app was removed, so no button_controller was created.')
         deleted == [92]
         posts.isEmpty()
     }
@@ -1237,7 +1237,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !result.success
         !result.containsKey('appId')
         result.error == 'The first page accepted therm, but the page that save rendered needs more before its Done (Complete required native fields before navigating: heatSet). ' +
-            'The new app was removed, so nothing was created; create without therm and finish it with update or form.'
+            'The new app was removed, so no thermostat_scheduler was created; create without therm and finish it with update or form.'
         !result.error.contains('another call')
         !result.error.contains('saved')
         deleted == [93]
@@ -1317,7 +1317,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !result.success
         !result.containsKey('appId')
         result.error == 'The hub rendered the first page again instead of accepting its Done, so the app was not installed; the page asks for extra. ' +
-            'The new app was removed, so nothing was created.'
+            'The new app was removed, so no notifier was created.'
         result.note.contains("hub_set_native_app(operation:'form', appId:40")
         posts*.body*._action_update == ['Done']
         deleted == [90]

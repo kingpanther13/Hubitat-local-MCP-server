@@ -683,6 +683,33 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         bodies[0]["settings[note]"] == "root"
     }
 
+    @Unroll
+    def "deleting an app with children names them and needs force (force #force)"() {
+        given:
+        enableWrite()
+        def config = new groovy.json.JsonSlurper().parseText(ruleConfigJson(201, "parent"))
+        config.childApps = [[id: 251, label: "Desk <span>(Not Installed)</span>"]]
+        config.childDevices = [[id: 42, name: "Scene switch"]]
+        hubGet.register('/installedapp/configure/json/201') { params -> JsonOutput.toJson(config) }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        List deletes = [], uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << fn }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> deletes << path; [status: 302, location: '/installedapps', data: ''] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
+
+        then:
+        result.success == force
+        (force ? result.note : result.error).contains("1 child app(s): 251 'Desk (Not Installed)'; 1 child device(s): 42 'Scene switch'")
+        force || result.note.contains('force=true')
+        deletes.any { it.contains('forcedelete/201') } == force
+        uploads.isEmpty() == !force
+
+        where:
+        force << [false, true]
+    }
+
     def "delete_rm_rule soft-delete surfaces hubMessage on refusal"() {
         given:
         enableWrite()
@@ -1784,7 +1811,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'a name with markup'        | 'Clone'  | [appId: 100, newName: 'Study <b>X</b>', confirm: true] || "'Study X'"
         'a name of only markup'     | 'Import' | [jsonContent: FakeAppCloner.exportOf(100, 'X'), newName: '<b></b>', confirm: true] || 'cannot hold HTML markup'
         'import without an export'  | 'Import' | [confirm: true]                                       || 'jsonContent or fromFile'
-        'import of a missing file'  | 'Import' | [fromFile: 'gone.json', confirm: true]                || "Cannot read fromFile 'gone.json'"
+        'import of a missing file'  | 'Import' | [fromFile: 'gone.json', confirm: true]                || "Cannot read fromFile 'gone.json': File Manager has no file of that name"
+        'import from two sources'   | 'Import' | [jsonContent: FakeAppCloner.exportOf(100, 'X'), fromFile: 'gone.json', confirm: true] || 'not both'
         'import of non-JSON'        | 'Import' | [jsonContent: 'not-json', confirm: true]              || 'not valid JSON'
         'import of other JSON'      | 'Import' | [jsonContent: '{"foo":"bar"}', confirm: true]         || 'appReplacements'
         'import with no app id'     | 'Import' | [jsonContent: '{"appReplacements":{"x":{}}}', confirm: true] || "exported app's id"

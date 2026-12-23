@@ -61,7 +61,7 @@ def _getAllToolDefinitions_partNativeRM() {
         ],
         [
             name: "hub_delete_native_app",
-            description: """Delete any classic native automation app (RM rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.). Same endpoint family across all of them.[[FLAT_TRIM]] force=false (default) soft-deletes (hub refuses if the app has child apps/devices); force=true hard-deletes with no child safety checks.[[/FLAT_TRIM]]
+            description: """Delete any classic native automation app (RM rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.). Same endpoint family across all of them.[[FLAT_TRIM]] force=false (default) refuses an app that has child apps or child devices, because the hub deletes them with it and the backup does not hold them; force=true deletes them all.[[/FLAT_TRIM]]
 
 BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] hub_restore_backup (in hub_manage_backup) with that key recreates a rule or another app type this server can create. Any other app, built-in or user, must be added again by hand first; the backup then gives back its settings only.[[/FLAT_TRIM]]
 
@@ -70,7 +70,7 @@ Requires Write master + confirm=true + recent hub backup.""",
                 type: "object",
                 properties: [
                     appId: [type: "integer", description: "Installed-app ID."],
-                    force: [type: "boolean", description: "true = bypass child/device safety checks and force-delete. Default false."],
+                    force: [type: "boolean", description: "true = also delete the app's child apps and child devices, and force the delete. Default false."],
                     stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state. A Rule Machine rule loses its triggers and actions until its backup is restored; for any app but a Rule Machine 5.1 rule, Button Rule or Visual Rule 2.0 the cleared state CANNOT be restored."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
@@ -2652,6 +2652,22 @@ Map _rmRestoreRequiredExpression(Integer appId, Map snapshot) {
     }
 }
 
+// The child apps and child devices of an app, for a message; null when it has none or its page cannot be read (its backup then fails too).
+private String _naChildren(Integer appId) {
+    return { wrapped ->
+        Map read
+        try { read = _rmFetchConfigJson(appId) as Map } catch (Exception unread) { return null }
+        [childApps: 'child app(s)', childDevices: 'child device(s)'].collect { key, kind ->
+            List rows = read.get(key) instanceof List ? read.get(key) : []
+            rows ? "${rows.size()} ${kind}: ".toString() + _naRowNames(rows) : null
+        }.findAll { it }.join('; ') ?: null
+    }.call(null)
+}
+
+private String _naRowNames(List rows) {
+    rows.take(20).collect { "${it.id} '${(it.label ?: it.name).toString().replaceAll(/<[^>]+>/, '').trim()}'" }.join(', ') + (rows.size() > 20 ? ' and more' : '')
+}
+
 // Remove every cached alias for a deleted parent, preserving unrelated parents.
 private void _rmForgetDeletedParent(Integer appId) {
     def ids = atomicState.parentAppIds
@@ -2675,6 +2691,12 @@ def toolDeleteNativeApp(args) {
     if (stateOnly && force) throw new IllegalArgumentException("stateOnly keeps the app, so it cannot be combined with force")
     if (stateOnly) _requireUnprotectedAppMutation(appId, "clear the state of")
     else _requireUnprotectedAppDeletion(appId)
+
+    // The hub deletes an app's child apps and devices with it, on either endpoint and without a word.
+    String children = stateOnly ? null : _naChildren(appId)
+    if (children && !force) return [success: false, appId: appId, mode: "delete",
+        error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
+        note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
 
     def backup
     try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete")) }
@@ -2740,7 +2762,7 @@ def toolDeleteNativeApp(args) {
                     mode: "delete",
                     hubMessage: resp?.message,
                     backup: backup,
-                    note: "Soft delete refused by hub. Pass force=true to override (app's children will also be removed)."
+                    note: "Soft delete refused by hub. Pass force=true to override."
                 ]
             }
             _rmForgetDeletedParent(appId)
@@ -2750,7 +2772,7 @@ def toolDeleteNativeApp(args) {
             appId: appId,
             mode: force ? "forcedelete" : "delete",
             backup: backup,
-            note: ((force ? "App force-deleted. " : "App deleted. ") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+            note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
                 backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
                 "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
                     (backup.nativeExportSkipped ? " The backup holds the rule's settings but no App Cloner copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + _rmRetentionSuffix(backup)).toString()
@@ -3145,7 +3167,7 @@ private String _naRemoveUnfinished(Long id) {
 private Map _naRefusedCreate(String type, Long childId, String message, String guide, String advice = null, String note = null, Map report = [:]) {
     String reason = message?.toString()?.replaceFirst(/\.?$/, '.')
     String cleanup = _naRemoveUnfinished(childId)
-    if (cleanup == null) return [success: false, appType: type, error: "${reason} The new app was removed, so nothing was created${advice ? '; ' + advice : ''}.".toString(),
+    if (cleanup == null) return [success: false, appType: type, error: "${reason} The new app was removed, so no ${type} was created${advice ? '; ' + advice : ''}.".toString(),
         note: "${note ?: 'Correct the arguments and create again.'}${guide}".toString()]
     [success: false, appType: type, appId: childId, error: "${reason} Removing the unfinished app then failed: ${cleanup}".toString(),
      note: "Delete app ${childId} with hub_delete_native_app before creating again.${guide}".toString()] + report

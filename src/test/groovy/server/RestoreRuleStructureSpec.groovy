@@ -832,7 +832,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "the Paused status in a classic app's saved name is not a name to put back (now '#now')"() {
+    def "the #status status in a classic app's saved name is not a name to put back (now '#now')"() {
         given:
         nativeStubs()
         script.metaClass._rmClearSettingsNotInBackup = { Integer id, Map kept, Collection keep = [] -> [] }
@@ -841,7 +841,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass._naSave = { Long id, Map context, Map supplied, String from, boolean existing, List ok, List refused -> saves << supplied; [committed: true] }
         hubGet.register('/installedapp/configure/json/100') { params -> groovy.json.JsonOutput.toJson(appPage([label: now])) }
         def snapshot = communitySnapshot()
-        snapshot.configJson.app.label = "First <span  class='text-hubitat-danger'>Paused</span>"
+        snapshot.configJson.app.label = "First <span  class='text-hubitat-danger'>${status}</span>"
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
@@ -854,9 +854,11 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.note.contains("is not paused now") == unpaused
 
         where:
-        now                                                      || unpaused
-        "First"                                                  || true
-        "First <span  class='text-hubitat-danger'>Paused</span>" || false
+        status       | now                                                      || unpaused
+        'Paused'     | "First"                                                  || true
+        'Paused'     | "First <span  class='text-hubitat-danger'>Paused</span>" || false
+        'Restricted' | "First"                                                  || false
+        '(Not Set)'  | "First"                                                  || false
     }
 
     private Map buttonRuleSnapshot(Map extra = [:]) {
@@ -1375,6 +1377,43 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
         out.restoredVia == "settingsReplay"
         out.nativeImportSkipped.contains("Rule Machine rules only")
+    }
+
+    @spock.lang.Unroll
+    def "a recreated classic app that was #saved.keySet() is reported as it comes back (disable works: #works)"() {
+        given:
+        nativeStubs()
+        appGone()
+        atomicStateMap.parentAppIds = [notifier: 21]
+        Map body = null
+        List toggles = []
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapp/configure/200"] }
+        script.metaClass._rmUpdateAppSettings = { Integer id, Map values, Map schema = null, Map cache = null -> body = script._rmBuildSettingsBody(id, values, schema); [:] }
+        script.metaClass._naSave = { Long id, Map context, Map supplied, String from, boolean existing, List ok, List refused -> [committed: true] }
+        script.metaClass.toolSetAppDisabled = { Map args -> toggles << args; works ? [success: true] : [success: false, error: 'hub busy'] }
+        hubGet.register('/installedapp/configure/json/200') { params -> '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
+        script.metaClass.hubInternalPostForm = { String path, Map posted, Integer t = 420 -> [status: 200, data: '{"status":"success"}'] }
+        def snapshot = nativeSnapshot(appType: "notifier", nativeExport: null)
+        snapshot.configJson.settings = [modes: ["2"]]
+        snapshot.statusJson = [appSettings: [[name: "modes", type: "mode", multiple: true, value: '["2"]']]]
+        snapshot.configJson.app = [appType: [name: "Notifier"]] + (saved.disabled ? [disabled: true] : [:])
+        if (saved.childApps) snapshot.configJson.childApps = saved.childApps
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
+
+        then:
+        out.success == true
+        body['settings[modes]'] == '["2"]'
+        toggles == (saved.disabled ? [[appId: 200, disabled: true]] : [])
+        (out.partial == true) == partial
+        out.note.contains(note)
+
+        where:
+        saved                                                      | works | partial | note
+        [disabled: true]                                           | true  | false   | 'so it is disabled again'
+        [disabled: true]                                           | false | true    | 'disabling it failed (hub busy)'
+        [childApps: [[id: 251, label: "Desk <b>1</b> pushed"]]]    | true  | true    | "does not hold: 251 'Desk 1 pushed'"
     }
 
     def "a rule whose deletion cannot be cleared is refused before anything is imported, pointing at preserveRuleId"() {

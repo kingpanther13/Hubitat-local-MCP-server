@@ -7069,6 +7069,10 @@ def updated() {}
             # a Vue-SPA redirect that would silently swallow writes).
             cfg = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": app_id}})
             assert (cfg.get("app") or {}).get("name") == "Basic Rule-1.0", f"unexpected Basic Rule config: {cfg}"
+            # The App Cloner cannot take a Basic Rule before its page is finished: the refusal says so.
+            for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
+                refused = self.client.call_tool_failure("hub_manage_native_rules_and_apps", {"tool": tool, "args": {"appId": app_id, **args}})
+                assert f"App {app_id} has no name yet" in str(refused.get("error")), refused
 
             # hub_get_rule reads a Basic Rule: its health (broken is null -- a Basic Rule has no broken flag;
             # a new one was never paused) and its settings, with no note sending the caller elsewhere.
@@ -8523,6 +8527,21 @@ def updated() {}
             # A controller's restore replays settings only, so clearing its state must not promise the state back.
             cleared = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "stateOnly": True, "confirm": True})
             assert cleared.get("success") is True and "settings only" in cleared.get("note", ""), cleared
+            # The hub deletes an app's children with it, so a plain delete is refused by naming them; a forced one, and
+            # the restore after it, say which rule is gone.
+            copied_rule = next(iter(copied_rules))
+            refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": copy_id, "confirm": True})
+            assert f"has 1 child app(s): {copied_rule} '" in str(refused.get("error")) and "force=true" in refused["note"], refused
+            assert {str(copy_id), copied_rule} <= {str(r.get("id")) for r in self._installed_app_rows()}, "a refused delete removed an app"
+            deleted = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "force": True, "confirm": True})
+            assert deleted.get("success") is True and f"child app(s): {copied_rule} '" in deleted["note"], deleted
+            restored = self.client.call_tool_result("hub_restore_backup", {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+            if restored.get("ruleId"):
+                self.created_native_app_ids.append(str(restored["ruleId"]))
+            assert restored.get("partial") is True and "had child apps, which this backup does not hold" in restored["note"] \
+                and f"{copied_rule} '" in restored["note"], restored
+            self._delete_native(restored["ruleId"])
         except (McpError, McpToolError, requests.HTTPError) as exc:
             if "504" not in str(exc):
                 raise
@@ -9331,6 +9350,26 @@ def updated() {}
                 return {str(row.get("id")): row.get("disabled") for row in rows}
             self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
             assert states().get(str(source)) is False, "staging a copy disabled its source"
+            # A Group's label follows its name setting, so newName must reach the setting: opening the page redraws the label.
+            group = self._native_app("create", {"appType": "groups_scenes", "name": f"{PREFIX}GroupSrc"}).get("appId")
+            assert group, "the group create returned no appId"
+            copies.append(str(group))
+            self.created_native_app_ids.append(str(group))
+            named = f"{PREFIX}GroupCopy_{_run_artifact_suffix()}"
+            clone = self.client.call_tool("hub_clone_native_app", {"appId": group, "newName": named, "confirm": True})
+            if clone.get("newAppId"):
+                copies.append(str(clone["newAppId"]))
+                self.created_native_app_ids.append(copies[-1])
+            assert clone.get("success") is True and f"renamed to '{named}'" in clone["note"], clone
+            label(copies[-1])
+            assert label(copies[-1]).startswith(named), f"the group's copy went back to its old name: {label(copies[-1])}"
+            # A rule from hub_set_native_app has no actions page state yet; its first hub_set_rule edit still lands.
+            bare = self._native_app("create", {"appType": "rule_machine", "name": f"{PREFIX}BareRule"}).get("appId")
+            assert bare, "the rule create returned no appId"
+            copies.append(str(bare))
+            self.created_native_app_ids.append(str(bare))
+            assert self._rm_update(bare, [native_log("first edit")]).get("success") is True
+            assert len(self._native_rule_document(bare)["actions"]) == 1
             # Each refusal names its cause and creates nothing, a temporary cloner included.
             before = {str(row.get("id")) for row in self._installed_app_rows(includeHidden=True)}
             missing = max(int(row) for row in before) + 100000
@@ -9348,6 +9387,10 @@ def updated() {}
                                                "confirm": True}, "parentHintAppId"),
                     ("hub_import_native_app", {"jsonContent": exported["jsonContent"], "stageDisabled": "true", "confirm": True},
                      "stageDisabled must be true or false"),
+                    ("hub_import_native_app", {"jsonContent": exported["jsonContent"], "fromFile": large_file, "confirm": True},
+                     "not both"),
+                    ("hub_import_native_app", {"fromFile": "bat-e2e-no-such-file.json", "confirm": True},
+                     "File Manager has no file of that name"),
                     ("hub_import_native_app", {"jsonContent": "not json", "confirm": True}, "not valid JSON"),
                     ("hub_import_native_app", {"jsonContent": '{"a": 1}', "confirm": True}, "appReplacements"),
                     ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {"appLabel": '
@@ -14413,6 +14456,23 @@ def updated() {}
             assert other.get("fingerprint") == "sections not a list" \
                 and "page.hrefs" in str(other.get("note")) and "section='builtin_app_tools_apps'" in str(other.get("note")), \
                 f"an unknown page should fail with a note pointing at page.hrefs and the guide: {other}"
+            refused = self._native_app("form", {"steps": [{"kind": "open", "page": "noSuchPage"}]}, app_id, refused=True)
+            assert refused.get("error") == f"App {app_id} has no page named 'noSuchPage'", refused
+            # Deleted while disabled, the app comes back disabled and with every mode it was limited to.
+            self.client.call_tool("hub_manage_native_rules_and_apps", {
+                "tool": "hub_set_app_disabled", "args": {"appId": app_id, "disabled": True}})
+            deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {
+                "tool": "hub_delete_native_app", "args": {"appId": app_id, "confirm": True}})
+            assert deleted.get("success") is True, deleted
+            restored = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True}})
+            self._untrack_native_app(app_id)
+            app_id = restored.get("ruleId") or app_id
+            self.created_native_app_ids.append(str(app_id))
+            assert restored.get("success") is True and "so it is disabled again" in restored["note"], restored
+            back = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_app_config", "args": {"appId": app_id, "includeSettings": True}})
+            assert back["app"].get("disabled") is True and sorted(map(str, back["settings"].get("modes") or [])) == sorted(want), back
         finally:
             self._delete_native(app_id, gateway="hub_manage_native_rules_and_apps")
 

@@ -11211,10 +11211,10 @@ private List _rmDisabledRowIds(Map compiled, String key, List checkErrors) {
 }
 
 // RM's fixAppLabel derives the label from origLabel plus HTML status spans ((Stopped), (Paused), *BROKEN*, ...),
-// sometimes well after the state changes; the user only ever sets origLabel. A Basic Rule's span reads Paused, unbracketed. Only trailing status spans go, styled or
+// sometimes well after the state changes; the user only ever sets origLabel. A Basic Rule's span reads Paused, unbracketed, and an app limited to modes or times shows Restricted. Only trailing status spans go, styled or
 // classed; a span the user put in the name stays.
 private String _rmLabelName(label) {
-    (label?.toString() ?: '').replaceAll(/(?:\s*<span\b[^>]*>\s*(?:\*BROKEN\*|Paused|\((?:Not Installed|Stopped|Paused|Required Expression false|Repeating)\))\s*<\/span>)+\s*$/, '')
+    (label?.toString() ?: '').replaceAll(/(?:\s*<span\b[^>]*>\s*(?:\*BROKEN\*|Paused|Restricted|\((?:Not Installed|Not Set|Stopped|Paused|Required Expression false|Repeating)\))\s*<\/span>)+\s*$/, '')
 }
 
 /**
@@ -11289,6 +11289,10 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
         result.ruleFormat = _classicAppFormat(namespace, typeName)
     } else {
         def cs = _ruleCompiledState(appId)
+        // A new Button Rule holds no Rule Machine state until its own check first runs; a check that fails is reported below.
+        if (cs?.ruleFormat == null && !cs?.readError && _rmIsEditableRuleType(namespace, typeName)) {
+            try { _nrHandle(appId as Long).broken(); cs = _ruleCompiledState(appId) } catch (Exception ignored) { }
+        }
         if (cs?.ruleFormat != null) {
             read = true
             if (!ruleType) result.ruleFormat = cs.ruleFormat
@@ -11564,7 +11568,7 @@ private void _requireUiNavigationValid(Integer appId, String action, Map schema,
  * Wire-format rules verified live against firmware 2.5.0.123:
  *
  *   capability.X multiple=true → CSV: "8,9". JSON-array shape errors HTTP 500.
- *   enum         multiple=true → JSON-array: "[\"X\",\"Y\"]". CSV stores raw
+ *   any other    multiple=true → JSON-array: "[\"X\",\"Y\"]". CSV stores raw
  *       string after the next updateRule click (looks correct in storage
  *       but downstream readers expecting List get a String). The native UI
  *       uses JSON-array exclusively for any <select multiple> element
@@ -11597,14 +11601,14 @@ private Map _rmBuildSettingsBody(Integer appId, Map settingsMap, Map schema) {
         def isMulti = meta?.multiple == true
 
         // Serialize value: branch by input type for multi-value writes.
-        // Capability multi: CSV ("8,9"). Enum multi: JSON-array ('["X","Y"]').
+        // Capability multi: CSV ("8,9"). Any other multi (enum, mode): JSON-array ('["X","Y"]').
         // Everything else: toString.
         def serialized
         // The update endpoint takes a device picker's ids; sent as a map's or list's text
         // ("[9:Lamp]", "[728]") the hub answers 500.
         def val = isDevicePicker ? _devicePickerIds(rawVal) : rawVal
         if (val instanceof List) {
-            if (isEnum) {
+            if (!isDevicePicker && (isEnum || isMulti)) {
                 serialized = groovy.json.JsonOutput.toJson(val.collect { it?.toString() }.findAll { it != null })
             } else {
                 serialized = val.collect { it?.toString() }.findAll { it != null }.join(",")
@@ -13052,8 +13056,8 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 
 The `force` flag selects which hub admin-layer endpoint performs the delete:
 
-- **force=false (default)** — soft delete via `/installedapp/delete`. The hub refuses if the app has child apps or devices; the response includes `hubMessage` explaining why.
-- **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. No child safety checks.
+- **force=false (default)** — soft delete via `/installedapp/delete`. An app with child apps or child devices is refused and the error lists them: the hub deletes them with the app, and its backup does not hold them. If the hub itself refuses, `hubMessage` says why.
+- **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. The app's child apps and child devices are deleted too, and the note lists them.
 
 `stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule 2.0 its definition; a Visual Rule 1.0 is refused, because the hub keeps those read-only. A restore of any other app puts back its settings, not its state. An unfinished rule (an IF or Repeat with no end) whose backup holds no App Cloner export, as for every Button Rule, is refused with nothing cleared. Enable a disabled rule before it is restored in place, then disable it again. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
 

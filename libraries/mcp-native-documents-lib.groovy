@@ -609,7 +609,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         boolean wasPaused = _ndNativeFlag(beforeHealth, 'paused')
         Map pages = _nrRulePages(id)
         Map beforeState = _nrState(id)
-        if (pages.actions == 'selectActionsX' && beforeState.actNdx == null && !beforeState.actions && !beforeState.actionList) {
+        if (beforeState.actNdx == null && !beforeState.actions && !beforeState.actionList) {
             started = true
             _ndRender(id, pages.actions)
         }

@@ -924,6 +924,26 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.document.actions*.id == ['1']
     }
 
+    def 'the first edit of a rule with no action counter opens its actions page first'() {
+        given: 'a Rule Machine rule as hub_set_native_app creates it'
+        nativeState.remove('actNdx'); nativeState.remove('actions'); nativeState.remove('actionList')
+        def state = nativeState
+        script.metaClass._nrHandle = { Long id ->
+            def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings) {
+                Object selectActions(Map params) { if (state.actNdx == null) state.actNdx = 1; super.selectActions(params) }
+            }
+            child.stateOf = { -> state }
+            child
+        }
+        script.metaClass._nmUpsertAction = { Long id, Map value -> assert nativeState.actNdx == 1; events << 'action'; [success: true, id: '1'] }
+
+        when:
+        script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', fields: []]]], confirm: true])
+
+        then:
+        events.findAll { it instanceof String }.take(2) == ['selectActions', 'action']
+    }
+
     def 'existing Button Rule edits capture verified native recovery with default backups enabled'() {
         given:
         settingsMap.remove('backupBeforeRuleEdits')

@@ -1463,7 +1463,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: The soft `hub_delete_native_app` (force=false) returns `{success:true, message:...}`. The `force=true` call returns success via 302 redirect. `hub_list_rules` confirms rule gone both times.
+**Expected**: The soft `hub_delete_native_app` (force=false) returns `{success:true, message:...}`. The `force=true` call returns success via 302 redirect. `hub_list_rules` confirms rule gone both times. An app that does have children, such as a Button Controller with a Button Rule, is refused by the soft delete, which lists them and deletes nothing.
 
 ### T427 — Operator precedence round-trip with mixed AND/OR/XOR (left-to-right equal)
 
