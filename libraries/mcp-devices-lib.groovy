@@ -3934,8 +3934,7 @@ private String _selectCreatedDevice(Object created) {
 // empty body even when the link silently no-ops (seen live while the mesh was still re-establishing a
 // recently-rebooted peer). So the read-back keys on the SOURCE pair and classifies three outcomes:
 // linked (success), a confirmed no-op (FAILURE), and an unreadable mesh list (the only warn-not-fail).
-// The id/name are passed literally: the platform HTTP layer encodes the path, so pre-encoding here
-// would double-encode.
+// Both are ids, so they go into the path as they are.
 private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     Map beforeJson = _meshJson()
     def beforeList = (beforeJson?.localLinkedDevices instanceof List) ? beforeJson.localLinkedDevices : null
@@ -4001,7 +4000,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     }
 
     // Read-back with a short backoff for propagation lag. `linked` is a tri-state -- true (proven
-    // linked), false (proven still unlinked = silent no-op), null (mesh list unreadable / inconclusive).
+    // linked), false (proven still unlinked), null (mesh list unreadable / inconclusive).
     Boolean linked = null
     String newId = null
     String newName = null
@@ -4034,32 +4033,12 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
         if (attempt < 2) pauseExecution(500)
     }
 
-    // Outcome 2: confirmed silent no-op -- the hub accepted the GET but no link appeared.
-    if (linked == false) {
-        mcpLogError("device", "hub_create_device Hub Mesh link was a silent no-op (hub ${meshHubId}, device ${meshDeviceId}): source still in availableLinkedDevices with linkedLocally=false", null)
-        return [success: false,
-                error: "Linking the shared device (hub ${meshHubId}, device ${meshDeviceId}) did not take: the hub accepted the request but the device is still unlinked (availableLinkedDevices shows linkedLocally=false).",
-                note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
-                      "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
-                      "and retry. Check the peer in hub_get_hub_mesh peers[] (offline=false, warning=null). If it persists, " +
-                      "confirm this hub holds the peer's mesh token: get it from the peer's OWN hub_get_hub_mesh(includeToken=true) " +
-                      "and store it with hub_update_hub_mesh(peerHubId, peerToken)."]
+    // Still unlinked is a failure, and so is a thrown GET the read-back could not settle.
+    if (linked == false || (linked == null && linkThrew != null)) {
+        return _meshLinkFailure("device", "the shared device (hub ${meshHubId}, device ${meshDeviceId})", "availableLinkedDevices", linked, linkThrew)
     }
 
-    // Outcome 3a: the GET errored AND the read-back could not prove it linked -- unknown, not a definite
-    // failure (the timeout may have fired after the hub applied it). Fail, but say it MAY have applied.
-    if (linked == null && linkThrew != null) {
-        return [success: false,
-                error: "Hub call errored linking the shared device (hub ${meshHubId}, device ${meshDeviceId}): ${linkThrew}", outcomeUnknown: true,
-                note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
-                      "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
-                      "time to re-establish a peer connection after that peer reboots or updates. If it persists, confirm " +
-                      "the peer in hub_get_hub_mesh peers[] (offline=false, warning=null) and that this hub holds its mesh " +
-                      "token (store it with hub_update_hub_mesh(peerHubId, peerToken), read from the peer's OWN " +
-                      "hub_get_hub_mesh(includeToken=true))."]
-    }
-
-    // Outcome 3b: could not prove linked OR not-linked (mesh list unreadable / ambiguous) -- warn, don't fail.
+    // Could not prove linked OR not-linked (mesh list unreadable / ambiguous) -- warn, don't fail.
     def warnings = []
     if (linked == null) {
         warnings << "Sent the link request, but could not confirm it against hub_get_hub_mesh availableLinkedDevices (read-back lag or an unreadable mesh list). Verify with hub_get_hub_mesh."
@@ -4928,4 +4907,82 @@ def _toolDisplayMeta_partDevices() {
         hub_get_compatible_devices: [title: "Search Compatible Devices", summary: "Search Hubitat's compatible-device catalog for models and pairing/reset instructions."],
         hub_delete_device: [title: "Delete Device", summary: "Permanently delete a device from the hub (no undo)."]
     ]
+}
+
+// The hub_get_tool_guide(section='hub_admin_write_devices') body. Its own section, not part of
+// hub_admin_write: one string constant is capped at 65,535 bytes.
+private String _deviceWriteGuideSection() {
+    return '''## Device Write Tools (commands, swap, replace, create)
+
+Deleting a device is in hub_get_tool_guide(section='hub_admin_write_destructive').
+
+### hub_call_device_command
+
+Use it to actuate or control a device; for read-only checks use hub_get_device. For more than one device pass `commands` (max 20) rather than calling it repeatedly: one round trip instead of N.
+
+**Uncertain command outcome:** `outcomeUnknown: true` means the native command request failed without proving whether the device acted. Read the device state or event history before deciding whether to retry; blindly repeating a non-idempotent command can apply it twice.
+
+**Response `state` snapshot (single-device form only -- the `commands` form returns none).** Returns a native `state` snapshot with per-attribute values and freshness timestamps after dispatch. It may still show the previous state if the driver has not reported the effect. To confirm the resulting state, pass `waitFor` and check convergence, or read hub_get_device separately. With `waitFor`, the snapshot follows polling and the `waitFor` result reports whether the expected value converged. Native command rejection returns success: false for both selected and bypass-accessible devices.
+
+**Z-Wave command-class commands** (a raw command the driver does not offer) go through `hub_call_zwave(action='cc_command')`, not this tool.
+
+**`parameters` arg.** Omit for no-arg commands like on/off. Give them in the order the command declares them. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{\"hue\":0,\"saturation\":100,\"level\":50}"]`) and coerced hub-side.
+
+**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs from 100 to 30000 (default 5000) and pollIntervalMs from 50 to 5000 (default 250, clamped to timeoutMs). It queues concurrent MCP calls until it ends. A 2026-07-28 client's command runs in the background, so the wait is not cut at the request deadline and the call continues until it ends. A 2025-11-25 client's wait, and one the hub could not schedule in the background (it refuses once this app holds more than 75 jobs), runs in its request and ends by the deadline the way hub_get_device's does: `budgetLimited: true` means the command was sent, so confirm the rest with a read instead of sending it again.
+
+A malformed `waitFor` spec, including an unknown key (named in the error), is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`, because the hub's metadata lists only attributes the device has reported.
+
+**`commands` arg (several devices in one call).** Up to 20 entries of `{deviceId, command, parameters?}`, sent in the order given. Reach for it whenever an intent touches more than one device ("turn off the kitchen lights", "close all the shades"): the per-call round trip -- not the hub actuating the device -- is nearly the whole cost. Measured on a live hub over LAN: one command ~1.0s end to end; six sent separately ~4.4s (~0.73s each); the same six Z-Wave switches as one batch ~1.5s; a batch of 1, 2 or 4 flat at ~0.95s. Firing separate calls in parallel does NOT help; the hub serialises them anyway. Devices behind a bridge carry real per-device time that batching cannot remove -- six Bond-bridged shades batched came back at ~2.75s, against ~5.0s sent separately.
+
+- **Mutually exclusive with `deviceId`/`command`**, and cannot be combined with `waitFor` -- that would block a hub thread per device.
+- **Batch entries return no state snapshot.** Confirm with hub_list_devices `deviceIds` + `waitFor`: one call to fire, one to confirm each target state (a waitFor applies one condition to every listed device).
+- **What it does NOT change.** The hub still actuates the devices one at a time, so they do not all move simultaneously. What disappears is the protocol overhead, not the hub's own work.
+- **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- an unknown key in an entry (named in the error), a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
+- **A very large batch of slow bridged devices can outlast the relay time budget.** A 2026-07-28 client continues it automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail. Re-send only that in a new call, replacing a parameter that reads redacted with the value you sent (a redaction marker is refused); the attempted entries already went.
+- **Groups and scenes are better for a set you command repeatedly** -- one device to command, with the hub doing the fan-out. `commands` is for the set nobody defined in advance: the arbitrary collection of devices a spoken sentence resolves to, which cannot be anticipated as a group without predicting the sentence.
+
+### hub_call_device_swap
+
+Runs the hub's own Swap Device: use it to move automations onto new hardware or swap out a failing device without editing each automation.
+
+The hub exchanges the two device records' identities -- name, label, network id, driver, room, notes and current state; event history stays with the id -- and leaves every app and rule reference on its id. Afterwards `fromDeviceId` (the id its apps use) is the replacement hardware, and `toDeviceId` holds the old device's identity, so any app that used `toDeviceId` now runs on the OLD hardware. Before swapping, call it with `review: true` (no `confirm`): it swaps nothing and returns both sides as the hub reviews them, each with its current name, `apps` and any `missingFeatures`. Then call again with `confirm: true` to apply.
+
+The swap result gives `fromDevice` and `toDevice`, each with its id, its name after the swap and `apps`, the hub's own list of the apps that use that id. The list includes this MCP server and the hub's automatic dashboards (All Devices, Devices without room), so an entry does not always mean an automation. A side's `missingFeatures` (present only when non-empty) lists the functions the hardware these apps would move to lacks, compared device to device (whether an app uses them is not checked): `fromDevice.missingFeatures` are the original's functions the replacement lacks, `toDevice.missingFeatures` the replacement's functions the original lacks. If the hub's review lacks either device's app or function list, nothing is swapped and `error` names the missing list.
+
+The two devices must share at least one function (Switch, SwitchLevel, ...). When the hub refuses a pair, `error` is the hub's own reason, usually with `notEligible` (ids the hub does not offer for swapping) or `compatibleOptions` (up to 30 devices that would work, among those MCP can access; `compatibleOptionCount` is the full count). A device owned by an app, including every virtual device made with `hub_manage_virtual_device`, is never eligible. Running the swap again reverses it, so never retry when the result has `outcomeUnknown: true` (the hub did not confirm it) -- compare both devices with `hub_get_device` first.
+
+### hub_call_device_replace
+
+DESTRUCTIVE. Re-points `oldDeviceId` onto `newDeviceId`'s node; the new hardware adopts the OLD id, so the old device's rules and dashboard tiles stay intact. Use when a Z-Wave/Zigbee device died and you paired a compatible replacement.
+
+Differs from `hub_call_device_swap`, which keeps BOTH devices and exchanges their identities (the replacement takes over the old id; the old device moves to the replacement's id).
+
+**Two-step flow:**
+1. Call with `listOptions=true` first to read the hub's compatible replacement candidates for `oldDeviceId` (read-only, no confirm).
+2. Pick one as `newDeviceId`, then call again with `confirm=true`.
+
+**Apply-path pre-flight** (in addition to the standard destructive checklist above — backup <24h, user approval, `confirm=true`): a compatible `newDeviceId`.
+
+**Parameters:**
+- `oldDeviceId` — the device to replace; its id is preserved. Comes from `hub_list_devices`.
+- `newDeviceId` — the compatible replacement device; its hardware is adopted under the old id. Required to apply; omit when `listOptions=true`.
+- `confirm` — required to apply (omit for `listOptions`); must be true. Confirms a backup <24h + user approval (see the standard destructive checklist above).
+
+### hub_create_device
+
+Creates a device from a driver TYPE id (the `id` from `hub_list_drivers(include='all')`). Requires the Write master + `confirm=true`. Scope and routing:
+
+- For built-in LAN/integration/cloud and software/component drivers with no pairing flow.
+- NOT for Z-Wave/Zigbee/Matter hardware -- pair those with `hub_call_zwave`/`zigbee`/`matter`. A radio driver created here is a non-functional orphan shell; the response warns.
+- For MCP-managed virtual devices use `hub_manage_virtual_device` instead.
+- A create the hub answers without a real device id (it returns id 0 for a driver it cannot instantiate) is `success: false`: nothing was created, so check the driver.
+
+**MQTT import** (the hub's MQTT device import, for a broker connection already set up on the hub):
+- `mqttRead: {}` (read-only, no `confirm`): `connections` ([{sourceKey, alias, brokerUri, connected}]; a login removed from brokerUri adds `redacted: true`) and the hub's `capabilities` ([{name, attributes, commands, attributeDetails, ...}]); an import's `capabilities` takes the `name` values.
+- `mqttRead: {type, sourceKey}` with type `ha`, `zigbee` or `tasmota`: that connection's detected `devices` as the hub lists them (ha rows carry `sourceId`; zigbee and tasmota rows carry `rootTopic`, a suggested `label` and `capabilities`, tasmota also `commandPrefix` and `relayCount`). Type `manual` returns the connection's `topics`. A row with `imported: true` is already a device. Both carry `total` and page 50 at a time (`nextCursor` goes back as `cursor`). An unknown sourceKey is refused with the hub's sourceKeys.
+- `mqttRead: {type:'manual', deviceId}`: one manually imported device's topics and mappings as `device`.
+- `mqttImport` (needs `confirm: true`) creates devices from those rows: `{type:'ha', sourceKey, sourceIds:[...], labelsBySourceId?:{sourceId: label}}`; `{type:'zigbee', sourceKey, rootTopic, label, capabilities:[...]}`; `{type:'tasmota', sourceKey, rootTopic, commandPrefix, relayCount, label, capabilities}`; `{type:'manual', sourceKey, rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?}`, where the hub needs a state mapping for an attribute of every capability and a command mapping for every command (topic to attribute, topic to {payload: value}, command to topic, command to payload; `stateValueMappings` runs the opposite way to the {value: payload} `defaultValueMappings` in the hub's capabilities). An unknown key is refused, and so is a `sourceIds` or `rootTopic` value that `mqttRead` does not list (`manual` takes any topic). The result gives `deviceId` (ha: `devices` [{sourceId, deviceId}] and `deviceIds`); the hub's `error` comes back as `success: false`, and an ha import that leaves some sourceIds out lists them in `failedSourceIds`. A row already imported is not counted as new and does not join this server's device selection: ha lists those in `alreadyImported` ([{sourceId, deviceId}]) and sends nothing when all were; a zigbee or tasmota rootTopic is not sent again (the hub would make a second device) and the result says `alreadyImported: true` with its `deviceId`.
+- To change a manually imported device, send `mqttImport: {type:'manual', deviceId, ...}` with only the fields to change; the device keeps its id. A mapping object you send replaces the whole current one.
+- Imported devices join this server's device selection, as other created devices do.
+'''
 }

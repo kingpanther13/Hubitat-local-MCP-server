@@ -1420,8 +1420,10 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == null  // the dispatcher adds isError to every success:false result
+        !result.containsKey('outcomeUnknown')
         result.error.contains('did not take')
+        result.error.contains('availableLinkedDevices still shows linkedLocally=false')
+        !result.note.contains('MAY have applied')
         and: 'the note leads with the transient re-establish/retry guidance, with the peer-token store as the persistent-cause fallback'
         result.note.toLowerCase().contains('retry')
         result.note.toLowerCase().contains('re-establish')
@@ -1458,15 +1460,15 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == null
         result.error.contains('linking the shared device')
+        result.error.contains('Hub API 500')
         result.note.contains('MAY have applied')
         result.outcomeUnknown == true
         result.note.contains('hub_get_hub_mesh')
     }
 
-    // A throw whose read-back PROVES the source is still unlinked is a definite no-op failure.
-    def "toolCreateDevice mesh link FAILS definitively when createLinked throws but the read-back proves it did not link"() {
+    // A thrown call may still land after the read-back, so the note keeps the warning.
+    def "toolCreateDevice mesh link fails but says it may still land when createLinked throws and the read-back shows it unlinked"() {
         given:
         hubGet.register('/device/createLinked/HUB-A/42') { params -> throw new RuntimeException('Hub API 500') }
         hubGet.register('/hub2/hubMeshJson') { params ->
@@ -1481,8 +1483,10 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == null
-        result.error.contains('did not take')
+        result.error.contains('Hub API 500; ')
+        result.error.contains('still shows linkedLocally=false')
+        result.note.contains('MAY have applied')
+        result.outcomeUnknown == true
     }
 
     def "toolCreateDevice rejects mixing deviceTypeId with the meshSource pair"() {

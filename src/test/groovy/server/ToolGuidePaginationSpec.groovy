@@ -37,7 +37,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
 
         and: 'discovering the key space -- the documented purpose -- is served on the very first page'
         (first.payload.availableSections as List).contains('hub_admin_write')
-        (first.payload.availableSubSections['hub_admin_write'] as List).contains('hub_admin_write_devices')
+        (first.payload.availableSubSections['hub_admin_write'] as List).contains('hub_admin_write_radios')
 
         and: 'the caller is told there is more, and how to get it'
         first.payload.nextCursor != null

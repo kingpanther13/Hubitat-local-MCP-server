@@ -495,6 +495,39 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.note.contains('STALE local copy')
     }
 
+    @spock.lang.Unroll
+    def "hub_set_variable shares and unshares a name with reserved characters, encoded as the hub's page does (#name)"() {
+        given: 'the mesh read-back reflects the applied state'
+        script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: true] }
+        boolean shared = false
+        hubGet.register("/hub2/addVarToMesh/${wire}".toString()) { params -> shared = true; '' }
+        hubGet.register("/hub2/removeVarFromMesh/${wire}".toString()) { params -> shared = false; '' }
+        hubGet.register('/hub2/hubMeshJson') { params ->
+            groovy.json.JsonOutput.toJson([sharedHubVariables: shared ? [[name: name]] : []])
+        }
+
+        when:
+        def sharedResult = script.toolSetVariable([name: name, meshShared: true])
+        def unsharedResult = script.toolSetVariable([name: name, meshShared: false])
+
+        then: 'both calls hit the encoded path and confirm against the read-back'
+        hubGet.calls*.path.findAll { !it.endsWith('hubMeshJson') } == ["/hub2/addVarToMesh/${wire}".toString(), "/hub2/removeVarFromMesh/${wire}".toString()]
+        sharedResult.success == true
+        sharedResult.meshShareConfirmed == true
+        unsharedResult.success == true
+        unsharedResult.meshShareConfirmed == true
+
+        where:
+        name          || wire
+        'vacationMode'|| 'vacationMode'
+        'BH_Q?'       || 'BH_Q%3F'
+        'BH_A/B'      || 'BH_A%2FB'
+        'two words'   || 'two%20words'
+        '50%'         || '50%25'
+        'No #1'       || 'No%20%231'
+        'a+b&c=d'     || 'a%2Bb%26c%3Dd'
+    }
+
     def "hub_set_variable share (meshShared=true) does NOT carry the unshare caution; unshare does"() {
         given: 'the mesh read-back reflects the applied state (so both legs confirm rather than fail)'
         script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: true] }
@@ -888,6 +921,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable removes an existing rule_engine variable and reports the previous value"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [scratch_var: 'to-be-removed', keep_me: 42]
 
         when:
@@ -993,6 +1027,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         // whether Hubitat persists state at the end of an execution.
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [target_var: 'will-go', sibling: 'stays']
         def originalMapRef = stateMap.ruleVariables
 
@@ -1014,6 +1049,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         // silently break the rule. The tool must surface the breakage and require opt-in.
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
 
         and: 'a child rule that references shared_var in a condition'
@@ -1049,6 +1085,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable refuses when 2 child rule apps reference the variable (plural)"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
 
         and: 'two child rules each referencing shared_var'
@@ -1084,6 +1121,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable proceeds with force=true and reports brokenConsumers"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
         def consumer = new support.TestChildApp(id: 42L, label: 'Acknowledged Breakage')
         consumer.ruleData = [
@@ -1110,6 +1148,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable proceeds normally when no child rules reference the variable"() {
         given: 'a child rule that does NOT mention the variable being deleted'
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [orphan_var: 'safe-to-delete']
         def unrelated = new support.TestChildApp(id: 7L, label: 'Unrelated Rule')
         unrelated.ruleData = [
@@ -1271,6 +1310,28 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('does not exist')
+    }
+
+    def "#tool says a failed variable lookup is a failed lookup, not a missing variable"() {
+        given:
+        enableWrite()
+        stateMap.ruleVariables = [counter: 5]
+        script.metaClass.getGlobalVar = { String n -> throw new IllegalStateException('SDK read unavailable') }
+
+        when:
+        def result = script."$method"([name: 'counter', confirm: true])
+
+        then: 'a rule_engine variable of the same name is not deleted in its place'
+        stateMap.ruleVariables == [counter: 5]
+        result.success == false
+        result.error == "${tool}: could not read whether 'counter' is a hub variable: SDK read unavailable".toString()
+        result.note.startsWith('Nothing was changed; retry.')
+
+        where:
+        tool                   | method
+        'hub_create_connector' | 'toolCreateConnector'
+        'hub_delete_connector' | 'toolRemoveConnector'
+        'hub_delete_variable'  | 'toolDeleteHubVariable'
     }
 
     def "hub_create_connector is a no-op when a connector already exists"() {
@@ -1778,28 +1839,209 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.warnings == null
     }
 
-    def "hub_create_variable mesh link passes the name segment LITERALLY (not pre-encoded -- the platform layer encodes the path)"() {
-        given: 'a non-ASCII name, a FRESH link (offered before, mirror appears after): the path segment reaches the HTTP layer literal, since pre-encoding double-encodes'
+    @spock.lang.Unroll
+    def "hub_create_variable mesh link encodes the name segment as the hub's page does (#meshName)"() {
+        given: 'a FRESH link (offered before, mirror appears after)'
         enableWrite()
         def done = false
-        hubGet.register('/hub2/createLinkedHubVar/HUB-A/café') { params -> done = true; '' }
+        hubGet.register("/hub2/createLinkedHubVar/HUB-A/${wire}".toString()) { params -> done = true; '' }
         hubGet.register('/hub2/hubMeshJson') { params ->
-            done ? '{"localLinkedHubVariables":[{"name":"café on Peer","sourceVarName":"café","sourceHubId":"HUB-A"}],"availableLinkedHubVariables":[]}'
-                 : '{"localLinkedHubVariables":[],"availableLinkedHubVariables":[{"hubId":"HUB-A","name":"café","linkedLocally":false}]}'
+            groovy.json.JsonOutput.toJson(done
+                ? [localLinkedHubVariables: [[name: "${meshName} on Peer".toString(), sourceVarName: meshName, sourceHubId: 'HUB-A']], availableLinkedHubVariables: []]
+                : [localLinkedHubVariables: [], availableLinkedHubVariables: [[hubId: 'HUB-A', name: meshName, linkedLocally: false]]])
         }
 
         when:
-        def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: 'café', confirm: true])
+        def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: meshName, confirm: true])
 
         then:
-        hubGet.calls.any { it.key == '/hub2/createLinkedHubVar/HUB-A/café' }
+        hubGet.calls*.path.contains("/hub2/createLinkedHubVar/HUB-A/${wire}".toString())
         result.success == true
+        result.name == "${meshName} on Peer".toString()
+
+        where:
+        meshName    || wire
+        'porchTemp' || 'porchTemp'
+        'café'      || 'caf%C3%A9'
+        'Q?'        || 'Q%3F'
+        'A/B'       || 'A%2FB'
+    }
+
+    private static final String HUB_B = 'a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d'
+
+    static class HubRefusal extends RuntimeException {
+        Map response = [status: 400, data: '{"message":"Unknown hub"}']
+        HubRefusal() { super('HTTP 400') }
+    }
+
+    // `slow`: the first read after the call still shows the old source.
+    // As measured on 2.5.3: a relink renames the local variable to "<source> on <peer>". Rules and taken names are in NativeHubVariablesSpec.
+    // One linked variable (temp from HUB-A) and what HUB_B offers; the relink endpoint moves the link unless told not to.
+    private Map stubRelink(Map opts = [:]) {
+        Map mesh = [localLinkedHubVariables: [[name: 'temp on Attic', sourceVarName: 'temp', sourceHubId: 'HUB-A', type: 'number']] + (opts.alsoLinked ?: []),
+                    availableLinkedHubVariables: [[hubId: HUB_B, name: 'Q? /x', hubName: 'Barn', linkedLocally: opts.alsoLinked != null]]]
+        hubGet.register('/hub2/hubMeshJson') { params ->
+            String now = mesh.unreadable ? '' : groovy.json.JsonOutput.toJson(mesh)
+            if (mesh.remove('slow')) mesh.localLinkedHubVariables[0] = [name: 'Q? /x on Barn', sourceVarName: 'Q? /x', sourceHubId: HUB_B, type: 'number']
+            return now
+        }
+        hubGet.register('/hub2/variables') { params ->
+            groovy.json.JsonOutput.toJson([variables: [[name: 'temp on Attic', type: 'integer', value: '5', linked: true, sourceIp: '10.0.0.2', usedBy: [], connectorUsedBy: []]]])
+        }
+        hubGet.register("/hub2/updateLinkedHubVar/temp%20on%20Attic/${HUB_B}/Q%3F%20%2Fx".toString()) { params ->
+            if (opts.refused) throw new HubRefusal()
+            if (opts.unreadableAfter) mesh.unreadable = true
+            if (opts.slow) mesh.slow = true
+            else if (!opts.noop) mesh.localLinkedHubVariables[0] = [name: 'Q? /x on Barn', sourceVarName: 'Q? /x', sourceHubId: HUB_B, type: 'number']
+            if (opts.fails) throw new RuntimeException('Read timed out')
+            ''
+        }
+        return mesh
+    }
+
+    private List relinkCalls() { hubGet.calls.findAll { it.path.startsWith('/hub2/updateLinkedHubVar/') } }
+
+    def "hub_set_variable links a linked variable to another source and returns its name afterwards"() {
+        given:
+        enableWrite()
+        stubRelink()
+
+        when:
+        def result = script.toolSetVariable([name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x'])
+
+        then:
+        relinkCalls().size() == 1
+        result == [success: true, name: 'Q? /x on Barn', sourceName: 'Q? /x', sourceHubId: HUB_B, linked: true,
+                   previousSourceName: 'temp', previousSourceHubId: 'HUB-A', previousName: 'temp on Attic',
+                   note: 'Change events from before the rename stay under variable:temp on Attic; later ones are under variable:Q? /x on Barn.']
+    }
+
+    @spock.lang.Unroll
+    def "hub_set_variable relink fails when #label"() {
+        given:
+        enableWrite()
+        stubRelink(opts)
+
+        when:
+        def result = script.toolSetVariable([name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x'])
+
+        then:
+        relinkCalls().size() == 1
+        result.success == false
+        result.error.contains(needle)
+        result.note.contains('hub_get_hub_mesh')
+
+        where:
+        label                                        | opts                                                                                                                   | needle
+        'the hub keeps the old source'               | [noop: true]                                                                                                           | 'The hub answered the call'
+        'the call fails and the link did not change' | [noop: true, fails: true]                                                                                              | 'Read timed out'
+        'the lists cannot be read back'              | [unreadableAfter: true]                                                                                                | 'The hub answered the call'
+        'the call fails and the lists are unreadable' | [unreadableAfter: true, fails: true]                                                                                   | 'failed (Read timed out), and the Hub Mesh lists could not be read back'
+        'only another variable has that source'      | [noop: true, alsoLinked: [[name: 'other on Barn', sourceVarName: 'Q? /x', sourceHubId: 'a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d']]] | 'does not show the new source'
+    }
+
+    def "hub_set_variable relink waits for a link that shows late"() {
+        given:
+        enableWrite()
+        stubRelink(slow: true)
+
+        when:
+        def result = script.toolSetVariable([name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x'])
+
+        then:
+        result.success == true
+        result.name == 'Q? /x on Barn'
+        result.previousName == 'temp on Attic'
+    }
+
+    def "hub_set_variable relink refused by the hub says nothing changed, with the hub's reason"() {
+        given:
+        enableWrite()
+        stubRelink(refused: true)
+
+        when:
+        def result = script.toolSetVariable([name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x'])
+
+        then:
+        result.success == false
+        result.error.contains('Unknown hub')
+        result.note == 'Nothing was changed.'
+    }
+
+    def "hub_set_variable relink sends nothing when the Hub Mesh lists cannot be read first"() {
+        given:
+        enableWrite()
+        stubRelink().unreadable = true
+
+        when:
+        def result = script.toolSetVariable([name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x'])
+
+        then:
+        result.success == false
+        result.error.contains('nothing was changed')
+        relinkCalls().isEmpty()
+    }
+
+    def "hub_set_variable relink succeeds when the call timed out after the link moved"() {
+        given:
+        enableWrite()
+        stubRelink(fails: true)
+
+        expect:
+        script.toolSetVariable([name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x']).success == true
+    }
+
+    @spock.lang.Unroll
+    def "hub_set_variable relink is refused before any change: #needle"() {
+        given:
+        enableWrite()
+        stubRelink()
+
+        when:
+        script.toolSetVariable(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(needle)
+        relinkCalls().isEmpty()
+
+        where:
+        args                                                                                                                   | needle
+        [name: 'temp on Attic', meshSourceHubId: 'HUB-A']                                                                      | 'needs BOTH meshSourceHubId and meshSourceName'
+        [name: 'temp on Attic', meshSourceName: 'temp']                                                                        | 'needs BOTH meshSourceHubId and meshSourceName'
+        [name: 'plain', meshSourceHubId: 'HUB-A', meshSourceName: 'temp']                                                      | "'plain' is not a linked Hub Mesh variable"
+        [name: 'temp on Attic', meshSourceHubId: 'HUB-A', meshSourceName: 'temp']                                              | 'is already linked to'
+        [name: 'temp on Attic', meshSourceHubId: 'HUB-A', meshSourceName: 'nope']                                              | 'No shared variable with hubId HUB-A'
+        [name: 'temp on Attic', value: 1, meshSourceHubId: 'HUB-A', meshSourceName: 'x']                                       | 'run on their own'
+        [name: 'temp on Attic', meshShared: true, meshSourceHubId: 'HUB-A', meshSourceName: 'x']                               | 'run on their own'
+        [name: 'temp on Attic', increment: 1, meshSourceHubId: 'HUB-A', meshSourceName: 'x']                                   | 'increment runs on its own'
+    }
+
+    @spock.lang.Unroll
+    def "hub_set_variable relink through dispatch returns #label as isError=#isError (useGateways=#useGateways)"() {
+        given:
+        enableWrite()
+        settingsMap.useGateways = useGateways
+        stubRelink(noop: noop)
+
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 'temp on Attic', meshSourceHubId: HUB_B, meshSourceName: 'Q? /x'])
+
+        then:
+        (response.result.isError == true) == isError
+        mcpDriver.parseInner(response).success == !isError
+
+        where:
+        label     | noop  | isError | useGateways
+        'a link'  | false | false   | true
+        'a link'  | false | false   | false
+        'a no-op' | true  | true    | true
     }
 
     // Item: linking an already-linked source must NOT issue a fresh GET nor claim a fresh success --
-    // it returns alreadyLinked:true with the existing local mirror name resolved.
+    // it returns alreadyLinked:true with the existing linked variable name resolved.
     def "hub_create_variable mesh link short-circuits with alreadyLinked when the source is already linked (no GET)"() {
-        given: 'the available row is already flagged linkedLocally:true and a local mirror exists'
+        given: 'the available row is already flagged linkedLocally:true and a linked variable exists'
         enableWrite()
         hubGet.register('/hub2/createLinkedHubVar/HUB-A/porchTemp') { params -> '' }
         hubGet.register('/hub2/hubMeshJson') { params ->
@@ -1821,8 +2063,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         !hubGet.calls.any { it.key == '/hub2/createLinkedHubVar/HUB-A/porchTemp' }
     }
 
-    def "hub_create_variable mesh link reports alreadyLinked (not 'not offered') when the source left availableLinkedHubVariables but a local mirror exists"() {
-        given: 'a linked source LEAVES availableLinkedHubVariables; the local mirror is the only evidence'
+    def "hub_create_variable mesh link reports alreadyLinked (not 'not offered') when the source left availableLinkedHubVariables but a linked variable exists"() {
+        given: 'a linked source LEAVES availableLinkedHubVariables; the linked variable is the only evidence'
         enableWrite()
         hubGet.register('/hub2/createLinkedHubVar/HUB-A/porchTemp') { params -> '' }
         hubGet.register('/hub2/hubMeshJson') { params ->
@@ -1835,7 +2077,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         when:
         def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: 'porchTemp', confirm: true])
 
-        then: 'recognized as already linked via the local mirror, not rejected as unoffered; no fresh GET'
+        then: 'recognized as already linked via the linked variable, not rejected as unoffered; no fresh GET'
         result.success == true
         result.alreadyLinked == true
         result.name == 'porchTemp on Peer'
@@ -1843,7 +2085,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         !hubGet.calls.any { it.key == '/hub2/createLinkedHubVar/HUB-A/porchTemp' }
     }
 
-    def "hub_create_variable mesh link alreadyLinked warns when the local mirror name cannot be resolved"() {
+    def "hub_create_variable mesh link alreadyLinked warns when the linked variable name cannot be resolved"() {
         given: 'the available row shows linkedLocally:true but no local row surfaces'
         enableWrite()
         hubGet.register('/hub2/createLinkedHubVar/HUB-A/porchTemp') { params -> '' }
@@ -1882,17 +2124,17 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         when:
         def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: 'porchTemp', confirm: true])
 
-        then: 'linked via the linkedLocally flag, but no local row resolved -> name falls back to the source name WITH a caution that it may not identify the mirror'
+        then: 'linked via the linkedLocally flag, but no local row resolved -> name falls back to the source name WITH a caution that it may not identify it'
         result.success == true
         result.name == 'porchTemp'
         result.sourceName == 'porchTemp'
         result.sourceHubId == 'HUB-A'
         result.linked == true
         result.warnings != null
-        result.warnings.any { it.toLowerCase().contains('mirror name') }
+        result.warnings.any { it.toLowerCase().contains('local name did not resolve') }
     }
 
-    def "hub_create_variable mesh link warns when the source row disappears but no local mirror resolves"() {
+    def "hub_create_variable mesh link warns when the source row disappears but no linked variable resolves"() {
         given: 'the source is offered pre-call, then leaves availableLinkedHubVariables after the link, with no local row surfacing'
         enableWrite()
         def done = false
@@ -1907,13 +2149,13 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         when:
         def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: 'porchTemp', confirm: true])
 
-        then: 'row-disappeared (offered pre-call) proves the link, but the bare source name comes back with a mirror-name caution'
+        then: 'row-disappeared (offered pre-call) proves the link, but the bare source name comes back with a name caution'
         result.success == true
         result.linked == true
         result.name == 'porchTemp'
         result.sourceName == 'porchTemp'
         result.warnings != null
-        result.warnings.any { it.toLowerCase().contains('mirror name') }
+        result.warnings.any { it.toLowerCase().contains('local name did not resolve') }
     }
 
     // Outcome 2 (silent no-op): 200 from the GET but the source stays in availableLinkedHubVariables
@@ -1934,8 +2176,10 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains('did not take')
+        result.error.contains('availableLinkedHubVariables still shows linkedLocally=false')
+        !result.note.contains('MAY have applied')
+        !result.containsKey('outcomeUnknown')
         and: 'the note leads with the transient re-establish/retry guidance, with the peer-token store as the persistent-cause fallback'
         result.note.toLowerCase().contains('retry')
         result.note.toLowerCase().contains('re-establish')
@@ -1973,13 +2217,14 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains('linking the shared variable')
+        result.error.contains('Hub API 500')
         result.note.contains('MAY have applied')
+        result.outcomeUnknown == true
         result.note.contains('hub_get_hub_mesh')
     }
 
-    def "hub_create_variable mesh link FAILS definitively when the GET throws but the read-back proves it did not link"() {
+    def "hub_create_variable mesh link fails but says it may still land when the GET throws and the read-back shows it unlinked"() {
         given:
         enableWrite()
         hubGet.register('/hub2/createLinkedHubVar/HUB-A/porchTemp') { params -> throw new RuntimeException('Hub API 500') }
@@ -1995,8 +2240,10 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
-        result.error.contains('did not take')
+        result.error.contains('Hub API 500; ')
+        result.error.contains('still shows linkedLocally=false')
+        result.note.contains('MAY have applied')
+        result.outcomeUnknown == true
     }
 
     def "hub_create_variable mesh link rejects mixing with a create field"() {
@@ -2171,14 +2418,14 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.error.contains("the hub accepted the delete, but 'stuck' still exists")
     }
 
-    // -------- toolDeleteHubVariable Hub Mesh linked-mirror unlink --------
-    // A linked mirror is a normal local hub var whose DECORATED name ("<src> on <peer>") is what the
-    // caller passes. The hub's generic in-use registry ALWAYS marks a mirror in-use (the mesh link
-    // itself), so unlink keys on the mesh row's inUseByApps, not the registry. Mesh rows come from
+    // -------- toolDeleteHubVariable Hub Mesh linked-variable unlink --------
+    // A linked variable is a normal local hub var whose DECORATED name ("<src> on <peer>") is what the
+    // caller passes. Unlink keys on the mesh row's inUseByApps, not the registry (on 2.5.3 the
+    // registry lists the Hub mesh app for a SHARED variable, not for a linked one). Mesh rows come from
     // /hub2/hubMeshJson localLinkedHubVariables[].
 
-    private void stubMirror(Map meshRow) {
-        stubDeletableHubVar('porchTemp on Peer', [linked: true, sourceName: 'Peer', usedBy: [[id: 1, label: 'Hub Mesh']]])
+    private void stubMirror(Map meshRow, List usedBy = []) {
+        stubDeletableHubVar('porchTemp on Peer', [linked: true, sourceName: 'Peer', usedBy: usedBy])
         hubGet.register('/hub2/hubMeshJson') { params ->
             groovy.json.JsonOutput.toJson([localLinkedHubVariables: [
                 [name: 'porchTemp on Peer', sourceVarName: 'porchTemp', sourceHubId: 'HUB-A', sourceHubName: 'Peer', type: 'Number'] + meshRow
@@ -2186,15 +2433,15 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         }
     }
 
-    def "hub_delete_variable unlinks a Hub Mesh mirror (inUseByApps=false) without force, bypassing the generic in-use guard"() {
-        given: 'the registry marks the mirror in use (the mesh link), but its mesh row reports no real consumer'
+    def "hub_delete_variable unlinks a Hub Mesh linked variable (inUseByApps=false) without force"() {
+        given: 'its mesh row reports no consumer'
         enableWrite()
         stubMirror([inUseByApps: false])
 
         when:
         def result = script.toolDeleteHubVariable([name: 'porchTemp on Peer', confirm: true])
 
-        then: 'the delete happened, acknowledging the mesh link'
+        then:
         varPosts == [[path: '/hub2/variables/remove', body: [name: 'porchTemp on Peer', acknowledgeUse: true]]]
         result.success == true
         result.deleted == true
@@ -2208,7 +2455,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "hub_delete_variable refuses to unlink a Hub Mesh mirror whose use is #state without force"() {
+    def "hub_delete_variable refuses to unlink a Hub Mesh linked variable whose use is #state without force"() {
         given:
         enableWrite()
         stubMirror(meshRow)
@@ -2216,10 +2463,10 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         when:
         script.toolDeleteHubVariable([name: 'porchTemp on Peer', confirm: true])
 
-        then: 'refused before any POST; the message names the mirror nature and why'
+        then: 'refused before any POST; the message says that it is linked and why'
         def ex = thrown(IllegalArgumentException)
         varPosts.isEmpty()
-        ex.message.contains('linked mirror')
+        ex.message.contains('Hub Mesh variable linked to')
         ex.message.contains('untouched')
         ex.message.contains(phrase)
         ex.message.contains('force=true')
@@ -2230,7 +2477,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'unknown' | [:]                   | 'could not confirm'
     }
 
-    def "hub_delete_variable force=true unlinks a Hub Mesh mirror even when a real app uses it (inUseByApps=true)"() {
+    def "hub_delete_variable force=true unlinks a Hub Mesh linked variable even when a real app uses it (inUseByApps=true)"() {
         given:
         enableWrite()
         stubMirror([inUseByApps: true])
@@ -2332,8 +2579,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'time'     | '9999-99-99T08:15:00.000-0500'
     }
 
-    // Unverified shape: no linked mirror has been captured live; linked/sourceName follow the page row's field names.
-    def "hub_get_variable names the source hub of a Hub Mesh linked mirror (unverified shape)"() {
+    def "hub_get_variable names the source hub of a Hub Mesh linked variable"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 4, deviceId: null, attribute: null] }
         modelRows['T on Peer'] = modelRow('T on Peer', [linked: true, sourceName: 'Peer', sourceIp: '192.0.2.7'])
@@ -2636,6 +2882,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable refuses when a child rule uses the variable only as a %name% substitution"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [Temp: 20]
         def consumer = new support.TestChildApp(id: 7L, label: 'Announces Temp')
         consumer.ruleData = [triggers: [], conditions: [],
@@ -2906,6 +3153,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [scratch_var: 'to-be-removed', keep_me: 42]
 
         when:
@@ -2984,6 +3232,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
         def consumer = new support.TestChildApp(id: 99L, label: 'Rule Using Shared Var')
         consumer.ruleData = [
