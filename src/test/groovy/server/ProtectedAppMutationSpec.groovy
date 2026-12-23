@@ -469,10 +469,33 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         'invalid app ID'       | '{"apps":[{"id":"bad","type":"Easy Dashboard Parent"}]}'
     }
 
-    def 'visual child creation without a Visual Rules Builder parent says to install it and writes nothing'() {
+    def 'visual child creation installs a confirmed absent parent through the hub and creates under it'() {
+        given:
+        hubGet.register('/hub2/appsList') {
+            writes.empty ? '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}}]}' :
+                '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}},{"data":{"id":70,"type":"Visual Rules Builder"},"children":[]}]}'
+        }
+        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
+            writes << path
+            [status: 302, location: path.startsWith('/installedapp/sysApp/') ? '/installedapp/configure/70' : '/installedapp/configure/73']
+        }
+
+        when:
+        def result = script._vrbCreateChild()
+
+        then:
+        result.appId == 73
+        writes == ['/installedapp/sysApp/Visual Rules Builder', '/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/70']
+    }
+
+    def 'visual child creation says how to install the parent when the hub does not add it'() {
         given:
         hubGet.register('/hub2/appsList') {
             '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}}]}'
+        }
+        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
+            writes << path
+            [status: 302, location: '/installedapp/list']
         }
 
         when:
@@ -480,13 +503,12 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
 
         then:
         def e = thrown(IllegalStateException)
-        e.message.contains('Visual Rules Builder parent app is not installed')
-        writes.empty
-        hubGet.calls.count { it.path == '/hub2/appsList' } == 1
+        e.message.contains('Automations -> Add Automation -> Visual Rules Builder')
+        writes == ['/installedapp/sysApp/Visual Rules Builder']
     }
 
     @Unroll
-    def 'visual child creation writes nothing on a #failure inventory'() {
+    def 'visual child creation creates nothing through #failure inventory when app protection is enabled'() {
         given:
         hubGet.register('/hub2/appsList') {
             if (failure == 'unreadable') throw new IOException('offline')
@@ -508,7 +530,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         'incomplete'  | '{"apps":[{"data":{"id":42}}]}'
     }
 
-    def 'visual child creation refuses a protected parent without fallback'() {
+    def 'visual child creation refuses a protected parent'() {
         given:
         hubGet.register('/hub2/appsList') {
             '{"apps":[{"data":{"id":42,"type":"Visual Rules Builder"},"children":[]}]}'

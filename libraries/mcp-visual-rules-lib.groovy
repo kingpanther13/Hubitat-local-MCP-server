@@ -118,14 +118,24 @@ private String _vrbStoredName(String name, boolean paused) {
     return paused ? "${name}${_vrbPausedSuffix()}".toString() : name
 }
 
-private Map _vrbParentNode() {
+private Map _vrbParentNode(boolean install = false) {
     // The "Visual Rules Builder" parent in /hub2/appsList: its id is what the child-create route needs.
     def text = hubInternalGet("/hub2/appsList")
     if (!text) throw new IllegalStateException("Empty response from /hub2/appsList")
     def parsed = new groovy.json.JsonSlurper().parseText(text)
-    def parent = (parsed instanceof Map && parsed.apps instanceof List ? parsed.apps : []).find { it instanceof Map && it.data instanceof Map && it.data.type == "Visual Rules Builder" }
+    // An unreadable inventory must not pass for a missing parent, which the create installs.
+    if (!(parsed instanceof Map) || !(parsed.apps instanceof List) ||
+            !parsed.apps.every { it instanceof Map && it.data instanceof Map && it.data.id != null && it.data.type }) {
+        throw new IllegalStateException("Cannot find the Visual Rules Builder app: the hub's app list is malformed.")
+    }
+    def parent = parsed.apps.find { it.data.type == "Visual Rules Builder" }
+    if (parent == null && install) {
+        // The hub's own Add Automation link. The app is a singleton, so this cannot add a second one.
+        hubInternalGetRaw("/installedapp/sysApp/Visual Rules Builder")
+        return _vrbParentNode()
+    }
     if (parent == null) {
-        throw new IllegalStateException("The Visual Rules Builder parent app is not installed on this hub. Install it via Apps -> Add Built-In App -> Visual Rules Builder, then retry.")
+        throw new IllegalStateException("The Visual Rules Builder app is not installed on this hub. Install it in the hub UI (Automations -> Add Automation -> Visual Rules Builder), then retry.")
     }
     return parent
 }
@@ -137,7 +147,7 @@ private List _vrbNewChildIds(Collection before) {
 
 private Map _vrbCreateChild() {
     // The parent's own "Build New Visual Rule" link: a GET that 302s to the new child's page.
-    def parent = _vrbParentNode()
+    def parent = _vrbParentNode(true)
     _requireUnprotectedAppMutation(parent.data.id, "create a visual rule under")
     def before = ((parent.children ?: []).collect { it?.data?.id?.toString() }.findAll { it }) as Set
     def resp = null
@@ -145,6 +155,10 @@ private Map _vrbCreateChild() {
     try {
         resp = hubInternalGetRaw("/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/${parent.data.id}".toString())
     } catch (Exception e) {
+        // Only a status that says the route does not exist proves nothing was created.
+        def status = null
+        try { status = e.response?.status as Integer } catch (Exception ignored) { }
+        if (status in [404, 405, 501]) throw new IllegalStateException("the hub refused the create route (HTTP ${status}); nothing was created")
         failure = e.message ?: e.toString()
     }
     def location = resp?.location?.toString() ?: ""
@@ -340,23 +354,84 @@ private Map _vrbNotVisualRuleError(Integer appId, Map existence = null) {
 
 // The hub's 1.0 builder can only show, pause and delete a rule; it has no save.
 private String _vrbReadOnlyText() {
-    "Visual Rule Builder 1.0 is read-only on the hub. To change a 1.0 rule, migrate it on the hub (open the rule and press Migrate to 2.0, which makes a paused 2.0 copy) or create a new rule from a 2.0 document. See hub_get_tool_guide(section='visual_rule_reference')."
+    "The hub keeps Visual Rule Builder 1.0 rules read-only. To change this one, open it on the hub and press Migrate to 2.0, which makes a paused 2.0 copy to edit; or create a new rule from its definition, which is converted to 2.0."
 }
 
 // The 2.0 document to save. Throws before any write; the hub validates the document's content itself.
-private Map _vrbDocument(def raw) {
+// A 1.0 node list is converted, and notes says what the conversion left out.
+private Map _vrbDocument(def raw, List notes) {
     def doc = raw
     if (raw instanceof CharSequence) {
         try { doc = new groovy.json.JsonSlurper().parseText(raw.toString()) }
         catch (Exception e) { throw new IllegalArgumentException("definition is not valid JSON: ${e.message}") }
     }
     String shape = "a Visual Rule Builder 2.0 document ({version, nodes, edges}). See hub_get_tool_guide(section='visual_rule_reference')."
-    if (doc instanceof Map && ["whenNodes", "thenNodes", "elseNodes"].any { doc.containsKey(it) }) {
-        throw new IllegalArgumentException("definition is a 1.0 node list; nothing was written. ${_vrbReadOnlyText()}")
+    if (_vrbIsClassic(doc)) {
+        if (doc.containsKey("nodes") || doc.containsKey("edges")) throw new IllegalArgumentException("definition mixes 2.0 keys (nodes, edges) with 1.0 keys (whenNodes, thenNodes, elseNodes); send one or the other.")
+        return _vrbFromClassic(doc, notes)
     }
     if (!(doc instanceof Map) || !doc.containsKey("nodes")) throw new IllegalArgumentException("definition must be ${shape}")
     if (!(doc.nodes instanceof List)) throw new IllegalArgumentException("definition.nodes must be a list of nodes: definition must be ${shape}")
     return doc
+}
+
+private boolean _vrbIsClassic(def doc) {
+    return doc instanceof Map && ["whenNodes", "thenNodes", "elseNodes"].any { doc.containsKey(it) }
+}
+
+// A 1.0 node list as the 2.0 document that does the same. 1.0 keeps triggers and conditions in one list
+// (every condition must hold) and a node's fields beside its type; 2.0 names both the same.
+private Map _vrbFromClassic(Map classic, List notes) {
+    def lists = ["whenNodes", "thenNodes", "elseNodes"]
+    def unknown = classic.keySet().collect { it.toString() } - lists
+    if (unknown) throw new IllegalArgumentException("Unknown key(s) in the 1.0 definition: ${unknown.join(', ')}. It takes only ${lists.join(', ')}.")
+    def nodes = lists.collectEntries { key ->
+        def list = classic.get(key) == null ? [] : classic.get(key)
+        String typeKey = key == "whenNodes" ? "triggerType" : "actionType"
+        if (!(list instanceof List) || !list.every { it instanceof Map && it.get(typeKey)?.toString()?.trim() }) {
+            throw new IllegalArgumentException("definition.${key} must be a list of 1.0 nodes, each with its ${typeKey}.")
+        }
+        [(key): list.every { it.index instanceof Number } ? list.sort(false) { it.index as Integer } : list]
+    }
+    // The 1.0 builder's "click to edit" rows hold no choice yet, and 2.0 refuses their types.
+    def when = nodes.whenNodes.findAll { !(it.triggerType.toString() in ["sampleTrigger", "sampleCondition"]) }
+    int dropped = nodes.whenNodes.size() - when.size()
+    if (dropped) notes << "Left out ${dropped} unfinished 1.0 row(s) (sampleTrigger or sampleCondition), which 2.0 does not accept.".toString()
+    def convert = { List list, String typeKey, String prefix ->
+        // Not fields of the rule: the list position, the text the builder shows and copies of other fields.
+        def notConfig = [typeKey, "id", "kind", "index", "type", "result", "description", "deviceIds", "predefinedColor"]
+        def out = []
+        list.eachWithIndex { node, i ->
+            out << [id: "${prefix}-${i + 1}".toString(), type: node.get(typeKey).toString(), config: node.findAll { k, v -> !(k.toString() in notConfig) }]
+        }
+        out
+    }
+    def isCondition = { it.triggerType.toString().endsWith("Condition") || it.triggerType.toString() in ["timeIsBetween", "daysOfWeek"] }
+    def triggers = convert(when.findAll { !isCondition(it) }, "triggerType", "trigger")
+    def branches = ["true": convert(nodes.thenNodes, "actionType", "then"), "false": convert(nodes.elseNodes, "actionType", "else")]
+    def doc = [version: 1, nodes: triggers.collect { [id: it.id, kind: "trigger", type: it.type, config: it.config] },
+               edges: triggers.collect { [from: it.id, to: "trigger-merge", port: "next"] }]
+    doc.nodes << [id: "trigger-merge", kind: "merge", type: "triggerMerge", config: [:]]
+    doc.nodes << [id: "decision", kind: "decision", type: "all", config: [conditions: convert(when.findAll(isCondition), "triggerType", "condition")]]
+    doc.edges << [from: "trigger-merge", to: "decision", port: "next"]
+    branches.each { port, actions ->
+        actions.eachWithIndex { action, i ->
+            doc.nodes << [id: action.id, kind: "action", type: action.type, config: action.config]
+            doc.edges << (i == 0 ? [from: "decision", to: action.id, port: port] : [from: actions[i - 1].id, to: action.id, port: "next"])
+        }
+    }
+    return doc
+}
+
+// A new rule that is to be paused is paused before its document is saved, so it never runs in between.
+// Returns why the pause did not take, or null.
+private String _vrbPauseNewRule(Integer appId) {
+    try {
+        def pause = _vrbSetPaused(appId, true)
+        return pause.confirmed == true ? null : (pause.error ?: "the pause endpoint gave no verdict")
+    } catch (Exception e) {
+        return "the pause request failed (${e.message})"
+    }
 }
 
 def toolGetVisualRule(args) {
@@ -397,15 +472,17 @@ def toolGetVisualRule(args) {
 def toolSetVisualRule(args) {
     requireDestructiveConfirm(args?.confirm as Boolean)
     String name = args?.name?.toString()?.trim()
-    Map doc = args?.definition != null ? _vrbDocument(args.definition) : null
+    def notes = []
+    Map doc = args?.definition != null ? _vrbDocument(args.definition, notes) : null
     if (_isRedactionMarker(groovy.json.JsonOutput.toJson([args?.name, doc]))) {
         throw new IllegalArgumentException("name or definition contains a redaction marker: the stored value holds a secret that reads hide. Send the real value in its place; nothing was written.")
     }
     if (args?.ruleId == null) {
         if (!name) throw new IllegalArgumentException("name is required when creating a Visual Rule (ruleId omitted).")
         if (doc == null) throw new IllegalArgumentException("definition is required when creating a Visual Rule. See hub_get_tool_guide(section='visual_rule_reference').")
-        return _vrbCreate(name, doc)
+        return _vrbConverted(_vrbCreate(name, doc, args.paused == true), notes, args.definition)
     }
+    if (args.paused != null) throw new IllegalArgumentException("paused only applies to a new rule. Pause and resume Visual Rule ${args.ruleId} with hub_call_rule; nothing was written.")
     if (doc == null && !name) {
         throw new IllegalArgumentException("Nothing to change: send definition (a full replacement) and/or name (a rename) with ruleId. Pause and resume a Visual Rule with hub_call_rule.")
     }
@@ -426,7 +503,7 @@ def toolSetVisualRule(args) {
     def d = detected.data
     String newName = name ?: d.name?.toString()
     try {
-        return _vrbFitPrevious(_vrbEditGraph(ruleId, d, newName, doc))
+        return _vrbFitPrevious(_vrbConverted(_vrbEditGraph(ruleId, d, newName, doc), notes, args.definition))
     } catch (Exception e) {
         mcpLog("error", "vrb", "hub_set_visual_rule edit failed for ${ruleId}: ${e.message}")
         return [success: false, ruleId: ruleId, error: "Saving Visual Rule ${ruleId} failed: ${e.message}",
@@ -443,7 +520,15 @@ private Map _vrbFitPrevious(Map out) {
     return out
 }
 
-private Map _vrbCreate(String name, Map doc) {
+// Says that a 1.0 definition was converted, and what the conversion left out.
+private Map _vrbConverted(Map out, List notes, def raw) {
+    boolean classic = raw instanceof CharSequence ? _vrbIsClassic(new groovy.json.JsonSlurper().parseText(raw.toString())) : _vrbIsClassic(raw)
+    if (classic) out.convertedFrom = "1.0"
+    if (notes) out.conversionNotes = notes
+    return out
+}
+
+private Map _vrbCreate(String name, Map doc, boolean paused) {
     Map created
     try {
         created = _vrbCreateChild()
@@ -455,7 +540,12 @@ private Map _vrbCreate(String name, Map doc) {
                 note: "Before retrying, check hub_list_rules for an empty unnamed Visual Rule and delete it with hub_delete_native_app; if there is none, nothing was written."]
     }
     Integer id = created.appId
-    Map verdict = _vrbPostGraph(id, name, _vrbPretty(doc))
+    String notPaused = paused ? _vrbPauseNewRule(id) : null
+    if (notPaused) {
+        return [success: false, error: "Creating the Visual Rule failed: the new rule could not be paused (${notPaused}), so its document was not saved.".toString(),
+                note: "${_vrbTryCleanupShell(id)} Retry the create.".toString()]
+    }
+    Map verdict = _vrbPostGraph(id, _vrbStoredName(name, paused), _vrbPretty(doc))
     if (verdict.stored != true || (verdict.activated == false && _vrbHasValidationErrors(verdict))) {
         // A new rule whose document failed validation, or that the hub did not store, is not left behind;
         // one stored but not activated for another reason (activationError) is kept.
@@ -468,9 +558,11 @@ private Map _vrbCreate(String name, Map doc) {
                 "${_vrbTryCleanupShell(id)} Fix the document and create it again; validationErrors names each problem. See hub_get_tool_guide(section='visual_rule_reference').".toString()
         return out
     }
-    def out = [success: true, ruleId: id, name: name, version: "2.0", created: true] + _vrbVerdictFields(verdict)
+    def out = [success: true, ruleId: id, name: name, version: "2.0", created: true, paused: paused] + _vrbVerdictFields(verdict)
     if (verdict.activated == false) {
         out.note = "Stored but NOT activated: ${verdict.activationError ?: 'the hub reports no active runtime'}. Saving the document again retries activation.".toString()
+    } else if (paused) {
+        out.note = "Stored. The rule is paused, so it does not run until hub_call_rule(action:'resume')."
     }
     return out
 }
@@ -562,9 +654,12 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
     def fail = { error, note -> [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName, error: error.toString(), note: note.toString()] }
     String format = snapshot.vrbFormat?.toString()
     String ruleJson = null
-    if (format == "classic") {
-        return fail("This backup is of a Visual Rule Builder 1.0 rule, which cannot be restored; nothing was written.",
-                "${_vrbReadOnlyText()} The rule's triggers and actions are in the backup file, under vrbDefinition: use them to write the 2.0 document. A 1.0 rule itself comes back only by restoring a hub backup.")
+    def notes = []
+    if (format == "classic" && snapshot.vrbDefinition instanceof Map) {
+        try { ruleJson = _vrbPretty(_vrbFromClassic(snapshot.vrbDefinition.subMap(["whenNodes", "thenNodes", "elseNodes"]), notes)) }
+        catch (IllegalArgumentException e) {
+            return fail("This backup's 1.0 rule could not be converted to 2.0: ${e.message}", "Nothing was written. Recreate the rule with hub_set_visual_rule from the backup file's vrbDefinition.")
+        }
     }
     if (format == "graph" && snapshot.vrbRuleJson) {
         def parsed = null
@@ -600,18 +695,25 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         if (existing == null && installedType.startsWith("Visual Rule Builder")) {
             return fail("App ${savedId} still exists as a ${installedType} but its document could not be read; nothing was written.", "Retry once the hub answers, or delete the rule with hub_delete_native_app and restore again to recreate it.")
         }
-        if (existing != null && existing.format != format) {
-            return fail("App ${savedId} still exists as a 1.0 rule; the snapshot is a 2.0 document.", "Delete the rule with hub_delete_native_app and restore again, or recreate it with hub_set_visual_rule.")
+        if (existing?.format == "classic" || installedType == "Visual Rule Builder 1.0") {
+            return fail("App ${savedId} still exists as a Visual Rule Builder 1.0 rule, which the hub keeps read-only; nothing was written.", "Delete the rule with hub_delete_native_app and restore again: it comes back as a 2.0 rule with a new id.")
         }
         recreated = existing == null
         targetId = recreated ? _vrbCreateChild().appId : savedId
         boolean pausedNow = existing?.data?.rulePaused == true
+        if (recreated && pausedWanted) {
+            String notPaused = _vrbPauseNewRule(targetId)
+            if (notPaused) return fail("The recreated rule could not be paused (${notPaused}), so its document was not saved.", "${_vrbTryCleanupShell(targetId)} Restore again.")
+            pausedNow = true
+        }
         def out = [type: "visual-rule", ruleId: targetId, originalRuleId: savedId, recreated: recreated, backupFile: fileName, version: "2.0", name: name]
         Map verdict = _vrbPostGraph(targetId, _vrbStoredName(name, pausedNow), ruleJson)
         boolean stored = verdict.stored == true
         out.success = stored
         out.putAll(_vrbVerdictFields(verdict))
         if (!stored) out.error = "${verdict.stored == false ? 'The hub did not store the restored document' : 'Whether the hub stored the restored document is unknown'}: ${verdict.error}.".toString()
+        if (format == "classic") out.convertedFrom = "1.0"
+        if (notes) out.conversionNotes = notes
         out.paused = pausedNow
         if (stored && pausedWanted != pausedNow) _vrbRestorePause(targetId, pausedWanted, out)
         if (out.success) {
@@ -685,7 +787,7 @@ A Visual Rule is one rule made in the hub's Visual Rules Builder: triggers (any 
 
 - List: `hub_list_rules` returns Visual Rules beside Rule Machine rules (`kind: 'visualRule'`, `version` '2.0' or '1.0', `status`).
 - Read: `hub_get_visual_rule(ruleId)` returns `name`, `version`, `paused` and `definition` (the hub's document). A 2.0 read adds `activated` (the document passed validation and has a live runtime; a paused rule keeps it but does not run), `validationErrors`, `validationIssues`, `referencedDeviceIds`, `revision` and `ruleAppCount` (`includeRuleApps: true` lists `ruleApps`, the apps a `runRule` action may target).
-- Write: `hub_set_visual_rule` (below). Pause, resume and run: `hub_call_rule`. Delete: `hub_delete_native_app`, which saves a backup first (restorable for a 2.0 rule).
+- Write: `hub_set_visual_rule` (below). Pause, resume and run: `hub_call_rule`. Delete: `hub_delete_native_app`, which saves a backup first.
 
 ### Version 2.0 document
 
@@ -726,15 +828,16 @@ hub_set_visual_rule(name="Hall light", confirm=true, definition={
 
 ### Version 1.0 rules (read-only)
 
-The hub's 1.0 builder is read-only. `hub_get_visual_rule` still reads a 1.0 rule (`definition` is `{whenNodes, thenNodes, elseNodes}`), `hub_call_rule` pauses and resumes it, and `hub_delete_native_app` deletes it. Creating, editing, renaming or restoring one is refused before any write.
+The hub keeps existing 1.0 rules read-only. `hub_get_visual_rule` reads one (`definition` is `{whenNodes, thenNodes, elseNodes}`), `hub_call_rule` pauses and resumes it, and `hub_delete_native_app` deletes it. Editing or renaming one is refused before any write.
 
-- To change a 1.0 rule, the owner opens it on the hub and presses Migrate to 2.0. The hub makes a paused 2.0 copy and keeps the original; edit the copy here. Or write a new 2.0 document from the nodes the read returns, then pause or delete the 1.0 rule.
-- Before deleting a 1.0 rule, know that `hub_restore_backup` cannot bring it back. Its backup file keeps the nodes (`vrbDefinition`) for writing a 2.0 rule.
+- To change a 1.0 rule, the owner opens it on the hub and presses Migrate to 2.0. The hub makes a paused 2.0 copy and keeps the original; edit the copy here.
+- A 1.0 definition is still accepted for a new rule or an edit of a 2.0 rule, and is converted: `whenNodes` that are conditions go into the decision (`all`), the others become triggers, and `thenNodes` / `elseNodes` become the two branches. The result has `convertedFrom: "1.0"`, and `conversionNotes` when unfinished rows were left out. So the definition read from a 1.0 rule can be sent back without `ruleId` to make a 2.0 copy; then pause or delete the original, or both run.
+- `hub_restore_backup` brings a deleted 1.0 rule back as a 2.0 rule, converted the same way. While the 1.0 rule still exists, the restore is refused.
 
 ### hub_set_visual_rule
 
-- Create: omit `ruleId`, send `name` and `definition`, a 2.0 document. Anything else is refused before any write.
-- Edit: `ruleId` plus `definition` (a whole replacement, never a patch) and/or `name` (a rename re-saves the stored document under the new name). The rule must be a 2.0 rule. An edit that sends `definition` returns the document it replaced as `previousDefinition`, when that could be read; one too large for the response is left out and `previousDefinitionOmitted` says so.
+- Create: omit `ruleId`, send `name` and `definition`. `paused: true` pauses the new rule before its document is saved, so it never runs first. A hub without the Visual Rules Builder app gets it added.
+- Edit: `ruleId` plus `definition` (a whole replacement, never a patch) and/or `name` (a rename re-saves the stored document under the new name). The rule must be a 2.0 rule; its pause state is kept. An edit that sends `definition` returns the document it replaced as `previousDefinition`, when that could be read; one too large for the response is left out and `previousDefinitionOmitted` says so.
 - A 2.0 save is one POST, as the builder makes, plus one more to save the previous document back when an edit would break a working rule; the result is the hub's answer: `success` means the hub stored the document; `activated` says whether the hub made it live; `validationErrors` / `validationIssues` (`{nodeId, field, message}`), `activationError`, `storageError`, `revision` and `referencedDeviceIds` are passed through when the hub sends them.
 - Stored is not running. The hub stores a document that fails validation as an inactive draft and does not run it:
   - a create whose document has validation errors, or that the hub does not store, is deleted again and returns `success: false` with the hub's errors, so no broken rule is left behind; a create stored but not activated for another reason (`activationError`) is kept and returns `activated: false` with a note;
@@ -763,14 +866,15 @@ def _getAllToolDefinitions_partVisualRules() {
         ],
         [
             name: "hub_set_visual_rule",
-            description: "Create or replace a Visual Rules Builder 2.0 rule, or rename one, by sending the hub's own rule document. 1.0 rules are read-only on the hub and are refused.[[FLAT_TRIM]] The hub validates the document: a create whose document fails validation, or that the hub does not store, is deleted again (one stored but not activated for another reason is kept, activated:false), and an edit that would break a working rule is undone (restored). Pause and resume with hub_call_rule; delete with hub_delete_native_app.[[/FLAT_TRIM]] Requires confirm=true and a hub backup from the last 24 hours. Format, examples and the save contract: hub_get_tool_guide(section='visual_rule_reference').",
+            description: "Create or replace a Visual Rules Builder 2.0 rule, or rename one, by sending the hub's own rule document. Existing 1.0 rules are read-only on the hub and are refused.[[FLAT_TRIM]] A 1.0 definition is converted to 2.0. The hub validates the document: a create whose document fails validation, or that the hub does not store, is deleted again (one stored but not activated for another reason is kept, activated:false), and an edit that would break a working rule is undone (restored). Pause and resume with hub_call_rule; delete with hub_delete_native_app.[[/FLAT_TRIM]] Requires confirm=true and a hub backup from the last 24 hours. Format, examples and the save contract: hub_get_tool_guide(section='visual_rule_reference').",
             inputSchema: [
                 type: "object",
                 additionalProperties: false,
                 properties: [
                     ruleId: [type: "integer", minimum: 1, description: "Visual Rule app id to edit. Omit to create."],
                     name: [type: "string", description: "Rule name. Required on create; renames on edit."],
-                    definition: [type: "object", description: "The whole 2.0 rule document: {version, nodes, edges}. Replaces the rule's document; never a patch."],
+                    definition: [type: "object", description: "The whole 2.0 rule document: {version, nodes, edges}. Replaces the rule's document; never a patch. A 1.0 {whenNodes, thenNodes, elseNodes} is converted."],
+                    paused: [type: "boolean", description: "Create only: true makes the new rule paused. For an existing rule use hub_call_rule."],
                     confirm: [type: "boolean", description: "REQUIRED: must be true (recent backup + user approval)."]
                 ],
                 required: ["confirm"]

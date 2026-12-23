@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 6.0.2 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.1.0 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -6248,7 +6248,7 @@ def getGatewayConfig() {
                     hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
                     hub_delete_native_app: "Delete any classic native app incl. RM rules and Visual Rules (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm.",
                     hub_get_visual_rule: "Read one Visual Rules Builder rule: name, version, paused, activation and its JSON document. Args: ruleId, includeRuleApps?",
-                    hub_set_visual_rule: "Create, replace or rename a Visual Rules Builder 2.0 rule from the hub's own rule document (nodes/edges; 1.0 rules are read-only). Args: ruleId (omit=create), name, definition, confirm."
+                    hub_set_visual_rule: "Create, replace or rename a Visual Rules Builder 2.0 rule from the hub's own rule document (nodes/edges; a 1.0 node list is converted). Existing 1.0 rules are read-only. Args: ruleId (omit=create), name, definition, paused (create only), confirm."
                 ],
                 searchHints: [
                     hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
@@ -11704,7 +11704,7 @@ private Map _rmForceDeleteApp(Integer appId) {
 
 
 def currentVersion() {
-    return "6.0.2"
+    return "6.1.0"
 }
 
 

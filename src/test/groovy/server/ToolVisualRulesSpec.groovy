@@ -8,7 +8,7 @@ import support.ToolSpecBase
 
 /**
  * Spec for hub_get_visual_rule and hub_set_visual_rule (McpVisualRulesLib): the read of both builder
- * versions, the 1.0 refusals, the create route and the argument checks. The 2.0 save contract is in
+ * versions, the 1.0 conversion and refusals, the create route and the argument checks. The 2.0 save contract is in
  * ToolVisualRule20Spec; backup and restore in ToolVisualRuleRestoreSpec; listing in ToolListRmRulesSpec.
  *
  * Hub API contracts exercised here:
@@ -214,7 +214,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         result.name == 'Literal (Paused)'
         result.paused == true
         result.definition == classicDefinition()
-        result.note.startsWith('Visual Rule Builder 1.0 is read-only')
+        result.note.startsWith('The hub keeps Visual Rule Builder 1.0 rules read-only')
         !result.containsKey('activated')
     }
 
@@ -269,7 +269,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         ex.message.contains('ruleId is required')
     }
 
-    // ==================== hub_set_visual_rule: arguments and 1.0 refusals ====================
+    // ==================== hub_set_visual_rule: arguments, 1.0 conversion and refusals ====================
 
     @Unroll
     def "a bad definition is refused before any hub call: #label"() {
@@ -289,10 +289,12 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
         where:
         label                 | definition                                                   | message
-        '1.0 node list'       | classicDefinition()                                          | 'definition is a 1.0 node list; nothing was written'
+        'unknown 1.0 key'     | [whenNodes: [], thenNodez: []]                               | 'Unknown key(s) in the 1.0 definition: thenNodez'
+        '1.0 list not a list' | [whenNodes: [], thenNodes: [a: 1]]                           | 'definition.thenNodes must be a list of 1.0 nodes'
+        '1.0 node no type'    | [whenNodes: [[switches: [59]]]]                              | 'each with its triggerType'
+        'both shapes'         | classicDefinition() + [nodes: [], edges: []]                 | 'definition mixes 2.0 keys'
         'editor-form shape'   | [triggers: [], thenActions: []]                              | 'definition must be'
         'nodes not a list'    | [nodes: [a: 1], edges: []]                                   | 'definition.nodes must be a list'
-        '1.0 as JSON string'  | json(classicDefinition())                                    | 'migrate it on the hub'
         'JSON array string'   | '[1,2]'                                                      | 'definition must be'
         'invalid JSON string' | '{nope'                                                      | 'not valid JSON'
     }
@@ -318,6 +320,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         'create without name' | [definition: graphDefinition()]       | 'name is required'
         'create without doc'  | [name: 'X']                           | 'definition is required'
         'edit with nothing'   | [ruleId: 31]                          | 'Nothing to change'
+        'edit with paused'    | [ruleId: 31, name: 'X', paused: true] | 'with hub_call_rule; nothing was written'
     }
 
     @Unroll
@@ -334,7 +337,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('Rule 31 is a Visual Rule Builder 1.0 rule; nothing was written')
-        ex.message.contains('migrate it on the hub')
+        ex.message.contains('press Migrate to 2.0')
         posts.isEmpty()
 
         where:
@@ -342,6 +345,119 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         'rename'            | [name: 'New']                   | classicDefinition() + [name: 'R', rulePaused: false]
         '2.0 document'      | [definition: graphDefinition()] | classicDefinition() + [name: 'R', rulePaused: false]
         'never-saved rule'  | [definition: graphDefinition()] | [:]
+    }
+
+    @Unroll
+    def "a 1.0 definition sent as #form creates a 2.0 rule that does the same"() {
+        given:
+        enableWrite()
+        registerAppsList([])
+        stubRaw(801)
+        stubPostJson { path, body -> [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
+        def classic = [
+            whenNodes: [
+                // index gives the order, which the list need not be in
+                [index: 3, type: 'when', triggerType: 'sampleTrigger'],
+                [index: 2, type: 'when', triggerType: 'timeIsBetween', triggerCondition: 'sunsetToSunrise'],
+                [index: 1, type: 'when', triggerType: 'switchCondition', switches: [60], deviceIds: [60], switchState: 'on'],
+                [index: 0, type: 'when', id: 'old', triggerType: 'switch', switches: [59], deviceIds: [59], switchEvent: 'Turns on',
+                 description: 'Hall turns on', result: true]],
+            thenNodes: [[index: 0, type: 'then', actionType: 'turnOn', switches: [122], deviceIds: [122]],
+                        [index: 1, type: 'then', actionType: 'wait', waitMinutes: 5]],
+            elseNodes: [[index: 0, type: 'else', actionType: 'turnOff', switches: [122], deviceIds: [122]]]]
+
+        when:
+        def result = script.toolSetVisualRule([name: 'Converted', definition: form == 'an object' ? classic : json(classic), confirm: true])
+
+        then:
+        result.success == true
+        result.version == '2.0'
+        result.convertedFrom == '1.0'
+        result.conversionNotes.size() == 1
+        result.conversionNotes[0].startsWith('Left out 1 unfinished 1.0 row')
+        new JsonSlurper().parseText(posts[0].body.ruleJson) == [
+            version: 1,
+            nodes: [[id: 'trigger-1', kind: 'trigger', type: 'switch', config: [switches: [59], switchEvent: 'Turns on']],
+                    [id: 'trigger-merge', kind: 'merge', type: 'triggerMerge', config: [:]],
+                    [id: 'decision', kind: 'decision', type: 'all', config: [conditions: [
+                        [id: 'condition-1', type: 'switchCondition', config: [switches: [60], switchState: 'on']],
+                        [id: 'condition-2', type: 'timeIsBetween', config: [triggerCondition: 'sunsetToSunrise']]]]],
+                    [id: 'then-1', kind: 'action', type: 'turnOn', config: [switches: [122]]],
+                    [id: 'then-2', kind: 'action', type: 'wait', config: [waitMinutes: 5]],
+                    [id: 'else-1', kind: 'action', type: 'turnOff', config: [switches: [122]]]],
+            edges: [[from: 'trigger-1', to: 'trigger-merge', port: 'next'],
+                    [from: 'trigger-merge', to: 'decision', port: 'next'],
+                    [from: 'decision', to: 'then-1', port: 'true'],
+                    [from: 'then-1', to: 'then-2', port: 'next'],
+                    [from: 'decision', to: 'else-1', port: 'false']]]
+
+        where:
+        form << ['an object', 'a JSON string']
+    }
+
+    def "a 1.0 definition replaces a 2.0 rule's document, converted"() {
+        given:
+        enableWrite()
+        registerGraph(31, [name: 'R', rulePaused: false, ruleJson: json(graphDefinition()), runtimeGraph: [:]])
+        stubPostJson { path, body -> [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
+
+        when:
+        def result = script.toolSetVisualRule([ruleId: 31, definition: classicDefinition(), confirm: true])
+
+        then:
+        result.success == true
+        result.convertedFrom == '1.0'
+        !result.containsKey('conversionNotes')
+        result.previousDefinition == graphDefinition()
+        new JsonSlurper().parseText(posts[0].body.ruleJson).nodes*.id == ['trigger-1', 'trigger-merge', 'decision', 'then-1']
+    }
+
+    def "a rule created paused is paused before its document is saved"() {
+        given:
+        enableWrite()
+        registerAppsList([])
+        stubRaw(801)
+        def order = []
+        hubGet.register('/app/ruleBuilderPause/801/true') { order << 'pause'; '{"success":true}' }
+        stubPostJson { path, body -> order << 'save'; [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
+
+        when:
+        def result = script.toolSetVisualRule([name: 'New', definition: graphDefinition(), paused: true, confirm: true])
+
+        then:
+        result.success == true
+        result.paused == true
+        result.note.contains("hub_call_rule(action:'resume')")
+        order == ['pause', 'save']
+        posts[0].body.name == "New <span class='text-red'>(Paused)</span>"
+    }
+
+    @Unroll
+    def "a rule that cannot be created paused (#label) is not saved and not left behind"() {
+        given:
+        enableWrite()
+        registerAppsList([])
+        stubRaw(801)
+        stubPostJson()
+        hubGet.register('/app/ruleBuilderPause/801/true') { answer() }
+        hubGet.register('/installedapp/json/801') { throw new HubHttpException(404) }
+
+        when:
+        def result = script.toolSetVisualRule([name: 'New', definition: graphDefinition(), paused: true, confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains(fragment)
+        result.error.contains('its document was not saved')
+        result.note.contains('app 801) was deleted again')
+        posts.isEmpty()
+        rawPaths == [CREATE_2_0, '/installedapp/forcedelete/801/quiet']
+
+        where:
+        label        | fragment         | answer
+        'refused'    | 'nope'           | { '{"success":false,"message":"nope"}' }
+        'no verdict' | 'no verdict'     | { '{}' }
+        'throws'     | 'Read timed out' | { throw new RuntimeException('Read timed out') }
     }
 
     def "an edit of an app that is not a Visual Rule writes nothing"() {
@@ -403,7 +519,32 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         posts.isEmpty()
     }
 
-    def "a create without the Visual Rules Builder parent installed fails with how to install it"() {
+    @Unroll
+    def "a create route the hub answers #status created nothing, so nothing is looked for"() {
+        given:
+        enableWrite()
+        registerAppsList([])
+        stubPostJson()
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
+            rawPaths << path
+            throw new HubHttpException(status)
+        }
+
+        when:
+        def result = script.toolSetVisualRule([name: 'New', definition: graphDefinition(), confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains("refused the create route (HTTP ${status}); nothing was created")
+        rawPaths == [CREATE_2_0]
+        hubGet.calls.count { it.path == '/hub2/appsList' } == 1
+        posts.isEmpty()
+
+        where:
+        status << [404, 405, 501]
+    }
+
+    def "a create on a hub that does not add the Visual Rules Builder app says how to install it"() {
         given:
         enableWrite()
         hubGet.register('/hub2/appsList') { json([apps: []]) }
@@ -414,8 +555,8 @@ class ToolVisualRulesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.contains('Add Built-In App')
-        rawPaths.isEmpty()
+        result.error.contains('Automations -> Add Automation -> Visual Rules Builder')
+        rawPaths == ['/installedapp/sysApp/Visual Rules Builder']
     }
 
     def "an empty answer from the app summary is unknown, not absent"() {
@@ -469,7 +610,7 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         result.version == '1.0'
         result.paused == false
         result.definition == [whenNodes: [], thenNodes: [], elseNodes: []]
-        result.note.startsWith('This rule has no document yet (created, never saved). Visual Rule Builder 1.0 is read-only')
+        result.note.startsWith('This rule has no document yet (created, never saved). The hub keeps Visual Rule Builder 1.0 rules read-only')
     }
 
     def "a 2.0 rule whose read fails is reported unreadable, never as not a Visual Rule"() {
@@ -673,8 +814,8 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         label              | useGateways | args                                                                    | message
         'a missing confirm'| true        | [name: 'X', definition: [whenNodes: [], thenNodes: []]]                 | 'SAFETY CHECK FAILED'
         'a missing confirm'| false       | [name: 'X', definition: [whenNodes: [], thenNodes: []]]                 | 'SAFETY CHECK FAILED'
-        'the removed paused argument' | false | [ruleId: 31, paused: true, confirm: true]                       | 'paused'
-        'a 1.0 node list'  | false       | [name: 'X', definition: [whenNodes: [], thenNodes: []], confirm: true]  | 'definition is a 1.0 node list; nothing was written'
+        'paused on an existing rule' | false | [ruleId: 31, paused: true, confirm: true]                       | 'paused'
+        'an unknown 1.0 key' | false     | [name: 'X', definition: [whenNodes: [], thenNodez: []], confirm: true]  | 'Unknown key(s) in the 1.0 definition: thenNodez'
     }
 
     @Unroll

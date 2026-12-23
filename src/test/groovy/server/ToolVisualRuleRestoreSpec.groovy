@@ -184,7 +184,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         def result = script._rmBackupRuleSnapshot(711, 'pre-delete')
 
         then: 'the definition is captured, which only happens on the visual_rule branch'
-        result.rollbackScope.startsWith('This backup cannot restore rule 711: the hub cannot recreate a Visual Rule 1.0')
+        result.rollbackScope.startsWith('Once rule 711 is deleted, restoring this backup recreates it as a Visual Rule 2.0')
         def snap = parsedUpload()
         snap.appType == 'visual_rule'
         snap.vrbFormat == 'classic'
@@ -557,11 +557,11 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         when:
         def result = script._rmRestoreFromBackup([fileName: 'mcp-rm-backup-500-t.json'])
 
-        then: 'the replay preserves the own name and the saved pause state'
+        then: 'the rule is paused first, so the save adds the one marker the hub puts on a paused name'
         result.success == true
         result.name == expected
         def body = new JsonSlurper().parseText(posts[0].body as String)
-        body.name == expected
+        body.name == expected + " <span class='text-red'>(Paused)</span>"
         result.paused == true
 
         where:
@@ -600,15 +600,47 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
     // ==================== restore: 1.0 snapshots ====================
 
     @Unroll
-    def "a 1.0 snapshot is refused before any write, because the hub has no 1.0 save (original #label)"() {
+    def "a deleted 1.0 rule is recreated from its backup as a 2.0 rule (paused=#paused)"() {
+        given:
+        def snapshot = vrbSnapshot(600, [appLabel: 'Hall light', vrbFormat: 'classic',
+                                         vrbRulePaused: paused, vrbDefinition: classicDefinition()])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/installedapp/configure/json/600') { params -> throw new RuntimeException('no classic config page') }
+        hubGet.register('/installedapp/json/600') { params -> throw new HubHttpException(404) }
+        hubGet.register('/app/ruleBuilderPause/601/true') { params -> '{"success":true}' }
+        registerVrbParent()
+        stubCreateChild(601)
+        stubPostJson { path, body -> [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-600-t.json'])
+
+        then:
+        result.success == true
+        result.recreated == true
+        result.ruleId == 601
+        result.version == '2.0'
+        result.convertedFrom == '1.0'
+        result.paused == paused
+        rawPaths == [CREATE_2_0]
+        def doc = new JsonSlurper().parseText(new JsonSlurper().parseText(posts[0].body as String).ruleJson as String)
+        doc.nodes.find { it.kind == 'trigger' }.config == [switches: [59], switchEvent: 'Turns off']
+        doc.nodes.findAll { it.kind == 'action' }.size() == classicDefinition().thenNodes.size() + classicDefinition().elseNodes.size()
+
+        where:
+        paused << [false, true]
+    }
+
+    def "a 1.0 snapshot is not restored over the 1.0 rule while it still exists"() {
         given:
         def snapshot = vrbSnapshot(600, [appLabel: 'Hall light', vrbFormat: 'classic',
                                          vrbRulePaused: false, vrbDefinition: classicDefinition()])
         stubDownload(json(snapshot).getBytes('UTF-8'))
         hubGet.register('/installedapp/configure/json/600') { params -> throw new RuntimeException('no classic config page') }
-        hubGet.register('/installedapp/json/600') { params -> original() }
-        registerVrbParent()
-        stubCreateChild(601)
+        hubGet.register('/installedapp/json/600') { params -> json([id: 600, name: 'r', type: 'Visual Rule Builder 1.0']) }
+        hubGet.register('/app/ruleBuilder20Json/600') { params -> GRAPH_NOT_FOUND }
+        hubGet.register('/app/ruleBuilderJson/600') { params -> json(classicDefinition() + [name: 'r', rulePaused: false]) }
+        stubRawPage('<html>should never be fetched</html>')
         stubPostJson()
 
         when:
@@ -616,16 +648,10 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.originalRuleId == 600
-        result.error.contains('Visual Rule Builder 1.0 rule, which cannot be restored; nothing was written')
-        result.note.contains('vrbDefinition')
+        result.error.contains('nothing was written')
+        result.note.contains('it comes back as a 2.0 rule')
         rawPaths.isEmpty()
         posts.isEmpty()
-
-        where:
-        label          | original
-        'deleted'      | { throw new HubHttpException(404) }
-        'still exists' | { json([id: 600, name: 'r', type: 'Visual Rule Builder 1.0']) }
     }
 
     // ==================== restore: error contracts ====================
@@ -672,7 +698,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         then:
         result.success == false
         result.originalRuleId == 630
-        result.error.contains('still exists as a 1.0 rule; the snapshot is a 2.0 document')
+        result.error.contains('still exists as a Visual Rule Builder 1.0 rule, which the hub keeps read-only; nothing was written')
         result.note.contains('hub_delete_native_app')
         posts.isEmpty()
         rawPaths.isEmpty()
@@ -695,8 +721,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         then: 'a failure naming the create, with no other create route'
         result.success == false
         result.originalRuleId == 640
-        result.error.contains('Creating the Visual Rule did not return its id')
-        result.error.contains('no new rule appeared')
+        result.error.contains('refused the create route (HTTP 404); nothing was created')
         rawPaths == [CREATE_2_0]
         posts.isEmpty()
     }
@@ -930,7 +955,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "a paused 2.0 rule recreated from its backup is paused again (#label)"() {
+    def "a paused 2.0 rule recreated from its backup is paused before its document is saved (#label)"() {
         given:
         def snapshot = vrbSnapshot(672, [appLabel: 'Hall light', vrbFormat: 'graph', vrbRulePaused: true, vrbRuleJson: json(graphDefinition())])
         stubDownload(json(snapshot).getBytes('UTF-8'))
@@ -944,14 +969,13 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         when:
         def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-672-t.json'])
 
-        then: 'the restored rule is kept whatever the pause step answers'
-        hubGet.calls.any { it.path == '/app/ruleBuilderPause/673/true' }
-        rawPaths == [CREATE_2_0]
-        result.ruleId == 673
-        result.recreated == true
+        then: 'it is paused before the save; a pause that does not take leaves no rule behind'
+        hubGet.calls.count { it.path == '/app/ruleBuilderPause/673/true' } == 1
         result.success == success
-        result.paused == success
-        success || (result.error.contains(fragment) && result.note.contains("hub_call_rule(action:'pause')"))
+        success ? (rawPaths == [CREATE_2_0] && result.ruleId == 673 && result.recreated == true && result.paused == true &&
+                       new JsonSlurper().parseText(posts[0].body as String).name == "Hall light <span class='text-red'>(Paused)</span>") :
+                  (rawPaths == [CREATE_2_0, '/installedapp/forcedelete/673/quiet'] && posts.isEmpty() && !result.containsKey('ruleId') &&
+                       result.error.contains(fragment) && result.error.contains('its document was not saved'))
 
         where:
         label     | success | fragment              | pauseAnswer

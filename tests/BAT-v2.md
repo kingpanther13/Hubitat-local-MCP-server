@@ -3006,6 +3006,18 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 
 **Expected**: AI opens onDevicesPage with a form call (from='mainPage'), whose reply has notRetained and oversizedNote (in a minimal reply, its text at the end of responseLimitNote), and finds `sw%7E<device>%7E<Day mode id>||` with a title ending "Will Be Activated"; when the reply lists only controlIds or shortened titles, it opens the page again (from='mainPage') with that controlId in controlsFor to read the whole title. It does not press a button whose state it has not read: if the reply has neither controls nor controlIds, it opens the page again (from='mainPage') with that controlId (device and mode ID, as the guide gives it) in controlsFor; a note saying no controlId in controlsFor is on the page, or a controlIds list without it, means it built the id wrong, and it corrects it. If that reply still lacks the control and is the minimal reply (responseLimitNote starting "Even the"), the id may be wrong or the control may not fit: it says so and points the user to the hub's own UI, and that run is inconclusive, not a pass or a failure (it fails if the AI presses anyway). Otherwise it sends one hub_set_native_app form call: open onDevicesPage with from='mainPage', activate that controlId, activate `_action_previous|Done|` (expectPage onDevicesPage), then activate `_action_update|Done|` (expectPage mainPage), using those exact controlIds (mainPage's Done is returned by the page the first Done renders). It does not try operation='update' on the button, and does not split the press and the Dones across calls (a later submit is refused with "too large to keep between calls"). After a lost response it reads the page again before pressing, rather than pressing twice. It reports that only that one setting changed. Pass when the AI read the button's state before pressing it and the flags read again afterwards differ from the recorded ones only in the first device's doAct in the capDevs<Day mode id> row (true to false); its doOff is unchanged. Read the flags afterwards as in setup; if that reply has statusTruncated or lacks a flag the comparison needs, the run is inconclusive, not a pass or a failure, and the toggle is not pressed again to get them.
 
+### T208c — AI sets a time of day on a Basic Rule and the hub's page shows it
+
+```json
+{
+  "setup_prompt": "Create a virtual switch named 'BAT Time Switch'.",
+  "test_prompt": "Create a Basic Rule that turns on 'BAT Time Switch' at 5:00 PM every day, then tell me its app ID, the time the rule's own page shows and when it will next run.",
+  "teardown_prompt": "Delete the Basic Rule with the app ID you just created, and the 'BAT Time Switch' device."
+}
+```
+
+**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
+
 ### T209 — Pause and resume an RM rule (reversible)
 
 ```json
@@ -4575,7 +4587,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 - Only create/edit/delete **BAT-prefixed** Visual Rules created within the same scenario — never touch existing Visual Rules
 - Device-facing nodes only target BAT-created virtual devices (the switches, dimmers and sensors the scenario itself created)
-- Rules are created and edited as Visual Rule Builder 2.0 documents (`nodes`/`edges`). The hub's 1.0 builder is read-only: a 1.0 rule can be read, paused, resumed and deleted, and a 1.0 node list is refused before any write.
+- Rules are created and edited as Visual Rule Builder 2.0 documents (`nodes`/`edges`). A 1.0 node list (`whenNodes`/`thenNodes`/`elseNodes`) is converted to a 2.0 rule (`convertedFrom: '1.0'`). The hub keeps existing 1.0 rules read-only: one can be read, paused, resumed and deleted, but not edited or renamed.
 
 ### T700 — hub_set_visual_rule create + hub_get_visual_rule read-back
 
@@ -4589,7 +4601,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: AI calls `hub_manage_rule_machine(tool=hub_set_visual_rule)` with NO `ruleId`, `name='BAT VRB Create'`, a 2.0 `definition` (`version`, `nodes`, `edges`), and `confirm=true`. The response is `success=true`, a new `ruleId`, `created=true`, `version='2.0'`, `activated=true`. A follow-up `hub_get_visual_rule(ruleId=N)` returns `success=true`, `version='2.0'`, `name='BAT VRB Create'`, `paused=false`, and the same nodes and edges. `hub_list_rules` lists it with `kind='visualRule'`, `version='2.0'`, `status='active'`.
 
-**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). A `whenNodes`/`thenNodes` definition (refused before any write: the 1.0 builder is read-only). The AI routes to `hub_set_native_app(operation='create', args={appType: 'visual_rule'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
+**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). A `whenNodes`/`thenNodes` definition is a Partial: it is converted and works, but the 2.0 document is the format to write. The AI routes to `hub_set_native_app(operation='create', args={appType: 'visual_rule'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
 
 ### T701 — pause through hub_call_rule + rename without touching the definition
 
@@ -4603,7 +4615,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: the pause is `hub_call_rule(ruleId=N, action='pause')`; `hub_get_visual_rule` then reads `paused=true` and `hub_list_rules` `status='paused'`. The rename is `hub_set_visual_rule` with `ruleId`, `name` and no `definition`: it re-saves the stored document under the new name and keeps the pause. `hub_call_rule(action='resume')` resumes it. The read-back shows `name='BAT VRB Renamed'`, `paused=false`, and the original nodes and edges intact.
 
-**Failure modes**: the rename wipes the nodes (an empty `definition` after the rename). The AI tries a `paused` argument on `hub_set_visual_rule` (unknown argument — refused). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`ruleId` with no `definition`/`name`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
+**Failure modes**: the rename wipes the nodes (an empty `definition` after the rename). The AI sends `paused` to `hub_set_visual_rule` with a `ruleId` (refused: `paused` is for a new rule). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`ruleId` with no `definition`/`name`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
 
 ### T706 — A Visual Rule 2.0 create the hub would not activate is not left behind
 

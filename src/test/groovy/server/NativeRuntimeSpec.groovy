@@ -17,9 +17,8 @@ class NativeRuntimeSpec extends ToolSpecBase {
 
     void setupSpec() {
         appExecutor.getLocation() >> sharedLocation
-        appExecutor.toDateTime(_ as String) >> { String value ->
-            Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", value)
-        }
+        appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
+        appExecutor.timeToday(_ as String, _ as TimeZone) >> { String value, TimeZone zone -> hubTimeToday(value, zone) }
     }
 
     void setup() {
@@ -157,17 +156,41 @@ class NativeRuntimeSpec extends ToolSpecBase {
                 script._nrComparableSetting('time', '2026-10-20T19:59:00.000-0400')
     }
 
-    def 'malformed native times refuse during descriptor validation'() {
-        expect:
-        script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false],
-                '2026-01-01T23:59:00.000+0000') == null
-
+    @Unroll
+    def 'a time input accepts #value'() {
         when:
-        script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false], '__invalid_time__')
+        script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false], value)
+        then:
+        noExceptionThrown()
+        where:
+        value << ['00:00', '9:05', '23:59', '2026-01-01T23:59:00.000+0000']
+    }
+
+    @Unroll
+    def 'a rule time given as #value reaches the hub writer as #saved, the form its page sends'() {
+        when:
+        def result = script._nrWriteSettings(42L, [[name: 'atTime1', type: 'time', value: value]])
+        then:
+        result.settingsVerified
+        typedSettings.atTime1.value == saved
+        where:
+        value                          | saved
+        '9:05'                         | '09:05'
+        '17:00'                        | '17:00'
+        '2026-01-01T23:59:00.000+0000' | '23:59'
+        ''                             | ''
+    }
+
+    @Unroll
+    def 'a time input refuses #value before anything is written'() {
+        when:
+        script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false], value)
         then:
         def error = thrown(IllegalArgumentException)
-        error.message == 'Invalid native time for atTime1'
+        error.message == 'Time required as HH:mm in hub time for atTime1'
         calls.empty
+        where:
+        value << ['__invalid_time__', '24:00', '10:60', '', 1000, '2026-12-22']
     }
 
     def 'native dates validate as calendar yyyy-MM-dd and may be cleared'() {
@@ -218,8 +241,9 @@ class NativeRuntimeSpec extends ToolSpecBase {
         expect:
         script._nrComparableSetting('time', '17:00') ==
             script._nrComparableSetting('time', '2026-10-20T17:00:00.000-0400')
-        script._nrComparableSetting('time', '00:00') == '00:00:00.000'
-        script._nrComparableSetting('time', '23:59') == '23:59:00.000'
+        script._nrComparableSetting('time', '00:00') == '00:00'
+        script._nrComparableSetting('time', '23:59') == '23:59'
+        script._nrComparableSetting('time', '9:05') == script._nrComparableSetting('time', '09:05')
     }
 
     def 'native number inputs accept fractions while enforcing their range'() {
