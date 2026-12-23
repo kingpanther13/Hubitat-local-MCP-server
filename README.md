@@ -1029,6 +1029,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.1.3** - fix: hub_set_rule custom action parameters, unfinished expressions and kept trigger conditions; app backups name their app. PRs: [#646](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/646)
 - **v6.1.2** - feat: the rest of the Hub Mesh page's actions, plus fixes for variable names over the mesh, stale forms and connector types. PRs: [#663](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/663)
 - **v6.1.1** - fix: hub_report_issue refuses a misspelt privacyMode and other bad arguments; redaction and report formatting fixes. PRs: [#657](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/657)
 - **v6.1.0** - fix: rule creation and Visual Rules on firmware 2.5.3.158, HH:mm time fields; reboot the e2e hub from CI. PRs: [#679](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/679)
