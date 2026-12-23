@@ -360,9 +360,11 @@
  "libraries/mcp-self-admin-lib.groovy": {
   "_artifactSizeMarker | /\\d+/": "arg",
   "_bundleArtifactUrlForRef | /[0-9a-f]{40}/": "arg",
+  "_mcpClientTokenResult | !(it in [\"action\", \"clientId\", \"label\", \"access\"]": "arg",
   "_mcpClientTokenResult | (action in [\"update\", \"rotate\", \"revoke\"]": "arg",
   "_parseIncludeDirectives | /(?m)^[ \\t]*#include[ \\t]+([A-Za-z0-9_]+\\.[A-Za-z0-9_]+)[ \\t]*$/": "arg",
   "_planPackageBundles | /(?i)^[0-9a-f]{7,40}$/": "arg",
+  "_validateMcpDeviceScope | !(it in [\"mode\", \"ids\", \"allowEmpty\"]": "arg",
   "_validateMcpDeviceScope | (!(mode in [\"replace\", \"add\", \"remove\"]": "arg",
   "_validateMcpDeviceScope | (mode in [\"replace\", \"add\"]": "arg"
  },
