@@ -103,42 +103,44 @@ private Map _appClonerRefused(String op, Exception failed, sourceAppId = null) {
 // Checks a clone or import request, opens the cloner and hands it the source app or the file. Returns the checkpoint
 // that the direct call and the continuation slices both carry on from, or a refusal (success:false).
 private Map _appClonerStart(String op, Map args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
-    boolean importing = op == "import"
-    if (!importing && args?.appId == null) throw new IllegalArgumentException("appId is required")
-    Map source = importing ? _appClonerReadUpload(args) : [id: normalizeRuleId(args.appId)]
-    boolean stageDisabled = _booleanArg("stageDisabled", args?.stageDisabled)
-    String newName = args?.newName?.toString()?.trim()
-    // The page drops markup from a name, as the hub's own editor does.
-    String kept = newName ? _nfValue([name: 'newName', type: 'text', supported: true, multiple: false], newName) : newName
-    if (newName && kept != newName.replace('<', '&lt;')) throw new IllegalArgumentException("newName cannot hold HTML markup: the hub drops it, which would leave '${kept.replace('&lt;', '<')}'. Nothing was created.".toString())
-    Map apps = _collectLiveApps()
-    if (apps == null) return _appClonerRefused(op, new IllegalStateException("the hub's list of installed apps could not be read"))
-    if (!importing) {
-        Map row = apps.get(source.id)
-        if (row == null) throw new IllegalArgumentException("App ${source.id} not found. List the installed apps with hub_list_apps(scope='instances').")
-        source.putAll([label: row.name?.toString(), type: row.type, parentType: apps.get(row.parentId)?.type])
-    }
-    // The hub adds the copy to the installed top-level app of the parent's type. Any other parent is created new.
-    def parentAppId = source.parentType == null ? null : apps.find { id, row -> row.parentId == null && row.type == source.parentType }?.key
-    _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
-    Integer clonerAppId = null
-    Map leftover = [:]
-    try {
-        clonerAppId = _appClonerOpen(importing ? 0 : source.id as Integer, leftover)
-        Map page = _nfContext(clonerAppId as Long, _nfPage(clonerAppId as Long))
-        if (importing) _appClonerFill(clonerAppId, page, 'ruleUpload', source.json.toString())
-        else _appClonerClick(clonerAppId, page, 'cloneRuleButton')
-    } catch (Exception failed) {
-        _appClonerCleanup(clonerAppId, leftover)
-        if (failed instanceof IllegalArgumentException && leftover.note) throw new IllegalArgumentException("${failed.message} ${leftover.note}".toString(), failed)
-        Map refused = _appClonerRefused(op, failed, source.id)
-        if (leftover.note) refused.note = "${refused.note} ${leftover.note}".toString()
-        return refused
-    }
-    [phase: "commit", op: op, clonerAppId: clonerAppId, sourceAppId: source.id, sourceLabel: source.label, sourceType: source.type,
-     parentAppId: parentAppId, newName: newName, stageDisabled: stageDisabled] +
-        (importing ? [contentLength: source.json.length()] : [:])
+    return { wrapped ->
+        requireDestructiveConfirm(args?.confirm as Boolean)
+        boolean importing = op == "import"
+        if (!importing && args?.appId == null) throw new IllegalArgumentException("appId is required")
+        Map source = importing ? _appClonerReadUpload(args) : [id: normalizeRuleId(args.appId)]
+        boolean stageDisabled = _booleanArg("stageDisabled", args?.stageDisabled)
+        String newName = args?.newName?.toString()?.trim()
+        // The page drops markup from a name, as the hub's own editor does.
+        String kept = newName ? _nfValue([name: 'newName', type: 'text', supported: true, multiple: false], newName) : newName
+        if (newName && kept != newName.replace('<', '&lt;')) throw new IllegalArgumentException("newName cannot hold HTML markup: the hub drops it, which would leave '${kept.replace('&lt;', '<')}'. Nothing was created.".toString())
+        Map apps = _collectLiveApps()
+        if (apps == null) return _appClonerRefused(op, new IllegalStateException("the hub's list of installed apps could not be read"))
+        if (!importing) {
+            Map row = apps.get(source.id)
+            if (row == null) throw new IllegalArgumentException("App ${source.id} not found. List the installed apps with hub_list_apps(scope='instances').")
+            source.putAll([label: row.name?.toString(), type: row.type, parentType: apps.get(row.parentId)?.type])
+        }
+        // The hub adds the copy to the installed top-level app of the parent's type. Any other parent is created new.
+        def parentAppId = source.parentType == null ? null : apps.find { id, row -> row.parentId == null && row.type == source.parentType }?.key
+        _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
+        Integer clonerAppId = null
+        Map leftover = [:]
+        try {
+            clonerAppId = _appClonerOpen(importing ? 0 : source.id as Integer, leftover)
+            Map page = _nfContext(clonerAppId as Long, _nfPage(clonerAppId as Long))
+            if (importing) _appClonerFill(clonerAppId, page, 'ruleUpload', source.json.toString())
+            else _appClonerClick(clonerAppId, page, 'cloneRuleButton')
+        } catch (Exception failed) {
+            _appClonerCleanup(clonerAppId, leftover)
+            if (failed instanceof IllegalArgumentException && leftover.note) throw new IllegalArgumentException("${failed.message} ${leftover.note}".toString(), failed)
+            Map refused = _appClonerRefused(op, failed, source.id)
+            if (leftover.note) refused.note = "${refused.note} ${leftover.note}".toString()
+            return refused
+        }
+        [phase: "commit", op: op, clonerAppId: clonerAppId, sourceAppId: source.id, sourceLabel: source.label, sourceType: source.type,
+         parentAppId: parentAppId, newName: newName, stageDisabled: stageDisabled] +
+            (importing ? [contentLength: source.json.length()] : [:])
+    }.call(null)
 }
 
 // The export JSON of an import request, with the id, label and types of the app it was exported from.
@@ -183,56 +185,58 @@ private Map _appClonerFindNew(Map cp) {
 
 // Creates the copy and finds it. An undiscovered copy is reported as a failure.
 private Map _appClonerCommit(Map cp) {
-    boolean importing = cp.op == "import"
-    Integer clonerAppId = cp.clonerAppId as Integer
-    String label = cp.sourceLabel?.toString()
-    String newName = cp.newName?.toString()
-    Map page
-    try {
-        Map model = _nfPage(clonerAppId as Long)
-        // The link is drawn by the page's own HTML, and its number changes from page to page.
-        def link = groovy.json.JsonOutput.toJson(model.configPage) =~ /_action_href_name\|importRule\|\d+/
-        page = _nfContext(clonerAppId as Long, model)
-        if (!link.find()) throw new IllegalStateException(((importing ? "Hubitat's App Cloner does not accept this file as an export" : "Hubitat's App Cloner does not offer to clone app ${cp.sourceAppId}") + _appClonerPageText(page)).toString())
-        page = _appClonerPost(clonerAppId, page, [(link.group()): '', ("params_for${link.group()}".toString()): ''])
-        // This page posts itself once as it loads, and only then shows its button.
-        page = _appClonerPost(clonerAppId, page, [:])
-        String name = newName ?: _appClonerPlainName(label)
-        if (name) page = _appClonerFill(clonerAppId, page, "newName${cp.sourceAppId}".toString(), name)
-        _appClonerButton(page, 'importNow')
-    } catch (Exception failed) { return _appClonerRefused(cp.op.toString(), failed, cp.sourceAppId) }
-    String broken = null
-    try { page = _appClonerClick(clonerAppId, page, 'importNow') }
-    catch (Exception failed) {
-        broken = failed.message ?: failed.toString()
-        mcpLogError("rm-native", "hub_${cp.op}_native_app: the hub's answer to the create click failed", failed)
-    }
-    Map found = _appClonerFindNew(cp)
-    cp.family = found.family
-    Map result = [success: found.newAppId != null && !broken, clonerAppId: clonerAppId, newAppId: found.newAppId]
-    if (found.newParentAppId != null) result.newParentAppId = found.newParentAppId
-    if (importing) result.putAll([originalSourceId: cp.sourceAppId, originalLabel: label, contentLength: cp.contentLength])
-    else result.sourceAppId = cp.sourceAppId
-    if (found.newAppId == null) {
-        result.error = ((broken ? "The hub did not confirm the ${cp.op} (${broken}), and" : "The ${cp.op} ran, but") +
-            (found.unread ? " the hub's app list could not be read to find the new app." : " the new app could not be identified${_appClonerPageText(page)}.")).toString()
-        result.note = ((found.candidates ? "Apps created since it started: ${found.candidates.join(', ')}. " : "") + "Check hub_list_apps(scope='instances') before retrying: a second try may create a duplicate.").toString()
-        if (cp.stageDisabled == true) _appClonerStagingDiscoveryMiss(result, cp.op.toString())
+    return { wrapped ->
+        boolean importing = cp.op == "import"
+        Integer clonerAppId = cp.clonerAppId as Integer
+        String label = cp.sourceLabel?.toString()
+        String newName = cp.newName?.toString()
+        Map page
+        try {
+            Map model = _nfPage(clonerAppId as Long)
+            // The link is drawn by the page's own HTML, and its number changes from page to page.
+            def link = groovy.json.JsonOutput.toJson(model.configPage) =~ /_action_href_name\|importRule\|\d+/
+            page = _nfContext(clonerAppId as Long, model)
+            if (!link.find()) throw new IllegalStateException(((importing ? "Hubitat's App Cloner does not accept this file as an export" : "Hubitat's App Cloner does not offer to clone app ${cp.sourceAppId}") + _appClonerPageText(page)).toString())
+            page = _appClonerPost(clonerAppId, page, [(link.group()): '', ("params_for${link.group()}".toString()): ''])
+            // This page posts itself once as it loads, and only then shows its button.
+            page = _appClonerPost(clonerAppId, page, [:])
+            String name = newName ?: _appClonerPlainName(label)
+            if (name) page = _appClonerFill(clonerAppId, page, "newName${cp.sourceAppId}".toString(), name)
+            _appClonerButton(page, 'importNow')
+        } catch (Exception failed) { return _appClonerRefused(cp.op.toString(), failed, cp.sourceAppId) }
+        String broken = null
+        try { page = _appClonerClick(clonerAppId, page, 'importNow') }
+        catch (Exception failed) {
+            broken = failed.message ?: failed.toString()
+            mcpLogError("rm-native", "hub_${cp.op}_native_app: the hub's answer to the create click failed", failed)
+        }
+        Map found = _appClonerFindNew(cp)
+        cp.family = found.family
+        Map result = [success: found.newAppId != null && !broken, clonerAppId: clonerAppId, newAppId: found.newAppId]
+        if (found.newParentAppId != null) result.newParentAppId = found.newParentAppId
+        if (importing) result.putAll([originalSourceId: cp.sourceAppId, originalLabel: label, contentLength: cp.contentLength])
+        else result.sourceAppId = cp.sourceAppId
+        if (found.newAppId == null) {
+            result.error = ((broken ? "The hub did not confirm the ${cp.op} (${broken}), and" : "The ${cp.op} ran, but") +
+                (found.unread ? " the hub's app list could not be read to find the new app." : " the new app could not be identified${_appClonerPageText(page)}.")).toString()
+            result.note = ((found.candidates ? "Apps created since it started: ${found.candidates.join(', ')}. " : "") + "Check hub_list_apps(scope='instances') before retrying: a second try may create a duplicate.").toString()
+            if (cp.stageDisabled == true) _appClonerStagingDiscoveryMiss(result, cp.op.toString())
+            return result
+        }
+        // A Group or Scene draws its label from its own name setting, which the hub copies unchanged.
+        String unnamed = newName ? _appClonerRename(found.newAppId as Integer, newName) : null
+        if (unnamed) result.partial = true
+        if (broken) {
+            result.partial = true
+            result.error = "App ${found.newAppId} was created, but the hub did not confirm the ${cp.op} finished: ${broken}".toString()
+        }
+        result.note = ((importing ? "Imported '${_rmLabelName(label) ?: 'app'}' as new app ${found.newAppId}" : "Cloned app ${cp.sourceAppId} as new app ${found.newAppId}") +
+            (newName && !unnamed ? " (renamed to '${newName}')" : "") + (unnamed ? ". Its name could not be changed to '${newName}': ${unnamed}" : "") +
+            (found.newParentAppId != null ? " under app ${found.newParentAppId}, which the hub created for it" : "") +
+            (broken ? ". Check the new app before using it, and delete it before trying again." :
+                ". Use hub_set_rule for RM rules and hub_set_native_app for other classic apps." + (importing ? "" : " A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."))).toString()
         return result
-    }
-    // A Group or Scene draws its label from its own name setting, which the hub copies unchanged.
-    String unnamed = newName ? _appClonerRename(found.newAppId as Integer, newName) : null
-    if (unnamed) result.partial = true
-    if (broken) {
-        result.partial = true
-        result.error = "App ${found.newAppId} was created, but the hub did not confirm the ${cp.op} finished: ${broken}".toString()
-    }
-    result.note = ((importing ? "Imported '${_rmLabelName(label) ?: 'app'}' as new app ${found.newAppId}" : "Cloned app ${cp.sourceAppId} as new app ${found.newAppId}") +
-        (newName && !unnamed ? " (renamed to '${newName}')" : "") + (unnamed ? ". Its name could not be changed to '${newName}': ${unnamed}" : "") +
-        (found.newParentAppId != null ? " under app ${found.newParentAppId}, which the hub created for it" : "") +
-        (broken ? ". Check the new app before using it, and delete it before trying again." :
-            ". Use hub_set_rule for RM rules and hub_set_native_app for other classic apps." + (importing ? "" : " A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."))).toString()
-    return result
+    }.call(null)
 }
 
 // Sets the name setting of a new Group or Scene; null when that is done or the app has none, else what went wrong.

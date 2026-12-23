@@ -2678,118 +2678,120 @@ private void _rmForgetDeletedParent(Integer appId) {
 }
 
 def toolDeleteNativeApp(args) {
-    if (args?.appId == null) throw new IllegalArgumentException("appId is required")
-    def appId = normalizeRuleId(args.appId)
-    // The call runs inside this app, so it cannot remove or clear it, from any token.
-    if (_targetsThisApp([appId: appId])) {
-        throw new IllegalArgumentException("hub_delete_native_app cannot target the MCP Rule Server app itself. Remove it or clear its state from its page under Apps in the hub's web UI.")
-    }
-    requireDestructiveConfirm(args?.confirm as Boolean)
-    boolean force = _booleanArg("force", args?.force)
-    // An explicit null would otherwise read as omitted and delete the app the caller meant to keep.
-    boolean stateOnly = _booleanArg("stateOnly", args.containsKey("stateOnly") && args.stateOnly == null ? "null" : args.stateOnly)
-    if (stateOnly && force) throw new IllegalArgumentException("stateOnly keeps the app, so it cannot be combined with force")
-    if (stateOnly) _requireUnprotectedAppMutation(appId, "clear the state of")
-    else _requireUnprotectedAppDeletion(appId)
-
-    // The hub deletes an app's child apps and devices with it, on either endpoint and without a word.
-    String children = stateOnly ? null : _naChildren(appId)
-    if (children && !force) return [success: false, appId: appId, mode: "delete",
-        error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
-        note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
-
-    def backup
-    try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete")) }
-    catch (Exception backupErr) {
-        Map unavailable = _itemBackupIndexUnavailableResult(backupErr)
-        if (unavailable != null) return unavailable + [appId: appId]
-        // A snapshot that could not be taken or verified (its settings unreadable, so a password could
-        // not be told apart) is a runtime refusal: nothing was changed, and the caller gets the reason.
-        if (backupErr instanceof IllegalStateException) return [success: false, appId: appId, error: backupErr.message?.toString(),
-            note: "Nothing was changed: the backup snapshot could not be taken. Check that hub_get_app_config(appId=${appId}) and hub_list_backups answer, then retry.".toString()]
-        throw backupErr
-    }
-
-    try {
-        if (stateOnly) {
-            def app = getAppByAppId(appId as Long)
-            def appType = app?.appType
-            if (backup.definitionMissing) return [success: false, appId: appId, mode: "clearState", backup: backup,
-                error: "Visual Rule ${appId} has no readable definition, so its backup could not bring one back".toString(),
-                note: "Nothing was cleared. Read the rule with hub_get_visual_rule(appId=${appId}); to remove it, delete it.".toString()]
-            // The hub takes no save for a 1.0 rule, so its definition could not be put back.
-            if (appType?.name == 'Visual Rule Builder 1.0') return [success: false, appId: appId, mode: "clearState", backup: backup,
-                error: "Visual Rule ${appId} is a Visual Rule Builder 1.0 rule, which the hub keeps read-only, so its cleared state could not be restored".toString(),
-                note: "Nothing was cleared. To remove the rule, delete it; hub_restore_backup then recreates it as a 2.0 rule."]
-            // Without an export only an in-place restore brings the state back, and that refuses an unfinished rule.
-            if (backup.inPlaceOnly) {
-                Map live = _nrState(appId as Long)
-                List open = _ndStructuralIssues(live, _nrHandle(appId as Long).getSetting('useST') == true) + _nmValidateStructure(appId as Long, live).structuralIssues
-                if (open) return [success: false, appId: appId, mode: "clearState", backup: backup,
-                    error: "Rule ${appId} is unfinished (${open.join('; ')}), so its backup could not bring the state back".toString(),
-                    note: "Nothing was cleared. Finish the rule in the hub UI or with hub_set_rule first, or delete it.".toString()]
-            }
-            // The hub answers HTTP 200 with plain text either way.
-            String answer = null
-            Exception lost = null
-            // A form page opened before the clear shows the old state.
-            _nfForgetApp(appId, true)
-            try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { lost = failed }
-            if (answer != 'state deleted') {
-                mcpLogError("rm-native", "hub_delete_native_app: clearing the state of app ${appId} was not confirmed (answer: ${answer?.take(200)})", lost)
-                return [success: false, appId: appId, mode: "clearState", hubMessage: answer, backup: backup,
-                    error: "The hub did not confirm that it cleared the state of app ${appId}${lost ? ": ${lost.message ?: lost}" : ''}".toString(),
-                    note: "The state may or may not be cleared. Read appState with hub_get_app_config(appId=${appId}, includeStatus=true) before you retry.".toString()]
-            }
-            return [success: true, appId: appId, mode: "clearState", backup: backup,
-                note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
-                    "hub_restore_backup with backup.backupKey brings the state back." + (app?.disabled == true ? " The rule is disabled: enable it with hub_set_app_disabled(disabled=false) before the restore, then disable it again." : "") + (backup.inPlaceOnly ? "" : " If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id.") :
-                    _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
-                    "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
+    return { wrapped ->
+        if (args?.appId == null) throw new IllegalArgumentException("appId is required")
+        def appId = normalizeRuleId(args.appId)
+        // The call runs inside this app, so it cannot remove or clear it, from any token.
+        if (_targetsThisApp([appId: appId])) {
+            throw new IllegalArgumentException("hub_delete_native_app cannot target the MCP Rule Server app itself. Remove it or clear its state from its page under Apps in the hub's web UI.")
         }
-        if (force) {
-            _rmForceDeleteApp(appId)
-            _rmForgetDeletedParent(appId)
-        } else {
-            def resp = _rmSoftDeleteApp(appId)
-            // Soft delete returns {success: bool, message: ...} when it
-            // parses. Surface the hub's own message so the user learns
-            // why (e.g. "cannot delete — app has child devices").
-            if (resp?.success == false) {
-                return [
-                    success: false,
-                    appId: appId,
-                    mode: "delete",
-                    hubMessage: resp?.message,
-                    backup: backup,
-                    note: "Soft delete refused by hub. Pass force=true to override."
-                ]
-            }
-            _rmForgetDeletedParent(appId)
+        requireDestructiveConfirm(args?.confirm as Boolean)
+        boolean force = _booleanArg("force", args?.force)
+        // An explicit null would otherwise read as omitted and delete the app the caller meant to keep.
+        boolean stateOnly = _booleanArg("stateOnly", args.containsKey("stateOnly") && args.stateOnly == null ? "null" : args.stateOnly)
+        if (stateOnly && force) throw new IllegalArgumentException("stateOnly keeps the app, so it cannot be combined with force")
+        if (stateOnly) _requireUnprotectedAppMutation(appId, "clear the state of")
+        else _requireUnprotectedAppDeletion(appId)
+
+        // The hub deletes an app's child apps and devices with it, on either endpoint and without a word.
+        String children = stateOnly ? null : _naChildren(appId)
+        if (children && !force) return [success: false, appId: appId, mode: "delete",
+            error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
+            note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
+
+        def backup
+        try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete")) }
+        catch (Exception backupErr) {
+            Map unavailable = _itemBackupIndexUnavailableResult(backupErr)
+            if (unavailable != null) return unavailable + [appId: appId]
+            // A snapshot that could not be taken or verified (its settings unreadable, so a password could
+            // not be told apart) is a runtime refusal: nothing was changed, and the caller gets the reason.
+            if (backupErr instanceof IllegalStateException) return [success: false, appId: appId, error: backupErr.message?.toString(),
+                note: "Nothing was changed: the backup snapshot could not be taken. Check that hub_get_app_config(appId=${appId}) and hub_list_backups answer, then retry.".toString()]
+            throw backupErr
         }
-        return [
-            success: true,
-            appId: appId,
-            mode: force ? "forcedelete" : "delete",
-            backup: backup,
-            note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
-                backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
-                "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
-                    (backup.nativeExportSkipped ? " The backup holds the rule's settings but no App Cloner copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + _rmRetentionSuffix(backup)).toString()
-        ]
-    } catch (Exception e) {
-        mcpLogError("rm-native", "hub_delete_native_app failed for app ${appId}", e)
-        // Every failure of the clear itself is answered above, so this one came before it.
-        if (stateOnly) return [success: false, appId: appId, mode: "clearState", error: e.message ?: e.toString(), backup: backup,
-            note: "Nothing was cleared. Check the hub with hub_get_info, then retry."]
-        return [
-            success: false,
-            appId: appId,
-            error: e.message ?: e.toString(),
-            backup: backup,
-            note: "The app may or may not be deleted. Check hub_list_apps(scope='instances') before you retry."
-        ]
-    }
+
+        try {
+            if (stateOnly) {
+                def app = getAppByAppId(appId as Long)
+                def appType = app?.appType
+                if (backup.definitionMissing) return [success: false, appId: appId, mode: "clearState", backup: backup,
+                    error: "Visual Rule ${appId} has no readable definition, so its backup could not bring one back".toString(),
+                    note: "Nothing was cleared. Read the rule with hub_get_visual_rule(appId=${appId}); to remove it, delete it.".toString()]
+                // The hub takes no save for a 1.0 rule, so its definition could not be put back.
+                if (appType?.name == 'Visual Rule Builder 1.0') return [success: false, appId: appId, mode: "clearState", backup: backup,
+                    error: "Visual Rule ${appId} is a Visual Rule Builder 1.0 rule, which the hub keeps read-only, so its cleared state could not be restored".toString(),
+                    note: "Nothing was cleared. To remove the rule, delete it; hub_restore_backup then recreates it as a 2.0 rule."]
+                // Without an export only an in-place restore brings the state back, and that refuses an unfinished rule.
+                if (backup.inPlaceOnly) {
+                    Map live = _nrState(appId as Long)
+                    List open = _ndStructuralIssues(live, _nrHandle(appId as Long).getSetting('useST') == true) + _nmValidateStructure(appId as Long, live).structuralIssues
+                    if (open) return [success: false, appId: appId, mode: "clearState", backup: backup,
+                        error: "Rule ${appId} is unfinished (${open.join('; ')}), so its backup could not bring the state back".toString(),
+                        note: "Nothing was cleared. Finish the rule in the hub UI or with hub_set_rule first, or delete it.".toString()]
+                }
+                // The hub answers HTTP 200 with plain text either way.
+                String answer = null
+                Exception lost = null
+                // A form page opened before the clear shows the old state.
+                _nfForgetApp(appId, true)
+                try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { lost = failed }
+                if (answer != 'state deleted') {
+                    mcpLogError("rm-native", "hub_delete_native_app: clearing the state of app ${appId} was not confirmed (answer: ${answer?.take(200)})", lost)
+                    return [success: false, appId: appId, mode: "clearState", hubMessage: answer, backup: backup,
+                        error: "The hub did not confirm that it cleared the state of app ${appId}${lost ? ": ${lost.message ?: lost}" : ''}".toString(),
+                        note: "The state may or may not be cleared. Read appState with hub_get_app_config(appId=${appId}, includeStatus=true) before you retry.".toString()]
+                }
+                return [success: true, appId: appId, mode: "clearState", backup: backup,
+                    note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
+                        "hub_restore_backup with backup.backupKey brings the state back." + (app?.disabled == true ? " The rule is disabled: enable it with hub_set_app_disabled(disabled=false) before the restore, then disable it again." : "") + (backup.inPlaceOnly ? "" : " If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id.") :
+                        _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
+                        "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
+            }
+            if (force) {
+                _rmForceDeleteApp(appId)
+                _rmForgetDeletedParent(appId)
+            } else {
+                def resp = _rmSoftDeleteApp(appId)
+                // Soft delete returns {success: bool, message: ...} when it
+                // parses. Surface the hub's own message so the user learns
+                // why (e.g. "cannot delete — app has child devices").
+                if (resp?.success == false) {
+                    return [
+                        success: false,
+                        appId: appId,
+                        mode: "delete",
+                        hubMessage: resp?.message,
+                        backup: backup,
+                        note: "Soft delete refused by hub. Pass force=true to override."
+                    ]
+                }
+                _rmForgetDeletedParent(appId)
+            }
+            return [
+                success: true,
+                appId: appId,
+                mode: force ? "forcedelete" : "delete",
+                backup: backup,
+                note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+                    backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
+                    "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
+                        (backup.nativeExportSkipped ? " The backup holds the rule's settings but no App Cloner copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + _rmRetentionSuffix(backup)).toString()
+            ]
+        } catch (Exception e) {
+            mcpLogError("rm-native", "hub_delete_native_app failed for app ${appId}", e)
+            // Every failure of the clear itself is answered above, so this one came before it.
+            if (stateOnly) return [success: false, appId: appId, mode: "clearState", error: e.message ?: e.toString(), backup: backup,
+                note: "Nothing was cleared. Check the hub with hub_get_info, then retry."]
+            return [
+                success: false,
+                appId: appId,
+                error: e.message ?: e.toString(),
+                backup: backup,
+                note: "The app may or may not be deleted. Check hub_list_apps(scope='instances') before you retry."
+            ]
+        }
+    }.call(null)
 }
 
 // hub_get_rule. A Rule Machine 5.1 rule or Button Rule returns the document hub_set_rule reads, with its
