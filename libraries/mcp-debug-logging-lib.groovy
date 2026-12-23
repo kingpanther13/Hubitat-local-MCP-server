@@ -188,10 +188,28 @@ def toolGenerateBugReport(args) {
         throw new IllegalArgumentException("title, expected and actual are required")
     }
     def issueType = _bugReportNormalizeIssueType(args.issueType)
-    def privacyMode = args.privacyMode?.toString()?.toLowerCase() == "public" ? "public" : "private"
+    // A refusal is written to the hub log, so it names the argument and never repeats the value.
+    if (issueType == null) {
+        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior. Leave it out for a bug report.")
+    }
+    // A misspelt mode must not fall back to private, which includes the raw logs and pasted sections.
+    def privacyMode = args.privacyMode == null ? "private" : args.privacyMode.toString().trim().toLowerCase()
+    if (!(privacyMode in ["private", "public"])) {
+        throw new IllegalArgumentException("privacyMode must be 'private' or 'public'. Leave it out for a private report.")
+    }
+    ["includeRawLogs", "includeUnrelatedRecentLogs"].each { String key ->
+        if (args[key] != null && !(args[key] instanceof Boolean)) {
+            throw new IllegalArgumentException("${key} must be the JSON boolean true or false.")
+        }
+    }
+    if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 0L, Integer.MAX_VALUE)) {
+        throw new IllegalArgumentException("logWindowSeconds must be a whole number of seconds, 0 or more. Leave it out for 120.")
+    }
+    // The hub log keeps internal tool names, so a name carrying the hub's tool-name digit (hub3_x) is matched without it.
+    if (args.failingTool) args = args + [failingTool: _internalToolName(args.failingTool.toString())]
     // Public mode is a hard withhold: a caller cannot opt raw content back in.
-    def includeRawLogs = privacyMode == "private" && (args.includeRawLogs == null || args.includeRawLogs == true)
-    def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Integer) * 1000L
+    def includeRawLogs = privacyMode == "private" && args.includeRawLogs != false
+    def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Long) * 1000L
 
     def retainedErrors = _reportErrorsForScope(args, _reportErrorSnapshot())
     def inferredTool = _inferredFailingTool(args, issueType, retainedErrors, windowMs)
@@ -266,7 +284,7 @@ private String _bugReportNormalizeIssueType(raw) {
     if (s in ["bug", "enhancement", "agent_behavior"]) return s
     if (s in ["feature", "feature_request", "feat"]) return "enhancement"
     if (s in ["agent-behavior", "agent", "tool_description"]) return "agent_behavior"
-    return "bug"
+    return s == null ? "bug" : null
 }
 
 private Map _bugReportResolveAnchor(args, List entries) {
@@ -366,7 +384,8 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         toolMode: (settings.useGateways == false) ? "flat" : "gateway",
         customMcpRuleCount: getChildApps()?.size() ?: 0,
         nativeRm: _bugReportNativeRmStatus(),
-        deviceCount: selectedDevices?.size() ?: 0,
+        deviceCount: _bugReportDeviceCount(),
+        hubState: _bugReportHubState(),
         connection: _isCloudRequest() ? "cloud" : "local",
         clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportScrubSecrets(_bugReportClientLine(client as Map)),
         protocolVersion: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : (client?.protocolVersion ? "${client.protocolVersion} (${client.era ?: 'unknown'})" : "not reported by client"),
@@ -374,6 +393,31 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         llmModel: _bugReportField(args.llmModel) ?: "Not provided",
         settingsLines: _bugReportSettingsLines(privacyMode)
     ]
+}
+
+private String _bugReportDeviceCount() {
+    def reach = _mcpDeviceReach()
+    boolean unread = reach.containsKey("error")
+    if (unread) mcpLog("warn", "bug-report", "device count: the hub's device list could not be read: ${reach.error}")
+    return reach.count + (reach.bypassed ? " (allowlist bypassed)" : "") + (unread ? " (selected and MCP-managed devices only; the hub's device list could not be read)" : "")
+}
+
+// What explains a slow call or trouble right after an update. Each part is read on its own, so one failure costs only itself.
+private String _bugReportHubState() {
+    return { wrapped ->
+        def part = { String label, Closure read ->
+            def value = null
+            try { value = read.call() } catch (Exception e) { mcpLog("warn", "bug-report", "hub state '${label}' could not be read: ${e.message}") }
+            return "${label} ${value == null ? 'unavailable' : value}".toString()
+        }
+        return [
+            part("uptime") { _hubUptimeText(location.hub?.uptime) },
+            part("free memory") { def kb = _hubNumber(hubInternalGet("/hub/advanced/freeOSMemory")); kb instanceof Number ? "${kb} KB" : null },
+            part("database") { def mb = _hubNumber(hubInternalGet("/hub/advanced/databaseSize")); mb instanceof Number ? "${mb} MB" : null },
+            part("safe mode") { def hub2 = _getHub2HubData(); hub2 instanceof Map ? (hub2.safeMode == true ? "on" : "off") : null },
+            "app setup ${SETUP_CURRENT ? 'matches' : 'does not match'} the installed version".toString()
+        ].join(", ")
+    }.call(null)
 }
 
 // The client's own self-report on THIS request (initialize, or the per-request _meta), not the
@@ -389,58 +433,72 @@ private String _bugReportClientLine(Map client) {
 }
 
 private List _bugReportSettingsLines(String privacyMode) {
-    // A settings read reaching the hub (hidden-tool resolution, origin hosts) can fail; a report
-    // that loses the whole snapshot is still worth filing.
-    try {
-        def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
-        // A numeric setting can be overridden by its own accessor (an out-of-range or zero value
-        // falling back), so print what the engine will actually use and name the raw value when the
-        // two differ -- a report showing only the raw value explains the wrong behaviour.
-        def effNum = { raw, effective ->
-            if (raw == null) return "${effective} (default)".toString()
-            return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+    // In a closure for the class-size reason _bugReportScrubSecrets gives.
+    return { wrapped ->
+        // A settings read reaching the hub (hidden-tool resolution, origin hosts) can fail; a report
+        // that loses the whole snapshot is still worth filing.
+        try {
+            def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
+            // A numeric setting can be overridden by its own accessor (an out-of-range or zero value
+            // falling back), so print what the engine will actually use and name the raw value when the
+            // two differ -- a report showing only the raw value explains the wrong behaviour.
+            def effNum = { raw, effective ->
+                if (raw == null) return "${effective} (default)".toString()
+                return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+            }
+            def nameList = { raw -> (raw ?: []).collect { it.toString() } }
+            def disabledGateways = nameList(settings.disabled_gateways)
+            def disabledTools = nameList(settings.disabled_tools)
+            def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
+            def extraOrigins = _configuredExtraOriginHosts()
+            def onOff = { value -> value ? "on" : "off" }
+            // A per-client token has its own switches on top of the main ones.
+            def access = _clientAccessInfo()
+            String clientLimits = access == null ? "none (main token)" :
+                "read ${onOff(access.readEnabled)}, write ${onOff(access.writeEnabled)}, local ${onOff(access.localAccessEnabled)}, cloud ${onOff(access.cloudAccessEnabled)}" +
+                (privacyMode == "public" ? "" : " (client: ${_bugReportField(access.client)})")
+            // Hub Security is reported as a BOOLEAN only -- the username and password stay out of
+            // every report, private mode included. Every line below is posture without a locator
+            // (no hostname, no token, no id), which is why the block stays in public mode.
+            return [
+                "- **Read tools:** ${eff(settings.enableRead, true)}",
+                "- **Write tools:** ${eff(settings.enableWrite, true)}",
+                "- **Local access:** ${eff(settings.enableLocalAccess, true)}",
+                "- **Cloud access:** ${eff(settings.enableCloudAccess, true)}",
+                "- **Client token limits:** ${clientLimits}",
+                "- **Tool-name digit:** ${_hubToolNumber() ?: 'none'}",
+                "- **Protected apps:** ${_protectedAppIds().size()}",
+                "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
+                "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
+                "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
+                "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
+                "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
+                "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
+                "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
+                "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
+                "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
+                "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
+                "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
+                "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
+                "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
+                "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
+                "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
+                "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
+                "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
+                "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
+                "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
+                "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
+                "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
+                "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
+                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
+                "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
+                "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
+                "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
+            ]
+        } catch (Throwable e) {
+            return ["- **Settings:** unavailable (${_bugReportField("${e.class.simpleName}: ${e.message}")})".toString()]
         }
-        def nameList = { raw -> (raw ?: []).collect { it.toString() } }
-        def disabledGateways = nameList(settings.disabled_gateways)
-        def disabledTools = nameList(settings.disabled_tools)
-        def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
-        def extraOrigins = _configuredExtraOriginHosts()
-        // Hub Security is reported as a BOOLEAN only -- the username and password stay out of
-        // every report, private mode included. Every line below is posture without a locator
-        // (no hostname, no token, no id), which is why the block stays in public mode.
-        return [
-            "- **Read tools:** ${eff(settings.enableRead, true)}",
-            "- **Write tools:** ${eff(settings.enableWrite, true)}",
-            "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
-            "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
-            "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
-            "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
-            "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
-            "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
-            "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
-            "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
-            "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
-            "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
-            "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
-            "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
-            "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
-            "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
-            "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
-            "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
-            "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
-            "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
-            "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
-            "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
-            "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
-            "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
-            "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
-            "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
-            "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
-            "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
-        ]
-    } catch (Throwable e) {
-        return ["- **Settings:** unavailable (${e.class.simpleName}: ${e.message})".toString()]
-    }
+    }.call(null)
 }
 
 // A pasted payload can carry its own fence, so the block opens on a longer backtick run than
@@ -583,7 +641,7 @@ private Map _bugReportRuleInfo(args) {
     if (!args.ruleId) return null
     try {
         def childApp = getChildAppById(args.ruleId)
-        if (!childApp) return null
+        if (!childApp) return [id: _bugReportField(args.ruleId), lookupError: "no custom MCP rule has this id"]
         def ruleData = childApp.getRuleData()
         return [
             id: args.ruleId,
@@ -596,18 +654,25 @@ private Map _bugReportRuleInfo(args) {
             executionCount: ruleData.executionCount ?: 0
         ]
     } catch (Throwable e) {
-        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${args.ruleId}) failed (${e.message}) — id may not refer to a custom MCP rule")
-        return [id: args.ruleId, lookupError: e.message ?: e.toString()]
+        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${_bugReportField(args.ruleId)}) failed (${_bugReportField(e.message)}) — id may not refer to a custom MCP rule")
+        return [id: _bugReportField(args.ruleId), lookupError: _bugReportField(e.message ?: e.toString())]
     }
 }
 
 private String _bugReportSuggestedTitle(args, String issueType) {
     def prefix = ["bug": "[bug]", "enhancement": "[feature]", "agent_behavior": "[agent-behavior]"][issueType]
     def toolCtx = _bugReportField(args.failingTool)
-    def userTitle = _bugReportScrubSecrets(args.title?.toString()?.trim()) ?: "Issue report"
+    def userTitle = _bugReportTitle(args) ?: "Issue report"
     def body = toolCtx ? "${toolCtx}: ${userTitle}" : userTitle
     def full = "${prefix} ${body}"
     return full.length() > 140 ? (full.take(137) + "...") : full
+}
+
+// The title is one line wherever it is used (heading, suggested title, submit link). It is scrubbed
+// before and after the join, for the flattening reason _bugReportField gives.
+private String _bugReportTitle(args) {
+    String joined = _bugReportScrubSecrets(args.title?.toString())?.replaceAll(/[\r\n]+/, " ")
+    return _bugReportScrubSecrets(joined?.trim())
 }
 
 // Prefills the form field ids mcp_version, hub_firmware, mcp_client and failing_tool, declared in
@@ -706,7 +771,7 @@ private String _bugReportBuildMarkdown(Map params) {
         ruleSection = """
 ## Related Custom MCP Rule
 - **Rule ID:** ${ruleInfo.id}
-- **Rule Name:** ${ruleInfo.name ?: 'Unknown'}
+- **Rule Name:** ${_bugReportField(ruleInfo.name) ?: 'Unknown'}
 - **Enabled:** ${ruleInfo.enabled}
 - **Triggers:** ${ruleInfo.triggerCount}
 - **Conditions:** ${ruleInfo.conditionCount}
@@ -746,7 +811,7 @@ private String _bugReportBuildMarkdown(Map params) {
     // The title and the prose fields carry pasted payloads, so they sit outside every
     // multi-line literal below: the hub appends a "// library marker" comment to each physical
     // line of an #include'd library, and only a multi-line literal captures one into the text.
-    String titleLine = "# ${heading}: ${_bugReportScrubSecrets(args.title?.toString()?.trim()) ?: 'Issue report'}"
+    String titleLine = "# ${heading}: ${_bugReportTitle(args) ?: 'Issue report'}"
     String proseSections = expectedActualHeader +
         "\n\n### Expected\n" + _bugReportWrap(_bugReportScrubSecrets(args.expected?.toString()) ?: "") +
         "\n\n### Actual\n" + _bugReportWrap(_bugReportScrubSecrets(args.actual?.toString()) ?: "") +
@@ -772,6 +837,7 @@ private String _bugReportBuildMarkdown(Map params) {
 - **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}
 - ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
 - **Devices exposed to MCP:** ${env.deviceCount}
+- **Hub state:** ${env.hubState}
 - **LLM / client:** ${env.llmClient}
 - **Model:** ${env.llmModel}
 ${failingToolLine}${nativeAppLine}
@@ -795,124 +861,176 @@ _Add any other context, screenshots, or transcripts when filing._
         _stripLibraryMarkers(contextPart)
 }
 
-// Credentials reach these sections through pasted transcripts and client logs, and the report is
-// headed for a public issue tracker -- redact in BOTH privacy modes, not just public.
+// Credentials reach the report through pasted transcripts and logs, and it is headed for a public issue tracker, so
+// they go in BOTH privacy modes. _appConfigSecretName judges a name, as in the app tools, and the value after
+// it is hidden. Losing a little evidence after a credential is fine; leaving part of one is not.
 private String _bugReportScrubSecrets(String text) {
-    if (text == null) return null
-    // Each pattern ends at the credential, never at the end of the line (except a Cookie header
-    // and an unclosed escaped-JSON value, below), so evidence sitting next to a secret (the following log line, a closing quote, the
-    // URL) survives.
-    // Tool arguments and results are camelCase (clientSecret, peerToken, wifiPassword), and the
-    // lookbehinds below stop the plain names from matching inside such a word, so a compound
-    // suffix form is listed too. It is case-sensitive -- the capital marks the word boundary, and
-    // the head may be capitalised too (ClientSecret, SessionToken) -- and leaves out a bare `Key`
-    // suffix: deviceKey, sortKey and monkey are not credentials, at the cost of missing an
-    // unusual one such as `hubKey`.
-    String compoundHead = "(?-i:[a-zA-Z][a-zA-Z0-9]*(?:"
-    String pwSuffixes = "Password|Passwd|Pwd"
-    String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
-    String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
-    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
-    String keys = "${named}|signature|sig|auth|key|authorization|cookie"
-    // The colon-separated forms below drop the three keys that are also ordinary prose words
-    // ("Unknown key:", "auth: failed", "The signature:"); `key=` in running prose is not a phrase,
-    // so the `=` form keeps them.
-    String narrowKeys = "${named}|signature|authorization|cookie"
-    // An environment variable or header carries the key as a SUFFIX (MCP_ACCESS_TOKEN=,
-    // X-Client-Secret:), so a key may start right after a separator; a plain word ending in the
-    // key (monkey=) is not matched. Starting at a separator, instead of matching the whole name
-    // before the key, keeps a long dotted run linear, and a name of any length still works.
-    String start = /(?:(?<![\w-])|(?<=[_.-]))/
-    // A flag or a null field (includeToken=true, hasStoredPassword:false) holds no credential,
-    // and redacting it only hides what the call asked for. It counts as a flag only where the
-    // value ends (a comma or semicolon then a space or the end of the text counts), a structure
-    // closes or the next field starts; `true,hunter2` is a credential that begins with a flag,
-    // while `true, hunter2` (with a space) reads as a flag, then prose, and is kept: an accepted
-    // cost.
-    // A next field's `=` has its value (a character or a quote) right after it. Base64 padding
-    // (YWJj==, aGk=) ends at a space or the end, so it ends a credential instead. A field name
-    // cannot be told from a base64 value, so `= 401` after one is not taken as a field: in
-    // `<base64>= 401 Unauthorized` that would leak the secret. `status= 401` after a flag is
-    // redacted as a result.
-    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
-    String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
-    // A value opening with an escaped quote is left to the quoted rule, which finds its close.
-    String out = text.replaceAll(/(?i)${start}(${keys})=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')
-    // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
-    // escaped twice (\\\"). The generic rule below pairs that doubled backslash as one escape and
-    // takes the \" ending \\\" as the close, leaving the rest of the value behind. Here a doubled
-    // backslash escapes the next token, so only a single \" closes the value; with no close (a
-    // truncated line) it runs to the line end, so the generic rule never sees it. The loop is
-    // possessive for the stack reason given on the quoted rule.
-    out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
-    // The quoted forms take the narrow keys after `=` or a colon. sig, auth and key are also
-    // ordinary words (auth: 'failed', key = "deviceId", data-key="row1"), so they count only
-    // written tight against `=` and not as the tail of a longer name.
-    String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
-    // A quoted value is a credential whatever it looks like. It runs to the MATCHING quote, steps
-    // over a backslash escape inside it, and takes an escaped quote too, so clientSecret=\"...\"
-    // and "clientSecret": "..." are covered; double-escaped JSON is the pass above. The loop is
-    // possessive: the scan is deterministic anyway, and a backtracking loop overflows the stack on
-    // a value of several thousand characters.
-    out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
-    // A quoted value with no closing quote (a truncated line, or a trailing backslash that escaped
-    // it) is still a credential. It is redacted to the next whitespace: running to the line end
-    // would take the evidence after it, and a secret rarely holds a space. The cost: prose such as
-    // secret: 'twas fine loses its next word. Spaces right after the quote are skipped, so
-    // password=" hunter2 is not left whole.
-    out = out.replaceAll(/(?i)(${keyed}\\?["'])(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
-    // A header name (X-Client-Secret:, X-Auth-Token:, a bare Api-Key:) is not prose, but a
-    // hyphenated word in a sentence ("the one-time-token: expired") looks the same. An `X-` name
-    // ending in secret, password or a two-word key (api-key, access-key, secret-key, private-key)
-    // names nothing but a credential, so its value goes whatever it looks like, a flag aside (the
-    // strongHeader rule); so does prose after one ("X-Client-Secret: not set" loses "not"). Any
-    // other header's value must look like a credential: a digit or a marker (= + / _ ~, an inner
-    // dot, or an inner closing bracket), or 16+ characters -- looser than the
-    // 16+-with-a-digit-or-marker gate the bare-key colon rule uses below. A value of up to 15
-    // characters with no digit or marker (letters, `-`, and punctuation such as @ ! #) is missed
-    // under any name strongHeader does not take (a token name, a bare Api-Key:, a name with no
-    // `X-`), the price of leaving "X-Request-Token: missing" readable. After a scheme word (Bearer, Basic, Digest, Token) any
-    // value goes: the scheme shows it is a header value. Authorization and Cookie headers have
-    // their own rules below.
-    // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
-    // next field follows it, so the rest of an inline object survives.
-    String sep = /[,;](?=\S)(?!${nextField})/
-    // The value ends at whitespace, a quote or a closing bracket that closes a structure. A run
-    // of closing brackets followed by more value (`abc)def`, `abc]]def`, `abc),def`, a leading
-    // `)abc`) is part of the credential; a dot after it counts as more value only when another
-    // value character follows, so a sentence ending in "abc123)." keeps its bracket.
-    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
-    // `plain` is a value with no credential marker, so `shaped` asks for anything else, or length.
-    String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
-    String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
-    // The name starts at `X-` with no word character or hyphen before it. The loop over its parts
-    // is possessive (a backtracking group loop overflows the stack on a long hyphenated run) and
-    // cannot give a part back, so a lookahead stops it before a two-word key such as Api-Key.
-    // A scheme word alone before whitespace is not taken as the value: its credential may be on
-    // the next line, which flattening joins to it before the second scrub.
-    String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
-    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-    // The match starts at the hyphen before the key and the name before it stays in place, so a
-    // name of any length is caught and a long hyphenated run costs linear time.
-    out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-    // Unquoted after a colon, only a credential-SHAPED value goes: 16+ token characters carrying
-    // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives. A flag lead-in
-    // with no space after it (true,abc...) is taken too, unless the next field follows it.
-    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)[ \t]*:[ \t]*${notFlag}(?:(?:true|false|null)[,;](?=\S))?(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1$2: <redacted>')
-    // A password is often short and never prose-shaped, so the password family keeps the looser
-    // "six or more non-space characters" rule instead of the credential-shape gate above.
-    out = out.replaceAll(/(?i)${start}(${pwKeys})[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')
-    // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two
-    // passes: with a scheme word, then without one, so no replacement depends on an absent group.
-    out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*)(?!(?:Bearer|Basic|Digest|Token)\b)[^\s"']+/, '$1<redacted>')
-    // A cookie header value ends at a quote or the line end, so the quote closing a pasted command
-    // -- and the URL after it -- survive.
-    out = out.replaceAll(/(?i)((?:Set-)?Cookie:[ \t]*)[^"'\r\n]+/, '$1<redacted>')
-    // A bare scheme redacts the same credential shape only: "Token expired-at-midnight-rotation"
-    // and "Basic authentication failed" are prose.
-    out = out.replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
-    return out
+    // In a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        if (text == null) return null
+        // scheme://user:password@host: the password runs to the last @. An = before that @ may be a query's, so the rest goes too.
+        String src = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"']*+:)([^\s"']*+)/) { String all, String head, String rest ->
+            int at = rest.lastIndexOf("@")
+            at < 1 ? all : head + "<redacted>" + (rest.substring(0, at).contains("=") ? "" : rest.substring(at))
+        }
+        Map verdicts = [:]
+        // The second test takes what the shared check leaves out: access tokens, which have their own setting there, authorization and signature.
+        def secret = { String name ->
+            if (!verdicts.containsKey(name)) verdicts.put(name, _appConfigSecretName(name) || name ==~ /(?i)(?:.*[._ -])?(?:access_?token|signature)|.*authorization/)
+            verdicts.get(name)
+        }
+        String flagWord = "(?i:true|false|null|none)"
+        String nextField = /["'\\]*+[\w.-]++["'\\]*+[ \t]*+(?::|=(?=[^=\s,;&}\])]))/
+        // A flag or a null holds no credential, but only where the value ends there: true,hunter2 is one.
+        def flag = src =~ /\G(?:\\*+["']${flagWord}\\*+["']|${flagWord}(?:(?=["'\\&}\])\s])|\z|[,;](?:\s|\z|${nextField})))/
+        def quoteOpen = src =~ /\G(\\*+)(["'])/
+        def quoteOrLine = src =~ /(?<!\\)(\\*+)(["'])|[\r\n]|\z/
+        // Where a quoted value ends on its line, or -1. A quote inside it carries more backslashes than its own, at any
+        // escaping depth; one with fewer closes the text around it.
+        def quoteEnd = { int from, int slashes, String quote ->
+            int at = from
+            while (quoteOrLine.find(at) && quoteOrLine.group(2) != null) {
+                int found = quoteOrLine.group(1).length()
+                if (quoteOrLine.group(2) == quote && (found < slashes || found % (2 * slashes + 2) == slashes)) return quoteOrLine.end(1) - Math.min(found, slashes)
+                at = quoteOrLine.end()
+            }
+            -1
+        }
+        // With no closing quote (a cut-off line), JSON goes to the line end and prose (secret: 'twas fine) to the next space.
+        def word = src =~ /\G[ \t]*+\S*+/
+        def quoted = { int from, boolean json ->
+            if (!quoteOpen.find(from)) return null
+            int start = quoteOpen.end()
+            int end = quoteEnd(start, quoteOpen.group(1).length(), quoteOpen.group(2))
+            if (end < 0) end = json ? quoteOrLine.start() : word.find(start) ? word.end() : start
+            [start, end]
+        }
+        // A list or object ends at its matching bracket, brackets in strings aside, or at the end of the text when it was cut off.
+        def bracket = src =~ /(?<!\\)(\\*+)(")|(?<=[\[{:, ])'[^'\r\n]*+'(?=\s*+[,:\]}])|[\[\]{}]/
+        def structureEnd = { int from ->
+            int depth = 0
+            int at = from
+            while (bracket.find(at)) {
+                at = bracket.end()
+                if (bracket.group(2) != null) {
+                    if (quoteEnd(at, bracket.group(1).length(), '"') < 0) break
+                    at = quoteOrLine.end()
+                } else if (bracket.group() in ["{", "["]) {
+                    depth++
+                } else if (bracket.group() in ["}", "]"] && --depth == 0) {
+                    return at
+                }
+            }
+            src.length()
+        }
+        // Several codes pasted after one name, on one line or several, each with a bullet or a slot number.
+        String code = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)?+\d{3,}+(?!\w|[.:\/-]\w)[^\s"',;&})\]\\]*+/
+        def codeList = src =~ /\G${code}(?:\s*+(?:(?:[,;&]|and\b)\s*+)?+${code})*+/
+        def scheme = src =~ /\G(?i:Bearer|Basic|Digest|Token)(?![^\s"'])[ \t]*+/
+        def cookie = src =~ /\G[^"'\r\n]++/
+        def assigned = src =~ /\G[^&\s"']++/
+        def spaced = src =~ /\G[^\s"']++/
+        def field = src =~ /\G(?:[^\s"',;]|[,;](?!${nextField}))++/
+        // The [start, end] to hide in the value at `from`, or null to keep it. `json`: the name was quoted.
+        def valueSpan = { String name, int from, String sep, boolean json ->
+            boolean header = name ==~ /(?i).*(?:authorization|cookies?)/
+            boolean password = name =~ /(?i)pass|pwd|psw/
+            boolean codes = name ==~ /(?i).*(?:codes?|pins?)/
+            if (!header && flag.find(from)) return null
+            def span = quoted(from, json)
+            if (span != null) return span
+            if (from < src.length() && src.charAt(from).toString() in ["{", "["] && (json || codes || name ==~ /.*[sS]/)) return [from, structureEnd(from)]
+            int listed = codes && codeList.find(from) ? codeList.end() : -1
+            // Past a line break, an unquoted value counts only as a list of codes, unless the name is JSON.
+            if (!json && sep =~ /[\r\n]/) return listed < 0 ? null : [from, listed]
+            if (name ==~ /(?i).*cookies?/) return cookie.find(from) ? [from, cookie.end()] : null
+            // After a scheme word (Bearer), which stays, any value goes. A password may itself be such a word, so there both go.
+            int start = scheme.find(from) ? scheme.end() : from
+            boolean any = header || start > from
+            def run = sep == "=" ? assigned : password || any ? spaced : field
+            boolean found = run.find(start)
+            if (password) {
+                start = from
+                found = found || run.find(from)
+            }
+            if (!found) return null
+            int end = run.end()
+            if (sep != "=" && !header) {
+                // Only a tight = rules out prose, so here the value must look like a credential: a digit or a mark, 16 characters,
+                // or six for a password, a closing mark included. An X-...-Secret style header names nothing else.
+                int whole = end - start
+                while (end > start && ",;.})]\\".indexOf(src.substring(end - 1, end)) >= 0) end--
+                String value = src.substring(start, end)
+                any = any || value =~ /[0-9=+\/_~.)\]}]/ || (password ? whole >= 6 : value.length() >= 16) || name ==~ /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/
+                if (!any) end = start
+            }
+            if (listed > end) end = listed
+            end > start ? [start, end] : null
+        }
+        List spans = []
+        // key=, sig= and auth= are ordinary words elsewhere, so they count only right before the value. A plain key=status stays.
+        def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
+        def equalSigns = src =~ /\G=++/
+        // A device attribute is a {name, dataType, value} row, so the name to judge is a value itself, before or after the one to hide.
+        String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
+        def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
+        def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
+        // Two words count as one name before code, pin or key: "lock code: 1234".
+        def atom = src =~ /\G[^\s,()\[\]{}"'\\]++/
+        def key = src =~ /(?<![\w.-])((?:\w++[ \t]++(?=(?:codes?|pins?|keys?)\b))?+[\w.-]++)(\\*+["']?+)(\s*+(?::=|=>(?=[\s"'\\])|[:=])\s*+)/
+        int pos = 0
+        while (key.find(pos)) {
+            String name = key.group(1)
+            String sep = key.group(3)
+            boolean json = key.group(2).length() > 0
+            pos = key.end()
+            // An escaped line break before a name (\npin: 1234) reads as its first letter.
+            if (!secret(name) && key.start() > 0 && src.substring(key.start() - 1, key.start()) == "\\" && name.length() > 1) name = name.substring(1)
+            // pin == 1234 compares; password==abc, written tight, may still be a value that starts with an =.
+            if (sep.endsWith("=") && equalSigns.find(pos)) {
+                pos = equalSigns.end()
+                if (sep != "=" || flag.find(pos)) continue
+            }
+            def span = null
+            if (json && name == "name" && rowValue.find(pos) && secret(rowValue.group(1))) {
+                // pos stays, as another secret may sit between the name and the value.
+                def rowSpan = valueSpan(rowValue.group(1), rowValue.end(), ":", true)
+                if (rowSpan != null) spans << rowSpan
+            } else if (json && name in ["value", "currentValue"]) {
+                span = quoted(pos, true) ?: (atom.find(pos) ? [pos, atom.end()] : null)
+                if (span == null || !rowName.find(span[1]) || !secret(rowName.group(1))) span = null
+            } else if (secret(name)) {
+                span = valueSpan(name, pos, sep, json)
+            } else if (sep == "=" && name ==~ /(?i)(?:.*[._ -])?(?:sig|auth|key)/) {
+                boolean quotedValue = quoteOpen.find(pos)
+                if (quotedValue ? name ==~ /(?i)(?:.*\s)?(?:sig|auth|key)/ : !(name ==~ /(?i)(?:.*\s)?key/ && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+            }
+            if (span != null) {
+                spans << span
+                pos = Math.max(pos, span[1])
+            }
+        }
+        // A lock's setCode takes the code as its second argument, in a call, a log line or a command's parameters.
+        String second = /[\[(]\s*+[^,\[\]{}()\r\n]{0,32}+,\s*+/
+        String parameters = /"parameters\\*+"\s*+:\s*+(?:\\*+"\s*+)?+/
+        def isSetCode = src =~ /\G[^{}]{0,256}?"command\\*+"\s*+:\s*+\\*+"setCode\\*+"/
+        [[src =~ /(?<![\w$])(?i:setCode)(?:\\*+"[^{}\[]{0,256}?${parameters}|\s*+:?+\s*+)${second}/, false], [src =~ /${parameters}${second}/, true]].each { finder, boolean commandLast ->
+            int at = 0
+            while (finder.find(at)) {
+                at = finder.end()
+                def span = quoted(at, true) ?: (atom.find(at) ? [at, atom.end()] : null)
+                if (span != null && (!commandLast || isSetCode.find(span[1]))) spans << span
+            }
+        }
+        StringBuilder out = new StringBuilder()
+        int done = 0
+        spans.sort { it[0] }.each { span ->
+            if (span[0] >= done) out.append(src.substring(done, span[0])).append("<redacted>")
+            done = Math.max(done, span[1])
+        }
+        // A scheme word with no header name needs a credential's shape: "Token expired at midnight" is prose.
+        return out.append(src.substring(done)).toString().replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
+    }.call(null)
 }
 
 // A pasted payload is either fenced verbatim or withheld with its size named, so a reader can
@@ -963,7 +1081,7 @@ def _getAllToolDefinitions_partDebugLogging() {
                     llmModel: [type: "string", description: "Model in use, e.g. Opus 5; ask if unknown."],
                     verbatimToolCalls: [type: "string", description: "EXACT failing call (tool + args JSON) and raw response text, not paraphrased.[[FLAT_TRIM]] Copy from the transcript: the wording of the real error is usually the whole diagnosis.[[/FLAT_TRIM]]"],
                     clientLogs: [type: "string", description: "Raw MCP client-host log lines for the failure window.[[FLAT_TRIM]] Claude Desktop writes mcp-server-*.log; Claude Code has its own debug log. Paste the lines, not a summary. Also takes pasted hub_get_logs output.[[/FLAT_TRIM]]"],
-                    privacyMode: [type: "string", enum: ["private", "public"], description: "'public' placeholders hub name; withholds raw logs and the pasted verbatim/client-log sections."],
+                    privacyMode: [type: "string", enum: ["private", "public"], description: "'public' placeholders hub name; withholds raw logs and the pasted verbatim/client-log sections.[[FLAT_TRIM]] Default private; any other value is refused.[[/FLAT_TRIM]]"],
                     includeRawLogs: [type: "boolean", description: "Private only (default true). false also hides pasted sections. Public always withholds."],
                     includeUnrelatedRecentLogs: [type: "boolean", description: "When scoped (failingTool/ruleId/nativeAppId set), also attach recent logs outside that scope.[[FLAT_TRIM]] Default false, no-op when unscoped.[[/FLAT_TRIM]]"],
                     logWindowSeconds: [type: "integer", description: "Default 120."]
