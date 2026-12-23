@@ -82,14 +82,29 @@ private Object _nrComparableSetting(String type, Object value) {
     if (value == null) return null
     if (type == 'number' || type == 'decimal') return value.toString().isBigDecimal() ? new BigDecimal(value.toString()).stripTrailingZeros().toPlainString() : value.toString()
     if (type == 'bool') return value.toString().toLowerCase()
-    // Rule Machine keeps a time setting as the hub-local clock: a dated or offset input is converted to the hub timezone and its date dropped, so compare hub-local clocks only.
-    if (type == 'time') {
-        String clock = value.toString()
-        if (clock == '') return clock
-        if (clock ==~ /(?:[01][0-9]|2[0-3]):[0-5][0-9]/) return clock + ':00.000'
-        return toDateTime(clock).format('HH:mm:ss.SSS', location.timeZone)
-    }
+    if (type == 'time') return _nrClock(value)
     value.toString()
+}
+
+// A time as a page's time input sends it: the hub's own functions read it (and throw on anything
+// else), printed as the hub's setting writer prints one. Both saves get this form: the page post
+// (_nfValue) and the setting writer (_nrWriteSettings). The writer (updateSetting) checks it again;
+// given 9:05 untouched it stores that, and Rule Machine then cannot build the row. A page post is not
+// checked on the hub: it stores what it is sent, and the page shows any other form as an empty input.
+// A bare clock is read in GMT so a DST change cannot move it; a dated value is put in hub time.
+private String _nrClock(Object value) {
+    // In a closure, whose class carries the call sites: the server class sits at the JVM's constant-pool limit.
+    Closure read = { String text ->
+        if (text == '') return text
+        // The hub reads a bare date as midnight (live: 2026-12-22 was saved as 12:00 AM), and a time input never sends one.
+        if (!text.contains(':')) throw new IllegalArgumentException(text)
+        try { return toDateTime(text).format('HH:mm', location.timeZone) }
+        catch (Exception ignored) {
+            TimeZone gmt = TimeZone.getTimeZone('GMT')
+            return timeToday(text, gmt).format('HH:mm', gmt)
+        }
+    }
+    read(value.toString())
 }
 
 // A device picker: the page declares capability, capability.* or device.* and posts device ids.
@@ -130,7 +145,7 @@ Map _nrWriteSettings(Long ruleId, List rows) {
     try {
         for (row in rows) {
             attempted << row.name
-            results << handle.updateSetting(row.name, [type: row.type, value: row.value])
+            results << handle.updateSetting(row.name, [type: row.type, value: row.type == 'time' ? _nrClock(row.value) : row.value])
         }
     } catch (Exception failure) {
         return [success: false, verificationNeeded: true, settingsVerified: false, partial: !attempted.empty, attempted: attempted,
@@ -209,9 +224,9 @@ private List _nrDeviceChoices(Map field) {
 private void _nrValidateScalar(Map field, Object value, boolean allowClear = false) {
     if (field.type == 'bool' && !(value instanceof Boolean)) throw new IllegalArgumentException("Boolean required for ${field.name}")
     if (field.type == 'time' && !(allowClear && value == '')) {
-        if (!(value instanceof String)) throw new IllegalArgumentException("Native time string required for ${field.name}")
-        try { if (toDateTime(value) == null) throw new IllegalArgumentException('Unparseable time') }
-        catch (Exception ignored) { throw new IllegalArgumentException("Invalid native time for ${field.name}") }
+        String clock = ''
+        try { clock = _nrClock(value) } catch (Exception ignored) { }
+        if (!clock) throw new IllegalArgumentException("Time required as HH:mm in hub time for ${field.name}")
     }
     if (field.type in ['number', 'decimal'] && !(allowClear && value.toString() == '') && !value.toString().isBigDecimal()) throw new IllegalArgumentException("Numeric value required for ${field.name}")
     // A date input yields only a calendar date as yyyy-MM-dd, or nothing.

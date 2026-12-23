@@ -45,7 +45,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     void setupSpec() {
         appExecutor.getApp() >> serverApp
         appExecutor.getLocation() >> sharedLocation
-        appExecutor.toDateTime(_ as String) >> { String value -> Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", value) }
+        appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
+        appExecutor.timeToday(_ as String, _ as TimeZone) >> { String value, TimeZone zone -> hubTimeToday(value, zone) }
     }
 
     void setup() {
@@ -1731,12 +1732,13 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             page(74L, inputs, [modeMap: modeMap, settings: [at: '2026-10-26T07:30:00.000+0000', modes: [2, 1], pick: ['a', 'b']]])]
 
         when:
-        def result = update(74L, [fields: [at: '2026-10-25T07:30:00.000+0000', modes: ['1', '2'], pick: ['b', 'a']]])
+        def result = update(74L, [fields: [at: '07:30', modes: ['1', '2'], pick: ['b', 'a']]])
 
         then:
         result.success
         result.fieldsApplied == ['at', 'modes', 'pick']
         !result.containsKey('fieldsNotLanded')
+        posts[0].body['settings[at]'] == '07:30'
         posts[0].body['settings[modes]'] == '["1","2"]'
         posts[0].body['settings[pick]'] == '["b","a"]'
     }
@@ -1753,6 +1755,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         result.fieldsNotLanded == ['at']
+        posts[0].body['settings[at]'] == '07:30'  // the page shows any other form as an empty input
     }
 
     private Map pickerPage(List options) {
