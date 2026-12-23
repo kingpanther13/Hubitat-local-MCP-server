@@ -39,12 +39,6 @@ private boolean _filesValidFolder(String folder) {
     return folder ==~ /[A-Za-z0-9_\/-]+/ && !folder.split("/").any { it == "" }
 }
 
-// A download of a name the hub does not hold throws NoSuchFileException, which settles it
-// without a listing.
-private boolean _filesDownloadMissing(Exception e) {
-    return e.class.simpleName == "NoSuchFileException"
-}
-
 // A folder and an unreadable file both fail their download with FileSystemException, so only the
 // listing tells them apart.
 private String _filesRootEntryKind(String name) {
@@ -203,7 +197,7 @@ def toolReadFile(args) {
         if (bytes == null) throw new Exception("the hub returned no content")
         content = new String(bytes, "UTF-8")
     } catch (Exception e) {
-        String kind = _filesDownloadMissing(e) ? null : _filesRootEntryKind(fileName)
+        String kind = _hubFileMissing(e) ? null : _filesRootEntryKind(fileName)
         if (kind == null) {
             mcpLog("info", "file-manager", "Read of '${fileName}' refused: no such file")
             return _filesMissing(fileName, "File '${fileName}' does not exist in File Manager.")
@@ -257,7 +251,7 @@ def toolWriteFile(args) {
     String downloadError = "the hub returned no content"
     boolean missing = false
     try { existingBytes = downloadHubFile(fileName) }
-    catch (Exception e) { downloadError = e.message ?: e.class.simpleName; missing = _filesDownloadMissing(e) }
+    catch (Exception e) { downloadError = e.message ?: e.class.simpleName; missing = _hubFileMissing(e) }
     if (existingBytes == null) {
         // Any other failed download may hide an existing file, and overwriting one whose content
         // could not be copied first would lose it, so then only a name the listing lacks is created.
@@ -369,7 +363,7 @@ def toolDeleteFile(args) {
         try { bytes = downloadHubFile(fileName) }
         catch (Exception e) {
             downloadError = e.message ?: e.class.simpleName
-            missing = _filesDownloadMissing(e)
+            missing = _hubFileMissing(e)
             mcpLog("debug", "file-manager", "Could not download '${fileName}' before deletion: ${downloadError}")
         }
         if (bytes == null && _loadLimiterRefusedMessage(downloadError)) {

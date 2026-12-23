@@ -17160,6 +17160,10 @@ def updated() {}
         assert all(set(r) == {"name", "sizeBytes", "rows"} and isinstance(r["rows"], int) and r["rows"] > 0
                    and isinstance(r["sizeBytes"], int) for r in rows), f"table rows malformed: {rows[:5]!r}"
         assert isinstance(tables.get("tablesEmpty"), int), f"tablesEmpty must be a count: {tables.get('tablesEmpty')!r}"
+        for args, needle in (({"includeTableRowCounts": "true"}, "includeTableRowCounts must be true or false"),
+                             ({"recordSnapshot": "true"}, "recordSnapshot must be true or false"),
+                             ({"trendPoints": "5"}, "trendPoints must be a whole number of 1 or more")):
+            self._expect_tool_refusal("hub_manage_diagnostics", {"tool": "hub_get_metrics", "args": args}, needle)
 
     @test("system_tools")
     def test_get_memory_history(self) -> None:
@@ -17574,7 +17578,8 @@ def updated() {}
                              ({"mode": "scheduledJobs", "fresh": "yes"}, "fresh must be true or false")):
             self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args}, needle)
         # hub_delete_logs refuses a bad argument before sending anything.
-        for args, needle in (({"mode": "past", "appId": "1"}, "Only mode='scheduledJobs' takes appId"),
+        for args, needle in (({"mode": "bogus"}, "mode must be 'mcp'"),
+                             ({"mode": "past", "appId": "1"}, "Only mode='scheduledJobs' takes appId"),
                              ({"mode": "mcp", "confirm": True}, "Parameter confirm does not apply to mode='mcp'"),
                              ({"mode": "scheduledJobs", "appId": "abc", "confirm": True}, "appId must be a positive whole number"),
                              ({"mode": "scheduledJobs", "appId": "999999998"}, "needs confirm=true"),

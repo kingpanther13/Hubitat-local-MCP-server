@@ -486,7 +486,7 @@ private List _bugReportSettingsLines(String privacyMode) {
                 "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
                 "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
                 "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
-                "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
+                "- **Fresh snapshot for every update to other classic apps:** ${eff(settings.backupEveryRuleWrite, false)}",
                 "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
                 "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
                 "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",

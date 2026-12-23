@@ -940,6 +940,38 @@ class ToolManageLogsSpec extends ToolSpecBase {
         left << [1, 2]
     }
 
+    @Unroll
+    def "hub_get_logs answers a #mode page past the end of a list that lost rows since page 1 with no rows and the restart note (#left left)"() {
+        given:
+        def count = new java.util.concurrent.atomic.AtomicInteger(5)
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson((0..<5).toList().takeRight(count.get()).collect { "2026-09-06 12:00:0${it}.000\tinfo\tapp|1|A|line ${it}".toString() })
+        }
+        hubGet.register('/logs/eventsJson') { params ->
+            JsonOutput.toJson((0..<5).toList().takeRight(count.get()).collect { [name: "e${it}".toString(), date: "2026-09-06T12:00:0${it}.000+0000".toString()] })
+        }
+        def first = script.toolGetHubLogs([mode: mode, pageSize: 2, cursor: ''])
+        def second = script.toolGetHubLogs([mode: mode, pageSize: 2, cursor: first.nextCursor])
+        assert second.nextCursor
+
+        when:
+        count.set(left)
+        def third = script.toolGetHubLogs([mode: mode, pageSize: 2, cursor: second.nextCursor])
+
+        then:
+        third.entries == []
+        third.count == 0
+        third.note.contains("Start again with cursor ''")
+        !third.containsKey('nextCursor')
+
+        where:
+        mode             | left
+        'past'           | 0
+        'past'           | 4
+        'locationEvents' | 0
+        'locationEvents' | 4
+    }
+
     def "hub_get_logs still refuses an offset past the end of the read it came from"() {
         given:
         hubGet.register('/logs/json') { params -> logsJsonWithJobs(5) }
@@ -2608,6 +2640,38 @@ class ToolManageLogsSpec extends ToolSpecBase {
         fourth.isError == null
     }
 
+    def "a fetch that fails while the request waits queues the retry its note promises"() {
+        given:
+        settingsMap.relayBudgetMs = 6000
+        script.metaClass._isCloudRequest = { -> true }
+        def attempts = 0
+        hubGet.register('/logs/json') { params ->
+            if (++attempts == 1) throw new RuntimeException('logs page timed out')
+            logsJsonWithJobs(1)
+        }
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms ->
+            virtualNow.addAndGet(ms)
+            if (attempts == 0) script.runLogsJsonFetch(runInMillisCalls[0][2].data as Map)
+        })
+
+        when:
+        def failed = script.toolGetHubLogs([mode: 'scheduledJobs', __reqT0: virtualNow.get()])
+
+        then:
+        failed.isError == true
+        failed.note.contains('a fresh fetch is already scheduled')
+        runInMillisCalls.size() == 2
+
+        when:
+        script.runLogsJsonFetch(runInMillisCalls[1][2].data as Map)
+        def repeat = script.toolGetHubLogs([mode: 'scheduledJobs', __reqT0: virtualNow.get()])
+
+        then:
+        repeat.count == 1
+    }
+
     def "a worker failure with no exception message still reports a failure, naming the exception class"() {
         given:
         settingsMap.relayBudgetMs = 6000
@@ -2890,7 +2954,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains("Job dev615Once.off belongs to device 615, which is outside this server's device access")
+        ex.message == "Job dev615Once.off belongs to device 615, which is outside this server's device access, so it cannot be deleted here."
         hubGet.calls.empty
 
         when:
@@ -3103,6 +3167,20 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'the hub accepted the delete'               | 'app40Once.off'    | [nextRunDt: '2026-12-13T08:00:00+0000'] | false || false
     }
 
+    def "hub_delete_logs logs why the jobs list could not be read, since its note sends the reader to the MCP log"() {
+        given:
+        stateMap.debugLogs = [entries: [], config: [logLevel: 'info', maxEntries: 100]]
+        hubGet.register('/logs/json') { params -> throw new RuntimeException('logs page down') }
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
+
+        then:
+        result.success == false
+        result.note.contains("hub_get_logs(mode='mcp')")
+        script.toolGetHubLogs([mode: 'mcp']).entries.any { it.message.contains("could not read the hub's Logs page") }
+    }
+
     def "hub_delete_logs compares a job's old time with when the jobs list was read back, not with when it is judged"() {
         given: 'the list read back at 9 s shows the job scheduled again; its old time, 10 s, has passed once that is judged'
         long t = 1234567890000L
@@ -3123,6 +3201,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.success == true
         result.deletedJobIds == ['app40Once.off']
         result.remainingJobIds == []
+        result.note.contains('scheduled them again: app40Once.off')
     }
 
     def "hub_delete_logs re-reads the jobs list when the cached Logs page is over about 5 s old, so it reports only what this delete removed"() {
@@ -3349,6 +3428,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         given:
         script.metaClass._isCloudRequest = { -> cloud }
         if (cloud) settingsMap.relayBudgetMs = 6000
+        if (lan) settingsMap.lanBudgetMs = lan
         hubGet.register('/hub/advanced/deletePastLogs') { params -> 'done, reboot hub to restart logging' }
         hubGet.register('/hub/advanced/resetDeviceRuntimeStats') { params -> 'ok' }
 
@@ -3360,11 +3440,14 @@ class ToolManageLogsSpec extends ToolSpecBase {
         hubGet.timeouts == [timeoutS]
 
         where:
-        mode                 | label       | cloud || timeoutS
-        'past'               | 'cloud'     | true  || 6
-        'past'               | 'LAN, none' | false || 30
-        'deviceRuntimeStats' | 'cloud'     | true  || 6
-        'deviceRuntimeStats' | 'LAN, none' | false || 30
+        mode                 | label        | cloud | lan   || timeoutS
+        'past'               | 'cloud'      | true  | null  || 6
+        'past'               | 'LAN, none'  | false | null  || 30
+        'past'               | 'LAN, 8 s'   | false | 8000  || 8
+        'past'               | 'LAN, 20 s'  | false | 20000 || 10
+        'deviceRuntimeStats' | 'cloud'      | true  | null  || 6
+        'deviceRuntimeStats' | 'LAN, none'  | false | null  || 30
+        'deviceRuntimeStats' | 'LAN, 20 s'  | false | 20000 || 10
     }
 
     def "hub_delete_logs says the delete was sent when the jobs list cannot be read back, naming the jobs it targeted"() {
@@ -3392,7 +3475,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.success == false
         result.error == "The delete request was sent (the hub replied 'done, please reboot hub'), but the jobs list could not be read back: the Logs page read is still in progress."
         result.note.startsWith('Do not repeat the delete.')
-        result.note.contains("hub_get_logs(mode='scheduledJobs', appId='40') in a few seconds; an empty list confirms it.")
+        result.note.contains("hub_get_logs(mode='scheduledJobs', appId='40') in a few seconds; an empty list means none is scheduled any more, though a one-time job may have run instead.")
         !result.containsKey('deletedJobIds')
         !result.containsKey('remainingJobIds')
     }

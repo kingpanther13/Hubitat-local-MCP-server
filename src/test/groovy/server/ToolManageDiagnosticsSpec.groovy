@@ -345,14 +345,13 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.tableRowCounts == 'unavailable'
         !result.containsKey('tablesEmpty')
         !result.containsKey('tableRowsSkipped')
-        (result.tableRowCountsNote != null) == noted
-        !noted || result.tableRowCountsNote.contains("its first line was: '${body.readLines() ? body.readLines()[0] : ''}'")
+        result.tableRowCountsNote.contains(note)
 
         where:
-        label         | body                    || noted
-        'empty body'  | ''                      || true
-        'header only' | 'Name,Size,Rows\n'      || false
-        'no tables'   | '<html>error</html>\n'  || true
+        label         | body                    || note
+        'empty body'  | ''                      || "its first line was: ''"
+        'header only' | 'Name,Size,Rows\n'      || 'names no tables'
+        'no tables'   | '<html>error</html>\n'  || "its first line was: '<html>error</html>'"
     }
 
     def "getTableRowCounts columns are found by header name, in any order and case"() {
@@ -490,6 +489,58 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         'a point over a day old'  | ["${1234567890000L - 90000000L},100000,50,30,600"]           || 1      | 'The newest trend point is from' | null
         'only unreadable rows'    | ['notatime,1,2,3,4', 'short,row']                           || 0      | 'could not be read'              | 2
         'a bad row among good'    | ['notatime,1,2,3,4', "${1234567890000L - 60000L},1,2,3,4"]   || 1      | ''                               | 1
+    }
+
+    @Unroll
+    def "hub_get_metrics says when a snapshot was not saved and keeps the history on file: #label"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 0G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '100000' }
+        def uploads = 0
+        script.metaClass.downloadHubFile = { String fileName ->
+            if (readFailure) throw readFailure
+            "timestamp,freeMemoryKB,internalTempC,databaseSizeMB,uptimeSeconds\n${1234567890000L - 60000L},1,2,3,4\n".toString().getBytes('UTF-8')
+        }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content ->
+            uploads++
+            if (writeFails) throw new java.nio.file.FileSystemException('disk full')
+        }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: true])
+        def inner = mcpDriver.parseInner(response)
+
+        then: 'a missing file is an empty history; an unreadable one is left alone'
+        (response.result.isError == true) == (error != null)
+        inner.current.freeMemoryKB == 100000
+        inner.trendPointsAvailable == available
+        uploads == written
+        error == null ? !inner.containsKey('error') : (inner.success == false && inner.error.contains(error) && inner.note.contains('recordSnapshot=true'))
+        (inner.trendNote ?: '').contains('could not be read') == (available == null)
+
+        where:
+        label                 | readFailure                                                   | writeFails || written | available | error
+        'the write fails'     | null                                                          | true       || 1       | 1         | 'disk full'
+        'the read fails'      | new java.nio.file.FileSystemException('denied')               | false      || 0       | null      | 'history file is unchanged'
+        'there is no file yet' | new java.nio.file.NoSuchFileException('mcp-performance-history.csv') | false || 1  | 1         | null
+    }
+
+    @Unroll
+    def "hub_get_metrics refuses trendPoints=#value before reading anything"() {
+        given:
+        settingsMap.enableRead = true
+
+        when:
+        script.toolGetHubPerformance([trendPoints: value])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('trendPoints must be a whole number of 1 or more')
+        hubGet.calls.empty
+
+        where:
+        value << ['5', 'abc', 0, -5, 2.5G]
     }
 
     def "a trend point recorded while a reading failed is marked incomplete"() {
