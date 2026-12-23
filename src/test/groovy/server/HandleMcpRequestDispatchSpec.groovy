@@ -892,6 +892,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_export_native_app'   | 'saveAs'
         'hub_get_info'        | 'subsection'
         'hub_get_source'      | 'File Manager'
+        'hub_get_hub_mesh'    | "cursor='' then nextCursor"
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
         'hub_list_rooms'      | 'narrow your query'
@@ -2735,7 +2736,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         body.version ==~ /\d+\.\d+\.\d+.*/
     }
 
-    def "flat-mode tools/list catalog stays under the hub's 124,000-byte cap and the relay's escaped limit (Developer Mode #devMode)"() {
+    def "flat-mode tools/list catalog stays under the hub's 124,000-byte cap and the relay's escaped limit (Developer Mode #devMode, hub number '#hubNumber')"() {
         // Keep the catalog under the hub's 124,000-byte tools/list cap and, escaped once more as the cloud
         // relay carries it, under 127,500 (over either, handleMcpRequest returns -32603 and useGateways=false
         // clients on that transport see ZERO tools). Pin the budget so a future verbose description /
@@ -2744,12 +2745,17 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         settingsMap.useGateways = false
         settingsMap.enableCustomRuleEngine = true
         settingsMap.enableDeveloperMode = devMode
+        settingsMap.hubToolNumber = hubNumber
+        settingsMap.enableHubToolNumber = hubNumber != null
 
         when: 'sized as the REAL wire response — that is what the outer guard measures'
         // Measuring handleToolsList's own envelope (not a bare [tools: ...] wrap) keeps
         // the tripwire honest: the JSON-RPC frame, the resultType/_meta decoration and
-        // the ttlMs/cacheScope cache hints all spend budget on a user's hub too.
-        String flatJson = groovy.json.JsonOutput.toJson(script.handleToolsList([id: 1]))
+        // the ttlMs/cacheScope cache hints all spend budget on a user's hub too. The UUID id and resultType are
+        // what a modern-era client's response carries, and a hub number lengthens every tool name.
+        Map listed = script.handleToolsList([id: UUID.randomUUID().toString()])
+        listed.result.resultType = 'complete'
+        String flatJson = groovy.json.JsonOutput.toJson(listed)
         int flatBytes = flatJson.getBytes("UTF-8").length
         int relayBytes = groovy.json.JsonOutput.toJson(flatJson).getBytes("UTF-8").length
         int fullBytes = groovy.json.JsonOutput.toJson([tools: script.getAllToolDefinitions()]).getBytes("UTF-8").length
@@ -2764,7 +2770,10 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         fullBytes > flatBytes
 
         where:
-        devMode << [false, true]
+        devMode | hubNumber
+        false   | null
+        true    | null
+        true    | '3'
     }
 
     def "output schemas stay absent from definitions and tools/list with a saved publication toggle"() {

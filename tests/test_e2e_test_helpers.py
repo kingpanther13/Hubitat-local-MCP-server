@@ -1511,7 +1511,7 @@ def test_load_snapshot_is_read_only_redacted_and_preserves_failed_operation(caps
             ] + [{"id": 38, "total": 5}]}
         assert name == "hub_get_hub_mesh"
         return {"hubMeshEnabled": True, "hubMeshToken": "secret token",
-                "peers": [{"token": "peer secret"}], "sharedDevices": []}
+                "hubList": [{"token": "peer secret"}], "sharedDevices": []}
 
     runner.client = SimpleNamespace(call_tool=call_tool, _last_op=failed_op,
                                     op_timings=[("hub_call_rule", 1.2, "native_apps/example", False)])
@@ -1526,7 +1526,7 @@ def test_load_snapshot_is_read_only_redacted_and_preserves_failed_operation(caps
     else:
         assert [row["id"] for row in snapshot["apps"]] == [0, 1, 2, 3, 4, 38]
         assert snapshot["mesh"]["enabled"] is True
-        assert snapshot["mesh"]["peersCount"] == 1
+        assert snapshot["mesh"]["hubListCount"] == 1
         assert calls == ["hub_read_diagnostics", "hub_get_hub_mesh"]
 
 
