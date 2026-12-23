@@ -9858,6 +9858,11 @@ def updated() {}
             assert len(periodic) == 1 and finalized["scheduledJobs"], finalized
             owner = {"type": "app", "id": int(app_id)}
             owned = self._logs_jobs(app_id)
+            # Another Logs read just before (the load guard's, an earlier test's) leaves a 30 s copy without this rule.
+            deadline = time.monotonic() + 35
+            while not owned and time.monotonic() < deadline:
+                time.sleep(3)
+                owned = self._logs_jobs(app_id)
             assert owned and all(job.get("owner") == owner and job.get("link") == f"/installedapp/configure/{app_id}"
                                  for job in owned), owned
             for job in owned:
