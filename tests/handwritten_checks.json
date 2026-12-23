@@ -407,8 +407,10 @@
   "_validateMcpDeviceScope | (mode in [\"replace\", \"add\"]": "arg"
  },
  "libraries/mcp-system-lib.groovy": {
+  "_meshAlwaysFetch | (!(answer in [\"true\", \"false\"]": "reads-hub",
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
   "toolGetHubInfo | /\\((\\d+)\\)/": "reads-hub",
+  "toolGetHubMesh | (!(k in [\"hubMeshToken\", \"privateDevices\", \"localHubVariables\"]": "arg",
   "toolSetSystemSettings | !(args.temperatureScale?.toString() in [\"F\", \"C\"]": "arg"
  },
  "libraries/mcp-variables-lib.groovy": {
