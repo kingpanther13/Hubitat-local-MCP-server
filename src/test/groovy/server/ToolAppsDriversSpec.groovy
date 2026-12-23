@@ -12,13 +12,12 @@ import support.ToolSpecBase
  * - toolListApps          -> hub_list_apps     (scope check; then toolListHubApps or toolListInstalledApps)
  * - toolListLibraries     -> hub_list_libraries
  * - toolGetSource         -> hub_get_source    (type:'app'|'driver'|'library', apps and drivers read /<type>/ajax/code)
- * - toolListItemBackups   -> hub_list_backups  (reads state only — no gating)
- * - toolGetItemBackup     -> hub_get_backup    (reads state + downloadHubFile)
+ * - toolListItemBackups   -> hub_list_backups  (reads the backup index kept in File Manager)
+ * - toolGetItemBackup     -> hub_get_backup    (reads that index + downloadHubFile)
  *
- * All source/listing tools are gated centrally on the Read master in executeTool —
+ * All of them are gated centrally on the Read master in executeTool —
  * tests that exercise the happy path seed settingsMap.enableRead = true. The
- * OFF-state tests drive the central gate via script.executeTool(...). Backup tools
- * are not gated.
+ * OFF-state tests drive the central gate via script.executeTool(...).
  *
  * Mocking strategy (see docs/testing.md):
  *   - hubInternalGet   — routed by HarnessSpec via hubGet.register(path) closures.
@@ -183,16 +182,25 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.note.contains('Retry before concluding')
     }
 
-    def "hub_list_apps says the app catalog was empty when appsList answers nothing"() {
+    @spock.lang.Unroll
+    def "hub_list_apps says built-in types are missing when appsList answers #label"() {
         given:
         enableRead()
         hubGet.register('/hub2/userAppTypes') { params -> USER_APP_TYPES }
-        hubGet.register('/hub2/appsList') { params -> null }
+        hubGet.register('/hub2/appsList') { params -> body }
 
-        expect:
-        script.toolListApps([scope: 'types', nameFilter: 'Rule Machine']).with {
-            it.count == 0 && it.note.contains('Built-in app types are missing') && it.note.contains('(an empty response)')
-        }
+        when:
+        def result = script.toolListApps([scope: 'types', nameFilter: 'Rule Machine'])
+
+        then:
+        result.count == 0
+        result.note.contains(expected)
+
+        where:
+        label                   | body                                | expected
+        'nothing'               | null                                | 'could not be read (an empty response)'
+        'an unexpected shape'   | '{"apps": []}'                      | 'could not be read (an unexpected shape)'
+        'no built-in type list' | '{"apps": [], "userAppTypes": []}'  | 'built-in app types are missing from this list'
     }
 
     def "hub_list_apps scope=types pages with a cursor and stays whole without one"() {
@@ -219,10 +227,14 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         enableRead()
         hubGet.register('/hub2/userAppTypes') { params -> if (body instanceof Exception) throw body; body }
 
+        def records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+
         when:
         def result = script.toolListApps([scope: 'types'])
 
         then: 'a failure, not a partial list from somewhere else'
+        records.any { it.level == 'error' && it.message.startsWith('hub_list_apps could not read') && it.message.contains(reason) }
         result.success == false
         result.error.contains(reason)
         result.note.contains('Retry')
@@ -1098,6 +1110,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         settingsMap.useGateways = useGateways
         enableRead()
         hubGet.register("/${type}/ajax/code".toString()) { params -> throw new HubHttpException(status, 'Server Error') }
+        def records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
         def response = mcpDriver.callTool('hub_get_source', [type: type, id: '999999'])
@@ -1109,6 +1123,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         inner.success == false
         inner.error.startsWith("Could not read ${type} ID 999999 from the hub: status code: ${status}")
         inner.note.contains('Retry')
+        // At error level: the default log level records nothing below it.
+        records.any { it.level == 'error' && it.message.startsWith("hub_get_source could not read ${type} 999999") && it.extra?.stackTrace }
 
         where: "only the driver read's 500 means not found"
         type     | status | useGateways

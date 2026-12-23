@@ -870,7 +870,7 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
         def notStored = _layoutFieldsNotStored(hasWholesale ? newLayout : (args.setOptions ?: [:]), saved)
         if (notStored) {
             out.success = false
-            out.error = "The hub kept its own value for ${notStored.join(', ')}. Everything else in this update was applied."
+            out.error = "The hub kept its own value for ${notStored.join(', ')}. The other layout fields sent were stored; the returned layout shows the tiles as saved."
             out.note = _notStoredHelp()
         }
         if (hasWholesale && !hasName && newLayout.name != null && newLayout.name?.toString() != saved.name?.toString()) {

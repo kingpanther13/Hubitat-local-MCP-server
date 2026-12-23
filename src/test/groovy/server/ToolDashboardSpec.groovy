@@ -2397,7 +2397,7 @@ class ToolDashboardSpec extends ToolSpecBase {
 
         then:
         r.success == false
-        r.error == 'The hub kept its own value for tempScale. Everything else in this update was applied.'
+        r.error == 'The hub kept its own value for tempScale. The other layout fields sent were stored; the returned layout shows the tiles as saved.'
         r.note.contains("the dashboard's app page")
         r.applied == applied
         r.layout.cols == 5
@@ -3654,7 +3654,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/dashboard/update' }
     }
 
-    def "a failed follow-up update after an Easy create still returns the new id, with a warning naming the setting left on (#how)"() {
+    def "a failed follow-up update after an Easy create still returns the new id, with a warning naming the settings (#options, #how)"() {
         given:
         enableWrite()
         hubGet.register('/dashboard/update') { params ->
@@ -3663,19 +3663,23 @@ class ToolDashboardSpec extends ToolSpecBase {
         }
 
         when:
-        def r = script.toolCreateDashboard([name: 'Wall', deviceIds: ['12'], options: [showEdit: false, showNavigation: true]])
+        def r = script.toolCreateDashboard([name: 'Wall', deviceIds: ['12'], options: options])
 
         then:
         r.success == true
         r.id == '777'
         !r.containsKey('offAfterCreate')
         r.warnings.size() == 1
-        r.warnings[0].startsWith('The dashboard was created, but showEdit may not have taken effect')
+        r.warnings[0].startsWith("The dashboard was created, but ${named} may not have taken effect")
         !r.warnings[0].contains('showNavigation')
         r.warnings[0].contains('hub_update_dashboard')
 
         where:
-        how << ['answers success:false', 'throws']
+        how                     | options                                             | named
+        'answers success:false' | [showEdit: false, showNavigation: true]             | 'showEdit'
+        'throws'                | [showEdit: false, showNavigation: true]             | 'showEdit'
+        'answers success:false' | [navigationSelection: ['5', '6']]                   | 'navigationSelection'
+        'answers success:false' | [showEdit: false, navigationSelection: ['5', '6']]  | 'showEdit and navigationSelection'
     }
 
     def "an Easy copy of a dashboard with showEdit off sets it with a follow-up update"() {

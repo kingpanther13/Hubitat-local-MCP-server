@@ -23,7 +23,7 @@ def _codeListJson(String path, Map query = null) {
 }
 
 private Map _codeListFailure(String tool, String what, String reason) {
-    mcpLog("warn", "hub-admin", "${tool} could not read ${what}: ${reason}")
+    mcpLogError("hub-admin", "${tool} could not read ${what}: ${reason}")
     return [success: false, error: "Could not read the ${what} from the hub: ${reason}.".toString(),
             note: "Nothing was listed. Retry in a moment; if it keeps failing, check that the hub's web UI opens and shows its code pages."]
 }
@@ -813,7 +813,7 @@ def toolGetSource(args) {
         } catch (Exception e) {
             // The hub answers HTTP 500 for a driver ID that does not exist.
             if (type == "driver" && _httpStatusOf(e) == 500) return notFound
-            mcpLog("warn", "hub-admin", "hub_get_source could not read ${type} ${id}: ${e.message}")
+            mcpLogError("hub-admin", "hub_get_source could not read ${type} ${id}: ${e.message}", e)
             return [success: false, type: type, id: id, error: "Could not read ${type} ID ${id} from the hub: ${e.message}.".toString(),
                     note: "Nothing was read. Retry in a moment; if it keeps failing, check that the ${type}'s code page opens in the hub's web UI.".toString()]
         }

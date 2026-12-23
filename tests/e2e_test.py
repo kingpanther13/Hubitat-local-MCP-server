@@ -22070,38 +22070,14 @@ def updated() {}
         except Exception as exc:
             print(f"  [WARN] Dashboard sweep failed: {exc}")
 
-        # Layer 9: File Manager files with the BAT_E2E_ prefix. hub_delete_file auto-backs-up
-        # every non-backup file it deletes ("<base>_backup_<ts>.<ext>"), so BAT file litter
-        # COMPOUNDS across runs unless the backups are swept too -- unswept, the hub's file
-        # list eventually outgrows the 99KB response guard and every no-cursor
-        # hub_list_files degrades to a responseTooLarge envelope (the false-'absent'
-        # failure mode test_export_bundle hit). Three passes, re-listing before each: the
-        # _backup_<ts> files (deleting one spawns no backup-of-backup), the originals (each delete
-        # spawns a fresh backup), then the backups those deletes made. Paginated listing keeps this sweep
-        # working no matter how crufty the hub already is.
+        # Layer 9: File Manager files: this run's BAT_E2E_ ones, plus two kinds the runs leave behind and never read again:
+        #   e2e-*_backup_<ts>*  copies hub_write_file took of the harness's own control files
+        #   mcp-rm-backup-*     hub_set_rule's edit baselines, whose rules the suite has deleted
+        # Every one makes a File Manager listing longer (the copies alone were 459 of 767 files on 2026-08-10), until a no-cursor
+        # hub_list_files answers responseTooLarge. The listing here is paginated, so a crufty hub is still swept.
         #
-        # The harness's OWN artifacts compounded the same way: Layer 4 used to rewrite
-        # e2e-deferred-native-rules.json every deferred run, and hub_write_file backs up the
-        # previous copy first, so each run stranded one more
-        # e2e-deferred-native-rules_backup_<ts>.json. Measured on the test hub 2026-08-10: 459
-        # of them going back to 2026-06-08, out of 767 files total -- the single largest
-        # population on the hub and the reason a no-cursor hub_list_files there returns
-        # responseTooLarge. Only the _backup_ siblings are swept; a file without "_backup_"
-        # never matches.
-        # Two harness-generated populations the PREFIX match never covered, both of which
-        # grow by design every run and are dead the moment the run ends:
-        #   e2e-*_backup_*         -- the harness used to rewrite its own control files every run
-        #     (e2e-deferred-native-rules.json from Layer 4, e2e-deadman.json from watchdog v2)
-        #     and hub_write_file snapshots the previous copy first. Matching on the
-        #     "_backup_" marker rather than on named stems covers every such file including
-        #     ones added later, and can never match a LIVE e2e-*.json, which has no marker.
-        #   mcp-rm-backup-<ruleId>-*.json  -- hub_set_rule keeps a per-rule edit baseline
-        #     (reused for one hour by default). The suite deletes its BAT_E2E_ rules afterward,
-        #     so those baseline files eventually reference ids that no longer exist.
-        # Measured on the test hub 2026-08-10, of 767 files: 398 deferred-rule backups, 58
-        # deadman backups, 184 rm snapshots. This matters for SPEED, not just tidiness --
-        # every one is carried by each File Manager listing. Deleting these backup files must
-        # not create backup-of-backup copies.
+        # hub_delete_file copies each file it deletes unless that file is itself a backup, so there are three passes, each
+        # with a fresh listing: names containing _backup_, then the rest, then the copies the earlier passes made.
         litter_stems = ("e2e-", "mcp-rm-backup-")
         # Steady state is a few dozen per run, so this budget rarely binds; it exists so that
         # inheriting a large backlog (or a stretch of runs that skipped the sweep) cannot
@@ -22124,13 +22100,7 @@ def updated() {}
         def _sweepable(nm: str) -> bool:
             return nm.startswith(PREFIX) or _is_litter(nm)
 
-        # _backup_ pass FIRST: hub_delete_file backs up every file it deletes unless it is a backup itself, so
-        # a pass-1 delete of an original spawns a replacement and nets zero -- if the budget were
-        # spent there the hub's file count would not drop at all that run. Deleting a _backup_<ts>
-        # file spawns nothing, so giving that pass first claim makes every budgeted delete a net
-        # removal. Originals still go in the second pass with whatever budget remains, and the
-        # replacements they spawn are reaped by the CLOSING backup pass, so a run still drains
-        # fully rather than leaving this run's own litter for the next one.
+        # Copies go first because deleting one leaves nothing behind, so the budget is spent on net removals.
         for backups_pass in (True, False, True):
             try:
                 names, authoritative = self._list_all_file_names()
