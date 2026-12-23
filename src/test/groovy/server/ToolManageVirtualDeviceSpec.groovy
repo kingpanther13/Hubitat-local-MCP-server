@@ -876,10 +876,11 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
         captured == [ns: 'demo', name: 'Virtual Demo Light']
     }
 
-    def "create refuses when the hub driver catalog cannot be read, before addChildDevice"() {
+    @spock.lang.Unroll
+    def "create refuses when the hub driver catalog cannot be read, before addChildDevice (#reply)"() {
         given:
         enableWrite()
-        hubGet.register('/device/drivers') { '<html>login</html>' }
+        hubGet.register('/device/drivers') { if (reply == null) throw new IOException('offline'); reply }
         int created = 0
         childDeviceFactoryStub = { Object[] a -> created++; null }
 
@@ -890,6 +891,9 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Nothing was created')
         created == 0
+
+        where:
+        reply << ['<html>login</html>', '{"rows":[]}', '', null]
     }
 
     def "tools/list does not read the hub driver catalog"() {

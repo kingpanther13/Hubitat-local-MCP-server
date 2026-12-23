@@ -1818,6 +1818,28 @@ class ToolDeviceBasicsSpec extends ToolSpecBase {
         result.note.contains('use the value you sent')
     }
 
+    def "a stopped batch's remainingCommands, masked by Hide access tokens, are refused when sent back as shown"() {
+        given:
+        settingsMap.relayBudgetMs = 6000
+        settingsMap.redactAccessTokens = true
+        script.metaClass._isCloudRequest = { -> true }
+        childDevicesList << switchDevice(10, 'Lamp A', ['on', 'speak'])
+        childDevicesList.each { registerNativeCommandDevice(it) }
+        def tail = [[deviceId: '10', command: 'speak', parameters: ['http://x/cb?access_token=REALTOKEN123456789']]]
+        def stopped = script.toolSendCommand(null, null, null, null, [[deviceId: '10', command: 'on']] + tail, FIXED_NOW - 7000L)
+
+        when: 'the client re-sends exactly what the server showed it'
+        def shown = script._redactAccessTokens(stopped).remainingCommands
+        script.toolSendCommand(null, null, null, null, shown)
+
+        then:
+        stopped.remainingCommands == tail
+        shown != tail
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('commands[0].parameters contains a redaction marker')
+        !nativeWrites.any { it.method == 'speak' }
+    }
+
     def "a batch with NO request clock times itself from the loop start, so nothing stops early"() {
         given: 'the same cloud budget, but the tool was called without a request clock'
         settingsMap.relayBudgetMs = 6000

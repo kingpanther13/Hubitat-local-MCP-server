@@ -480,6 +480,8 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         hubGet.register(path) {
             if (failure == 'transport loss') throw new RuntimeException('connection dropped after request')
             if (failure == 'non-JSON response') return '<html>Proxy error</html>'
+            if (failure == 'empty reply') return ''
+            if (failure == 'device id 0') return '{"deviceId":0}'
             if (failure == 'possible created ID') return '{"success":false,"deviceId":777,"errorMessage":"Driver not found"}'
             return '{"success":false,"errorMessage":"Driver not found"}'
         }
@@ -489,10 +491,11 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then:
         result.success == false
+        (result.outcomeUnknown == true) == (failure in ['transport loss', 'non-JSON response', 'empty reply'])
         hubGet.calls*.key == ['/device/drivers', path]
 
         where:
-        [driverType, failure] << [['sys', 'usr'], ['transport loss', 'non-JSON response', 'possible created ID', 'explicit refusal']].combinations()
+        [driverType, failure] << [['sys', 'usr'], ['transport loss', 'non-JSON response', 'empty reply', 'device id 0', 'possible created ID', 'explicit refusal']].combinations()
     }
 
     def "toolCreateDevice does not retry after an ambiguous primary create exception"() {
@@ -1157,6 +1160,36 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         then:
         result.success == true
         appStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['5', '41', '43']]
+    }
+
+    def "mqttImport ha that creates nothing is a plain failure with the hub's reason"() {
+        given:
+        stubMqtt([success: false, devices: [], error: 'Integration off'])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == false
+        result.error == 'Integration off'
+        result.partial == null
+        result.devices == null
+        result.failedSourceIds == ['a', 'b']
+    }
+
+    def "mqttImport ha names every created device the selection write missed"() {
+        given:
+        stubMqtt([success: true, devices: [[sourceId: 'a', deviceId: 41], [sourceId: 'b', deviceId: 43]], error: null])
+        settingsMap.selectedDevices = [new TestDevice(id: 5)]
+        appStub.updateSettingFailure = new IllegalStateException('settings locked')
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == true
+        result.deviceIds == ['41', '43']
+        result.warnings.any { it.contains('41') && it.contains('43') && it.contains('settings locked') }
     }
 
     def "mqttImport ha says so when the hub reports failure but created every device"() {

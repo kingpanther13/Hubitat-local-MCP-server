@@ -1487,7 +1487,7 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
     def pageRows = fj?.appsUsing
     if (pageRows != null && !(pageRows instanceof List)) {
         String shape = _typeName(pageRows)
-        mcpLog("warn", "installed-apps", "hub_get_device: appsUsing is ${shape} not List for device ${deviceId}")
+        mcpLog("warn", "installed-apps", "device dependents: appsUsing is ${shape} not List for device ${deviceId}")
         out.appsUsingError = "The device page returned appsUsing as ${shape}, not a list; only apps the platform lookup reports are listed.".toString()
         pageRows = null
     }
@@ -1496,7 +1496,7 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
     try {
         count = fj?.appsUsingCount != null ? (fj.appsUsingCount as Integer) : pageRows.size()
     } catch (NumberFormatException ignored) {
-        mcpLog("warn", "installed-apps", "hub_get_device: non-numeric appsUsingCount '${fj?.appsUsingCount}' for device ${deviceId}; using appsUsing.size()=${pageRows.size()}")
+        mcpLog("warn", "installed-apps", "device dependents: non-numeric appsUsingCount '${fj?.appsUsingCount}' for device ${deviceId}; using appsUsing.size()=${pageRows.size()}")
         count = pageRows.size()
     }
     def dashboardIds = fj?.dashboards instanceof List ?
@@ -3816,7 +3816,7 @@ private Map _createDeviceMqtt(Map args) {
         } catch (IllegalArgumentException e) {
             throw e
         } catch (Exception e) {
-            return [success: false, error: "Could not read the hub's MQTT connections (${e.message}); nothing was created or changed.", note: "Check that the hub's MQTT connection is set up, then retry."]
+            return [success: false, error: "Could not read the hub's MQTT connections or detected devices (${e.message}); nothing was created or changed.", note: "Check that the hub's MQTT connection is set up, then retry."]
         }
         def alreadyImported = type == 'ha' ? payload.sourceIds.findAll { already.containsKey(it) }.collect { [sourceId: it, deviceId: already.get(it)] } : []
         if (alreadyImported && alreadyImported.size() == payload.sourceIds.size()) {
@@ -4051,7 +4051,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
 }
 
 def toolGetCompatibleDevices(args) {
-    // Hubitat's static "Compatible Devices" catalog (GET /hub/compatibleDevices): brands +
+    // Hubitat's "Compatible Devices" catalog (GET /hub/compatibleDevices): brands +
     // models with pairing/exclude/factory-reset instructions and the Hubitat driver each
     // maps to. ~1MB full, so this filters + paginates + projects -- never the whole blast.
     def cursor = args?.cursor
@@ -4067,10 +4067,10 @@ def toolGetCompatibleDevices(args) {
         list = txt ? new groovy.json.JsonSlurper().parseText(txt) : null
     } catch (Exception e) {
         return [success: false, error: "Could not read /hub/compatibleDevices: ${e.message}",
-                note: "This is Hubitat's static compatibility catalog; it needs hub connectivity."]
+                note: "The hub fetches this catalog from the cloud; check its internet access, then retry."]
     }
     if (!(list instanceof List)) {
-        return [success: false, error: "Unexpected response shape from /hub/compatibleDevices.", devices: []]
+        return [success: false, error: "Unexpected response shape from /hub/compatibleDevices.", note: "The hub fetches this catalog from the cloud; check its internet access, then retry.", devices: []]
     }
     // The hub fetches this catalog from the cloud; an empty catalog usually means it could not reach the cloud.
     if (list.isEmpty()) {
@@ -4284,7 +4284,10 @@ def toolDeleteDevice(args) {
                     if (ruleData && containsDeviceRef(ruleData)) {
                         referencingRules << [id: ruleData.id, name: ruleData.name ?: "Unnamed"]
                     }
-                } catch (Exception e) { unreadRules++ }
+                } catch (Exception e) {
+                    unreadRules++
+                    mcpLog("warn", "hub-admin", "Could not read MCP rule ${childApp.id} to check device ${deviceId}: ${e.message}")
+                }
             }
             if (referencingRules) {
                 warnings << "REFERENCED BY ${referencingRules.size()} MCP RULE(S): ${referencingRules.collect { "${it.name} (ID: ${it.id})" }.join(', ')}. These rules WILL BREAK after deletion."
@@ -4362,7 +4365,7 @@ def toolDeleteDevice(args) {
         boolean gone = after.missing == true
         // "unknown": the reply was lost, but the 404 shows the delete landed.
         boolean ok = gone && deleteStatus in ["success", "unknown"]
-        if (ok && deleteStatus == "unknown") warnings << "The hub's reply to the delete was lost (${hubError}); the device no longer reads back, so it was deleted."
+        if (ok && deleteStatus == "unknown") warnings << "The hub's reply to the delete was lost or did not confirm it (${hubError}); the device no longer reads back, so it was deleted."
         mcpLog(ok ? "info" : "warn", "hub-admin", "Device delete ${ok ? 'VERIFIED' : 'NOT CONFIRMED'}: '${deviceName}' (ID: ${deviceId}), status ${deleteStatus}, gone=${gone}")
 
         def result = [

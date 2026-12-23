@@ -935,7 +935,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         then: 'a reply without the field the route reports says nothing; the 404 re-read decides'
         result.success == true
         result.deleteStatus == 'unknown'
-        result.warnings.any { it.contains("reply to the delete was lost (${shown})") }
+        result.warnings.any { it.contains("reply to the delete was lost or did not confirm it (${shown})") }
 
         where:
         field    | parentAppId | path                                  | reply || shown
@@ -1446,6 +1446,43 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         'the mesh read fails'         | '55' | plainDevice(55) + [linkedDevice: true]     | [:]                        | null                                                                || 'Could not check which apps use device 55 (the Hub Mesh read failed).'
         'the mesh row is missing'     | '55' | plainDevice(55) + [linkedDevice: true]     | [:]                        | '{"localLinkedDevices":[{"id":99,"appsUsing":[]}]}'                 || 'Could not check which apps use device 55 (the Hub Mesh read did not list this device or its apps).'
         'the apps list is unreadable' | '55' | plainDevice(55) + [linkedDevice: true]     | [:]                        | '{"localLinkedDevices":[{"id":55,"appsUsing":["Kitchen Rule"]}]}'  || 'used by 1 app(s): Kitchen Rule.'
+    }
+
+    def "hub_delete_device names the MCP rules that reference the device"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42))
+        def rule = new support.TestChildApp() {
+            @Override Map getRuleData() { [id: 9, name: 'Porch Rule', actions: [[type: 'device_command', deviceId: '42']]] }
+        }
+        rule.id = 9L
+        childAppsList << new support.TestChildApp(id: 7L, label: 'Fine Rule') << rule
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', review: true])
+
+        then:
+        result.review == true
+        result.warnings.any { it == 'REFERENCED BY 1 MCP RULE(S): Porch Rule (ID: 9). These rules WILL BREAK after deletion.' }
+    }
+
+    def "hub_delete_device warns when the MCP rules cannot be listed at all"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42))
+        def accessor = me.biocomp.hubitat_ci.app.HubitatAppScript.getDeclaredField('childAppAccessor')
+        accessor.accessible = true
+        def original = accessor.get(script)
+        accessor.set(script, { String op, Object arg = null -> throw new IllegalStateException('offline') } as Closure)
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', review: true])
+
+        then:
+        result.warnings.any { it == 'COULD NOT CHECK the MCP rule(s) for references to this device.' }
+
+        cleanup:
+        accessor?.set(script, original)
     }
 
     def "hub_delete_device warns when an MCP rule could not be checked for references"() {

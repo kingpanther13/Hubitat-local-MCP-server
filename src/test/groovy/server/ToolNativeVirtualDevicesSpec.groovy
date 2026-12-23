@@ -419,6 +419,21 @@ class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
         result.warnings == ['The hub removed the device from 1 app(s) that used it; check appsUsing.']
     }
 
+    def 'virtual delete does not report a dashboard the hub made itself'() {
+        given:
+        owned('77')
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 3, name: 'All Devices']] }
+        hubGet.register('/hub2/appsList') { p -> '{"apps":[{"data":{"id":3,"name":"All Devices","hidden":true},"children":[]}]}' }
+
+        when:
+        def result = script.toolDeleteVirtualDevice([deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        result.success == true
+        !result.containsKey('appsUsing')
+        !result.containsKey('warnings')
+    }
+
     def 'virtual delete says so when the apps using the device cannot be checked'() {
         given:
         owned('77')

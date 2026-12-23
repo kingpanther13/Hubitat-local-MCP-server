@@ -5175,7 +5175,8 @@ class TestRunner:
                     f"{key} must be true or false")
             deleted = self.client.call_tool("hub_manage_destructive_ops", {
                 "tool": "hub_delete_device",
-                "args": {"deviceId": new_id, "confirm": True}})
+                "args": {"deviceId": new_id, "confirm": True,
+                         **({"acknowledgeAppsUsing": True} if review.get("appsUsingCount") else {})}})
             assert deleted.get("success") is True and deleted.get("deletedVia") == "forceDelete", deleted
             gone_id, new_id = new_id, ""
             missing = self.client.call_tool_failure("hub_manage_destructive_ops", {
