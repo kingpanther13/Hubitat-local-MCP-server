@@ -218,7 +218,7 @@ def toolUpdateRule(ruleId, args, String customEngineMode = "full") {
 
 def toolDeleteRule(args) {
     // Require explicit confirmation for destructive operation
-    if (args.confirm != true) {
+    if (!args.confirm) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to delete a rule. This action is IRREVERSIBLE.")
     }
 
