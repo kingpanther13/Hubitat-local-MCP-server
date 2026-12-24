@@ -2617,6 +2617,28 @@ class ToolManageLogsSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "the MCP log lists a running legacy rule's own rows only while the engine is shown (shown=#shown)"() {
+        given:
+        settingsMap.enableCustomRuleReadOnly = shown
+        seedDebugLogHistory([
+            entries: [
+                [timestamp: 1234567880000L, level: 'error', component: 'rule', message: 'rule failed', ruleId: '5', ruleName: 'Old rule'],
+                [timestamp: 1234567890000L, level: 'error', component: 'rm-interop', message: 'native', ruleId: '7']
+            ],
+            config: [logLevel: 'debug', maxEntries: 100]
+        ])
+
+        expect:
+        script.toolGetDebugLogs([:]).entries*.message == messages
+        script.toolGetLoggingStatus([:]).totalEntries == messages.size()
+
+        where:
+        shown | messages
+        false | ['native']
+        true  | ['rule failed', 'native']
+    }
+
+    @spock.lang.Unroll
     def "hub_get_logs via dispatch returns recent entries with metadata (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways

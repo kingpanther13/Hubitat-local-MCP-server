@@ -807,16 +807,18 @@ Map _clientAccessWrites(String id, Map access) {
     if (unknown) throw new IllegalArgumentException("Unknown clientToken.access keys: ${unknown.sort()}. Allowed: tools, read, write, local, cloud, toolNumber.")
     if (access.containsKey("tools")) {
         def grantable = _grantableToolOptions().keySet()
+        // The caller cannot see a grant on a hidden legacy tool, so a new list keeps it. An empty list revokes everything.
+        def hiddenGrants = _legacyEngineShown() ? [] : (_withSavedLegacy(_clientSetting(id, "clientTools"), [:]).keySet() as List)
         def tools = access.tools
         if (tools == "all") {
-            writes["clientTools_${id}".toString()] = [type: "enum", value: grantable as List]
+            writes["clientTools_${id}".toString()] = [type: "enum", value: (grantable as List) + hiddenGrants]
         } else if (tools instanceof Collection) {
             def names = tools.collect { it.toString() }.findAll { !_alwaysGrantedToolNames().contains(it) }
             def mainOnly = names.findAll { _ungrantableToolNames().contains(it) }
             if (mainOnly) throw new IllegalArgumentException("These tools work only with the main token and cannot be granted: ${mainOnly.sort()}.")
-            def bad = names.findAll { !grantable.contains(it) }
+            def bad = names.findAll { !grantable.contains(it) && !hiddenGrants.contains(it) }
             if (bad) throw new IllegalArgumentException("Unknown tool names in clientToken.access.tools: ${bad.sort()}.")
-            writes["clientTools_${id}".toString()] = [type: "enum", value: names.unique()]
+            writes["clientTools_${id}".toString()] = [type: "enum", value: names ? (names + hiddenGrants).unique() : []]
         } else {
             throw new IllegalArgumentException("clientToken.access.tools must be a list of tool names or \"all\".")
         }
@@ -9887,12 +9889,16 @@ private List _debugLogSnapshot(Map buffer) {
 
 def getDebugLogReadResult(Map args = [:]) {
     try {
-        return _getDebugLogHistoryResult(args)
+        def result = _getDebugLogHistoryResult(args)
+        return result.entries ? result + [entries: _withoutHiddenRuleRows(result.entries)] : result
     } catch (Exception e) {
         // Diagnostic consumers can still report independent hub and rule information.
         return [entries: null, retryable: true, error: "MCP log history unavailable: ${e.message ?: e.class.simpleName}".toString()]
     }
 }
+
+// A running legacy rule logs as component "rule". Off shows nothing of the engine, so those rows are left out.
+List _withoutHiddenRuleRows(List rows) { _legacyEngineShown() ? rows : rows.findAll { it.component != "rule" } }
 
 // A clear starts a new generation: native lines from older generations are never recovered, so
 // nothing needs reading first. The count is known only once history has been loaded.
