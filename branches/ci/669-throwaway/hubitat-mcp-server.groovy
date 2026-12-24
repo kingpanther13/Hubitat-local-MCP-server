@@ -17469,6 +17469,9 @@ private Map _updateAppOAuth(appId, oauth) {
             isSelf = true
         } else {
             def selfClassId = _resolveSelfAppClassId()
+            if (selfClassId == null && !settings.enableDeveloperMode) {
+                throw new IllegalArgumentException("hub_update_app cannot verify that appId ${appId} is not the MCP server's own app: the server's Apps Code class id could not be resolved. The OAuth settings were not changed. Retry when the app-code list is available.")
+            }
             if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
         }
         if (isSelf && !settings.enableDeveloperMode) {
@@ -27772,10 +27775,16 @@ Map _revokeUntrackedAccessTokens() {
     return left ? [success: false, error: "${left.size()} untracked token(s) are still in the hub's token list. Try again."] : [success: true, revoked: untracked.size()]
 }
 Map _clientAccessView(String id) {
-    return [tools: (_clientAllowedTools(id) - _alwaysGrantedToolNames()).sort(),
+    Map view = [tools: (_clientAllowedTools(id) - _alwaysGrantedToolNames()).sort(),
             read: _clientAllows(id, "clientRead"), write: _clientAllows(id, "clientWrite"),
             local: _clientAllows(id, "clientLocal"), cloud: _clientAllows(id, "clientCloud"),
             toolNumber: (_clientSetting(id, "clientToolNumber") ?: "main").toString()]
+    int kept = _hiddenLegacyGrants(id).size()
+    if (kept) view.note = "${kept} more saved grant(s) are for tools this server does not offer now. A new tools list keeps them; an empty list removes every grant.".toString()
+    return view
+}
+private List _hiddenLegacyGrants(String id) {
+    _legacyEngineShown() ? [] : (_withSavedLegacy(_clientSetting(id, "clientTools"), [:]).keySet() as List)
 }
 Map _clientAccessWrites(String id, Map access) {
     def writes = [:]
@@ -27783,7 +27792,7 @@ Map _clientAccessWrites(String id, Map access) {
     if (unknown) throw new IllegalArgumentException("Unknown clientToken.access keys: ${unknown.sort()}. Allowed: tools, read, write, local, cloud, toolNumber.")
     if (access.containsKey("tools")) {
         def grantable = _grantableToolOptions().keySet()
-        def hiddenGrants = _legacyEngineShown() ? [] : (_withSavedLegacy(_clientSetting(id, "clientTools"), [:]).keySet() as List)
+        def hiddenGrants = _hiddenLegacyGrants(id)
         def tools = access.tools
         if (tools == "all") {
             writes["clientTools_${id}".toString()] = [type: "enum", value: (grantable as List) + hiddenGrants]
@@ -31958,6 +31967,7 @@ def getGatewayConfig() {
 }
 def getCustomEngineMode() {
     if (settings.enableCustomRuleEngine == true) return "full"
+    if (!_legacyEngineShown()) return "hidden"
     return (settings.enableRead != false) ? "readonly" : "off"
 }
 boolean _legacyEngineShown() { settings.enableCustomRuleEngine == true || settings.enableCustomRuleReadOnly == true }
@@ -32000,7 +32010,7 @@ def getHiddenToolNames() {
             if (!readOnly.contains(it) && !(it == "hub_set_rule" && settings.enableRead != false)) hide << it
         }
     }
-    def mode = _legacyEngineShown() ? getCustomEngineMode() : null
+    def mode = getCustomEngineMode()
     if (mode == "off") {
         ["hub_get_custom_rule", "hub_create_custom_rule", "hub_update_custom_rule", "hub_delete_custom_rule", "hub_test_custom_rule", "hub_export_custom_rule", "hub_import_custom_rule", "hub_clone_custom_rule"].each { hide << it }
     } else if (mode == "readonly") {
