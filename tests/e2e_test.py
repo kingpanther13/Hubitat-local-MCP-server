@@ -4117,7 +4117,7 @@ def updated() {}
                                       "Unknown config key: bogus")
             assert self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"] == after, "a refused config changed the settings"
         finally:
-            self._delete_native(app_id)
+            self._delete_native(app_id, inline=True)  # a built-in type without the test prefix, so no sweep would find it
 
     @test("native_apps")
     def test_set_native_app_config_room_occupancy(self) -> None:
