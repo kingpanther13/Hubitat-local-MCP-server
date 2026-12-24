@@ -17439,7 +17439,7 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     } else {
         result = [success: true, appId: args.appId.toString(), message: "OAuth settings updated (no source change)."]
     }
-    def oauthRes = _updateAppOAuth(args.appId, args.oauth)
+    def oauthRes = _updateAppOAuth(args.appId.toString().toInteger(), args.oauth)
     result.oauth = oauthRes
     if (oauthRes.success != true) {
         result.success = false
