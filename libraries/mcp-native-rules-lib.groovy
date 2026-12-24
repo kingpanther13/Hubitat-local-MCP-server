@@ -1952,6 +1952,10 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         if (!snapshot.vrbRuleJson) {
             snapshot.vrbGraphEmpty = true
             mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: the rule has no stored graph document, so the snapshot carries no definition to restore")
+        } else {
+            // A restore runs this same check, so the backup's reply says now what the restore would answer.
+            Map refusal = _vrbRefusal(ruleId, snapshot.vrbRuleJson as String)
+            if (refusal) snapshot.vrbRefusal = refusal.validationErrors ?: "unchecked"
         }
     }
 
@@ -2019,10 +2023,15 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
 
     boolean rule = snapshot.appType in ['rule_machine', 'button_rule', 'visual_rule']
     mcpLog("info", "rm-native", "Backed up ${rule ? 'rule' : 'app'} ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
+    String scope = "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."
+    if (snapshot.vrbGraphEmpty == true) scope = "This backup cannot restore rule ${ruleId}: the rule had no document."
+    else if (snapshot.vrbRefusal instanceof List) {
+        scope = "This backup cannot restore rule ${ruleId} as it is: the hub already refuses its document (${snapshot.vrbRefusal.join('; ')}). " +
+                "Correct the document first: read vrbRuleJson in ${fileName} with hub_read_file and send the corrected document with hub_set_visual_rule."
+    } else if (snapshot.vrbRefusal) scope += " The hub could not check its document (it checks none on a disabled rule), so the restore may still be refused."
     Map reply = [backupKey: backupKey,
             baselineReused: false,
-            rollbackScope: snapshot.vrbGraphEmpty == true ? "This backup cannot restore rule ${ruleId}: the rule had no document." :
-                    "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
+            rollbackScope: scope] +
         entry + [retentionNote: _itemBackupRetentionNote()]
     return rule ? reply : _rmAppBackup(reply, ruleId)
 }

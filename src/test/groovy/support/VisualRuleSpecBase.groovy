@@ -96,7 +96,7 @@ abstract class VisualRuleSpecBase extends ToolSpecBase {
             sent << "check ${id}".toString()
             checked << ruleJson
             if (verdict instanceof Throwable) throw verdict
-            verdict
+            id in disabledIds ? null : verdict
         })
     }
 

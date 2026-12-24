@@ -13185,6 +13185,7 @@ def updated() {}
         assert deleted.get("mode") == "delete", f"a Visual Rule deletes like any other app: {deleted}"
         backup_key = (deleted.get("backup") or {}).get("backupKey")
         assert backup_key, f"the delete carries no backup.backupKey: {deleted}"
+        assert "could not check its document" in str(deleted["backup"].get("rollbackScope")), deleted
         assert self._visual_rule_gone(rule_id), f"Visual Rule {rule_id} still readable after the delete"
         self._untrack_native_app(rule_id)
 
@@ -13319,7 +13320,16 @@ def updated() {}
             assert "missing device" in str(refused.get("error")) and "It was not saved" in str(refused.get("error")), refused
             assert self._get_visual_rule(orphan_id) == before, "a refused rename must change nothing"
         finally:
-            self._delete_visual_rule(orphan_id)
+            gone = self._delete_visual_rule(orphan_id)
+        # The delete's backup holds that refused document: its reply says so, and the restore refuses it.
+        if gone:
+            backup = gone.get("backup") or {}
+            scope = str(backup.get("rollbackScope"))
+            assert "cannot restore" in scope and "missing device" in scope and "hub_set_visual_rule" in scope, backup
+            refused = self.client.call_tool_failure("hub_manage_backup", {
+                "tool": "hub_restore_backup", "args": {"backupKey": backup["backupKey"], "confirm": True}})
+            assert "missing device" in str(refused.get("error")), refused
+            assert self._find_visual_rule_id_by_name(orphan_name, strict=True) is None, "a refused restore left a rule behind"
 
         # (e) hub_set_native_app refuses appType=visual_rule and points at hub_set_visual_rule.
         try:

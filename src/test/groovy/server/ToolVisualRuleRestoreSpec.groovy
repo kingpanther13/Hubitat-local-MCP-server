@@ -66,6 +66,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         then:
         result.backupKey.startsWith('rm-rule_31_')
         result.rollbackScope.startsWith('Restoring this baseline returns rule 31 to its state at')
+        result.rollbackScope.contains('The hub could not check its document') == disabled
         backupIndex[result.backupKey].type == 'rm-rule'
         backupIndex[result.backupKey].appLabel == 'Hall'
         with(uploads[0]) {
@@ -194,7 +195,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         then:
         result.success == true
         result.backup.backupKey
-        sent == ['soft delete 31, 1 backed up']
+        sent == ['check 31', 'soft delete 31, 1 backed up']
         parsed(uploads[0].vrbRuleJson) == graph()
 
         where:
@@ -220,6 +221,33 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
 
         where:
         disabled << [false, true]
+    }
+
+    @Unroll
+    def "a rule whose document the hub already refuses is deleted, and the reply says to correct the backup first (force=#force)"() {
+        given:
+        registerConfig(31)
+        registerRule(31)
+        registerSoftDelete(31)
+        verdict = [valid: false, validationErrors: ['config.switches references missing device'], validationIssues: []]
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 31, confirm: true, force: force])
+
+        then:
+        result.success == true
+        checked == [json(graph())]
+        parsed(uploads[0].vrbRuleJson) == graph()
+        with(result.backup.rollbackScope) {
+            startsWith('This backup cannot restore rule 31 as it is')
+            contains('config.switches references missing device')
+            contains(result.backup.fileName)
+            contains('hub_set_visual_rule')
+        }
+        result.note == (force ? "App force-deleted. ${result.backup.rollbackScope}" : 'App deleted.')
+
+        where:
+        force << [false, true]
     }
 
     @Unroll
@@ -304,7 +332,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         response.error == null
         !response.result.isError
         mcpDriver.parseInner(response).success == true
-        sent == ['soft delete 31, 1 backed up']
+        sent == ['check 31', 'soft delete 31, 1 backed up']
 
         when:
         response = mcpDriver.callTool('hub_delete_native_app', [appId: 100, confirm: true])
@@ -312,7 +340,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         then:
         response.result.isError == true
         isClassicRefusal(mcpDriver.parseInner(response).error, 100)
-        sent.size() == 1
+        sent.size() == 2
 
         where:
         useGateways << [true, false]
