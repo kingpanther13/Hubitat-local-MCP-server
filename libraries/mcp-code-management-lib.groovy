@@ -1981,7 +1981,8 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
         result = [success: true, appId: args.appId.toString(), message: "OAuth settings updated (no source change)."]
     }
 
-    def oauthRes = _updateAppOAuth(args.appId, args.oauth)
+    // As a number: the hub reads "0163" as 163, so a padded id would pass the own-app check as text.
+    def oauthRes = _updateAppOAuth(args.appId.toString().toInteger(), args.oauth)
     result.oauth = oauthRes
     if (oauthRes.success != true) {
         result.success = false
