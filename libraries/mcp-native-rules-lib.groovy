@@ -2760,9 +2760,11 @@ def toolDeleteNativeApp(args) {
             if (stateOnly) {
                 def app = getAppByAppId(appId as Long)
                 def appType = app?.appType
-                if (noRestore) return [success: false, appId: appId, mode: "clearState", backup: backup,
-                    error: "The cleared state of Visual Rule ${appId} could not be brought back. ${noRestore}".toString(),
-                    note: "Nothing was cleared. Read the rule with hub_get_visual_rule(ruleId=${appId}); to remove it, delete it.".toString()]
+                // The hub checks no document of a disabled rule, so a clear could lose one that it would then refuse.
+                boolean unchecked = backup.rollbackScope?.toString()?.contains('could not check its document')
+                if (noRestore || unchecked) return [success: false, appId: appId, mode: "clearState", backup: backup,
+                    error: "Visual Rule ${appId} was not cleared, because its state might not come back. ${backup.rollbackScope}".toString(),
+                    note: ("Nothing was cleared. " + (unchecked ? "Enable a disabled rule first with hub_set_app_disabled(disabled=false), or retry" : "Read the rule with hub_get_visual_rule(ruleId=${appId})") + "; to remove it, delete it.").toString()]
                 // Without an export only an in-place restore brings the state back, and that refuses an unfinished rule.
                 if (backup.inPlaceOnly) {
                     Map live = _nrState(appId as Long)
@@ -2783,11 +2785,11 @@ def toolDeleteNativeApp(args) {
                         error: "The hub did not confirm that it cleared the state of app ${appId}${lost ? ": ${lost.message ?: lost}" : ''}".toString(),
                         note: "The state may or may not be cleared. Read appState with hub_get_app_config(appId=${appId}, includeStatus=true) before you retry.".toString()]
                 }
-                String enableFirst = app?.disabled == true ? " The rule is disabled: enable it with hub_set_app_disabled(disabled=false) before the restore" : ""
+                String enableFirst = app?.disabled == true ? " The rule is disabled: enable it with hub_set_app_disabled(disabled=false) before the restore, then disable it again." : ""
                 return [success: true, appId: appId, mode: "clearState", backup: backup,
                     note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
-                        "hub_restore_backup with backup.backupKey brings the state back." + (enableFirst ? "${enableFirst}, then disable it again." : "") + (backup.inPlaceOnly ? "" : " If it refuses because the rule was left unfinished, delete the rule and restore again: it comes back under a new id.") :
-                        _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." + (enableFirst ? "${enableFirst}, which disables it again." : "") :
+                        "hub_restore_backup with backup.backupKey brings the state back." + enableFirst + (backup.inPlaceOnly ? "" : " If it refuses because the rule was left unfinished, delete the rule and restore again: it comes back under a new id.") :
+                        _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
                         "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
             }
             if (force) {

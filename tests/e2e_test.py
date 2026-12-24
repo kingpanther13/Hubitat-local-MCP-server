@@ -13534,6 +13534,12 @@ def updated() {}
                 f"the cleared rule was not restored in place: {restored}"
             back = self._get_visual_rule(rule_id)
             assert back.get("name") == got.get("name") and back.get("definition") == got.get("definition"), back
+            # The hub checks no document of a disabled rule, so the clear is refused.
+            self.client.call_tool("hub_set_app_disabled", {"appId": int(rule_id), "disabled": True})
+            kept = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(rule_id), "stateOnly": True, "confirm": True})
+            assert "could not check its document" in str(kept.get("error")) and str(kept.get("note")).startswith("Nothing was cleared"), kept
+            self.client.call_tool("hub_set_app_disabled", {"appId": int(rule_id), "disabled": False})
+            assert self._get_visual_rule(rule_id).get("definition") == got.get("definition"), "the refused clear changed the rule"
 
             self._check_visual_rule_health(rule_id)
             self._check_visual_rule_call_rule(rule_id, switch_id)

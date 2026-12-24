@@ -224,6 +224,34 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
     }
 
     @Unroll
+    def "stateOnly keeps a rule whose backup might not restore (#why)"() {
+        given:
+        registerConfig(31, 'Rule', TYPE_2_0, [disabled: why == 'disabled'])
+        why == 'disabled' ? registerDisabledRule(31, storedState()) : registerRule(31, why == 'no document' ? [ruleJson: '', runtimeGraph: null] : [:])
+        verdict = why == 'refused' ? [valid: false, validationErrors: ['config.switches references missing device'], validationIssues: []] : null
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 31, stateOnly: true, confirm: true])
+
+        then:
+        result.success == false
+        result.mode == 'clearState'
+        result.error.startsWith('Visual Rule 31 was not cleared')
+        result.error.contains(reason)
+        result.note.startsWith('Nothing was cleared')
+        result.note.contains(step)
+        result.backup.backupKey
+        sent - 'check 31' == []
+        !hubGet.calls.any { it.path.contains('deleteState') }
+
+        where:
+        why           | reason                                     | step
+        'no document' | 'the rule had no document'                 | 'hub_get_visual_rule(ruleId=31)'
+        'refused'     | 'config.switches references missing device' | 'hub_get_visual_rule(ruleId=31)'
+        'disabled'    | 'could not check its document'             | 'hub_set_app_disabled(disabled=false)'
+    }
+
+    @Unroll
     def "a rule whose document the hub already refuses is deleted, and the reply says to correct the backup first (force=#force)"() {
         given:
         registerConfig(31)
