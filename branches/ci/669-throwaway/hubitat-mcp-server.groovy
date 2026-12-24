@@ -2,7 +2,7 @@
  * MCP Rule Server for Hubitat
  *
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
- * with a built-in custom rule engine for creating automations via Claude.
+ * and lets AI assistants control devices and create automations.
  *
  * Version: 6.1.3 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
@@ -72,7 +72,7 @@ definition(
     name: "MCP Rule Server",
     namespace: "mcp",
     author: "kingpanther13",
-    description: "MCP Server with Custom Rule Engine for Hubitat",
+    description: "MCP Server for Hubitat",
     category: "Automation",
     iconUrl: "",
     iconX2Url: "",
@@ -14542,7 +14542,7 @@ def _toolDisplayMeta_partVirtualDevices() {
     ]
 }
 private boolean _refreshHubVarInUseRegistrations() {
-    if (!_legacyEngineShown()) return true
+    if (!_legacyEngineShown() && getChildApps()) return true
     Set<String> currentVars = [] as Set
     Set<String> hubVarNames
     try {
@@ -15983,7 +15983,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_get_variable",
-            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] [[LEGACY]]Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. [[/LEGACY]] includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]][[LEGACY]] Searches the hub-variable namespace first, then falls back to rule-engine variables.[[/LEGACY]] Use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -16843,10 +16843,11 @@ def toolListHubApps(args) {
             result.note = "Empty response from hub API"
         }
     } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
         if (!_legacyEngineShown()) {
-            return [success: false, error: "Could not read the hub's app list (${e.message}).", note: "Retry; if it persists, check the Hub Security credentials in the MCP Rule Server app settings."]
+            mcpLogError("hub-admin", "hub_list_apps: app list read failed", e)
+            return [success: false, error: "Could not read the hub's app list (${e.message}).", note: "Nothing was changed. Retry; if it persists, check that the hub's Apps Code page loads."]
         }
+        mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
         def childApps = getChildApps()
         result.apps = childApps?.collect { ca ->
             [id: ca.id.toString(), name: ca.getSetting("ruleName") ?: ca.label ?: "Unknown", type: "MCP Rule"]
@@ -22389,11 +22390,10 @@ def toolSearchTools(args) {
     _cleanupRetiredToolState()
     def maxResults = args.maxResults != null ? Math.max(0, args.maxResults as Integer) : 5
     def allDefs = null
-    String visibility = _toolMetadataKey("corpus")
     String corpusFp = TOOL_SEARCH_CORPUS_FP
-    if (!corpusFp?.startsWith("${visibility}=")) {
+    if (!corpusFp?.startsWith(_toolMetadataKey("corpus") + "=")) {
         allDefs = getAllToolDefinitions()
-        corpusFp = "${visibility}=${toolSearchCorpusFingerprint(allDefs)}"
+        corpusFp = toolSearchCorpusFingerprint(allDefs)
         TOOL_SEARCH_CORPUS_FP = corpusFp
     }
     def corpus = null
@@ -22482,7 +22482,7 @@ def toolSearchCorpusFingerprint(List defs = null) {
     h = _fpField(h, bm25Tokenize(_bm25DocText(
         [name: 'hub_x-1', title: 'A_b', description: 'cd', params: 'ef', hints: 'gh',
          gateway: 'ij'])).join(','))
-    return Long.toString(h)
+    return "${_toolMetadataKey('corpus')}=${h}".toString()
 }
 private String _bm25DocText(entry) {
     return "${entry.name} ${entry.title ?: ''} ${entry.description} ${entry.params ?: ''} ${entry.hints ?: ''}"
@@ -28445,7 +28445,7 @@ def mainPage() {
             paragraph "<b>Developer Mode</b> exposes self-administration capabilities — tools that let an LLM agent or CI/CD pipeline manage the MCP's own configuration, scope, and operational state without requiring manual UI intervention."
             paragraph "<i>Capability categories under this mode (current + planned):</i>"
             paragraph "<ul>" +
-                      "<li>Configuration management — toggle states, log levels, loop guards, tuning parameters</li>" +
+                      "<li>Configuration management — toggle states, log levels, tuning parameters</li>" +
                       "<li>Device-access scope — add/remove devices from MCP visibility</li>" +
                       "<li>Hub-variable management — true Hub Variables namespace (Settings → Hub Variables)</li>" +
                       "<li>Artifact cleanup — sweep ephemeral CI/test devices, variables, rules</li>" +
@@ -28514,7 +28514,7 @@ def mainPage() {
                   description: "ON = full access to the legacy MCP-managed rule engine: every custom_* tool is shown. OFF (default), with the read-only toggle below also OFF = the server neither shows nor touches the legacy engine; legacy rules already installed keep running. The native Hubitat Rule Machine (governed by the Read/Write masters) is independent of this. Note: Hubitat firmware upgrades may briefly reset Boolean toggles -- verify this stays OFF after each firmware upgrade if you've migrated to native Rule Machine.",
                   defaultValue: false, submitOnChange: true
             input "enableCustomRuleReadOnly", "bool", title: "Legacy rule engine: read-only access",
-                  description: "OFF (default) = the legacy engine stays hidden while the toggle above is OFF. ON = your AI can list, inspect and dry-run existing legacy rules (hub_get_custom_rule, hub_test_custom_rule) and switch them on or off (hub_update_custom_rule, enabled only); create/delete/export/import/clone stay hidden. With the Read master OFF, all custom_* tools stay hidden. No effect while the toggle above is ON.",
+                  description: "OFF (default) = the legacy engine stays hidden while the toggle above is OFF. ON = your AI can list, inspect and dry-run existing legacy rules (hub_get_custom_rule, hub_test_custom_rule) and switch them on or off (hub_update_custom_rule, enabled only); create/delete/export/import/clone stay hidden. It also shows the engine's variables and captured states, which your AI can change or delete. With the Read master OFF, all custom_* tools stay hidden. No effect while the toggle above is ON.",
                   defaultValue: false, submitOnChange: true
             input "useGateways", "bool", title: "Consolidate tools behind category gateways",
                   description: "When ON (default): tools are organized behind domain-named category gateways so tools/list stays compact for clients that struggle with long tool lists. When OFF: every tool is exposed individually as a top-level MCP tool and hub_search_tools is hidden because its only purpose is finding tools hidden behind gateways. Most LLM clients perform better with the gateway list; turn this off only if your client has its own progressive-disclosure / tool-search layer. Note: other settings (the Read/Write masters, the Custom Rule Engine, and Advanced per-tool/per-gateway overrides) also add or remove entries from tools/list independently of this setting.",
@@ -29111,6 +29111,9 @@ def buildOverrideOptions() {
     }
     def tools = getAllToolDefinitions()*.name.findAll { !gwConfig.containsKey(it) }.sort().collectEntries { toolName ->
         [(toolName): overrideOptionLabel(toolName, displayMeta[toolName], readOnlyNames.contains(toolName))]
+    }
+    [[settings.disabled_gateways, gateways], [settings.disabled_tools, tools]].each { saved, options ->
+        saved?.each { if (_isLegacyEngineTool(it as String) && !options.containsKey(it)) options.put(it as String, it as String) }
     }
     return [gateways: gateways, tools: tools]
 }
@@ -31060,6 +31063,7 @@ private void _requireMaster(String toolName, Map gate) {
 private void _mrtrValidateAccess(outerToolName, leafToolName, Map outerArgs, boolean checkKey = true) {
     String outer = outerToolName?.toString()
     String leaf = leafToolName?.toString()
+    _requireKnownTool(leaf)
     def leafArgs = _mrtrLeafArguments(outer, leaf, outerArgs)
     Map gate = _callGate(leaf, leafArgs)
     _requireMaster(leaf, gate)
@@ -32549,7 +32553,7 @@ def getGatewayConfig() {
         String getRuleKeywords = "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors"
         def built = [
             hub_manage_custom_rules: [
-                description: "Legacy MCP custom-rule engine (sandbox rules that fire as installed apps but are NOT visible in Hubitat's RM UI): create, read, update, delete, test, export, import, and clone. Write ops (create/delete/export/import/clone) require the Custom Rule Engine toggle ON in MCP settings; when OFF only get/test (and the enabled toggle via update) work. For native Rule Machine rules visible in the hub UI use hub_manage_rule_machine / hub_manage_native_rules_and_apps instead. Read-only views are also in hub_read_rules.",
+                description: "Legacy MCP custom-rule engine (sandbox rules that fire as installed apps but are NOT visible in Hubitat's RM UI): create, read, update, delete, test, export, import, and clone. Write ops (create/delete/export/import/clone) require the Custom Rule Engine toggle ON in MCP settings; with only read-only access ON, only get/test (and the enabled toggle via update) work. For native Rule Machine rules visible in the hub UI use hub_manage_rule_machine / hub_manage_native_rules_and_apps instead. Read-only views are also in hub_read_rules.",
                 tools: ["hub_get_custom_rule", "hub_create_custom_rule", "hub_update_custom_rule", "hub_delete_custom_rule", "hub_test_custom_rule", "hub_export_custom_rule", "hub_import_custom_rule", "hub_clone_custom_rule"],
                 summaries: [
                     hub_get_custom_rule: "List custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
@@ -32995,6 +32999,10 @@ def getCustomEngineMode() {
     return (settings.enableRead != false) ? "readonly" : "off"
 }
 boolean _legacyEngineShown() { settings.enableCustomRuleEngine == true || settings.enableCustomRuleReadOnly == true }
+private void _requireKnownTool(String name) {
+    if (_toolCatalogIndexes().names.contains(name) || getGatewayConfig().containsKey(name)) return
+    throw new IllegalArgumentException("Unknown tool: ${_externalToolName(name)}")
+}
 String _legacyText(String text) {
     if (text == null || !text.contains('[[LEGACY]]')) return text
     return text.replaceAll(_legacyEngineShown() ? /\[\[\/?LEGACY\]\]/ : /(?s)\[\[LEGACY\]\].*?\[\[\/LEGACY\]\]/, '')
@@ -33160,7 +33168,7 @@ def getToolDisplayMeta() {
         hub_manage_backup: [title: "Manage Backups", summary: "List, restore, and delete hub-database backups, and restore code backups (create + schedule is the core hub_create_backup)."],
         hub_manage_code: [title: "Manage Code", summary: "Install, update, and delete apps, drivers, libraries, and code bundles."],
         hub_manage_logs: [title: "Manage Logs", summary: "Read hub logs and performance stats; clear MCP debug logs and set log level."],
-        hub_manage_diagnostics: [title: "Manage Diagnostics", summary: "Diagnostics plus maintenance actions[[LEGACY]]: GC and state snapshots[[/LEGACY]]."],
+        hub_manage_diagnostics: [title: "Manage Diagnostics", summary: "Diagnostics plus maintenance actions: GC[[LEGACY]] and state snapshots[[/LEGACY]]."],
         hub_manage_radio: [title: "Manage Radio", summary: "Configure and operate the Z-Wave, Zigbee, and Matter radios: repair, inclusion, exclusion, channels."],
         hub_manage_files: [title: "Manage Files", summary: "List, read, write, and delete File Manager files."],
         hub_manage_rule_machine: [title: "Manage Rule Machine", summary: "Author, trigger, pause, inspect, and delete Visual Rules Builder and Rule Machine rules."],
@@ -33478,9 +33486,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
         finally { loadLimiterRetryActive = false }
     }
     return { wrapped ->
-        if (!_legacyEngineShown() && _isLegacyEngineTool(toolName as String)) {
-            throw new IllegalArgumentException("Unknown tool: ${_externalToolName(toolName as String)}")
-        }
+        _requireKnownTool(toolName as String)
         if (args instanceof Map && args.containsKey("opToken")) {
             throw new IllegalArgumentException("opToken was removed: slow writes now continue automatically via standard MCP requestState, which also provides the idempotent replay opToken used to. Remove the opToken argument and update your client's tool catalog. See hub_get_tool_guide(section='slow_ops').")
         }
@@ -37226,7 +37232,7 @@ If the hub's Devices page cannot be read while validating a `replace` or `add`, 
 
 A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on.
 
-**Schema refresh / reconnect.** Changing `enableRead`, `enableCustomRuleEngine`, `useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
+**Schema refresh / reconnect.** Changing `enableRead`, [[LEGACY]]`enableCustomRuleEngine`, `enableCustomRuleReadOnly`, [[/LEGACY]]`useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
 
 **Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful write is logged at WARN for audit. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings. A key that is not a setting on those pages is refused with the list of settings.
 
@@ -37450,7 +37456,7 @@ NOTE: this section describes the LEGACY custom MCP rule engine (custom_* tools).
 
 ### hub_get_custom_rule
 
-Read-only inspect of an existing custom rule. It stays usable when the Custom Rule Engine toggle is OFF (read-only mode): you can still list and inspect existing custom rules, while create/modify/delete are hidden.
+Read-only inspect of an existing custom rule. It stays usable in read-only mode (the Custom Rule Engine toggle OFF and "Legacy rule engine: read-only access" ON; with both OFF every legacy tool is hidden): you can still list and inspect existing custom rules, while create/modify/delete are hidden.
 
 If a custom-rule tool that takes a rule id (get, export, clone, update, delete, test) is given the id of a Hubitat built-in rule app (Rule Machine, Room Lighting, Basic Rules, Visual Rules Builder), its "Rule not found" error names the app type and points at the native tool: hub_get_app_config to read it, hub_set_rule(operation='update') or hub_set_rule(operation='form') to modify it, hub_delete_native_app to delete it, and, for Rule Machine only, hub_call_rule to run it. The hint is best-effort: if the hub's app list can't be read, you get a plain "Rule not found".
 
@@ -37470,7 +37476,7 @@ Updates an existing MCP custom-engine rule in place; only the fields you supply 
 - Replacing `triggers`/`conditions`/`actions` overwrites that whole array -- it is **not** a merge. If you only want to tweak part of a rule, get the current rule via `hub_get_custom_rule` first, then send back the full modified array.
 - For the trigger/condition/action structure, see the Triggers / Conditions / Actions reference above in this same section (Rule Structure Reference).
 - Verify changes after updating.
-- **Read-only mode (Custom Rule Engine toggle OFF):** only the `enabled` field is accepted. Structural changes (`triggers`, `conditions`, `actions`, `name`) require the toggle to be ON.
+- **Read-only mode (Custom Rule Engine toggle OFF, "Legacy rule engine: read-only access" ON):** only the `enabled` field is accepted. Structural changes (`triggers`, `conditions`, `actions`, `name`) require the toggle to be ON.
 
 ### hub_test_custom_rule
 
@@ -37689,7 +37695,7 @@ Issue-type routing: `issueType` picks the GitHub issue template behind `submitUr
 
 **Formatting the prose fields.** Put stack traces, JSON or tables in `expected`, `actual` or `stepsToReproduce` inside ``` fences, or indent every line -- an unfenced, unindented line over 100 characters is re-wrapped at word boundaries and a pasted payload loses its shape. Line breaks in `title` become spaces, as an issue title is one line.
 
-**Log scoping.** `includeUnrelatedRecentLogs` defaults to false and only ever matters once the report is scoped: with no `failingTool`, `ruleId` or `nativeAppId` set, nothing is scoped out and the flag is a no-op.
+**Log scoping.** `includeUnrelatedRecentLogs` defaults to false and only ever matters once the report is scoped: with no `failingTool`[[LEGACY]], `ruleId`[[/LEGACY]] or `nativeAppId` set, nothing is scoped out and the flag is a no-op.
 
 **What the report already carries.** The server reads the client name/version this very request declared and the protocol version it states (both visible in `hub_get_info.mcpClient`), whether the request came over the cloud relay or the LAN, and a snapshot of the app's toggles (read/write masters, developer mode, per-tool overrides, local and cloud access, Origin enforcement, time budgets), the number of protected apps, the limits of a per-client token (its name in private mode only) and the hub's uptime, free memory, database size and safe mode. Hub Security is reported as a boolean only.
 
