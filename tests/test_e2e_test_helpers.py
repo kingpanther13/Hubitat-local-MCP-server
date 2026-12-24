@@ -264,6 +264,8 @@ def test_device_health_recently_resolved_pins_shape_transport_and_refusals(failu
         if hours is not None:
             tc["recentlyResolved"] = [{"findingId": "device:checkin:42", "findingType": "checkin",
                                        "title": "Kitchen", "firstSeenAt": 1, "resolvedAt": 2}]
+            if cursor is not None:
+                tc["total"] = 1
         return {"troubleshootingCenter": tc}
 
     runner = et.TestRunner.__new__(et.TestRunner)

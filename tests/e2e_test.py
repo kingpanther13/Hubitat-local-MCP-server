@@ -3615,7 +3615,8 @@ class TestRunner:
             f"troubleshootingCenter must carry an integer findingsWithheld: {list(tc)}"
         assert "recentlyResolved" not in tc, "recentlyResolved must appear only when resolvedSinceHours is set"
 
-        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24})
+        # One read takes both options: each read is its own scan of several seconds.
+        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24, "troubleshootingCursor": ""})
         self._assert_health_probe_transport()
         tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
         assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
@@ -3626,13 +3627,9 @@ class TestRunner:
                 f"recentlyResolved entry carries unexpected keys: {entry}"
             assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
         assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
-        paged = self._call_health_probe({"includeTroubleshooting": True, "troubleshootingCursor": ""})
-        self._assert_health_probe_transport()
-        tc = paged.get("troubleshootingCenter") if isinstance(paged, dict) else None
-        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
-        rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings"))
+        rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings", "recentlyResolved"))
         assert isinstance(tc.get("total"), int) and rows == min(50, tc["total"]), \
-            f"troubleshootingCursor must page the findings 50 at a time: total={tc.get('total')}, rows={rows}"
+            f"troubleshootingCursor must page the rows 50 at a time: total={tc.get('total')}, rows={rows}"
         assert ("nextCursor" in tc) == (tc["total"] > 50), f"nextCursor must appear only when a page is left: {tc}"
         # Each refusal is a validation error; none runs a probe.
         for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
@@ -5707,18 +5704,18 @@ class TestRunner:
             # The window must have elapsed: elapsedMs >= stableForMs on a clean convergence.
             assert int(wf.get("elapsedMs", 0)) >= 300, f"stableForMs waitFor converged before the 300ms window: {wf}"
 
-            # Over the relay a device command runs in the background, so its 30 s confirmation wait runs
-            # to its timeout and the call continues instead of being dropped. A read's waitFor runs in its
+            # Over the relay a device command runs in the background, so a wait longer than the 10 s relay
+            # budget runs to its timeout and the call continues instead of being dropped. A read's waitFor runs in its
             # request: a stableForMs that cannot settle in the time left is refused before it polls.
             if self._client_source() == "cloud":
                 long_wait = self.client.call_tool("hub_call_device_command", {
                     "deviceId": sw_id, "command": target,
-                    "waitFor": {"attribute": "switch", "expectedValue": f"{PREFIX}never", "timeoutMs": 30000},
+                    "waitFor": {"attribute": "switch", "expectedValue": f"{PREFIX}never", "timeoutMs": 15000},
                 })
                 lw = long_wait.get("waitFor") if isinstance(long_wait, dict) else None
                 assert isinstance(lw, dict) and lw.get("converged") is False and lw.get("timedOut") is True \
                     and not lw.get("budgetLimited") and (long_wait.get("mrtr") or {}).get("continued") is True, \
-                    f"a 30 s waitFor over the relay should run to its timeout and continue: {long_wait}"
+                    f"a 15 s waitFor over the relay should run to its timeout and continue: {long_wait}"
                 self._expect_tool_refusal("hub_get_device", {
                     "deviceId": sw_id,
                     "waitFor": {"attribute": "switch", "expectedValue": target, "stableForMs": 20000, "timeoutMs": 30000}},
@@ -7912,9 +7909,8 @@ preferences {
 }
 
 def mainPage() {
-    // The first render after a Done that saved note "fail" throws, so the update's read-back fails.
-    if (state.failUntil && now() < state.failUntil) {
-        state.remove("failUntil")
+    // After a Done that saved note "fail" every render throws, so the update's read-back fails, until page "second" is shown.
+    if (state.failing) {
         throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/ with code ${state.spent} then ${state.code}, login ${state.spentLogin} then ${state.login}")
     }
     // Renaming itself on every render undoes each label posted, so the server's two repairs both fail.
@@ -7943,6 +7939,7 @@ def mainPage() {
 
 def second() {
     if (note == "break") throw new IllegalStateException("second page broke")
+    state.remove("failing")
     dynamicPage(name: "second", title: "Second") { section { paragraph "second" } }
 }
 
@@ -7954,7 +7951,7 @@ def updated() {
     state.code = settings["cpVal1.1"]
     state.spentLogin = state.login
     state.login = brokerPw
-    if (note == "fail") state.failUntil = now() + 15000
+    if (note == "fail") state.failing = true
 }
 """
 
@@ -8058,6 +8055,11 @@ def updated() {
             def repairs() -> set:
                 return {(e.get("timestamp"), e.get("message")) for e in logged(f"App {own_name}: the hub's mode write left an older label")}
 
+            def show_second() -> None:
+                # Ends the failure a note of "fail" starts, so the test never waits for it to pass.
+                shown = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": own_name, "pageName": "second"}})
+                assert (shown.get("page") or {}).get("name") == "second", f"the second page did not render: {shown}"
+
             repaired_before = repairs()
             broken = self._native_app("form", {"steps": [self._native_app_step(
                 form, {"note": "break", "label": "Own Name Four", "mode[mode]": []}, self._rm_control(form, kind="href"))]}, own_name, refused=True)
@@ -8078,9 +8080,7 @@ def updated() {
                 and lost == ("put back an older label" in str(unread.get("error"))) \
                 and (not repairs() - repaired_before or unread.get("labelRestored") is True or lost), \
                 f"the failed read-back should keep the label report: {unread}"
-            deadline = time.monotonic() + 30
-            while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
-                time.sleep(2)
+            show_second()
             form = self._native_app_form(own_name, {"kind": "open"})
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
             # Fields the hub saves while the page that shows them throws still get their Done: updated() clears the error.
@@ -8124,9 +8124,7 @@ def updated() {
             replaced = self._native_app("update", {"fields": {"note": "fail", "cpVal1.1": "519374", "brokerPw": "E2ELASTPW"}}, own_name, refused=True)
             assert "reading it back failed" in str(replaced.get("error")) and "with code" in str(replaced.get("error")) \
                 and ", login" in str(replaced.get("error")), replaced
-            deadline = time.monotonic() + 30
-            while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
-                time.sleep(2)
+            show_second()
             # A form opened in one call and submitted in the next masks the password that submit replaces, too.
             form = self._native_app_form(own_name, {"kind": "open"})
             split = self._native_app_form(own_name, self._native_app_step(form, {"note": "quote", "brokerPw": "E2EFORMPW"}))
