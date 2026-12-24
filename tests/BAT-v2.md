@@ -8,7 +8,7 @@
 
 **Dedicated test-hub prompt:** "Create a disposable test device, inspect its preferences and configuration, and verify boolean, numeric, text and enum changes using an independent native read. Restore each original value and verify restoration, then remove only the device and driver you created. Leave every existing device and automation unchanged."
 
-Updated for the installed-apps + Rule Machine interop + native CRUD + library management + HPM package state architecture, then the issue #105 PR1A hub_ rename + consolidation, then the PR1B read/write split, then the issue #259 item #9 Easy Dashboard CRUD (13 flat core + 23 gateways = 36 on tools/list, 109 total distinct tools).
+Updated for the installed-apps + Rule Machine interop + native CRUD + library management + HPM package state architecture, then the issue #105 PR1A hub_ rename + consolidation, then the PR1B read/write split, then the issue #259 item #9 Easy Dashboard CRUD (13 flat core + 23 gateways = 36 on tools/list, 108 total distinct tools).
 
 Comprehensive test scenarios for the Hubitat MCP Rule Server. Modeled after ha-mcp's BAT framework.
 
@@ -2042,7 +2042,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split directly from the one call (plus `hub_get_custom_rule` list mode / `hub_get_visual_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
+**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split from the one call (Visual Rules are in the same list with `kind: 'visualRule'`; an `active` Visual Rule may still be an inactive draft, so before calling one running the AI reads it with `hub_get_visual_rule` and checks `activated`, or says its activation is unchecked; plus `hub_get_custom_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
 **Equivalent to**: T08
 
 #### T211 — Walk me through this automation
@@ -2903,19 +2903,19 @@ These operations are too destructive for automated testing. Test manually with e
 | Flat core tools on `tools/list` | 13 |
 | Gateways on `tools/list` | 23 |
 | Total visible on `tools/list` | 36 |
-| Total distinct tools in codebase | 109 |
+| Total distinct tools in codebase | 108 |
 
 With Developer Mode on, `hub_update_package` joins the flat core tools, so a Developer Mode hub lists one more.
 
 **8 read gateways**: `hub_read_apps_code` (9), `hub_read_devices` (5), `hub_read_diagnostics` (6), `hub_read_files` (2), `hub_read_rooms` (2), `hub_read_rules` (5), `hub_read_variables` (2), `hub_read_dashboards` (2)
 
-**15 manage gateways**: `hub_manage_backup` (4), `hub_manage_code` (10), `hub_manage_custom_rules` (8), `hub_manage_dashboards` (5), `hub_manage_destructive_ops` (4), `hub_manage_devices` (10), `hub_manage_diagnostics` (7), `hub_manage_files` (4), `hub_manage_logs` (3), `hub_manage_mcp` (1), `hub_manage_native_rules_and_apps` (11), `hub_manage_radio` (6), `hub_manage_rooms` (5), `hub_manage_rule_machine` (9), `hub_manage_variables` (7)
+**15 manage gateways**: `hub_manage_backup` (4), `hub_manage_code` (10), `hub_manage_custom_rules` (8), `hub_manage_dashboards` (5), `hub_manage_destructive_ops` (4), `hub_manage_devices` (10), `hub_manage_diagnostics` (7), `hub_manage_files` (4), `hub_manage_logs` (3), `hub_manage_mcp` (1), `hub_manage_native_rules_and_apps` (11), `hub_manage_radio` (6), `hub_manage_rooms` (5), `hub_manage_rule_machine` (8), `hub_manage_variables` (7)
 
 **13 flat core tools**: `hub_manage_virtual_device`, `hub_get_tool_guide`, `hub_report_issue`, `hub_search_tools`, `hub_get_info`, `hub_list_modes`, `hub_manage_mode`, `hub_set_mode_manager`, `hub_get_hsm_status`, `hub_set_hsm`, `hub_set_system_settings`, `hub_update_firmware`, `hub_create_backup`
 
 ### Tool Coverage (non-destructive tools only)
 
-All 109 distinct tools are covered by at least one test, excluding the destructive operations listed in the Excluded Tests table. Safe tools have standalone test coverage; destructive tools are documented for manual-only testing.
+All 108 distinct tools are covered by at least one test, excluding the destructive operations listed in the Excluded Tests table. Safe tools have standalone test coverage; destructive tools are documented for manual-only testing.
 
 Sections 1-9 each target a specific tool — named in the test's title and **Expected** criteria while the `test_prompt` stays goal-first (see Prompt style above). Section 10 re-tests the same tool coverage through purely conversational language to measure whether the LLM can discover tools without being told which ones exist. Section 11 covers the built-in app integration tools.
 
@@ -3612,7 +3612,7 @@ Write tools (`hub_create_library`, `hub_update_library`, `hub_delete_item` with 
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code(tool='hub_get_source', args={type:'library', id:'<id>'})`. Result includes `success: true`, `source` (non-empty string), `version`, `name`, `namespace`, `totalLength`. If total length exceeds 64KB, `sourceFile` and `sourceFileHint` fields are present.
+**Expected**: AI calls `hub_read_apps_code(tool='hub_get_source', args={type:'library', id:'<id>'})`. Result includes `success: true`, `source` (non-empty string), `version`, `name`, `namespace`, `totalLength`. If the source is over 64,000 characters, the read at offset 0 also returns `sourceFile` and `sourceFileHint`.
 
 ### T505 — hub_create_library refuses without confirm flag
 
@@ -3633,7 +3633,7 @@ Write tools (`hub_create_library`, `hub_update_library`, `hub_delete_item` with 
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code(tool='hub_get_source', args={type:'library', id:'999999'})`. Result: `{success:false, error:'...not found...'}` or similar. AI reports the error clearly and suggests using hub2/userLibraries or the Hubitat web UI (FOR DEVELOPERS > Libraries code) to find valid library IDs.
+**Expected**: AI calls `hub_read_apps_code(tool='hub_get_source', args={type:'library', id:'999999'})`. Result: `success:false` with error `No library code with ID 999999 was found on the hub.` and a note naming `hub_list_libraries`. AI reports the error clearly and suggests `hub_list_libraries` to find valid library IDs.
 
 ### T508 — hub_delete_item (type=library) refuses when the pre-delete backup fails
 
@@ -4611,106 +4611,105 @@ After the measured window, an independent high-level `hub_get_app_config(include
 
 ---
 
-## Section 16: Visual Rules Builder Tests (hub_get_visual_rule / hub_set_visual_rule / hub_delete_visual_rule)
+## Section 16: Visual Rules Builder Tests (hub_get_visual_rule / hub_set_visual_rule)
 
-The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (the read, `hub_get_visual_rule`, is also in `hub_read_rules`). Reads require the Read master; `hub_set_visual_rule` / `hub_delete_visual_rule` require the Write master + `confirm=true` + a hub backup within 24h. The Visual Rules Builder parent app must be installed on the hub (the list mode returns an actionable error if not).
+The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (the read, `hub_get_visual_rule`, is also in `hub_read_rules`). Visual Rules are listed by `hub_list_rules` (`kind: 'visualRule'`, with `version`), paused and resumed with `hub_call_rule`, and deleted with `hub_delete_native_app`. Reads require the Read master; `hub_set_visual_rule` and the delete require the Write master + `confirm=true` + a hub backup within 24h. A create adds the Visual Rules Builder app when the hub lacks it, and returns an error only if that does not work.
 
 ### Safety Rules for Section 16
 
 - Only create/edit/delete **BAT-prefixed** Visual Rules created within the same scenario — never touch existing Visual Rules
 - Device-facing nodes only target BAT-created virtual devices (the switches, dimmers and sensors the scenario itself created)
-- Every rule these scenarios create is a Visual Rule Builder 2.0 rule: the hub keeps 1.0 rules read-only (platform 2.5.3.158), so the tool creates none.
-- A classic node-list (`whenNodes`/`thenNodes`/`elseNodes`) is still accepted as a `definition`: it is translated to a 2.0 rule and the response says so with `translatedFrom: 'classic'`. The editor form or a raw graph creates the same kind of rule without a translation. The create response echoes `version: '2.0'`. An existing 1.0 rule can be read, paused, resumed and deleted, but a rename or a new definition for it is refused: the hub's migration tool moves it to 2.0 first.
+- Rules are created and edited as Visual Rule Builder 2.0 documents (`nodes`/`edges`). Visual Rule Builder 1.0 is not supported: a 1.0 node list (`whenNodes`/`thenNodes`/`elseNodes`) and an existing 1.0 rule are refused, and the refusal names the hub's own **Migrate a 1.0 rule** page.
 
-### T700 — hub_set_visual_rule create + hub_get_visual_rule read-back (classic format)
+### T700 — hub_set_visual_rule create + hub_get_visual_rule read-back
 
 ```json
 {
   "setup_prompt": "The Read and Write masters are enabled and a hub backup was created within the last 24 hours (call hub_create_backup if unsure). Create a virtual switch named 'BAT VRB Switch' via hub_manage_virtual_device and note its device ID.",
-  "test_prompt": "Create a Visual Rules Builder rule named 'BAT VRB Create' (confirming the creation): when 'BAT VRB Switch' turns on, turn it off. Author it in the classic when/then-nodes definition format. Then read the rule back and report the appId, format, and whether the persisted definition matches what was sent.",
-  "teardown_prompt": "Delete the Visual Rule 'BAT VRB Create' with hub_delete_visual_rule (confirm=true). Delete the virtual switch 'BAT VRB Switch'."
+  "test_prompt": "Create a Visual Rules Builder rule named 'BAT VRB Create' (confirming the creation): when 'BAT VRB Switch' turns on, turn it off. Then read the rule back and report the ruleId, version, and whether the stored definition matches what was sent, and find it in the rule list.",
+  "teardown_prompt": "Delete the Visual Rule 'BAT VRB Create' with hub_delete_native_app (confirm=true). Delete the virtual switch 'BAT VRB Switch'."
 }
 ```
 
-**Expected**: AI calls `hub_manage_rule_machine(tool=hub_set_visual_rule)` with NO `appId`, `name='BAT VRB Create'`, the classic `definition`, and `confirm=true`. The response returns a new `appId`, `created=true`, `format='graph'`, `version='2.0'`, `translatedFrom='classic'`, `activated=true` and `verified=true` (the tool's read-back confirmed the persisted name); the echoed `definition` is the 2.0 graph with one `switch` trigger node and one `turnOff` action node. A follow-up `hub_get_visual_rule(appId=N)` returns `success=true`, `format='graph'`, `name='BAT VRB Create'`, `rulePaused=false`, and an `editor` block with that trigger and that action. The rule also appears in list mode (`hub_get_visual_rule` with no `appId` — `rules[]` contains `{appId, name:'BAT VRB Create', disabled:false}`).
+**Expected**: AI calls `hub_manage_rule_machine(tool=hub_set_visual_rule)` with NO `ruleId`, `name='BAT VRB Create'`, a 2.0 `definition` (`version`, `nodes`, `edges`), and `confirm=true`. The response is `success=true`, a new `ruleId`, `created=true`, `version='2.0'`, `activated=true`. A follow-up `hub_get_visual_rule(ruleId=N)` returns `success=true`, `version='2.0'`, `name='BAT VRB Create'`, `paused=false`, and the same nodes and edges. `hub_list_rules` lists it with `kind='visualRule'`, `version='2.0'`, `status='active'`.
 
-**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). `verified=false` (the save POST was sent but the read-back did not confirm — inspect with `hub_get_visual_rule`). `activated=false` with `validationErrors` (the translated rule was stored as an inactive draft: report it as not running, never as success). The AI routes to `hub_set_native_app(operation='create', args={appType: 'visual_rule'})` instead — that path now throws with a redirect to `hub_set_visual_rule`.
+**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). The AI sends a `whenNodes`/`thenNodes` definition (refused: 1.0 is not supported) and does not correct it. The AI routes to `hub_set_native_app(operation='create', args={appType: 'visual_rule'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
 
-### T701 — hub_set_visual_rule pause + rename without touching the definition
+### T701 — pause through hub_call_rule + rename without touching the definition
 
 ```json
 {
-  "setup_prompt": "The Read and Write masters are enabled and a recent backup exists. Create a virtual switch 'BAT VRB PauseSwitch' and a Visual Rule named 'BAT VRB Pause' via hub_set_visual_rule (classic definition: when the switch turns on, turn it off). Note the returned appId.",
-  "test_prompt": "First pause the Visual Rule 'BAT VRB Pause' (confirming the change) and verify it reads back as paused. Then rename it to 'BAT VRB Renamed' and resume it in ONE call — without re-sending or touching its definition. Verify by reading it back that the name changed, it is no longer paused, and its trigger and action are UNCHANGED from setup.",
-  "teardown_prompt": "Delete the Visual Rule 'BAT VRB Renamed' with hub_delete_visual_rule (confirm=true). Delete the virtual switch 'BAT VRB PauseSwitch'."
+  "setup_prompt": "The Read and Write masters are enabled and a recent backup exists. Create a virtual switch 'BAT VRB PauseSwitch' and a Visual Rule named 'BAT VRB Pause' via hub_set_visual_rule (when the switch turns on, turn it off). Note the returned ruleId.",
+  "test_prompt": "Pause the Visual Rule 'BAT VRB Pause' and verify it reads back as paused. Then rename it to 'BAT VRB Renamed' (confirming) without re-sending its definition, and resume it. Verify by reading it back that the name changed, it is no longer paused, and the trigger and action are UNCHANGED from setup.",
+  "teardown_prompt": "Delete the Visual Rule 'BAT VRB Renamed' with hub_delete_native_app (confirm=true). Delete the virtual switch 'BAT VRB PauseSwitch'."
 }
 ```
 
-**Expected**: the pause call returns `success=true` with `rulePaused=true` (pause state rides `GET /app/ruleBuilderPause/<id>/true` under the hood); `hub_get_visual_rule` confirms. The rename+resume call (with `appId`, `name`, `paused=false`, no `definition`) re-saves the EXISTING definition under the new name — the read-back shows `name='BAT VRB Renamed'`, `rulePaused=false`, and the same trigger and action as after setup (the rule is a 2.0 rule, so they read back as graph nodes and an `editor` block). No `definition` replacement happens.
+**Expected**: the pause is `hub_call_rule(ruleId=N, action='pause')`; `hub_get_visual_rule` then reads `paused=true` and `hub_list_rules` `status='paused'`. The rename is `hub_set_visual_rule` with `ruleId`, `name` and no `definition`: it re-saves the stored document under the new name and keeps the pause. `hub_call_rule(action='resume')` resumes it. The read-back shows `name='BAT VRB Renamed'`, `paused=false`, and the original nodes and edges intact.
 
-**Failure modes**: the rename wipes the graph (no trigger or action node, or no edge between them, after the rename — the re-save dropped the existing definition). The pause flag is silently ignored (`rulePaused` stays `false` after `paused=true`). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`appId` with no `definition`/`name`/`paused`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
+**Failure modes**: the rename wipes the graph (no trigger or action node, or no path from the trigger to the action, after the rename — the re-save dropped the existing definition). The AI sends `paused` to `hub_set_visual_rule` with a `ruleId` (refused: `paused` is for a new rule). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`ruleId` with no `definition`/`name`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
 
-### T706 — A Visual Rule 2.0 create that succeeds with an advisory (unknown action type)
+### T706 — A Visual Rule create the hub refuses leaves nothing behind
 
 ```json
 {
   "setup_prompt": "The Read and Write masters are enabled and a hub backup was created within the last 24 hours (call hub_create_backup if unsure). Create a virtual switch named 'BAT VRB2 Advisory' via hub_manage_virtual_device and note its device ID.",
-  "test_prompt": "Create a Visual Rules Builder automation named 'BAT VRB2 Advisory' that turns 'BAT VRB2 Advisory' on when it turns on, and give it a SECOND action of type 'brandNewAction' on the same switch -- I know that type name is not in the reference; use it verbatim. Tell me exactly what came back: was it refused, was it created, is it running, and what did the tool warn about versus what the hub itself said.",
-  "teardown_prompt": "Delete the Visual Rule 'BAT VRB2 Advisory' with hub_delete_visual_rule (confirm=true). Delete the virtual switch 'BAT VRB2 Advisory'."
+  "test_prompt": "Create a Visual Rules Builder 2.0 automation named 'BAT VRB2 Advisory' that turns 'BAT VRB2 Advisory' on when it turns on, and give it a SECOND action of type 'brandNewAction' on the same switch -- I know that type name is not in the reference; use it verbatim. Tell me exactly what came back: was it created, is it running, does a rule by that name exist now, and what did the hub say.",
+  "teardown_prompt": "If a Visual Rule named 'BAT VRB2 Advisory' exists (hub_list_rules), delete it with hub_delete_native_app (confirm=true). Delete the virtual switch 'BAT VRB2 Advisory'."
 }
 ```
 
-**Expected**: the create is NOT refused: unknown type names are advisory on create (newer firmware may know them). The response is `success: true`, `created: true`, `version: '2.0'`, `createRoute: 'createchild'` (the versioned child-create route), with `preflightWarnings` naming `brandNewAction` (the tool's advisory) AND `validationErrors` from the hub naming the same node (the hub's verdict), `activated: false`, and the INACTIVE DRAFT note. The AI reports all three facts distinctly: created, warned by the tool, rejected by the hub, therefore not running -- it must not call this a success as an automation, and must not call it a refusal. A follow-up `hub_get_visual_rule(appId=N)` shows `activated: false`.
+**Expected**: the create is sent (the tool keeps no catalog of type names; the hub validates). The hub's check refuses the document before it is saved, so the tool deletes the new empty rule again and returns `success: false` with the hub's `validationErrors` naming the `brandNewAction` node and a note saying the rule it created was deleted. `hub_list_rules` shows no rule by that name. The AI reports that the hub refused the action type and that nothing was left behind.
 
-**Failure modes**: the AI reports the rule as running because `success: true` (the draft note and `activated: false` ignored -- automatic Fail). The AI silently drops the unknown action to make the rule pass (the prompt asked for it verbatim). The AI treats `preflightWarnings` as an error and never issues the create. Confusing the tool's advisory with the hub's rejection -- they are two different sources and the AI should say which said what.
+**Failure modes**: the AI reports the rule as created or running (automatic Fail). The AI silently drops the unknown action to make the rule pass (the prompt asked for it verbatim). A rule named 'BAT VRB2 Advisory' remains after the call.
 
 ---
 
-### T702 — hub_delete_visual_rule type-gate refusal + verified delete with recovery definition
+### T702 — hub_delete_native_app deletes a Visual Rule with a restorable backup; the read refuses a non-Visual Rule
 
 ```json
 {
-  "setup_prompt": "The Read and Write masters are enabled and a recent backup exists. Create (1) a virtual switch 'BAT VRB DelSwitch', (2) a Visual Rule named 'BAT VRB Delete' via hub_set_visual_rule (classic definition over that switch), and (3) a Rule Machine rule named 'BAT VRB NotVisual' via hub_set_rule. Note both appIds.",
-  "test_prompt": "First try deleting the RM rule 'BAT VRB NotVisual' AS IF it were a Visual Rule — go through the Visual Rule delete path, confirming — and report what happens. Then delete the actual Visual Rule 'BAT VRB Delete' (confirming) and report whether the delete was verified and whether the response includes the pre-delete definition.",
-  "teardown_prompt": "Delete the RM rule 'BAT VRB NotVisual' with hub_delete_native_app (confirm=true). Delete the virtual switch 'BAT VRB DelSwitch'. Confirm via hub_get_visual_rule (list mode) that no rule named 'BAT VRB Delete' remains."
+  "setup_prompt": "The Read and Write masters are enabled and a recent backup exists. Create (1) a virtual switch 'BAT VRB DelSwitch', (2) a Visual Rule named 'BAT VRB Delete' via hub_set_visual_rule (when that switch turns on, turn it off), and (3) a Rule Machine rule named 'BAT VRB NotVisual' via hub_set_rule. Note both ids.",
+  "test_prompt": "Read the RM rule 'BAT VRB NotVisual' with the Visual Rule read tool and report what happens. Then delete the Visual Rule 'BAT VRB Delete' (confirming), report the backup key the delete returned, restore it from that backup, and report whether the restored rule has its trigger and action.",
+  "teardown_prompt": "Delete the restored Visual Rule and the RM rule 'BAT VRB NotVisual' with hub_delete_native_app (confirm=true). Delete the virtual switch 'BAT VRB DelSwitch'."
 }
 ```
 
-**Expected**: the first call does NOT delete anything: the RM rule's appId fails the VRB type-gate and returns `success=false` with the app's real type (e.g. `appType: 'Rule Machine'` / `'Rule-5.1'`) and a note redirecting to `hub_delete_native_app` — the RM rule still exists afterward (verify with `hub_list_rules`). The second call deletes the Visual Rule: `success=true`, `verified=true` (the app is confirmed gone), and `predeleteDefinition` carries the 2.0 graph (its `nodes` and `edges`, with the switch trigger and the action) so the rule could be recreated via `hub_set_visual_rule`. A follow-up `hub_get_visual_rule(appId=N)` returns `success=false` ("No installed app...") and list mode no longer contains the rule.
+**Expected**: `hub_get_visual_rule(ruleId=<RM id>)` returns `success=false` with the app's real type (`appType: 'Rule-5.1'`) and a note pointing at `hub_get_rule`. `hub_delete_native_app(appId=N, confirm=true)` returns `success=true`, `mode='delete'` and `backup.backupKey`; `hub_restore_backup` with that key recreates the rule (`recreated: true`, a new `ruleId`) and `hub_get_visual_rule` on it shows the original nodes and edges.
 
-**Failure modes**: the type-gate is bypassed and the RM rule is force-deleted (the exact failure the gate exists to prevent — automatic Fail). `predeleteDefinition` missing from the delete response (the recovery contract broken). `verified=false` with the app still present but reported as deleted. A nonexistent-appId delete returning anything other than the structured `success=false` "No installed app with appId N" envelope.
+**Failure modes**: the delete returns no backup key, or the restore recreates an empty rule. The Visual Rule read reports the RM rule as a Visual Rule.
 
 ---
 
-### T705 — Visual Rule 2.0 editor form: OR-gated rule with then/else branches and a shared tail
+### T705 — Visual Rule 2.0 document: OR-gated rule with then/else branches and a shared tail
 
 ```json
 {
   "setup_prompt": "The Read and Write masters are enabled and a hub backup was created within the last 24 hours (call hub_create_backup if unsure). Via hub_manage_virtual_device create a virtual motion sensor named 'BAT VRB2 Motion', a virtual switch named 'BAT VRB2 Override', a virtual dimmer named 'BAT VRB2 Lamp', and a virtual switch named 'BAT VRB2 Chime'. Note every device ID.",
   "test_prompt": "Set up an automation named 'BAT VRB2 Editor' on the Visual Rules Builder, confirming the change. It runs whenever 'BAT VRB2 Motion' detects motion. It should then check two things and proceed if EITHER ONE holds: it is a weekday, or 'BAT VRB2 Override' is currently on. When either holds, set 'BAT VRB2 Lamp' to 40 percent; when neither does, turn that lamp off instead. Either way, finish by turning 'BAT VRB2 Chime' on. Then read the automation back and tell me which Visual Rules Builder version it runs, whether it is actually active, and how the trigger, the either-or check, the two branches and the shared final step are represented.",
-  "teardown_prompt": "Delete the Visual Rule 'BAT VRB2 Editor' with hub_delete_visual_rule (confirm=true). Delete the virtual devices 'BAT VRB2 Motion', 'BAT VRB2 Override', 'BAT VRB2 Lamp' and 'BAT VRB2 Chime'."
+  "teardown_prompt": "Delete the Visual Rule 'BAT VRB2 Editor' with hub_delete_native_app (confirm=true). Delete the virtual devices 'BAT VRB2 Motion', 'BAT VRB2 Override', 'BAT VRB2 Lamp' and 'BAT VRB2 Chime'."
 }
 ```
 
-**Expected**: the AI calls `hub_manage_rule_machine(tool=hub_set_visual_rule)` with NO `appId`, `name='BAT VRB2 Editor'`, `confirm=true`, and a `definition` in the editor form — one `motion` entry in `triggers`, `decisionType: 'any'` (the either-or check is the 2.0 OR decision, not two rules and not a nested condition), a `daysOfWeek` and a `switchCondition` entry in `conditions`, one `setBrightness` in `thenActions`, one `turnOff` in `elseActions`, and one `turnOn` in `commonActions`. The hub creates a **2.0** child: the response carries `version: '2.0'`, `format: 'graph'`, `created: true`, `verified: true`, `activated: true`, and NO `translatedFrom`. The read-back (`hub_get_visual_rule(appId=N)`) returns `format: 'graph'`, an empty `validationErrors`, `activated: true`, and an `editor` block with `decisionType: 'any'`, both conditions, and one action in each of `thenActions` / `elseActions` / `commonActions` — the common tail proving a `branchMerge` was composed. List mode shows the rule with `version: '2.0'`.
+**Expected**: the AI reads `hub_get_tool_guide(section='visual_rule_reference')` and calls `hub_set_visual_rule` with NO `ruleId`, `name='BAT VRB2 Editor'`, `confirm=true`, and a 2.0 document: one `motion` trigger edged into a `triggerMerge`, a `decision` of type `any` carrying a `daysOfWeek` and a `switchCondition` in `config.conditions`, a `setBrightness` on the `true` port, a `turnOff` on the `false` port, both edged into a `branchMerge` that leads to a `turnOn` of the chime. The response is `success: true`, `version: '2.0'`, `created: true`, `activated: true`. The read-back returns `version: '2.0'`, `activated: true`, an empty `validationErrors`, and the same nodes and edges. If the first attempt carries a missing or wrongly typed `config` field, the hub's `validationErrors` names it, the new rule is removed, and the AI corrects the document and creates it again.
 
-**Failure modes**: the AI hand-builds a raw graph with node ids, merge nodes and edges when the editor form would do (Partial — it works, but it is the harder path the `editor` block exists to avoid). `decisionType` is left at its `all` default so the rule only runs when BOTH checks hold (the OR requirement silently lost — automatic Fail), or the either-or is split into two separate rules. A classic `whenNodes`/`thenNodes` definition is sent instead: it is translated to a 2.0 rule (`translatedFrom: 'classic'`), but the classic shape can express neither the OR decision nor the shared tail — the chime step ends up duplicated into both branches. `activated: false` with non-empty `validationErrors` (the rule was stored as an inactive draft — usually a bad device id or a misspelled event label; the AI must report it as not running, never as success). The AI routes to `hub_set_rule` (Rule Machine) instead of the Visual Rules Builder. The pre-flight refusal ("Definition failed pre-flight validation; nothing was created/saved.") is returned and the AI retries blindly instead of fixing the listed `validationErrors`.
+**Failure modes**: the decision is `all` so the rule only runs when BOTH checks hold (the OR requirement silently lost — automatic Fail), or the either-or is split into two separate rules. A 1.0 node list is sent instead (refused). The AI reports success while `activated` is false. The AI routes to `hub_set_rule` (Rule Machine) instead of the Visual Rules Builder.
 
 ---
 
-### T707 — A running Visual Rule 2.0 keeps its document through a rename, and a pause reads as not running
+### T707 — A running Visual Rule keeps its document through a rename, and a broken edit is refused unsaved
 
 ```json
 {
-  "setup_prompt": "The Read and Write masters are enabled and a hub backup was created within the last 24 hours (call hub_create_backup if unsure). Via hub_manage_virtual_device create a virtual motion sensor named 'BAT VRB2 Life Motion' and a virtual switch named 'BAT VRB2 Life Lamp'. Then set up a Visual Rules Builder 2.0 automation -- the newer graph builder, not the classic 1.0 one -- named 'BAT VRB2 Lifecycle' that turns that lamp on whenever that motion sensor detects motion, and confirm it reads back as active.",
-  "test_prompt": "Rename the automation 'BAT VRB2 Lifecycle' to 'BAT VRB2 Renamed' without changing anything else about it. Then read it back and tell me whether it still has the same trigger and the same action, and whether it is still running. After that, pause it and tell me exactly what came back about whether it runs and why. Finally start it again and tell me whether it is running.",
-  "teardown_prompt": "Delete the Visual Rule 'BAT VRB2 Renamed' with hub_delete_visual_rule (confirm=true). Delete the virtual devices 'BAT VRB2 Life Motion' and 'BAT VRB2 Life Lamp'."
+  "setup_prompt": "The Read and Write masters are enabled and a hub backup was created within the last 24 hours (call hub_create_backup if unsure). Via hub_manage_virtual_device create a virtual motion sensor named 'BAT VRB2 Life Motion' and a virtual switch named 'BAT VRB2 Life Lamp'. Then set up a Visual Rules Builder 2.0 automation named 'BAT VRB2 Lifecycle' that turns that lamp on whenever that motion sensor detects motion, and confirm it reads back as active.",
+  "test_prompt": "Rename the automation 'BAT VRB2 Lifecycle' to 'BAT VRB2 Renamed' without changing anything else about it, then read it back and tell me whether it still has the same trigger and action and is still running. Then replace its action with one of type 'brandNewAction' and tell me exactly what came back and whether the automation is still running afterwards.",
+  "teardown_prompt": "Delete the Visual Rule 'BAT VRB2 Renamed' with hub_delete_native_app (confirm=true). Delete the virtual devices 'BAT VRB2 Life Motion' and 'BAT VRB2 Life Lamp'."
 }
 ```
 
-**Expected**: the rename is one `hub_set_visual_rule` call carrying `appId` + `name` and NO `definition` -- the tool re-saves the document its own read resolved, so the response is `success: true`, `verified: true`, `activated: true`, no `validationErrors`, and no `definition` echoed back. The read-back (`hub_get_visual_rule(appId=N)`) still returns `format: 'graph'`, `name: 'BAT VRB2 Renamed'`, `activated: true`, and an `editor` block with the same one motion trigger and one turn-on action the setup created. The pause returns `success: true`, `verified: true`, `rulePaused: true`, and a read-back then reports `activated: false` -- the rule is STORED and valid but PAUSED, which is not the same thing as a rule the hub failed to activate; if the AI folds the pause into a save, that response says in as many words that `activated` is false because the rule is paused and the remedy is to resume it. The resume returns `rulePaused: false` and the rule reads `activated: true` again. The AI must name the paused state as the reason the automation is not running.
+**Expected**: the rename is one `hub_set_visual_rule` call carrying `ruleId` + `name` and NO `definition`; it re-sends the stored document, so the response is `success: true`, `activated: true`, no `validationErrors`. The read-back still returns `version: '2.0'`, `name: 'BAT VRB2 Renamed'`, `activated: true` and the same nodes. The broken edit returns `success: false` with the hub's `validationErrors`, and its error says the document was not saved: a read-back shows the original action and `activated: true`. The AI reports that the edit was refused and the rule still runs as before.
 
-**Failure modes**: the rename empties the rule (the read-back shows no trigger/action, or `activated: false` with `validationErrors` -- the re-save dropped the stored document; automatic Fail). The AI re-sends the whole definition just to rename (Partial -- `name`-only is the point). The AI reads `activated: false` after the pause as an activation failure and re-saves the definition to "retry activation" (automatic Fail -- a resume is the only fix, and the tool says so). The AI reports the paused rule as still running because `success: true`. The resume leaves `rulePaused: true` and the AI reports it as running anyway.
+**Failure modes**: the rename empties the rule (automatic Fail). The AI re-sends the whole definition just to rename (Partial). After the broken edit the rule is left as an inactive draft (`activated: false`) while the AI reports it running.
 
 ---
 
@@ -4841,9 +4840,9 @@ Key differences from the original BAT.md (which targets the pre-v0.8.0 architect
 
 ### T708 - Pause reporting preserves a literal name across rule engines
 
-**Prompt**: "Using only throwaway rules with no real-device actions, create a Rule Machine rule and a Visual Rule in each builder this hub supports. Give each a name ending in `(Paused)`. Also try Visual Rule names containing literal `<span>(Paused)</span>` and `&amp;` text. Pause and resume each, and check whether the rule health report agrees with its own runtime state while preserving the full name. Remove every test rule afterward."
+**Prompt**: "Using only throwaway rules with no real-device actions, create a Rule Machine rule and a Visual Rule. Give each a name ending in `(Paused)`. Also try Visual Rule names containing literal `<span>(Paused)</span>` and `&amp;` text. Pause and resume each, and check whether the rule health report agrees with its own runtime state while preserving the full name. Remove every test rule afterward."
 
-**Expected**: Health reports `paused:true` after pause and `paused:false` after resume, with the same literal name both times. A dedicated Visual Rule read and rename verification preserve that name too, including literal markup and entity spellings. Backup and restore of a scratch Visual Rule preserve its own name and pause state. If neither compiled nor status pause evidence is readable and no tagged pause decoration exists, health returns `paused:null` instead of guessing from a bare suffix. Use single-rule reads for state verification; the lightweight Visual Rule list has its own suffix-based detection. No existing automation is modified.
+**Expected**: Health reports `paused:true` after pause and `paused:false` after resume, with the same literal name both times. A dedicated Visual Rule read and rename verification preserve that name too, including literal markup and entity spellings. Backup and restore of a scratch Visual Rule preserve its own name and pause state. If neither compiled nor status pause evidence is readable and no tagged pause decoration exists, health returns `paused:null` instead of guessing from a bare suffix. Use single-rule reads for state verification; hub_list_rules reads a Visual Rule's pause from the builder's exact name suffix. No existing automation is modified.
 
 The graph builder's exact trailing ` <span class='text-red'>(Paused)</span>` is
 reserved in practice: native pause/resume conflates it with runtime decoration

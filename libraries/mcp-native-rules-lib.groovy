@@ -7,7 +7,7 @@ def _getAllToolDefinitions_partNativeRM() {
         // Native Rule Machine runtime and administrative tools.
         [
             name: "hub_list_rules",
-            description: "List the Rule Machine 5.x rules, with each rule's id, label, and live `status` (`active`/`paused`/`stopped`/`disabled`).[[FLAT_TRIM]] Requires the Read master.[[/FLAT_TRIM]][[FLAT_TRIM]] `status` is `unknown` when the hub's app list is momentarily unreadable. Status reflects Rule Machine's name decoration (refreshed after an MCP stop, start, pause or resume); a decorated rule's paused/stopped come from its own state, and a row marked statusSource:'name' fell back to the decoration for one flag or both because that state could not be fully read. A stop made outside MCP may show only after the rule's page is next opened, which hub_get_app_config(appId) does. For ONE rule's state, call hub_get_rule(ruleId) instead of listing every rule — its health returns that rule's paused/disabled/stopped/broken directly. Button Rules, Basic Rules and other classic apps (Room Lighting, Notifier, Button Controllers) are not listed here: `hub_list_apps` (scope='instances') lists them with their enabled/disabled state (nameFilter:'Button Rule' finds Button Rules), and hub_get_visual_rule lists Visual Rules. Call `hub_get_tool_guide(section='builtin_app_tools_rules')` for the status-detection semantics and platform limitations on RM rule internals.[[/FLAT_TRIM]]",
+            description: "List the Rule Machine 5.x rules and the Visual Rules, with each rule's id, label, `kind` (`ruleMachine` or `visualRule`) and live `status` (`active`/`paused`/`stopped`/`disabled`).[[FLAT_TRIM]] Requires the Read master.[[/FLAT_TRIM]][[FLAT_TRIM]] A Visual Rule row also carries `version` ('2.0' or '1.0'); its status comes from the hub's app list (the red-X flag and the builder's (Paused) name marker) and it is never stopped. `active` there does not mean the hub runs it: a rule whose stored document the hub did not activate also lists as active, and hub_get_visual_rule's `activated` tells. `status` is `unknown` when the hub's app list is momentarily unreadable. Status reflects Rule Machine's name decoration (refreshed after an MCP stop, start, pause or resume); a decorated rule's paused/stopped come from its own state, and a row marked statusSource:'name' fell back to the decoration for one flag or both because that state could not be fully read. A stop made outside MCP may show only after the rule's page is next opened, which hub_get_app_config(appId) does. For ONE rule's state, call hub_get_rule(ruleId) instead of listing every rule — its health returns that rule's paused/disabled/stopped/broken directly. Button Rules, Basic Rules and other classic apps (Room Lighting, Notifier, Button Controllers) are not listed here: `hub_list_apps` (scope='instances') lists them with their enabled/disabled state (nameFilter:'Button Rule' finds Button Rules). Call `hub_get_tool_guide(section='builtin_app_tools_rules')` for the status-detection semantics and platform limitations on RM rule internals.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -18,12 +18,12 @@ def _getAllToolDefinitions_partNativeRM() {
         ],
         [
             name: "hub_call_rule",
-            description: "Run the actions of one or more rules, or stop, start, pause or resume them: Rule Machine rules and Button Rules, and Visual Rules (pause, resume, and actions on a Visual Rule Builder 2.0 rule).[[FLAT_TRIM]] Requires the Write master. Each rule is acted on through its own page button (a Visual Rule through its builder's endpoint), one at a time, with per-rule results on a batch. stop/start/pause/resume leave a rule already in that state alone; a repeated actions runs the actions again.[[/FLAT_TRIM]] Call `hub_get_tool_guide(section='builtin_app_tools_rules')` for action semantics.",
+            description: "Run the actions of one or more rules, or stop, start, pause or resume them: Rule Machine rules and Button Rules, and Visual Rules (actions, pause and resume).[[FLAT_TRIM]] Requires the Write master. Each rule is acted on through its own page button (a Visual Rule through its builder's endpoint), one at a time, with per-rule results on a batch. stop/start/pause/resume leave a rule already in that state alone; a repeated actions runs the actions again.[[/FLAT_TRIM]] Call `hub_get_tool_guide(section='builtin_app_tools_rules')` for action semantics.",
             inputSchema: [
                 type: "object",
                 properties: [
-                    ruleId: [type: ["integer", "array"], items: [type: "integer"], description: "Rule ID from hub_list_rules (a Button Rule's from hub_list_apps(nameFilter:'Button Rule'), a Visual Rule's from hub_get_visual_rule), or an array of rule IDs to act on in one call"],
-                    action: [type: "string", enum: ["actions", "stop", "start", "pause", "resume"], description: "Required. actions runs the rule's actions at once, without its triggers or Required Expression (conditions inside the actions, such as IF blocks, are still evaluated; a Visual Rule Builder 2.0 rule's conditions still pick the branch); stop/start stop or restart a Rule Machine rule; pause/resume pause or resume the rule."],
+                    ruleId: [type: ["integer", "array"], items: [type: "integer"], description: "Rule ID from hub_list_rules (Rule Machine rules and Visual Rules; a Button Rule's from hub_list_apps(nameFilter:'Button Rule')), or an array of rule IDs to act on in one call"],
+                    action: [type: "string", enum: ["actions", "stop", "start", "pause", "resume"], description: "Required. actions runs the rule's actions at once, without its triggers or Required Expression (conditions inside the actions, such as IF blocks, are still evaluated; a Visual Rule's conditions still pick the branch); stop/start stop or restart a Rule Machine rule; pause/resume pause or resume the rule."],
                 ],
                 required: ["ruleId", "action"]
             ]
@@ -34,7 +34,7 @@ def _getAllToolDefinitions_partNativeRM() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    ruleId: [type: ["integer", "array"], items: [type: "integer"], description: "Rule ID from hub_list_rules (a Button Rule's from hub_list_apps(nameFilter:'Button Rule')), or an array of rule IDs to set together"],
+                    ruleId: [type: ["integer", "array"], items: [type: "integer"], description: "Rule ID from hub_list_rules (a Button Rule's from hub_list_apps(nameFilter:'Button Rule')), or an array of rule IDs to set together. Rule Machine rules and Button Rules only"],
                     value: [type: "boolean", description: "Target value for the rule's Private Boolean."]
                 ],
                 required: ["ruleId", "value"]
@@ -51,7 +51,7 @@ def _getAllToolDefinitions_partNativeRM() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    ruleId: [type: "integer", minimum: 1, description: "The rule's installed-app id, from hub_list_rules (a Button Rule's or Basic Rule's from hub_list_apps(scope:'instances'), a Visual Rule's from hub_get_visual_rule)."],
+                    ruleId: [type: "integer", minimum: 1, description: "The rule's installed-app id, from hub_list_rules (a Button Rule's or Basic Rule's from hub_list_apps(scope:'instances'))."],
                     sections: [type: "array", items: [type: "string", enum: ["actions", "conditions", "triggers", "expressions", "settings", "localVariables"]], description: "Document sections to return; default all. health always returns first and localVariables with every read but a page of another section, so [] returns them alone. A read too large for one response pages the first part that does not fit (pagedSection, nextCursor) and lists the other parts that do not fit in omittedSections."],
                     cursor: [type: "string", description: "Page one section, localVariables included: pass \"\" for the first page, then each nextCursor. Requires exactly one section."],
                     limit: [type: "integer", minimum: 1, maximum: 100, description: "Rows per page when paging (default 50)."]
@@ -61,16 +61,16 @@ def _getAllToolDefinitions_partNativeRM() {
         ],
         [
             name: "hub_delete_native_app",
-            description: """Delete any classic native automation app (RM rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.). Same endpoint family across all of them.[[FLAT_TRIM]] force=false (default) soft-deletes (hub refuses if the app has child apps/devices); force=true hard-deletes with no child safety checks.[[/FLAT_TRIM]]
+            description: """Delete any native automation app (RM rule, Visual Rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.). Same endpoint family across all of them.[[FLAT_TRIM]] force=false (default) refuses an app that has child apps or child devices, because the hub deletes them with it and the backup does not hold them; force=true deletes them all.[[/FLAT_TRIM]]
 
-BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] Call hub_restore_backup (in hub_manage_backup) with that key to recreate the app with all its settings re-applied.[[/FLAT_TRIM]]
+BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] Call hub_restore_backup (in hub_manage_backup) with that key to recreate the app with all its settings re-applied (a Visual Rule with its saved document).[[/FLAT_TRIM]]
 
 Requires Write master + confirm=true + recent hub backup.""",
             inputSchema: [
                 type: "object",
                 properties: [
                     appId: [type: "integer", description: "Installed-app ID."],
-                    force: [type: "boolean", description: "true = bypass child/device safety checks and force-delete. Default false."],
+                    force: [type: "boolean", description: "true = also delete the app's child apps and child devices, and force the delete. Default false."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["appId", "confirm"]
@@ -203,8 +203,8 @@ private Map _rmCollectFilteredRmRules() {
 }
 
 // List the Rule Machine 5.x rules via RMUtils, with deleted rules whose ids RM's rule-list variables still
-// carry dropped by a /hub2/appsList cross-check (_rmCollectFilteredRmRules); this tool formats,
-// paginates, and classifies the result.
+// carry dropped by a /hub2/appsList cross-check (_rmCollectFilteredRmRules), and the Visual Rules from
+// that same app list; this tool formats, paginates, and classifies the result.
 def toolListRmRules(args) {
     def collected = _rmCollectFilteredRmRules()
     def combined = collected.combined
@@ -218,8 +218,14 @@ def toolListRmRules(args) {
     // the rules are returned unfiltered and carry no node data, so status is "unknown".
     def unsettled = [:]
     combined.values().each { entry ->
+        entry.kind = "ruleMachine"
         def flags = _rmAnnotateRuleStatus(entry, treeReadable, liveApps)
         if (flags != null) unsettled.put(entry.id?.toString(), flags)
+    }
+    // Visual Rules come from the same app list; their status needs no state read.
+    (liveApps ?: [:]).each { id, node ->
+        def row = _rmVisualRuleRow(id as Integer, node)
+        if (row != null) combined.put(id.toString(), row)
     }
 
     // combined.values() returns a Collection view in some Groovy versions; materialize
@@ -237,10 +243,10 @@ def toolListRmRules(args) {
         if (flags != null && !_rmSettleRuleStatusFromState(entry, flags)) nameOnly << entry.id
     }
     def result = [
-        // Labels and names leave as the user typed them: the hub stores "Heat On <67" as "Heat On &lt;67".
+        // RM labels and names leave as the user typed them: the hub stores "Heat On <67" as "Heat On &lt;67".
         rules: paged.page.collect { r ->
             def clean = [:] + r
-            ["label", "name"].each { k -> if (clean[k] instanceof CharSequence) clean[k] = stripAppConfigHtml(clean[k]) }
+            if (r.kind != "visualRule") ["label", "name"].each { k -> if (clean[k] instanceof CharSequence) clean[k] = stripAppConfigHtml(clean[k]) }
             clean
         },
         count: paged.page.size()
@@ -252,6 +258,9 @@ def toolListRmRules(args) {
     if (ghostIds) {
         result.ghostsFiltered = ghostIds.sort()
         result.ghostNote = "RMUtils reported ${ghostIds.size()} rule id(s) that no longer exist in /hub2/appsList — these rules were deleted, and Rule Machine's own rule list keeps their ids until its parent app next runs. Filtered out of the rules list."
+    }
+    if (!treeReadable) {
+        result.visualRulesNote = "/hub2/appsList was unreadable, so Visual Rules are not listed. Retry."
     }
     if (!treeReadable && !rules.isEmpty()) {
         result.statusNote = "/hub2/appsList was unreadable, so each rule's status is \"unknown\" (enabled/paused/stopped/disabled could not be determined). Retry; if it persists the hub's internal API may need Hub Security credentials."
@@ -282,8 +291,25 @@ def toolListRmRules(args) {
         result.success = false
         result.error = "RMUtils.getRuleList failed: ${rmError}".toString()
         result.note = "Retry; if it persists, check that Rule Machine is installed with hub_list_apps."
+        if (treeReadable) result.note += " The Visual Rules listed are complete; only the Rule Machine rules are missing."
     }
     return result
+}
+
+// A Visual Rules Builder rule's hub_list_rules row, or null for any other app. The red-X flag is
+// disabled; the builder's (Paused) name marker is paused. A Visual Rule has no stop.
+private Map _rmVisualRuleRow(Integer id, Map node) {
+    def m = (node?.type?.toString() ?: "") =~ /^Visual Rule Builder (1\.0|2\.0)$/
+    if (!m.matches()) return null
+    // The name is the raw string the user typed: only the exact suffix is removed, no markup stripped.
+    String raw = node.name?.toString()
+    boolean paused = raw != null && raw.endsWith(_vrbPausedSuffix())
+    String label = paused ? _vrbBareName(raw, true) : raw
+    def row = [id: id, label: label, name: label, type: node.type, kind: "visualRule", version: m.group(1)]
+    if (node.disabled != null) row.disabled = node.disabled == true
+    if (raw != null) row.paused = paused
+    row.status = row.disabled == true ? "disabled" : (raw == null || node.disabled == null ? "unknown" : (paused ? "paused" : "active"))
+    return row
 }
 
 // Normalize a single RMUtils rule entry into a consistent map and register under combined[id].
@@ -481,12 +507,8 @@ def toolRunRmRule(args) {
     if (visual && action in ["stop", "start"]) {
         throw new IllegalArgumentException("Visual Rules have no stop or start; rule(s) ${visual.join(', ')} are Visual Rules. Use action:'pause' or 'resume' for them. Nothing was dispatched.")
     }
-    // The classic builder has no run button: only the 2.0 builder calls /app/ruleBuilderRun, and a 1.0 rule fails on
-    // it. The type name carries the builder version (Visual Rule Builder 1.0 or 2.0).
-    List<Integer> classic = action != "actions" ? [] : visual.findAll { Integer id -> guard.types.get(id)?.toString() ==~ /.*\s1(\.\d+)*/ }
-    if (classic) {
-        throw new IllegalArgumentException("Visual Rule Builder 1.0 rules have no run button, so their actions cannot be run; rule(s) ${classic.join(', ')} are 1.0 rules. Pause and resume work on them. Nothing was dispatched.")
-    }
+    List<Integer> classic = visual.findAll { Integer id -> guard.types.get(id) == "Visual Rule Builder 1.0" }
+    if (classic) throw new IllegalArgumentException("Rule(s) ${classic.join(', ')} are Visual Rule Builder 1.0 rules. Nothing was dispatched. ${_vrbClassicText()}")
     boolean runActions = (action == "actions")
     def perRule = { Integer id ->
         boolean isVisual = visual.contains(id)
@@ -625,7 +647,7 @@ private Map _rmRequireRuleTargets(List<Integer> ruleIds, String toolName, boolea
 
 // Where the runtime tools' rule ids come from; Basic Rules are left out, since these tools refuse them.
 private String _rmRuleIdSources(boolean visualRules) {
-    "hub_list_rules (Rule Machine)${visualRules ? ',' : ' or'} hub_list_apps(nameFilter:'Button Rule') (Button Rules)${visualRules ? ' or hub_get_visual_rule (Visual Rules)' : ''}"
+    "hub_list_rules (Rule Machine${visualRules ? ' and Visual Rules' : ''}) or hub_list_apps(nameFilter:'Button Rule') (Button Rules)"
 }
 
 // A rule-tool target whose lookup failed: nothing was run, since the target was never confirmed.
@@ -716,7 +738,7 @@ private Map _rmToggleButton(Integer ruleId, String action, String flag, String b
 private Map _vrbTogglePaused(Integer ruleId, String action) {
     boolean target = (action == "pause")
     def compiled = _ruleCompiledState(ruleId)
-    if (!(compiled?.ruleFormat in ["vrb-graph", "vrb-classic"]) || compiled.paused == null) {
+    if (compiled?.ruleFormat != "vrb-graph" || compiled.paused == null) {
         def why = compiled?.readError ?: "its builder state did not name a paused flag"
         return [success: false, ruleId: ruleId, dispatched: false, error: "hub_call_rule action=${action}: cannot read the Visual Rule's paused state (${why})".toString(),
                 note: "Nothing was changed. Retry; hub_get_visual_rule reads the rule."]
@@ -740,7 +762,7 @@ private Map _vrbTogglePaused(Integer ruleId, String action) {
         }
     }
     if (sent.success != true) return [success: false, ruleId: ruleId, error: "hub_call_rule action=${action}: ${sent.error}".toString(),
-        note: "Re-issuing is safe: the Visual Rule's state is read first and a rule already ${target ? 'paused' : 'not paused'} is left alone. Confirm with hub_get_rule (Visual Rules are not in hub_list_rules). See hub_get_tool_guide(section='builtin_app_tools_rules').".toString()]
+        note: "Re-issuing is safe: the Visual Rule's state is read first and a rule already ${target ? 'paused' : 'not paused'} is left alone. Confirm with hub_get_rule or hub_list_rules. See hub_get_tool_guide(section='builtin_app_tools_rules').".toString()]
     return [success: true, ruleId: ruleId, rmAction: "ruleBuilderPause -> ${target}".toString()]
 }
 
@@ -1828,7 +1850,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         // VRB serialization, the VRB-flavored snapshot below is still a full backup --
         // restore replays the captured definition, not classic settings.
         def vrbFallback = null
-        try { vrbFallback = _vrbDetect(ruleId) } catch (Exception ignored) { }
+        try { vrbFallback = _vrbFetchGraph(ruleId) } catch (Exception ignored) { }
         if (vrbFallback == null) {
             if (e.message?.contains("404")) {
                 throw new IllegalArgumentException("No rule/app with id ${ruleId} exists on this hub (configure/json returned 404). Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='set_rule_reference').")
@@ -1900,60 +1922,40 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
     if (detectedAppType == "app") snapshot.appTypeName = configAppName.toString()
 
     // Visual Rules keep their definition in app state behind the ruleBuilder endpoints, not
-    // in classic settings -- capture it so _vrbRestoreFromSnapshot can replay it. A null
-    // detect (unreadable / never-saved shell) is recorded as a husk; restore then fails
-    // with an actionable error instead of silently recreating an empty rule.
+    // in classic settings -- capture it so _vrbRestoreFromSnapshot can replay it. The caller deletes
+    // the rule on the strength of this snapshot, so an unreadable rule refuses it.
     if (detectedAppType == "visual_rule") {
-        def vrb = null
-        try {
-            vrb = _vrbDetect(ruleId)
-            if (vrb == null) {
-                mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: no readable definition (never-saved shell?) -- snapshot is a husk; restore will refuse it")
-            }
-        } catch (Exception e) {
-            mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: definition capture failed -- ${e.message}")
+        Map read
+        try { read = _vrbRead(ruleId) }
+        catch (IllegalArgumentException refusal) { throw refusal }
+        catch (Exception e) { read = [result: [error: "Visual Rule ${ruleId} could not be read (${e.message})."]] }
+        if (read.result != null) throw new IllegalStateException("${read.result.error} No snapshot was taken.".toString())
+        Map vrb = read.data
+        // The rule's own name: the app label carries the hub's (Paused) marker, which a restore would bake in.
+        if (vrb.name?.toString()?.trim()) snapshot.appLabel = vrb.name
+        snapshot.vrbRulePaused = vrb.rulePaused == true
+        // Refused, because the caller deletes the rule on the strength of this backup.
+        if (vrb.definition == null && vrb.definitionParseError) {
+            throw new IllegalArgumentException(
+                    "Cannot back up Visual Rule ${ruleId}: its stored graph document is unreadable " +
+                    "(${vrb.definitionParseError}), so no restorable snapshot can be taken and " +
+                    "nothing was written. Inspect it with hub_get_visual_rule(ruleId=${ruleId}); save " +
+                    "a valid definition with hub_set_visual_rule first, or delete the rule on the hub's Apps page.")
         }
-        if (vrb != null) {
-            snapshot.vrbFormat = vrb.format
-            snapshot.vrbRulePaused = vrb.data.rulePaused == true
-            // Prefer the rule's OWN name over the installed-app label: the hub decorates a
-            // paused rule's label with " (Paused)" (live-verified), and a restore that
-            // replays the decorated label bakes the suffix into the real rule name.
-            if (vrb.data.name?.toString()?.trim()) snapshot.appLabel = vrb.data.name
-            if (vrb.format == "classic") {
-                snapshot.vrbDefinition = [whenNodes: vrb.data.whenNodes ?: [],
-                                          thenNodes: vrb.data.thenNodes ?: [],
-                                          elseNodes: vrb.data.elseNodes ?: []]
-            } else {
-                // Capture the document the read RESOLVED (the hub's own loader prefers the parsed
-                // graphDocument), not the raw bytes: a blank or {"nodes":[]} ruleJson beside a
-                // populated graphDocument would snapshot as unreadable or as an empty graph, and a
-                // restore would then replay the empty graph and verify zero against zero. The key
-                // keeps its name so existing backups still restore.
-                def doc = vrb.data.definition
-                // A rollback handle the reader ALREADY KNOWS is unreadable is worse than none: the
-                // file uploads, the manifest registers it, the delete envelope advertises it, and
-                // the restore that follows the delete answers "not parseable JSON" with the rule
-                // already gone. definitionParseError is exactly that knowledge, so refuse here --
-                // the caller gates its destructive op on this backup, and refusing the backup
-                // refuses the delete.
-                if (doc == null && vrb.data.definitionParseError) {
-                    throw new IllegalArgumentException(
-                            "Cannot back up Visual Rule ${ruleId}: its stored graph document is unreadable " +
-                            "(${vrb.data.definitionParseError}), so no restorable snapshot can be taken and " +
-                            "nothing was written. Inspect it with hub_get_visual_rule(appId=${ruleId}); a rule " +
-                            "whose document cannot be read can only be re-authored, not restored.")
-                }
-                snapshot.vrbRuleJson = (doc instanceof Map && doc.nodes instanceof List && !doc.nodes.isEmpty()) ?
-                        groovy.json.JsonOutput.toJson(doc) : vrb.data.ruleJson?.toString()
-                // An empty shell (no nodes, no raw bytes) is a legitimate thing to delete, so this
-                // is a marker rather than a refusal -- it lets restore say the rule HAD no graph
-                // instead of blaming the snapshot's age.
-                if (!snapshot.vrbRuleJson) {
-                    snapshot.vrbGraphEmpty = true
-                    mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: the rule has no stored graph document, so the snapshot carries no definition to restore")
-                }
-            }
+        // The document the read resolved, not the raw ruleJson, which can be blank beside a
+        // populated graphDocument. The key keeps its name so existing backups still restore.
+        def doc = vrb.definition
+        snapshot.vrbRuleJson = (doc instanceof Map && doc.nodes instanceof List && !doc.nodes.isEmpty()) ?
+                groovy.json.JsonOutput.toJson(doc) : vrb.ruleJson?.toString()
+        // A rule that was never saved is a legitimate thing to delete, so this is a marker rather than a
+        // refusal: it lets restore say the rule had no document instead of blaming the snapshot's age.
+        if (!snapshot.vrbRuleJson) {
+            snapshot.vrbGraphEmpty = true
+            mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: the rule has no stored graph document, so the snapshot carries no definition to restore")
+        } else {
+            // A restore runs this same check, so the backup's reply says now what the restore would answer.
+            Map refusal = _vrbRefusal(ruleId, snapshot.vrbRuleJson as String)
+            if (refusal) snapshot.vrbRefusal = refusal.validationErrors ?: "unchecked"
         }
     }
 
@@ -2021,9 +2023,15 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
 
     boolean rule = snapshot.appType in ['rule_machine', 'button_rule', 'visual_rule']
     mcpLog("info", "rm-native", "Backed up ${rule ? 'rule' : 'app'} ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
+    String scope = "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."
+    if (snapshot.vrbGraphEmpty == true) scope = "This backup cannot restore rule ${ruleId}: the rule had no document."
+    else if (snapshot.vrbRefusal instanceof List) {
+        scope = "This backup cannot restore rule ${ruleId} as it is: the hub already refuses its document (${snapshot.vrbRefusal.join('; ')}). " +
+                "Correct the document first: read vrbRuleJson in ${fileName} with hub_read_file and send the corrected document with hub_set_visual_rule."
+    } else if (snapshot.vrbRefusal) scope += " The hub could not check its document (it checks none on a disabled rule), so the restore may still be refused."
     Map reply = [backupKey: backupKey,
             baselineReused: false,
-            rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
+            rollbackScope: scope] +
         entry + [retentionNote: _itemBackupRetentionNote()]
     return rule ? reply : _rmAppBackup(reply, ruleId)
 }
@@ -2038,9 +2046,8 @@ private Map _rmAppBackup(Map backup, Integer appId) {
     named
 }
 
-// Soft delete via /installedapp/delete/<id>. Refuses if the app has
-// child devices or child apps (hub-side safety). Returns the hub's JSON
-// response verbatim so callers can surface the reason on refusal.
+// Soft delete via /installedapp/delete/<id>. The hub deletes the app's child apps and child devices with it, so
+// the caller checks for them first. Returns the hub's JSON response verbatim so callers can surface a refusal.
 private Map _rmSoftDeleteApp(Integer appId) {
     def responseText = hubInternalGet("/installedapp/delete/${appId}")
     if (!responseText) {
@@ -2669,12 +2676,36 @@ private void _rmForgetDeletedParent(Integer appId) {
     }
 }
 
+// The child apps and child devices of an app, for a message; null when it has none. Throws when its page cannot be read.
+private String _naChildren(Integer appId) {
+    // A closure, so its literals count against its own class and not the app's.
+    return { wrapped ->
+        Map read = _rmFetchConfigJson(appId) as Map
+        [childApps: 'child app(s)', childDevices: 'child device(s)'].collect { key, kind ->
+            List rows = read.get(key) instanceof List ? read.get(key) : []
+            rows ? "${rows.size()} ${kind}: ".toString() + _naRowNames(rows) : null
+        }.findAll { it }.join('; ') ?: null
+    }.call(null)
+}
+
+private String _naRowNames(List rows) {
+    rows.take(20).collect { "${it.id} '${stripAppConfigHtml(it.label ?: it.name)}'" }.join(', ') + (rows.size() > 20 ? ' and more' : '')
+}
+
 def toolDeleteNativeApp(args) {
     requireDestructiveConfirm(args?.confirm as Boolean)
     if (args?.appId == null) throw new IllegalArgumentException("appId is required")
     def appId = normalizeRuleId(args.appId)
     _requireUnprotectedAppDeletion(appId)
     def force = args?.force == true
+
+    String children = null
+    String unread = null
+    try { children = _naChildren(appId) }
+    catch (Exception failed) { unread = failed.message ?: failed.toString() }
+    if (children && !force) return [success: false, appId: appId, mode: "delete",
+        error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
+        note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
 
     def backup
     try { backup = _rmBackupRuleSnapshot(appId, force ? "pre-forcedelete" : "pre-delete") }
@@ -2684,9 +2715,14 @@ def toolDeleteNativeApp(args) {
         // A snapshot that could not be taken or verified (its settings unreadable, so a password could
         // not be told apart) is a runtime refusal: nothing was deleted, and the caller gets the reason.
         if (backupErr instanceof IllegalStateException) return [success: false, appId: appId, error: backupErr.message?.toString(),
-            note: "Nothing was deleted: the pre-delete snapshot could not be taken. Check that hub_get_app_config(appId=${appId}) and hub_list_backups answer, then retry.".toString()]
+            note: "Nothing was deleted: the pre-delete snapshot could not be taken. Check that hub_get_app_config(appId=${appId}), hub_list_backups and, for a Visual Rule, hub_get_visual_rule(ruleId=${appId}) answer, then retry.".toString()]
         throw backupErr
     }
+    // After the backup, whose own refusal names an app that is missing or broken.
+    if (unread && !force) return [success: false, appId: appId, mode: "delete", backup: backup,
+        error: "Whether app ${appId} has child apps or child devices could not be read: ${unread}".toString(),
+        note: "Nothing was deleted, because the hub would delete them with it. Retry, or pass force=true to delete the app with anything under it."]
+    String withIt = children ? "Deleted with it, and not in this backup: ${children}. " : (unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "")
 
     try {
         if (force) {
@@ -2697,21 +2733,22 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: "forcedelete",
                 backup: backup,
-                note: "App force-deleted. To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (will recreate an empty app and apply saved settings).${_rmRetentionSuffix(backup)}"
+                note: "App force-deleted. ${withIt}${backup.rollbackScope?.toString()?.startsWith('This backup cannot restore') ? backup.rollbackScope : "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (recreates the app from the snapshot).${_rmRetentionSuffix(backup)}"}"
             ]
         } else {
             def resp = _rmSoftDeleteApp(appId)
             // Soft delete returns {success: bool, message: ...} when it
             // parses. Surface the hub's own message so the user learns
-            // why (e.g. "cannot delete — app has child devices").
+            // why.
             if (resp?.success == false) {
                 return [
                     success: false,
                     appId: appId,
                     mode: "delete",
+                    error: "The hub refused to delete app ${appId}: ${resp.message ?: 'it gave no reason'}".toString(),
                     hubMessage: resp?.message,
                     backup: backup,
-                    note: "Soft delete refused by hub. Pass force=true to override (app's children will also be removed)."
+                    note: "Nothing was deleted. Check the hub's reason first; force=true deletes the app regardless."
                 ]
             }
             _rmForgetDeletedParent(appId)
@@ -2728,7 +2765,8 @@ def toolDeleteNativeApp(args) {
             success: false,
             appId: appId,
             error: e.message ?: e.toString(),
-            backup: backup
+            backup: backup,
+            note: "The delete may have landed. Check hub_list_apps(scope:'instances') before retrying; the backup is kept either way."
         ]
     }
 }
@@ -2777,7 +2815,7 @@ def toolGetNativeRule(args) {
         }
         return result
     }
-    result.note = _rmIsVisualRuleType(namespace, typeName) ? "A Visual Rule's definition is read with hub_get_visual_rule." :
+    result.note = _rmIsVisualRuleType(namespace, typeName) ? (typeName == "Visual Rule Builder 1.0" ? "This rule returns its health alone." : "A Visual Rule's definition is read with hub_get_visual_rule.") :
         (_rmIsRuleAppType(namespace, typeName) ? "Only a Rule Machine 5.1 rule or Button Rule has a document; this rule returns its health alone. Read its configuration with hub_get_app_config(includeStatus: true)." :
             "hub_get_rule reads Rule Machine rules, Button Rules and Basic Rules; for this app it returns its health alone. Read its configuration and App Status with hub_get_app_config(includeStatus: true).")
     result
@@ -2827,8 +2865,8 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
         if (snapshot.schemaVersion != 1) return false
         def appType = snapshot.appType?.toString() ?: "rule_machine"
         if (appType == "visual_rule") {
-            if (snapshot.vrbFormat == "classic") return snapshot.vrbDefinition instanceof Map
-            if (snapshot.vrbFormat == "graph" && snapshot.vrbRuleJson) {
+            if (snapshot.vrbGraphEmpty == true) return true
+            if (snapshot.vrbRuleJson) {
                 try {
                     return new groovy.json.JsonSlurper().parseText(snapshot.vrbRuleJson.toString()) instanceof Map
                 } catch (Exception ignored) {
@@ -3465,7 +3503,7 @@ def _toolDisplayMeta_partNativeRM() {
     // Human-facing title/summary per tool -- merged into the app's getToolDisplayMeta() aggregator.
     return [
         // Native Rule Machine + classic apps
-        hub_list_rules: [title: "List Rule Machine Rules", summary: "List the Rule Machine 5.x rules with their status."],
+        hub_list_rules: [title: "List Rules", summary: "List the Rule Machine 5.x rules and Visual Rules with their status."],
         hub_call_rule: [title: "Run or Control Rule", summary: "Run the actions of one or more rules, or stop, start, pause or resume them."],
         hub_set_rule_private_boolean: [title: "Set Rule Private Boolean", summary: "Set the private boolean of one or more Rule Machine rules."],
         hub_get_rule: [title: "Get Rule", summary: "Read a rule's health, actions, conditions, triggers, settings and local variables."],

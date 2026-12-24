@@ -198,7 +198,6 @@ class IncludeResolverSpec extends Specification {
         then: 'the VRB tool impls + the def-chunk method are inlined; directive + library() decl stripped'
         out.contains('def toolGetVisualRule')
         out.contains('def toolSetVisualRule')
-        out.contains('def toolDeleteVisualRule')
         out.contains('def _getAllToolDefinitions_partVisualRules')
         !(out =~ /(?m)^\s*#include\b/)
         !out.contains('library(name: "McpVisualRulesLib"')
