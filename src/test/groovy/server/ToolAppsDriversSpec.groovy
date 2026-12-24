@@ -7,16 +7,17 @@ import support.ToolSpecBase
  * Spec for the hub_read_apps_code gateway tools: the list and source tools live in libraries/mcp-code-management-lib.groovy,
  * the backup tools in libraries/mcp-item-backups-lib.groovy:
  *
- * - toolListHubApps       -> hub_list_apps
+ * - toolListHubApps       -> hub_list_apps(scope='types')
  * - toolListHubDrivers    -> hub_list_drivers
- * - toolGetSource         -> hub_get_source    (type:'app'|'driver'|'library'; delegates to toolGetItemSource / toolGetLibrarySource)
- * - toolListItemBackups   -> hub_list_backups  (reads state only — no gating)
- * - toolGetItemBackup     -> hub_get_backup    (reads state + downloadHubFile)
+ * - toolListApps          -> hub_list_apps     (scope check; then toolListHubApps or toolListInstalledApps)
+ * - toolListLibraries     -> hub_list_libraries
+ * - toolGetSource         -> hub_get_source    (type:'app'|'driver'|'library', apps and drivers read /<type>/ajax/code)
+ * - toolListItemBackups   -> hub_list_backups  (reads the backup index kept in File Manager)
+ * - toolGetItemBackup     -> hub_get_backup    (reads that index + downloadHubFile)
  *
- * All source/listing tools are gated centrally on the Read master in executeTool —
+ * All of them are gated centrally on the Read master in executeTool —
  * tests that exercise the happy path seed settingsMap.enableRead = true. The
- * OFF-state tests drive the central gate via script.executeTool(...). Backup tools
- * are not gated.
+ * OFF-state tests drive the central gate via script.executeTool(...).
  *
  * Mocking strategy (see docs/testing.md):
  *   - hubInternalGet   — routed by HarnessSpec via hubGet.register(path) closures.
@@ -24,11 +25,11 @@ import support.ToolSpecBase
  *   - uploadHubFile    — purely dynamic, stubbed per-test on script.metaClass
  *                        (only needed for large-source paths in hub_get_source).
  *
- * Each direct-call feature has a parallel "via dispatch" feature that fires
- * the same tool through {@code mcpDriver.callTool} so the production
+ * Each tool also has "via dispatch" features that fire
+ * it through {@code mcpDriver.callTool} so the production
  * envelope path (JSON-RPC parse → tools/call → executeTool routing → error
  * mapping → response wrapping) is covered alongside the unit-level tool
- * internals. Dispatch features are @Unroll'd across useGateways true/false.
+ * internals. Most dispatch features are @Unroll'd across useGateways true/false.
  */
 class ToolAppsDriversSpec extends ToolSpecBase {
 
@@ -74,8 +75,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
     // App One is present in the appsList catalog (menu enriched by id); App Two is a child-app
     // template absent from that catalog (menu stays null).
     private static final String USER_APP_TYPES = '''[
-        {"id": 1, "name": "App One", "namespace": "acme", "usedBy": [{"id": 50}]},
-        {"id": 2, "name": "App Two", "namespace": "acme", "usedBy": []}
+        {"id": 1, "name": "App One", "namespace": "acme", "oauth": "enabled", "lastModified": "2026-12-15T01:38:36+0000", "usedBy": [{"id": 50, "name": "My App"}]},
+        {"id": 2, "name": "App Two", "namespace": "acme", "oauth": "disabled", "lastModified": "2026-12-15T01:38:36+0000", "usedBy": []}
     ]'''
     private static final String APPS_LIST_ENRICH = '''{
         "apps": [],
@@ -101,7 +102,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         def result = script.toolListHubApps([:])
 
         then: 'community code types first (menu enriched from appsList), then built-in types'
-        result.source == 'hub_api'
+        !result.containsKey('source')
         result.count == 3
         result.apps*.name == ['App One', 'App Two', 'Rule Machine']
 
@@ -115,7 +116,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         and: 'the Apps Code registry fields (class id + usedBy) survive untouched for community types'
         def appOne = result.apps.find { it.name == 'App One' }
         appOne.id == 1
-        appOne.usedBy == [[id: 50]]
+        appOne.usedBy == [[id: 50, name: 'My App']]
     }
 
     @spock.lang.Unroll
@@ -132,7 +133,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         response.error == null
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
-        inner.source == 'hub_api'
+        !inner.containsKey('source')
         inner.count == 3
         inner.apps*.name == ['App One', 'App Two', 'Rule Machine']
         inner.apps*.system == [false, false, true]
@@ -171,30 +172,85 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         def result = script.toolListHubApps([:])
 
         then: 'community types still list (system=false, menu null); no built-ins; a note explains'
-        result.source == 'hub_api'
+        !result.containsKey('source')
         result.count == 2
         result.apps*.name == ['App One', 'App Two']
         result.apps*.system == [false, false]
         result.apps*.menu == [null, null]
-        result.note.contains('menu tab unavailable')
-    }
-
-    def "hub_list_apps returns raw response when hub returns non-JSON"() {
-        given:
-        enableRead()
-        hubGet.register('/hub2/userAppTypes') { params -> '<html>not json</html>' }
-
-        when:
-        def result = script.toolListHubApps([:])
-
-        then:
-        result.source == 'hub_api_raw'
-        result.rawResponse.contains('not json')
-        result.note.contains('not JSON')
+        result.note.startsWith('Built-in app types are missing from this list and community types have no menu tab')
+        result.note.contains('appsList down')
+        result.note.contains('Retry before concluding')
     }
 
     @spock.lang.Unroll
-    def "hub_list_apps via dispatch returns raw response envelope when hub returns non-JSON (useGateways=#useGateways)"() {
+    def "hub_list_apps says built-in types are missing when appsList answers #label"() {
+        given:
+        enableRead()
+        hubGet.register('/hub2/userAppTypes') { params -> USER_APP_TYPES }
+        hubGet.register('/hub2/appsList') { params -> body }
+
+        when:
+        def result = script.toolListApps([scope: 'types', nameFilter: 'Rule Machine'])
+
+        then:
+        result.count == 0
+        result.note.contains(expected)
+
+        where:
+        label                   | body                                | expected
+        'nothing'               | null                                | 'could not be read (an empty response)'
+        'an unexpected shape'   | '{"apps": []}'                      | 'could not be read (an unexpected shape)'
+        'no built-in type list' | '{"apps": [], "userAppTypes": []}'  | 'built-in app types are missing from this list'
+    }
+
+    def "hub_list_apps scope=types pages with a cursor and stays whole without one"() {
+        given:
+        enableRead()
+        hubGet.register('/hub2/userAppTypes') { params -> groovy.json.JsonOutput.toJson((1..60).collect { [id: it, name: "App ${it}".toString(), namespace: 'acme'] }) }
+        hubGet.register('/hub2/appsList') { params -> '{"apps": [], "userAppTypes": [], "systemAppTypes": []}' }
+
+        when:
+        def whole = script.toolListApps([scope: 'types'])
+        def first = script.toolListApps([scope: 'types', cursor: ''])
+        def second = script.toolListApps([scope: 'types', cursor: first.nextCursor])
+
+        then:
+        whole.count == 60 && !whole.containsKey('nextCursor') && !whole.containsKey('total')
+        first.count == 50 && first.total == 60 && first.nextCursor == '50'
+        second.count == 10 && second.total == 60 && !second.containsKey('nextCursor')
+        (first.apps + second.apps)*.name == whole.apps*.name
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_apps scope='types' returns success:false when the Apps Code list #label"() {
+        given:
+        enableRead()
+        hubGet.register('/hub2/userAppTypes') { params -> if (body instanceof Exception) throw body; body }
+
+        def records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+
+        when:
+        def result = script.toolListApps([scope: 'types'])
+
+        then: 'a failure, not a partial list from somewhere else'
+        records.any { it.level == 'error' && it.message.startsWith('hub_list_apps could not read') && it.message.contains(reason) }
+        result.success == false
+        result.error.contains(reason)
+        result.note.contains('Retry')
+        !result.containsKey('apps')
+        !result.containsKey('rawResponse')
+
+        where:
+        label                 | body                                     | reason
+        'is not JSON'         | '<html>not json</html>'                  | 'not JSON'
+        'is not a list'       | '{"unexpected":"shape"}'                 | 'not a list'
+        'is empty'            | null                                     | 'empty response'
+        'cannot be read'      | new RuntimeException('endpoint down')    | 'endpoint down'
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_apps via dispatch marks an unreadable Apps Code list as an error (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
@@ -205,54 +261,85 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
         then:
         response.error == null
-        !response.result.isError
+        response.result.isError == true
         def inner = mcpDriver.parseInner(response)
-        inner.source == 'hub_api_raw'
-        inner.rawResponse.contains('not json')
-        inner.note.contains('not JSON')
+        inner.success == false
+        inner.error.contains('not JSON')
+        !inner.containsKey('rawResponse')
 
         where:
         useGateways << [true, false]
     }
 
-    def "hub_list_apps falls back to MCP child apps when hub API throws"() {
-        given: 'hub API unavailable'
+    def "hub_list_apps scope='types' never lists the MCP child apps in place of a failed read"() {
+        given:
         enableRead()
-        hubGet.register('/hub2/userAppTypes') { params ->
-            throw new RuntimeException('endpoint not available')
-        }
+        hubGet.register('/hub2/userAppTypes') { params -> throw new RuntimeException('endpoint not available') }
+        childAppsList << new support.TestChildApp(id: 77L, label: 'MCP Rule A')
 
         when:
-        def result = script.toolListHubApps([:])
+        def result = script.toolListApps([scope: 'types'])
 
         then:
-        result.source == 'mcp_only'
-        result.note.contains('endpoint not available')
-        result.apps == []
+        result.success == false
+        result.error.contains('endpoint not available')
+        !groovy.json.JsonOutput.toJson(result).contains('MCP Rule A')
     }
 
     @spock.lang.Unroll
-    def "hub_list_apps via dispatch falls back to MCP child apps envelope when hub API throws (useGateways=#useGateways)"() {
+    def "hub_list_apps refuses #label before any hub read"() {
+        given:
+        enableRead()
+
+        when:
+        script.toolListApps(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(expected)
+        hubGet.calls.isEmpty()
+
+        where:
+        label                              | args                                           | expected
+        'an unknown scope'                 | [scope: 'everything']                          | "scope must be 'instances' or 'types'"
+        'filter with scope=types'          | [scope: 'types', filter: 'user']               | "filter applies only to scope='instances'"
+        'includeHidden with scope=types'   | [scope: 'types', includeHidden: true]          | "includeHidden applies only to scope='instances'"
+        'both with scope=types'            | [scope: 'types', filter: 'all', includeHidden: true] | "filter and includeHidden apply only to scope='instances'"
+        'a quoted includeHidden'           | [includeHidden: 'true']                        | "includeHidden must be a JSON boolean (true or false, unquoted), got 'true'"
+        'a quoted false with scope=types'  | [scope: 'types', includeHidden: 'false']       | "includeHidden must be a JSON boolean (true or false, unquoted), got 'false'"
+    }
+
+    def "hub_list_apps scope='types' accepts the includeHidden default a client may fill in"() {
+        given:
+        enableRead()
+        registerTypeEndpoints()
+
+        expect:
+        script.toolListApps([scope: 'types', includeHidden: false, filter: null]).count == 3
+        mcpDriver.parseInner(mcpDriver.callTool('hub_list_apps', [scope: 'types', includeHidden: false])).count == 3
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_apps via dispatch refuses #label as a validation error (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
-        hubGet.register('/hub2/userAppTypes') { params ->
-            throw new RuntimeException('endpoint not available')
-        }
 
         when:
-        def response = mcpDriver.callTool('hub_list_apps', [scope: 'types'])
+        def response = mcpDriver.callTool('hub_list_apps', args)
 
         then:
         response.error == null
-        !response.result.isError
-        def inner = mcpDriver.parseInner(response)
-        inner.source == 'mcp_only'
-        inner.note.contains('endpoint not available')
-        inner.apps == []
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains(expected)
+        hubGet.calls.isEmpty()
 
         where:
-        useGateways << [true, false]
+        label                     | args                               | expected                                    | useGateways
+        'an unknown scope'        | [scope: 'everything']              | "scope must be 'instances' or 'types'"      | true
+        'an unknown scope'        | [scope: 'everything']              | "scope must be 'instances' or 'types'"      | false
+        'filter with scope=types' | [scope: 'types', filter: 'user']   | "filter applies only to scope='instances'"  | true
+        'filter with scope=types' | [scope: 'types', filter: 'user']   | "filter applies only to scope='instances'"  | false
     }
 
     // -------- toolListHubDrivers --------
@@ -291,14 +378,14 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         given:
         enableRead()
         hubGet.register('/hub2/userDeviceTypes') { params ->
-            '[{"id": 10, "name": "Generic Z-Wave Switch"}]'
+            '[{"id": 10, "name": "Generic Z-Wave Switch", "namespace": "acme", "capabilities": "Switch", "lastModified": "2026-12-15T01:38:32+0000", "usedBy": [{"id": 4, "name": "Hall Switch"}]}]'
         }
 
         when:
         def result = script.toolListHubDrivers([:])
 
         then:
-        result.source == 'hub_api'
+        !result.containsKey('source')
         result.count == 1
         result.drivers[0].name == 'Generic Z-Wave Switch'
     }
@@ -309,7 +396,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         settingsMap.useGateways = useGateways
         enableRead()
         hubGet.register('/hub2/userDeviceTypes') { params ->
-            '[{"id": 10, "name": "Generic Z-Wave Switch"}]'
+            '[{"id": 10, "name": "Generic Z-Wave Switch", "namespace": "acme", "capabilities": "Switch", "lastModified": "2026-12-15T01:38:32+0000", "usedBy": [{"id": 4, "name": "Hall Switch"}]}]'
         }
 
         when:
@@ -319,7 +406,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         response.error == null
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
-        inner.source == 'hub_api'
+        !inner.containsKey('source')
         inner.count == 1
         inner.drivers[0].name == 'Generic Z-Wave Switch'
 
@@ -327,46 +414,57 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_list_drivers reports unavailable when the hub API throws"() {
+    @spock.lang.Unroll
+    def "hub_list_drivers include=#include returns success:false when the hub list #label"() {
         given:
         enableRead()
-        hubGet.register('/hub2/userDeviceTypes') { params ->
-            throw new RuntimeException('Connection refused')
-        }
+        hubGet.register(path) { params -> if (body instanceof Exception) throw body; body }
 
         when:
-        def result = script.toolListHubDrivers([:])
+        def result = script.toolListHubDrivers([include: include])
 
         then:
-        result.source == 'unavailable'
-        result.count == 0
-        result.drivers == []
-        result.note.contains('Connection refused')
+        result.success == false
+        result.error.contains(reason)
+        result.note.contains('Retry')
+        !result.containsKey('drivers')
+        !result.containsKey('rawResponse')
+
+        where:
+        include | path                    | label             | body                                         | reason
+        'user'  | '/hub2/userDeviceTypes' | 'cannot be read'  | new RuntimeException('Connection refused')   | 'Connection refused'
+        'user'  | '/hub2/userDeviceTypes' | 'is not JSON'     | '<html>login</html>'                         | 'not JSON'
+        'user'  | '/hub2/userDeviceTypes' | 'is not a list'   | '{"a":1}'                                    | 'not a list'
+        'user'  | '/hub2/userDeviceTypes' | 'is empty'        | null                                         | 'empty response'
+        'all'   | '/device/drivers'       | 'cannot be read'  | new RuntimeException('Connection refused')   | 'Connection refused'
+        'all'   | '/device/drivers'       | 'has no drivers'  | '{"unexpected":"shape"}'                     | 'no driver list'
+        'all'   | '/device/drivers'       | 'is not JSON'     | '<html>login</html>'                         | 'not JSON'
+        'all'   | '/device/drivers'       | 'is empty'        | null                                         | 'empty response'
     }
 
     @spock.lang.Unroll
-    def "hub_list_drivers via dispatch reports unavailable envelope when hub API throws (useGateways=#useGateways)"() {
+    def "hub_list_drivers via dispatch marks an unreadable include=#include list as an error (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
-        hubGet.register('/hub2/userDeviceTypes') { params ->
-            throw new RuntimeException('Connection refused')
-        }
+        hubGet.register(path) { params -> throw new RuntimeException('Connection refused') }
 
         when:
-        def response = mcpDriver.callTool('hub_list_drivers', [:])
+        def response = mcpDriver.callTool('hub_list_drivers', [include: include])
 
         then:
         response.error == null
-        !response.result.isError
+        response.result.isError == true
         def inner = mcpDriver.parseInner(response)
-        inner.source == 'unavailable'
-        inner.count == 0
-        inner.drivers == []
-        inner.note.contains('Connection refused')
+        inner.success == false
+        inner.error.contains('Connection refused')
 
         where:
-        useGateways << [true, false]
+        include | path                    | useGateways
+        'user'  | '/hub2/userDeviceTypes' | true
+        'user'  | '/hub2/userDeviceTypes' | false
+        'all'   | '/device/drivers'       | true
+        'all'   | '/device/drivers'       | false
     }
 
     // -------- toolListHubDrivers include=all (full driver-type catalog) --------
@@ -388,7 +486,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         def result = script.toolListHubDrivers([include: 'all'])
 
         then: 'dep + Hidden rows are dropped, the rest are bucketed'
-        result.source == 'hub_api'
+        !result.containsKey('source')
         result.include == 'all'
         result.count == 3
         result.drivers.find { it.name == 'My Custom Driver' }.bucket == 'user'
@@ -417,7 +515,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         response.error == null
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
-        inner.source == 'hub_api'
+        !inner.containsKey('source')
         inner.include == 'all'
         inner.count == 1
         inner.drivers[0].bucket == 'virtual'
@@ -427,33 +525,17 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_list_drivers include=all reports the raw response when the shape is unexpected"() {
-        given:
-        enableRead()
-        hubGet.register('/device/drivers') { params -> '{"unexpected":"shape"}' }
-
-        when:
-        def result = script.toolListHubDrivers([include: 'all'])
-
-        then:
-        result.source == 'hub_api_raw'
-        result.drivers == []
-        result.count == 0
-        result.include == 'all'
-        result.note.contains('drivers')
-    }
-
     def "hub_list_drivers include=user (default) still uses the userDeviceTypes endpoint"() {
         given:
         enableRead()
-        hubGet.register('/hub2/userDeviceTypes') { params -> '[{"id": 10, "name": "Generic Z-Wave Switch"}]' }
+        hubGet.register('/hub2/userDeviceTypes') { params -> '[{"id": 10, "name": "Generic Z-Wave Switch", "namespace": "acme", "capabilities": "Switch", "lastModified": "2026-12-15T01:38:32+0000", "usedBy": [{"id": 4, "name": "Hall Switch"}]}]' }
 
         when:
         def result = script.toolListHubDrivers([:])
 
         then: 'the all-catalog endpoint was never touched'
         result.include == 'user'
-        result.source == 'hub_api'
+        !result.containsKey('source')
         !hubGet.calls.any { it.path == '/device/drivers' }
     }
 
@@ -544,6 +626,14 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         user.drivers.size() == 60
         !user.containsKey('nextCursor')
         !user.containsKey('total')
+
+        when: 'include=user with a cursor'
+        def userPage = script.toolListHubDrivers([cursor: '50'])
+
+        then:
+        userPage.drivers.size() == 10
+        userPage.total == 60
+        !userPage.containsKey('nextCursor')
     }
 
     def "hub_list_drivers include=all applies nameFilter to the whole catalog before paging"() {
@@ -596,6 +686,14 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         def e = thrown(IllegalArgumentException)
         e.message.contains(expected)
 
+        when:
+        enableRead()
+        def response = mcpDriver.callTool('hub_list_drivers', args)
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains(expected)
+
         where:
         label            | args                           || expected
         'unknown include'| [include: 'everything']        || "include must be 'user' or 'all'"
@@ -607,38 +705,74 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         given:
         enableRead()
         hubGet.register('/hub2/userLibraries') { params ->
-            '[{"id": 7, "name": "McpRoomsLib", "namespace": "mcp", "version": 1, "source": "library(...)"}, {"id": 9, "name": "OtherLib", "namespace": "foo", "version": 3, "source": "x"}]'
+            '[{"id": 7, "name": "McpRoomsLib", "namespace": "mcp", "version": 1, "source": null, "usedByAppTypes": "App One", "usedByDeviceTypes": "", "lastModified": "2026-05-08T00:00:00+0000", "private": false, "type": "usr"}, {"id": 9, "name": "OtherLib", "namespace": "foo", "version": 3, "source": null, "usedByAppTypes": "", "usedByDeviceTypes": "Drv"}]'
         }
 
         when:
         def result = script.toolListLibraries([:])
 
         then:
-        result.source == 'hub_api'
+        !result.containsKey('source')
         result.count == 2
         result.libraries*.name == ['McpRoomsLib', 'OtherLib']
         result.libraries*.id == ['7', '9']
         result.libraries[0].namespace == 'mcp'
         result.libraries[0].version == 1
 
+        and: 'which code uses each library comes from the hub row; lastModified only when the row has it'
+        result.libraries*.usedByAppTypes == ['App One', '']
+        result.libraries*.usedByDeviceTypes == ['', 'Drv']
+        result.libraries[0].lastModified == '2026-05-08T00:00:00+0000'
+        !result.libraries[1].containsKey('lastModified')
+
         and: 'full source is omitted to keep the list lean (read it via hub_get_source)'
         !result.libraries[0].containsKey('source')
     }
 
-    def "hub_list_libraries reports unavailable when the hub API throws"() {
+    @spock.lang.Unroll
+    def "hub_list_libraries returns success:false when the hub list #label"() {
         given:
         enableRead()
-        hubGet.register('/hub2/userLibraries') { params ->
-            throw new RuntimeException('Connection refused')
-        }
+        hubGet.register('/hub2/userLibraries') { params -> if (body instanceof Exception) throw body; body }
 
         when:
         def result = script.toolListLibraries([:])
 
         then:
-        result.source == 'unavailable'
-        result.libraries == []
-        result.note.contains('Connection refused')
+        result.success == false
+        result.error.contains(reason)
+        result.note.contains('Retry')
+        !result.containsKey('libraries')
+        !result.containsKey('rawResponse')
+
+        where:
+        label            | body                                        | reason
+        'cannot be read' | new RuntimeException('Connection refused')  | 'Connection refused'
+        'is not a list'  | '{"unexpected":"shape"}'                    | 'not a list'
+        'is not JSON'    | '<html>not json</html>'                     | 'not JSON'
+        'is empty'       | null                                        | 'empty response'
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_libraries via dispatch marks an unreadable list as an error (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableRead()
+        hubGet.register('/hub2/userLibraries') { params -> '<html>not json</html>' }
+
+        when:
+        def response = mcpDriver.callTool('hub_list_libraries', [:])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.contains('not JSON')
+        inner.note.contains('Retry')
+
+        where:
+        useGateways << [true, false]
     }
 
     @spock.lang.Unroll
@@ -647,7 +781,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         settingsMap.useGateways = useGateways
         enableRead()
         hubGet.register('/hub2/userLibraries') { params ->
-            '[{"id": 7, "name": "McpRoomsLib", "namespace": "mcp", "version": 1, "source": "x"}]'
+            '[{"id": 7, "name": "McpRoomsLib", "namespace": "mcp", "version": 1, "source": null, "usedByAppTypes": "App One", "usedByDeviceTypes": "", "lastModified": "2026-05-08T00:00:00+0000"}]'
         }
 
         when:
@@ -657,10 +791,14 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         response.error == null
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
-        inner.source == 'hub_api'
+        !inner.containsKey('source')
         inner.count == 1
         inner.libraries[0].name == 'McpRoomsLib'
         inner.libraries[0].id == '7'
+        inner.libraries[0].usedByAppTypes == 'App One'
+        inner.libraries[0].usedByDeviceTypes == ''
+        inner.libraries[0].lastModified == '2026-05-08T00:00:00+0000'
+        !inner.libraries[0].containsKey('source')
 
         where:
         useGateways << [true, false]
@@ -695,57 +833,6 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         page2.nextCursor == null
     }
 
-    def "hub_list_libraries reports hub_api_raw when the hub returns non-array JSON"() {
-        given:
-        enableRead()
-        hubGet.register('/hub2/userLibraries') { params ->
-            '{"unexpected":"shape"}'
-        }
-
-        when:
-        def result = script.toolListLibraries([:])
-
-        then:
-        result.source == 'hub_api_raw'
-        result.libraries == []
-        result.count == 0
-        result.note.contains('not a JSON array')
-    }
-
-    def "hub_list_libraries reports hub_api_raw when the hub returns non-JSON"() {
-        given:
-        enableRead()
-        hubGet.register('/hub2/userLibraries') { params ->
-            '<html>not json</html>'
-        }
-
-        when:
-        def result = script.toolListLibraries([:])
-
-        then:
-        result.source == 'hub_api_raw'
-        result.libraries == []
-        result.count == 0
-        result.note.contains('not JSON')
-    }
-
-    def "hub_list_libraries reports unavailable on an empty hub response"() {
-        given:
-        enableRead()
-        hubGet.register('/hub2/userLibraries') { params ->
-            null
-        }
-
-        when:
-        def result = script.toolListLibraries([:])
-
-        then:
-        result.source == 'unavailable'
-        result.libraries == []
-        result.count == 0
-        result.note.contains('Empty response')
-    }
-
     def "hub_list_libraries flags library rows that have no id"() {
         given:
         enableRead()
@@ -757,15 +844,29 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         def result = script.toolListLibraries([:])
 
         then:
-        result.source == 'hub_api'
+        !result.containsKey('source')
         result.count == 2
         result.libraries.find { it.name == 'NoIdLib' }.id == null
         result.note.contains('no id')
     }
 
-    // -------- toolGetSource (app / driver) --------
+    // -------- toolGetSource (app / driver; library cases are in ToolLibraryCodeSpec) --------
 
-    def "hub_get_source app throws when Read tools are disabled"() {
+    // What /app/ajax/code and /driver/ajax/code return (shapes checked live): a driver answer has no name,
+    // an unknown app id answers nulls, and an unknown driver id answers HTTP 500.
+    private static String appCode(Map over = [:]) {
+        groovy.json.JsonOutput.toJson([id: 123, name: 'Hello', version: 7, source: 'definition(name: "Hello")', status: 'success'] + over)
+    }
+
+    private static String driverCode(Map over = [:]) {
+        groovy.json.JsonOutput.toJson([id: 88, version: 1, source: 'metadata { }', status: 'success'] + over)
+    }
+
+    private static final Set SOURCE_KEYS = ['success', 'type', 'id', 'version', 'source', 'totalLength', 'offset',
+                                            'chunkLength', 'hasMore'] as Set
+
+
+    def "hub_get_source throws when Read tools are disabled"() {
         given:
         settingsMap.enableRead = false
 
@@ -778,7 +879,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "hub_get_source app via dispatch returns an isError validation result when Read tools disabled (useGateways=#useGateways)"() {
+    def "hub_get_source via dispatch returns an isError validation result when Read tools disabled (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         settingsMap.enableRead = false
@@ -795,71 +896,129 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_source app throws when id is missing"() {
+    @spock.lang.Unroll
+    def "hub_get_source offset #offset past the end returns an empty last chunk"() {
         given:
         enableRead()
+        hubGet.register('/app/ajax/code') { params ->
+            appCode(id: 5, source: 'abcdef')
+        }
 
         when:
-        script.toolGetSource([type: 'app'])
+        def result = script.toolGetSource([type: 'app', id: '5', offset: offset])
 
         then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('appId is required')
+        result.success == true
+        result.source == ''
+        result.chunkLength == 0
+        result.hasMore == false
+        !result.containsKey('nextOffset')
+
+        where:
+        offset << [6, 100, Integer.MAX_VALUE]
     }
 
     @spock.lang.Unroll
-    def "hub_get_source app via dispatch rejects missing id (useGateways=#useGateways)"() {
+    def "hub_get_source refuses #label before any hub read"() {
+        given:
+        enableRead()
+        def uploads = []
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name; true }
+
+        when:
+        script.toolGetSource(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(expected)
+        hubGet.calls.isEmpty()
+        uploads.isEmpty()
+
+        where:
+        label              | args                                        | expected
+        'a missing id'     | [type: 'app']                               | 'id must be a positive integer'
+        'a text id'        | [type: 'driver', id: 'abc']                 | 'id must be a positive integer'
+        'a zero id'        | [type: 'app', id: '0']                      | 'id must be a positive integer'
+        'a negative id'    | [type: 'app', id: '-4']                     | 'id must be a positive integer'
+        'a decimal id'     | [type: 'app', id: '1.5']                    | 'id must be a positive integer'
+        'a missing type'   | [id: '5']                                   | 'type is required'
+        'an unknown type'  | [type: 'bundle', id: '5']                   | 'type is required'
+        'a negative offset'| [type: 'app', id: '5', offset: -1]          | 'offset must be an integer from 0 to 2147483647'
+        'offset -5'        | [type: 'app', id: '5', offset: -5]          | 'offset must be an integer from 0 to 2147483647'
+        'a text offset'    | [type: 'app', id: '5', offset: 'ten']       | 'offset must be an integer from 0 to 2147483647'
+        'a zero length'    | [type: 'app', id: '5', length: 0]           | 'length must be an integer from 1 to 2147483647'
+        'a negative length'| [type: 'app', id: '5', length: -1]         | 'length must be an integer from 1 to 2147483647'
+        'a decimal length' | [type: 'library', id: '5', length: 2.5]     | 'length must be an integer from 1 to 2147483647'
+        'a huge offset'    | [type: 'app', id: '5', offset: 1E+1000000000G] | 'offset must be an integer from 0 to 2147483647'
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source via dispatch refuses #label as a validation error (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
 
         when:
-        // type present, id omitted: toolGetSource resolves id from args.appId (null) and
-        // toolGetItemSource throws 'appId is required' -> isError validation result. The ||-isError disjunct
-        // tolerates the gateway-name required-param pre-validation path too, matching the
-        // PR's established dispatch idiom.
-        def response = mcpDriver.callTool('hub_get_source', [type: 'app'])
+        def response = mcpDriver.callTool('hub_get_source', args)
 
         then:
         response.error == null
-        response.result?.isError == true
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains(expected)
+        hubGet.calls.isEmpty()
 
         where:
-        useGateways << [true, false]
+        label             | args                                 | expected                                  | useGateways
+        'a missing id'    | [type: 'app']                        | 'id must be a positive integer'           | true
+        'a missing id'    | [type: 'app']                        | 'id must be a positive integer'           | false
+        'a text id'       | [type: 'driver', id: 'abc']          | 'id must be a positive integer'           | true
+        'a text id'       | [type: 'driver', id: 'abc']          | 'id must be a positive integer'           | false
+        'the old appId'   | [type: 'app', appId: '5']            | 'appId'                                   | true
+        'the old appId'   | [type: 'app', appId: '5']            | 'appId'                                   | false
+        'length -1'       | [type: 'app', id: '5', length: -1]   | 'length must be an integer from 1 to 2147483647' | true
+        'length -1'       | [type: 'app', id: '5', length: -1]   | 'length must be an integer from 1 to 2147483647' | false
+        'offset -5'       | [type: 'app', id: '5', offset: -5]   | 'offset must be an integer from 0 to 2147483647' | true
+        'offset -5'       | [type: 'app', id: '5', offset: -5]   | 'offset must be an integer from 0 to 2147483647' | false
+        'length 0'        | [type: 'driver', id: '5', length: 0] | 'length must be an integer from 1 to 2147483647' | true
+        'length 0'        | [type: 'driver', id: '5', length: 0] | 'length must be an integer from 1 to 2147483647' | false
+        'a missing type'  | [id: '5']                            | 'type is required and must be one of'     | true
+        'a missing type'  | [id: '5']                            | 'type is required and must be one of'     | false
+        'an unknown type' | [type: 'bundle', id: '5']            | 'type is required and must be one of'     | true
+        'an unknown type' | [type: 'bundle', id: '5']            | 'type is required and must be one of'     | false
     }
 
-    def "hub_get_source app returns the full source for a small app in a single chunk"() {
+    def "hub_get_source app reads ajax/code and never the record that keeps hub memory"() {
         given:
         enableRead()
-        hubGet.register('/app/ajax/code') { params ->
-            params.id == '123'
-                ? '{"id": 123, "name": "Hello", "status": "success", "version": 7, "source": "definition(name: \\"Hello\\")"}'
-                : '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'
-        }
+        hubGet.register('/app/ajax/code') { params -> appCode() }
 
         when:
         def result = script.toolGetSource([type: 'app', id: '123'])
 
         then:
         result.success == true
-        result.appId == '123'
+        result.type == 'app'
+        result.id == '123'
+        result.name == 'Hello'
         result.version == 7
-        result.source.contains('Hello')
+        result.source == 'definition(name: "Hello")'
         result.hasMore == false
         result.offset == 0
         result.totalLength == result.source.length()
+
+        result.keySet() == SOURCE_KEYS + 'name'
+
+        and:
+        hubGet.calls*.path == ['/app/ajax/code']
+        hubGet.calls[0].params == [id: '123']
     }
 
     @spock.lang.Unroll
-    def "hub_get_source app via dispatch returns full source for a small app in a single chunk (useGateways=#useGateways)"() {
+    def "hub_get_source app via dispatch returns the source and its metadata (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
-        hubGet.register('/app/ajax/code') { params ->
-            params.id == '123'
-                ? '{"id": 123, "name": "Hello", "status": "success", "version": 7, "source": "definition(name: \\"Hello\\")"}'
-                : '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'
-        }
+        hubGet.register('/app/ajax/code') { params -> appCode() }
 
         when:
         def response = mcpDriver.callTool('hub_get_source', [type: 'app', id: '123'])
@@ -869,38 +1028,92 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
         inner.success == true
-        inner.appId == '123'
+        inner.id == '123'
         inner.version == 7
         inner.source.contains('Hello')
-        inner.hasMore == false
-        inner.offset == 0
-        inner.totalLength == inner.source.length()
+        inner.keySet() == SOURCE_KEYS + 'name'
 
         where:
         useGateways << [true, false]
     }
 
-    def "hub_get_source driver reports an unknown driver ID, which the hub answers with HTTP 500, as not found"() {
+    def "hub_get_source driver reads ajax/code with the same result shape, without a name"() {
         given:
         enableRead()
-        hubGet.register('/driver/ajax/code') { params -> throw new HubHttpException(500, 'Server Error') }
+        hubGet.register('/driver/ajax/code') { params -> driverCode() }
 
         when:
-        def result = script.toolGetSource([type: 'driver', id: '999999'])
+        def result = script.toolGetSource([type: 'driver', id: '88'])
 
         then:
-        result.success == false
-        result.driverId == '999999'
-        result.error == 'No driver code with ID 999999 was found on the hub.'
-        result.note == 'Find the driver code ID with hub_list_drivers and call again.'
+        result.success == true
+        result.type == 'driver'
+        result.id == '88'
+        result.source.contains('metadata')
+        result.keySet() == SOURCE_KEYS
+        hubGet.calls*.path == ['/driver/ajax/code']
+        hubGet.calls[0].params == [id: '88']
     }
 
     @spock.lang.Unroll
-    def "hub_get_source via dispatch reports a hub read failure as #expected (useGateways=#useGateways)"() {
+    def "hub_get_source driver via dispatch reads the driver code (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableRead()
+        hubGet.register('/driver/ajax/code') { params -> driverCode() }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_source', [type: 'driver', id: '88'])
+
+        then:
+        response.error == null
+        !response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.success == true
+        inner.id == '88'
+        inner.source.contains('metadata')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source via dispatch reports a missing #type code ID as not found (useGateways=#useGateways)"() {
+        given: "the hub's own answers: an app ID reads back as nulls, a driver ID as HTTP 500"
+        settingsMap.useGateways = useGateways
+        enableRead()
+        hubGet.register("/${type}/ajax/code".toString()) { params ->
+            if (type == 'driver') throw new HubHttpException(500, 'Server Error')
+            '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'
+        }
+
+        when:
+        def result = script.toolGetSource([type: type, id: '999999'])
+        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '999999'])
+
+        then:
+        result == [success: false, type: type, id: '999999', error: "No ${type} code with ID 999999 was found on the hub.".toString(),
+                   note: "Find the ${type} code ID with ${listTool} and call again. See hub_get_tool_guide(section='hub_admin_write_code').".toString()]
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response) == result
+
+        where:
+        type     | listTool                         | useGateways
+        'app'    | "hub_list_apps(scope='types')"   | true
+        'app'    | "hub_list_apps(scope='types')"   | false
+        'driver' | 'hub_list_drivers'               | true
+        'driver' | 'hub_list_drivers'               | false
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source via dispatch keeps an HTTP #status on a #type read as a read failure (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
         hubGet.register("/${type}/ajax/code".toString()) { params -> throw new HubHttpException(status, 'Server Error') }
+        def records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
         def response = mcpDriver.callTool('hub_get_source', [type: type, id: '999999'])
@@ -910,61 +1123,60 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error.contains(expected)
+        inner.error.startsWith("Could not read ${type} ID 999999 from the hub: status code: ${status}")
+        inner.note.contains('Retry')
+        // At error level: the default log level records nothing below it.
+        records.any { it.level == 'error' && it.message.startsWith("hub_get_source could not read ${type} 999999") && it.extra?.stackTrace }
 
-        where: "only the driver read's 500 means not found; an app read never answers one, so it stays a read failure"
-        useGateways | type     | status || expected
-        true        | 'driver' | 500    || 'No driver code with ID 999999 was found'
-        false       | 'driver' | 500    || 'No driver code with ID 999999 was found'
-        true        | 'driver' | 404    || 'Failed to get driver source: status code: 404'
-        false       | 'app'    | 500    || 'Failed to get app source: status code: 500'
+        where: "only the driver read's 500 means not found"
+        type     | status | useGateways
+        'driver' | 404    | true
+        'app'    | 500    | false
     }
 
     @spock.lang.Unroll
-    def "hub_get_source fails when the hub returns success with no source: #expected"() {
-        given: "the hub's own answers for built-in code and for an app ID that does not exist"
-        enableRead()
-        hubGet.register("/${type}/ajax/code".toString()) { params -> body }
-
-        when:
-        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '1'])
-
-        then:
-        response.result.isError == true
-        def inner = mcpDriver.parseInner(response)
-        inner.success == false
-        inner[type + 'Id'] == '1'
-        inner.error.contains(expected)
-        !inner.containsKey('source')
-
-        where:
-        type     | body                                                                          || expected
-        'app'    | '{"id":1,"name":"ActionTiles","version":1,"source":"","status":"success"}'    || 'no source for app ID 1 (ActionTiles)'
-        'driver' | '{"id":1,"version":1,"source":"","status":"success"}'                         || 'no source for driver ID 1: it does not share'
-        'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found'
-    }
-
-    @spock.lang.Unroll
-    def "toolGetSource returns success:false with a recovery note when the hub sends no source: #type #body"() {
+    def "hub_get_source #type says the hub does not share built-in code"() {
         given:
         enableRead()
         hubGet.register("/${type}/ajax/code".toString()) { params -> body }
 
         when:
-        def result = script.toolGetSource([type: type, id: '1'])
+        def result = script.toolGetSource([type: type, id: '5'])
+        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '5'])
 
         then:
         result.success == false
-        result[type + 'Id'] == '1'
-        result.error.contains(error)
-        result.note.contains(note)
-        !result.containsKey('source')
+        result.error == "The hub returned no source for ${type} ID 5${named}: it does not share the code of its built-in apps and drivers.".toString()
+        result.note.contains(recovery)
+        result.note.endsWith("See hub_get_tool_guide(section='hub_admin_write_code').")
+        response.result.isError == true
+        mcpDriver.parseInner(response).error == result.error
 
         where:
-        type     | body                                                                          || error                              | note
-        'app'    | '{"id":1,"name":"ActionTiles","version":1,"source":"","status":"success"}'    || 'no source for app ID 1'          | 'isBuiltIn=false'
-        'driver' | '{"id":1,"version":1,"source":"","status":"success"}'                         || 'no source for driver ID 1'       | 'hub_list_drivers'
-        'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found' | "hub_list_apps(scope='types')"
+        type     | body                              | named             | recovery
+        'app'    | appCode(id: 5, name: 'Rule Machine', source: '') | ' (Rule Machine)' | 'isBuiltIn=false'
+        'driver' | driverCode(id: 5, source: '')     | ''                | 'hub_list_drivers lists the user drivers'
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source returns success:false when the hub read #label"() {
+        given:
+        enableRead()
+        hubGet.register('/app/ajax/code') { params -> if (body instanceof Exception) throw body; body }
+
+        when:
+        def result = script.toolGetSource([type: 'app', id: '7'])
+
+        then:
+        result.success == false
+        result.error.contains(reason)
+        result.note.contains('Retry')
+
+        where:
+        label            | body                                  | reason
+        'fails'          | new RuntimeException('HTTP 500')      | 'HTTP 500'
+        'is not JSON'    | '<html>login</html>'                  | 'not JSON'
+        'is empty'       | null                                  | 'empty response'
     }
 
     @spock.lang.Unroll
@@ -1017,10 +1229,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
     def "hub_get_source app chunks large sources and saves a File Manager copy"() {
         given:
         enableRead()
-        def bigSource = 'x' * 70000  // exceeds the 64000-byte chunk threshold
-        hubGet.register('/app/ajax/code') { params ->
-            '{"status": "ok", "version": 3, "source": "' + bigSource + '"}'
-        }
+        hubGet.register('/app/ajax/code') { params -> appCode(id: 456, version: 3, source: 'x' * 70000) }
         and: 'uploadHubFile succeeds and records the call'
         def uploads = []
         script.metaClass.uploadHubFile = { String name, byte[] content ->
@@ -1039,6 +1248,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.nextOffset == 30000
         result.remainingChars == 40000
         result.sourceFile == 'mcp-source-app-456.groovy'
+        result.sourceFileHint.contains('hub_update_app')
 
         and: 'full source was uploaded to File Manager'
         uploads.size() == 1
@@ -1051,10 +1261,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
-        def bigSource = 'x' * 70000
-        hubGet.register('/app/ajax/code') { params ->
-            '{"status": "ok", "version": 3, "source": "' + bigSource + '"}'
-        }
+        hubGet.register('/app/ajax/code') { params -> appCode(id: 456, version: 3, source: 'x' * 70000) }
         def uploads = []
         script.metaClass.uploadHubFile = { String name, byte[] content ->
             uploads << [name: name, size: content.length]
@@ -1083,78 +1290,204 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_source driver delegates to the same implementation with id"() {
+    def "hub_get_source app saves the File Manager copy only on the offset-0 read"() {
         given:
         enableRead()
-        hubGet.register('/driver/ajax/code') { params ->
-            if (params.id != '88') throw new HubHttpException(500, 'Server Error')
-            '{"id": 88, "status": "success", "version": 1, "source": "metadata { }"}'
-        }
+        hubGet.register('/app/ajax/code') { params -> appCode(id: 456, version: 3, source: 'x' * 70000) }
+        def uploads = []
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name; true }
 
-        when:
-        def result = script.toolGetSource([type: 'driver', id: '88'])
+        when: 'a later chunk is read'
+        def later = script.toolGetSource([type: 'app', id: '456', offset: 30000])
+
+        then: 'the file a client may have edited is left alone'
+        later.success == true
+        later.offset == 30000
+        later.chunkLength == 30000
+        uploads.isEmpty()
+        !later.containsKey('sourceFile')
+        !later.containsKey('sourceFileError')
+
+        when: 'the first chunk is read'
+        def first = script.toolGetSource([type: 'app', id: '456', offset: 0])
 
         then:
-        result.success == true
-        result.driverId == '88'
-        result.source.contains('metadata')
+        uploads == ['mcp-source-app-456.groovy']
+        first.sourceFile == 'mcp-source-app-456.groovy'
+        first.sourceFileHint.contains('Only a read at offset 0 rewrites this file')
     }
 
     @spock.lang.Unroll
-    def "hub_get_source driver via dispatch delegates with id (useGateways=#useGateways)"() {
+    def "hub_get_source via dispatch never rewrites the File Manager copy on a later chunk read (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
-        hubGet.register('/driver/ajax/code') { params ->
-            if (params.id != '88') throw new HubHttpException(500, 'Server Error')
-            '{"id": 88, "status": "success", "version": 1, "source": "metadata { }"}'
-        }
+        hubGet.register('/driver/ajax/code') { params -> driverCode(source: 'y' * 70000) }
+        def uploads = []
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name; true }
 
         when:
-        def response = mcpDriver.callTool('hub_get_source', [type: 'driver', id: '88'])
+        def response = mcpDriver.callTool('hub_get_source', [type: 'driver', id: '88', offset: 64000, length: 64000])
 
         then:
         response.error == null
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
         inner.success == true
-        inner.driverId == '88'
-        inner.source.contains('metadata')
+        inner.chunkLength == 6000
+        inner.hasMore == false
+        !inner.containsKey('sourceFile')
+        uploads.isEmpty()
 
         where:
         useGateways << [true, false]
-    }
-
-    def "hub_get_source driver throws when id is missing"() {
-        given:
-        enableRead()
-
-        when:
-        script.toolGetSource([type: 'driver'])
-
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('driverId is required')
     }
 
     @spock.lang.Unroll
-    def "hub_get_source driver via dispatch rejects missing id (useGateways=#useGateways)"() {
-        given:
-        settingsMap.useGateways = useGateways
+    def "hub_get_source #type chunks join back to the exact source"() {
+        given: 'numbered blocks ending in an emoji, and a length that puts every chunk boundary inside one'
         enableRead()
+        String source = (0..<12500).collect { String.format('%04x', it) + '\uD83D\uDE00' }.join('')
+        def record = [id: 456, name: 'Big', version: 3, source: source]
+        hubGet.register(path) { params -> groovy.json.JsonOutput.toJson(type == 'library' ? [record] : record) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> true }
 
         when:
-        // type present, id omitted: toolGetSource resolves id from args.driverId (null) and
-        // toolGetItemSource throws 'driverId is required' -> isError validation result. The ||-isError disjunct
-        // tolerates the gateway-name required-param pre-validation path too.
-        def response = mcpDriver.callTool('hub_get_source', [type: 'driver'])
+        def joined = new StringBuilder()
+        def offset = 0
+        def reads = 0
+        def halves = 0
+        while (offset != null && reads < 10) {
+            def r = script.toolGetSource([type: type, id: '456', offset: offset, length: 20003])
+            if (Character.isHighSurrogate(r.source.charAt(r.source.length() - 1))) halves++
+            joined << r.source
+            offset = r.nextOffset
+            reads++
+        }
 
         then:
-        response.error == null
-        response.result?.isError == true
+        reads == 4
+        halves == 0
+        joined.toString() == source
 
         where:
-        useGateways << [true, false]
+        type      | path
+        'app'     | '/app/ajax/code'
+        'driver'  | '/driver/ajax/code'
+        'library' | '/library/list/single/data/456'
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source #type keeps an emoji whole at offset #offset, length #length"() {
+        given: 'an emoji at offsets 2 and 3'
+        enableRead()
+        def record = [id: 456, name: 'Emoji', version: 3, source: 'ab\uD83D\uDE00cd']
+        hubGet.register(path) { params -> groovy.json.JsonOutput.toJson(type == 'library' ? [record] : record) }
+
+        when:
+        def args = [type: type, id: '456', offset: offset, length: length]
+        def results = [script.toolGetSource(args), mcpDriver.parseInner(mcpDriver.callTool('hub_get_source', args))]
+
+        then:
+        results.every { [it.source, it.offset, it.chunkLength, it.nextOffset, it.hasMore] == [source, start, source.length(), next, next != null] }
+
+        where:
+        [[type, path], [offset, length, source, start, next]] << [
+            [['app', '/app/ajax/code'], ['driver', '/driver/ajax/code'], ['library', '/library/list/single/data/456']],
+            [[0, 2, 'ab', 0, 2], [0, 3, 'ab\uD83D\uDE00', 0, 4], [2, 1, '\uD83D\uDE00', 2, 4], [3, 2, 'c', 4, 5], [4, 2, 'cd', 4, null]]
+        ].combinations()
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source accepts whole numbers sent as decimals: offset #offset, length #length"() {
+        given:
+        enableRead()
+        hubGet.register('/app/ajax/code') { params -> appCode(id: 5, source: 'abcdef') }
+
+        when:
+        def args = [type: 'app', id: '5', offset: offset, length: length]
+        def results = [script.toolGetSource(args), mcpDriver.parseInner(mcpDriver.callTool('hub_get_source', args))]
+
+        then:
+        results.every { [it.source, it.offset, it.nextOffset] == ['cde', 2, 5] }
+
+        where:
+        offset | length
+        2.0    | 3.0
+        2.0d   | 3.0d
+        '2'    | 3
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source still returns the chunk and says why when the File Manager save fails (dispatch=#dispatch)"() {
+        given:
+        enableRead()
+        hubGet.register('/app/ajax/code') { params -> appCode(id: 456, source: 'x' * 70000) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> throw new RuntimeException('disk full') }
+
+        when:
+        def args = [type: 'app', id: '456']
+        def result = dispatch ? mcpDriver.parseInner(mcpDriver.callTool('hub_get_source', args)) : script.toolGetSource(args)
+
+        then:
+        result.success == true
+        result.chunkLength == 30000
+        !result.containsKey('sourceFile')
+        result.sourceFileError.contains('disk full')
+
+        where:
+        dispatch << [false, true]
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source of #size characters saves a copy: #saved"() {
+        given:
+        enableRead()
+        hubGet.register('/app/ajax/code') { params -> appCode(id: 456, source: 'x' * size) }
+        def uploads = []
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name; true }
+
+        when:
+        def result = script.toolGetSource([type: 'app', id: '456'])
+
+        then:
+        result.hasMore == true
+        result.containsKey('sourceFile') == saved
+        uploads.size() == (saved ? 1 : 0)
+
+        where:
+        size  || saved
+        30001 || false
+        64000 || false
+        64001 || true
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source reads id #id as 123"() {
+        given:
+        enableRead()
+        hubGet.register('/app/ajax/code') { params -> appCode() }
+
+        expect:
+        script.toolGetSource([type: 'app', id: id]).id == '123'
+        hubGet.calls[0].params == [id: '123']
+
+        where:
+        id << [123, ' 123 ', '0123']
+    }
+
+    def "hub_get_source caps length at 64000"() {
+        given:
+        enableRead()
+        hubGet.register('/app/ajax/code') { params -> appCode(id: 456, source: 'x' * 70000) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> true }
+
+        when:
+        def result = script.toolGetSource([type: 'app', id: '456', length: 100000])
+
+        then:
+        result.chunkLength == 64000
+        result.nextOffset == 64000
     }
 
     // -------- toolListItemBackups --------

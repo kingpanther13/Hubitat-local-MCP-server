@@ -124,20 +124,25 @@
   "toolGetAppConfig | (element in ['label', 'mode']": "copies-hub",
   "toolGetAppConfig | /[A-Za-z0-9_]+/": "arg",
   "toolGetSource | (!(type in [\"app\", \"driver\", \"library\"]": "arg",
+  "toolListApps | (!(scope in [\"instances\", \"types\"]": "arg",
   "toolListHubDrivers | (!(include in [\"user\", \"all\"]": "arg"
  },
  "libraries/mcp-dashboards-lib.groovy": {
+  "_buildDashboardConfigQuery | /(\\d+(,\\d+)*)?/": "arg",
   "_buildDashboardConfigQuery | k in [\"showEdit\", \"showNavigation\"]": "arg",
   "_createLegacyDashboard | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "_dashboardDeviceCsv | /\\d+/": "arg",
-  "_dashboardPublic | (k in [\"dashboardPin\", \"hsmPin\"]": "arg",
+  "_dashboardPublic | (k in [\"dashboardPin\", \"hsmPin\", \"modesPin\"]": "arg",
   "_dashboardTheme | (!(t in [\"legacy\", \"light\", \"dark\", \"auto\"]": "arg",
+  "_dashboardToggle | (!(v in [\"true\", \"false\"]": "arg",
   "_dashboardTypeArg | (!(t in [\"easy\", \"legacy\"]": "arg",
   "_fetchDashboardPinToken | /globalDashboardPinToken\\s*=\\s*['\"]([^'\"]+)['\"]/": "reads-hub",
+  "_layoutFieldsNotStored | (k in [\"tiles\", \"name\"]": "arg",
   "_legacyDashboardParentId | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "_legacyMintRequestToken | /javascriptRequestToken\\s*=\\s*[\"']([^\"']+)[\"']/": "reads-hub",
   "_requireDashboardId | /\\d+/": "arg",
-  "_updateDashboardLocked | !(k in [\"dashboardPin\", \"hsmPin\"]": "arg",
+  "_requireDashboardPins | /\\d{4}/": "arg",
+  "_updateDashboardLocked | !(k in [\"dashboardPin\", \"hsmPin\", \"localOnly\"]": "arg",
   "_warnUnauthorizedTileDevice | /\\d+/": "arg"
  },
  "libraries/mcp-debug-logging-lib.groovy": {
@@ -277,7 +282,8 @@
  },
  "libraries/mcp-files-lib.groovy": {
   "_filesRequireRootName | /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/": "arg",
-  "_filesValidFolder | /[A-Za-z0-9_\\/-]+/": "reads-hub"
+  "_filesValidFolder | /[A-Za-z0-9_\\/-]+/": "reads-hub",
+  "toolDeleteFile | /mcp-(backup|prerestore)-(app|driver|library)-\\d+${uuid}\\.groovy|mcp-backup-index(\\.corrupt-\\d{8}-\\d{6})?\\.json|mcp-rm-backup-\\d+-\\d{8}-\\d{6}(-\\d{3})?${uuid}\\.json|mcp_rule_backup_\\w+_\\d{8}-\\d{6}\\.json|.+_backup_\\d{8}-\\d{6}(-\\d{3})?(\\.[^.]*)?/": "arg"
  },
  "libraries/mcp-item-backups-lib.groovy": {
   "_downloadCloudBackup | (!(part in [\"database\", \"files\"]": "arg",
