@@ -163,7 +163,6 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_set_rule -> set_rule_reference
 - hub_update_device -> update_device
 - hub_manage_virtual_device -> virtual_devices
-- hub_delete_visual_rule -> visual_rule_reference
 - hub_set_visual_rule -> visual_rule_reference
 Every other write tool uses this section's key.
 
@@ -290,7 +289,7 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 - **A self-update does not wait for the compile.** The save POST is given 20 s; the hub finishes the compile on its own (a 2.6 MB parent takes minutes, past the platform's 300 s request cap). The result then carries `status: "saving"` with `assumed: true`, and `hub_get_info.lastSelfDeploy` settles it: `status` disappears and `confirmedVersion` appears once the App Code version passes `startedVersion`; a record still saving after 20 minutes becomes `success: false`. Do not resend the update while it is saving.
 - **`backup`** (default true): the current source is backed up to File Manager before the save (`hub_list_backups` scope=source). Pass `backup: false` to skip it. `importUrl` mode never takes one: the item's history lives where that URL is published. Same on hub_update_driver and hub_update_library.
 - **`triggerUpdated`:** OPTIONAL post-save lifecycle refresh. Set it to the running instance appId to fire `updated()` so subscriptions, schedules and atomicState re-initialize. UI Save does NOT fire `updated()`, so this is opt-in only. It submits the instance's mainPage Done form, re-sending every input from its live settings; if those cannot be read the submit is refused so device selections are not cleared. A protected instance requires Developer Mode. On a refusal or failure the new code stays deployed: `success:true, partial:true, updatedFired:false` plus `repairHints`.
-- **`oauth` param shape:** `{enabled (bool, default true), clientId?, clientSecret?, refreshSecret? (bool, regenerate the secret)}`; any other key is refused. Omit `clientId`/`clientSecret` to preserve current values; if they are unreadable the tool refuses (`success:false`) rather than blanking them. Resulting credentials return under `result.oauth`.
+- **`oauth` param shape:** `{enabled (bool, default true), clientId?, clientSecret?, refreshSecret? (bool, regenerate the secret)}`; any other key, a quoted flag such as `"true"` or a non-string credential is refused. Omit `clientId`/`clientSecret` to preserve current values; if they are unreadable the tool refuses (`success:false`) rather than blanking them. Resulting credentials return under `result.oauth`.
 - **OAuth leg:** works alone (no source mode needed) or together with a source update. If the source saved but the OAuth leg failed, the result is `success:false, partial:true`. The app's source must declare OAuth (an `oauth` block in `definition` plus `mappings`) before OAuth can be enabled.
 
 ### hub_create_app / hub_create_driver / hub_create_library (install new code; instantiate installed app code)
@@ -327,8 +326,9 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 ### hub_update_app / hub_update_driver / hub_update_library — source modes and large sources
 
-- Exactly one source mode per call: `importUrl` (the hub fetches the file itself; cheapest on context), `sourceFile` (a File Manager file), inline `source` (stubs only), or `resave` (recompile the current source unchanged, entirely on-hub).
-- `hub_get_source` returns 30000 characters per call by default (`length` up to 64000); follow `nextOffset` while `hasMore`. A longer source is also saved whole to File Manager as `mcp-source-<app|driver|library>-<id>.groovy` and returned as `sourceFile`, ready for the update tools' `sourceFile` mode.
+- Exactly one source mode per call: `importUrl` (the hub fetches the file itself; cheapest on context), `sourceFile` (a File Manager file), inline `source` (stubs only), or `resave` (recompile the current source unchanged, entirely on-hub). `resave` and `backup` must be JSON booleans; a quoted `"false"` is refused.
+- `hub_get_source(type, id)` returns the code's `version` with the source, plus `name` for an app and `name` and `namespace` for a library. The hub does not share the source of its built-in apps and drivers, so those return success:false. An ID the hub does not have returns success:false naming the list tool to find it.
+- `hub_get_source` returns 30000 characters per call by default (`length` up to 64000; a larger one is cut to that); follow `nextOffset` while `hasMore`. Offsets count UTF-16 units, so most emoji take two; a pair that a chunk boundary falls in goes whole to the chunk it starts in, so `offset` and `chunkLength` can differ by one from what you asked. A source over 64000 characters is also saved whole to File Manager as `mcp-source-<app|driver|library>-<id>.groovy` and returned as `sourceFile`, ready for the update tools' `sourceFile` mode; when that save fails, `sourceFileError` says why and the source is still returned in chunks. Only the read at offset 0 writes that file, so an edit made to it survives later chunk reads. `offset` must be an integer of 0 or more and `length` one of 1 or more (whole numbers sent as decimals, like 3.0, are accepted); anything else is refused before the hub is read. An offset past the end returns an empty chunk.
 
 
 ### hub_call_device_command
@@ -747,7 +747,7 @@ NOTE: this section describes the LEGACY custom MCP rule engine (custom_* tools).
 
 Read-only inspect of an existing custom rule. It stays usable when the Custom Rule Engine toggle is OFF (read-only mode): you can still list and inspect existing custom rules, while create/modify/delete are hidden.
 
-If a custom-rule tool that takes a rule id (get, export, clone, update, delete, test) is given the id of a Hubitat built-in rule app (Rule Machine, Room Lighting, Basic Rules, Visual Rules Builder), its "Rule not found" error names the app type and points at the native tool: hub_get_app_config to read it, hub_set_rule(operation='update') or hub_set_rule(operation='form') to modify it, hub_delete_native_app to delete it, and, for Rule Machine only, hub_call_rule to run it. The hint is best-effort: if the hub's app list can't be read, you get a plain "Rule not found".
+If a custom-rule tool that takes a rule id (get, export, clone, update, delete, test) is given the id of a Hubitat built-in rule app (Rule Machine, Room Lighting, Basic Rules, Visual Rules Builder), its "Rule not found" error names the app type and points at the native tool: hub_get_app_config to read it, hub_set_rule to modify a Rule Machine rule, hub_set_visual_rule a Visual Rule and hub_set_native_app the others, hub_delete_native_app to delete it, and, for Rule Machine only, hub_call_rule to run it. The hint is best-effort: if the hub's app list can't be read, you get a plain "Rule not found".
 
 ### hub_create_custom_rule
 
@@ -874,11 +874,11 @@ Files download from http://<hub IP>/local/<filename> (`downloadUrlBase` in hub_l
 - hub_read_file, hub_write_file and hub_delete_file act on root files only: a name with `/` is refused, and a folder name is refused as a folder ("is a folder, not a file").
 
 **Chunked reading:**
-- `offset` (character offset, 0 or more) and `length` (1-60000, default 30000); follow `nextOffset` while `hasMore` is true. Whole numbers sent as decimals (3.0) are accepted. Each chunk downloads the whole file on the hub, so a larger `length` means fewer downloads, but quotes, backslashes, newlines and non-ASCII characters cost several bytes each on the wire once JSON-escaped. On `responseTooLarge`, call again at the same `offset` with a smaller `length`.
+- `offset` (character offset, 0 or more) and `length` (1-60000, default 30000); follow `nextOffset` while `hasMore` is true. Offsets count UTF-16 units, so most emoji take two; a pair that a chunk boundary falls in goes whole to the chunk it starts in, so `offset` and `chunkLength` can differ by one from what you asked. Whole numbers sent as decimals (3.0) are accepted. Each chunk downloads the whole file on the hub, so a larger `length` means fewer downloads, but quotes, backslashes, newlines and non-ASCII characters cost several bytes each on the wire once JSON-escaped. On `responseTooLarge`, call again at the same `offset` with a smaller `length`.
 
 **Errors and retries:** every failure is an error result (`isError: true`, `success: false`). A successful result that is too large to send is not a failure: it comes back as a `responseTooLarge` envelope with a `suggestion` and no `isError` (an oversized error result keeps `isError: true`); for hub_read_file, follow Chunked reading above (same `offset`, smaller `length`). Reading or deleting a root file that does not exist says "does not exist in File Manager" and changes nothing. Writing a file's current content again writes nothing (`unchanged: true`), so a retried write is safe. A delete retried after a dropped response reports "does not exist" when the first call already deleted it, so check its backup copy with hub_list_files(filter: '<base>_backup_'). A write whose current content cannot be read is refused rather than overwritten, since its backup copy could not be taken. Retry once the read recovers, write under a new name, or save the current content from `directDownload`, then upload the new content over the file in Settings > File Manager (downloading the file does not make a retried write succeed). A delete of a listed file whose content cannot be read (unless the load limiter refused the download, which refuses the delete) still goes ahead with no backup copy and a `warning`: refusing would leave no way to remove a corrupt file, while a write has a new name as its workaround. If the listing also fails while a delete checks a file it could not download, the delete goes ahead with a `warning` that existence could not be checked and the file may not have existed (the hub's delete does not fail on a missing name). If the listing fails and the backup index is not loaded yet, the delete is refused before anything changes; retry once File Manager answers. Send writes and deletes of the same file one at a time.
 
-**Backup copies:** hub_write_file (when it overwrites different content) and hub_delete_file first copy the file to `<name>_backup_<yyyyMMdd-HHmmss-SSS><ext>` (older copies use `<yyyyMMdd-HHmmss>`). hub_delete_file takes none for a file that is itself a backup (a name containing `_backup_` or starting `mcp-backup-`, `mcp-rm-backup-` or `mcp-prerestore-`). If that copy cannot be written, hub_write_file writes nothing and returns `success: false`; hub_delete_file deletes anyway with a `warning`. After the write or delete succeeds, the newest 5 copies of each file name are kept; older copies of that same name are deleted and listed in `removedOldBackups`. A failed listing or delete leaves them and adds `pruneWarning`. To recover a text file, read its copy with hub_read_file (every chunk, following `nextOffset`) and write it back with hub_write_file; for a binary file, download `backupDownload` and upload it in Settings > File Manager.
+**Backup copies:** hub_write_file (when it overwrites different content) and hub_delete_file first copy the file to `<name>_backup_<yyyyMMdd-HHmmss-SSS><ext>` (older copies use `<yyyyMMdd-HHmmss>`). hub_delete_file takes none for a file that is itself a backup (a name ending `_backup_<timestamp><ext>` as above, or a name the server gives its own backups: `mcp-backup-<type>-<id>.groovy`, `mcp-prerestore-<type>-<id>.groovy`, `mcp-rm-backup-<ruleId>-<timestamp>.json`, `mcp_rule_backup_<name>_<timestamp>.json`, `mcp-backup-index.json` or `mcp-backup-index.corrupt-<timestamp>.json`; the first three can also carry `-<uuid>` before the extension). If that copy cannot be written, hub_write_file writes nothing and returns `success: false`; hub_delete_file deletes anyway with a `warning`. After the write or delete succeeds, the newest 5 copies of each file name are kept; older copies of that same name are deleted and listed in `removedOldBackups`. A failed listing or delete leaves them and adds `pruneWarning`. To recover a text file, read its copy with hub_read_file (every chunk, following `nextOffset`) and write it back with hub_write_file; for a binary file, download `backupDownload` and upload it in Settings > File Manager.
 
 ### hub_list_files
 
@@ -1063,7 +1063,8 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
 ### hub_read_apps_code — installed-app reads
 
 - **hub_list_apps(scope='instances')** lists every installed app, disabled ones included, as a flat tree with `parentId` pointers. Built-in apps have `user=false`, user-installed apps `user=true`. A hidden parent is left out and its children move up to the nearest visible ancestor. `filter`: `builtin`, `user`, `disabled`, `parents` (apps with children, such as Rule Machine), `children` (individual rules and scenes). `appTypeId` is the type's code-class id, the same id as its scope='types' row, `hub_get_source(type='app', id)` and the hub's /app/editor/<id> page, or null when the hub omits it. Some built-in child types (Rule-5.1) are missing from scope='types'; for those, the parent's appTypeId names the parent app. A retired app type carries `deprecated: true`.
-- **hub_list_apps(scope='types')** lists community types (Apps Code, first) and built-in types. Each row adds `system`/`isBuiltIn` (true for built-in) and `menu`, the Apps/Automations/Integrations tab the type declares, null when it declares none or for a community type outside the hub's apps catalog (a child-app template). If the catalog read fails, community types still list, with `menu` null, no built-ins and a note.
+- **hub_list_apps(scope='types')** lists community types (Apps Code, first) and built-in types. Each row adds `system`/`isBuiltIn` (true for built-in) and `menu`, the Apps/Automations/Integrations tab the type declares, null when it declares none or for a community type outside the hub's apps catalog (a child-app template). If the catalog read fails, community types still list, with `menu` null, no built-ins and a note. `filter` and `includeHidden` apply to scope='instances' only: scope='types' refuses any `filter` and `includeHidden=true`. When the Apps Code list itself cannot be read the call returns success:false; nothing is listed from elsewhere.
+- **hub_list_libraries** rows carry `usedByAppTypes` and `usedByDeviceTypes` as the hub's Libraries Code page shows them: text naming the app and driver types that include the library, empty when none do. `lastModified` is when its code was last saved. Read its source with hub_get_source(type='library', id).
 - **hub_get_app_config** renders one page as opening it in the UI does, which runs the app's page code.
   - The page's links are in `page.hrefs`: `{page, title}` for a sub-page, `{url, title}` for an external link, with the summary the page prints under a link as `description`. A sub-page's own links are in its `page.hrefs` (Room Lighting's optionsOnPage is linked from onMeansPage). A linked page's inputs are not in `sections`: read them with `pageName`.
   - `controls` are the page's buttons and links as hub_set_rule(operation='form') (Rule Machine) or hub_set_native_app(operation='form') returns them; activate one there by passing its controlId as a step's activate value after opening the same page.
@@ -1105,14 +1106,14 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
 Rule runtime control surface (hub_list_rules = Read master; hub_call_rule and the private boolean = Write master):
 (hub_list_rules, hub_call_rule, hub_set_rule_private_boolean and hub_get_rule are also in hub_manage_rule_machine, with hub_set_rule. The reads hub_list_rules and hub_get_rule are also in hub_read_rules.)
 
-- **hub_list_rules** — lists Rule Machine 5.x rules, each with a live **status** ("active" | "paused" | "stopped" | "disabled" | "unknown"), the **disabled** and **paused** booleans (omitted when unknown) and, only when detected, **requiredExpressionFalse: true**.
+- **hub_list_rules** — lists Rule Machine 5.x rules and Visual Rules, each with its **kind** ("ruleMachine" | "visualRule", which adds **version**), a live **status** ("active" | "paused" | "stopped" | "disabled" | "unknown"), the **disabled** and **paused** booleans (omitted when unknown) and, only when detected, **requiredExpressionFalse: true**.
   - **disabled** is the app's red-X flag from /hub2/appsList.
   - **paused** and **stopped** come from Rule Machine's name decoration: the text the appsList name adds to the RMUtils label ("(Paused)", "(Stopped)", "(Required Expression false)"), compared with markup stripped, sets the flag; a rule literally named "... (Paused)" is not flagged. Labels and names come back without the decoration.
   - The name shows one decoration at a time, so a decorated row also reads that rule's own paused/stopped state. If that read fails, or a flag is stored as neither true nor false, the name decides and the row carries **statusSource: "name"** (ids in **statusSourceNote**). The decoration refreshes when the rule's page renders, which hub_call_rule's stop, start, pause and resume do (its note says when they did not); a stop made elsewhere shows once the page is next opened (hub_get_app_config(appId: <ruleId>) opens it).
   - **status** precedence is disabled > stopped > paused > active; the booleans stay independent (a paused rule disabled later reads disabled:true, paused:true, status:"disabled").
   - **unknown**: when /hub2/appsList cannot be read, every rule is unknown, the list is unfiltered (deleted rules may linger) and the result carries **statusNote**; when one rule's entry lacks data, only that rule is unknown.
-  - For one rule's state call hub_get_rule. Button Rules, Basic Rules and other classic apps (Room Lighting, Notifier, Button Controllers) are listed, with their disabled flag, by hub_list_apps (scope='instances'; nameFilter matches the app type too, so 'Button Rule' finds Button Rules), and Visual Rules by hub_get_visual_rule.
-- **hub_call_rule** — run, stop, start, pause or resume one or more rules (ruleId takes an id or an array): Rule Machine rules and Button Rules, and Visual Rules for pause, resume and (Visual Rule Builder 2.0 only) actions. Each rule is acted on in turn, with per-rule results and failedRuleIds on a partial batch (and remainingRuleIds for a 2025-11-25 client the time budget stopped); see hub_call_rule below.
+  - For one rule's state call hub_get_rule. Button Rules, Basic Rules and other classic apps (Room Lighting, Notifier, Button Controllers) are listed, with their disabled flag, by hub_list_apps (scope='instances'; nameFilter matches the app type too, so 'Button Rule' finds Button Rules). A Visual Rule is never stopped, and a rule whose document the hub stored but did not activate still lists as active: the app list does not say, so read **activated** with hub_get_visual_rule. When /hub2/appsList cannot be read, Visual Rules are not listed and the result carries **visualRulesNote**.
+- **hub_call_rule** — run, stop, start, pause or resume one or more rules (ruleId takes an id or an array): Rule Machine rules and Button Rules, and Visual Rules for pause, resume and actions (Visual Rule Builder 1.0 rules are refused). Each rule is acted on in turn, with per-rule results and failedRuleIds on a partial batch (and remainingRuleIds for a 2025-11-25 client the time budget stopped); see hub_call_rule below.
 - **hub_set_rule_private_boolean** — set the private boolean of one or more Rule Machine rules in one RMUtils dispatch (ruleId takes an id or an array; Boolean or lowercase "true"/"false" only); hub_get_rule reads it as health.privateBoolean. Each rule's flag is read back for up to two seconds after the dispatch; a rule whose flag does not show the value returns success:false with `unconfirmedRuleIds`. A call naming a disabled rule is refused whole before the dispatch, since a disabled rule ignores it. It is the only rule tool that dispatches through RMUtils, so the per-app load limiter can refuse it; a refusal changes nothing, and resetting the app runtime statistics (hub_delete_logs(mode='appRuntimeStats', confirm=true)) then retrying clears it.
 - Every id is checked before anything is dispatched: an id with no app, or an app that is not a rule (the Rule Machine parent app, a Basic Rule, any other app), refuses the whole call, a batch included; a lookup that fails refuses it too, with success:false. The refusal names the tools that list each kind of rule id.
 
@@ -1150,6 +1151,7 @@ For BACKUP enumeration and restore, use the unified **hub_list_backups** (in hub
 
 - For `include='all'`, each entry is tagged `bucket=system|virtual|user`.
 - `include='all'` always pages, 50 per page: a call without a cursor returns the first page with `total`, and `nextCursor` while more follow; pass each `nextCursor` back until it is absent. Use `nameFilter` to find one driver without walking the pages; it filters the whole catalog before paging. `include='user'` returns the whole list unless a cursor is given.
+- A driver list the hub does not return, or returns in an unexpected shape, gives success:false with a note; retry rather than reading an empty list as "no drivers".
 - For an `include='all'` entry, its **id** is the driver-type id to pass to `hub_create_device`, while `hub_manage_virtual_device(customDriver={namespace, name})` takes that same entry's **namespace + name** (not the id).
 
 
@@ -1157,7 +1159,7 @@ For BACKUP enumeration and restore, use the unified **hub_list_backups** (in hub
 
 `action` (required; a call without it is refused) selects what to do:
 
-- **`actions`**: run the rule's actions directly. A Rule Machine rule's (or Button Rule's) Run Actions button (`runAction`) is clicked, which runs its actions without its triggers or Required Expression; conditions inside the actions (IF blocks, conditional actions) are still evaluated. Rule Machine runs nothing for a paused rule, so a paused Rule Machine rule or Button Rule is not clicked and returns success:false (`dispatched:false`, `paused:true`; in a batch the note says it was not run); resume it first with `resume`. When the paused state cannot be read the click is sent anyway, and the row carries `pausedUnread:true` and a `note` saying so (in a batch, the top-level note names those rules; a batch continued across responses can name only the last part's, so read the per-rule `paused`/`pausedUnread` flags in `results`); check with hub_get_rule. A Visual Rule Builder 2.0 rule runs through its builder's run endpoint, whose conditions still pick the branch, and a run the hub declines comes back as success:false with the hub's own message. A Visual Rule Builder 1.0 rule has no run button, so `actions` naming one refuses the whole call before anything runs; pause and resume work on it.
+- **`actions`**: run the rule's actions directly. A Rule Machine rule's (or Button Rule's) Run Actions button (`runAction`) is clicked, which runs its actions without its triggers or Required Expression; conditions inside the actions (IF blocks, conditional actions) are still evaluated. Rule Machine runs nothing for a paused rule, so a paused Rule Machine rule or Button Rule is not clicked and returns success:false (`dispatched:false`, `paused:true`; in a batch the note says it was not run); resume it first with `resume`. When the paused state cannot be read the click is sent anyway, and the row carries `pausedUnread:true` and a `note` saying so (in a batch, the top-level note names those rules; a batch continued across responses can name only the last part's, so read the per-rule `paused`/`pausedUnread` flags in `results`); check with hub_get_rule. A Visual Rule runs through its builder's run endpoint, whose conditions still pick the branch, and a run the hub declines comes back as success:false with the hub's own message.
 - **`stop`**: halt the rule's in-progress actions (Rule Machine only).
 - **`start`**: restart a stopped rule (clears stopped and re-initializes it; the private boolean is unchanged; Rule Machine only).
 - **`pause`** / **`resume`**: pause or resume the rule; a paused rule does not fire on its triggers. A Rule Machine rule's Pause button (`pausRule`) is clicked; a Visual Rule is paused through its builder's pause endpoint, and its paused state is read again afterwards, so an endpoint success that left it unchanged returns success:false.
@@ -1177,9 +1179,9 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 
 `health` has the same shape here, in hub_set_rule's read and in the update pre-check:
 
-- `ruleFormat` says what was inspected: `rm` (any Rule Machine rule or Button Rule) / `vrb-graph` / `vrb-classic` / `basic-rule` / `button-controller` / `classic-app`.
+- `ruleFormat` says what was inspected: `rm` (any Rule Machine rule or Button Rule) / `vrb-graph` (Visual Rule 2.0) / `basic-rule` / `button-controller` / `classic-app`.
 - **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken before then. `brokenRows` (`[{kind: trigger|condition|action, id, text}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine draws as broken: a trigger or condition it draws empty (its device is gone), whether or not anything uses it, and an action whose line carries a `**Broken Action**` or `**Broken Condition**` marker, one gated on such a condition included. Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. `id` is the row's native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`); `text` is its current text as Rule Machine draws it, markup included (`""` for a trigger or condition); a credential-named URL query parameter and a lock or keypad action's parameter of four or more digits in it read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread (as on a disabled rule); checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
-- **Visual Rules Builder**: the engine's own verdict, a graph rule's `validationErrors` (broken when non-empty), and its pause state from its builder, with the rule's own name as `label`.
+- **Visual Rules Builder**: the engine's own verdict, a 2.0 rule's `validationErrors` (broken when non-empty), and its pause state from its builder, with the rule's own name as `label`. A 1.0 rule reads `unreadable` with `ruleFormat` null and an issue saying how to migrate it.
 - **Other apps** (Basic Rule, Button Controller, Room Lighting, user and community apps): label, red-X flag and the state flags below; `broken` is null.
 - `paused`, `stopped` and `privateBoolean` come from the app's state on its App Status page. A Rule Machine rule with no `paused` or `stopped` entry reads `false`, and so does a Basic Rule with no `paused` entry; for an app whose state has no flag, or when the status page cannot be read, the name's "(Paused)" or "(Stopped)" decoration is used. `privateBoolean` has no such fallback. An entry stored as neither true nor false reads null with a `checkErrors` entry. `label` has the decoration removed. `disabled` is the red-X flag.
 - `eventSubscriptionCount` and `scheduledJobCount` count the app's live subscriptions and scheduled jobs from the same read; the lists themselves come from hub_get_app_config(includeStatus=true).
@@ -1191,8 +1193,8 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 
 The `force` flag selects which hub admin-layer endpoint performs the delete:
 
-- **force=false (default)** — soft delete via `/installedapp/delete`. The hub refuses if the app has child apps or devices; the response includes `hubMessage` explaining why.
-- **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. No child safety checks.
+- **force=false (default)** — soft delete via `/installedapp/delete`. Refused before any backup or delete when the app has child apps or child devices: the hub deletes them with it, and the backup does not hold them. If the hub itself refuses, `hubMessage` says why.
+- **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. Child apps and child devices are deleted too; the note names them.
 
 
 ### hub_list_hpm_packages
@@ -1243,66 +1245,15 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
 - `parentHintAppId` seeds the cloner instance from an existing rule under the target parent (e.g. another RM rule for an RM import). It has no semantic effect on the imported rule beyond placing it under the same parent.
 - Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 
-## Visual Rules Builder reference (`hub_get_visual_rule` / `hub_set_visual_rule` / `hub_delete_visual_rule`)
+## Visual Rules reference (`hub_get_visual_rule` / `hub_set_visual_rule`)
 
-Visual Rules Builder (VRB) is the PRIMARY rule engine for new automations; each rule is stored as ONE clean JSON definition (no wizard, no settings[] protocol). A VRB rule is: one or more trigger events (OR semantics — any one of them fires the rule), a condition gate, and then/else action branches; VRB 2.0 adds AND **or** OR condition gates and a common action tail that runs after whichever branch was taken. For Rule Machine structures and native editor controls use hub_set_rule. Inspect unsupported complex variants in the native editor before authoring them.
+A Visual Rule is one rule made in the hub's Visual Rules Builder: triggers (any one fires it), a condition gate, then/else actions and a common tail. Each rule is ONE JSON document, the same one the builder edits. The tools pass that document through unchanged; the hub validates it and answers with its own errors.
 
-One installed VRB app holds exactly ONE connected rule; independent workflows go in separate rules.
+- List: `hub_list_rules` returns Visual Rules beside Rule Machine rules (`kind: 'visualRule'`, `version` '2.0' or '1.0', `status`).
+- Read: `hub_get_visual_rule(ruleId)` returns `name`, `version`, `paused`, `definition` (the hub's document), `activated` (the hub has a live runtime for it; a rule whose device was deleted later can stay activated and list `validationErrors`; a paused rule keeps it but starts no new runs; one already waiting may still finish), `validationErrors`, `validationIssues`, `referencedDeviceIds`, `revision` and `ruleAppCount` (`includeRuleApps: true` lists `ruleApps`, the apps a `runRule` action may target). A disabled rule also reads: it has `disabled: true` and no `activated`.
+- Write: `hub_set_visual_rule` (below). Pause, resume and run: `hub_call_rule`. Delete: `hub_delete_native_app`, which saves a backup first.
 
-### `format` and `version`
-
-Every rule this tool writes is a Visual Rule Builder 2.0 rule (`format: 'graph'`, `{version: 1, nodes: [...], edges: [...]}`), created from an **editor form** (recommended) or a graph definition.
-
-The hub keeps Visual Rule Builder 1.0 rules (`format: 'classic'`, `{whenNodes, thenNodes, elseNodes}`) read-only, so a rename or a new definition for one is refused: use the hub's migration tool to move it to 2.0 first. Every single-rule read returns `format`, and list mode returns `version` (`'2.0'` / `'1.0'`, from the hub's own child app type, omitted when unparseable).
-
-A classic node-list is still accepted as a `definition`: it is translated into a 2.0 rule, and the response says so with `translatedFrom: 'classic'`. The 1.0 builder's unfinished "click to edit" rows (`sampleTrigger` / `sampleCondition` placeholders, which the 2.0 validator refuses) are dropped from the translation and reported in `preflightWarnings`. A classic definition's key set is closed to `whenNodes`/`thenNodes`/`elseNodes` (a misspelled key is refused, not read as "none"), except that the flat body a `hub_get_visual_rule` read returns can be fed straight back: its `success`/`appId`/`format`/`name`/`rawName`/`rulePaused`/`promptHistory` keys are ignored and the top-level `name`/`paused` arguments govern.
-
-### List mode (`hub_get_visual_rule` with no appId)
-
-One entry per rule: `{appId, name, version, disabled, paused}`. `disabled` is the red-X flag; `paused` is read from the hub's own red-span "(Paused)" decoration on the listed name, which is removed (a rule the user named "... (Paused)" keeps that text and is not read as paused). For the authoritative pause state read the single rule — its `rulePaused` comes straight from the builder JSON. An OMITTED `paused`, `disabled` or `version` means it was undeterminable from the node data; it is never asserted false when it cannot be read.
-
-### RECOMMENDED input: the editor form
-
-The editor form is the same decomposition the hub's own Rule Builder 2.0 UI edits. It carries no merge nodes, no edges and no ports — those are generated for you, exactly as the builder generates them:
-
-```text
-{
-  "triggers":      [ {"type": "<triggerType>", "config": {...}}, ... ],
-  "conditions":    [ {"type": "<conditionType>", "config": {...}}, ... ],
-  "decisionType":  "all" | "any",
-  "thenActions":   [ {"type": "<actionType>", "config": {...}}, ... ],
-  "elseActions":   [ ... ],
-  "commonActions": [ ... ]
-}
-```
-
-- `decisionType` defaults to `all` (every condition must pass); `any` is the OR gate and needs at least one condition. An empty `conditions` list with `all` is an unconditional rule.
-- Node `id`s are optional — omit them and stable ids are generated (`trigger-1`, `condition-1`, `then-1`, `else-1`, `common-1`).
-- `commonActions` runs after whichever branch executed; supply it only when you want that tail.
-
-**Worked create** — motion OR a mode change, gated on weekday AND after dark, dim the hall on the true branch, turn it off on the false branch, and notify either way:
-
-```text
-hub_set_visual_rule(name="Hall light", confirm=true, definition={
-  "triggers": [
-    {"type": "motion", "config": {"motionSensors": [101], "motionSensorEvent": "Motion starts"}},
-    {"type": "systemMode", "config": {"modes": [2]}}
-  ],
-  "conditions": [
-    {"type": "daysOfWeek", "config": {"daysOfWeek": [1,2,3,4,5]}},
-    {"type": "timeIsBetween", "config": {"triggerCondition": "sunsetToSunrise"}}
-  ],
-  "decisionType": "all",
-  "thenActions":   [{"type": "setBrightness", "config": {"dimmers": [201], "brightness": 45}}],
-  "elseActions":   [{"type": "turnOff", "config": {"switches": [201]}}],
-  "commonActions": [{"type": "sendNotification", "config": {"notificationDevices": [301], "notificationMessage": "Hall rule ran"}}]
-})
-```
-
-**Edit flow** — read, modify, send back. `hub_get_visual_rule(appId=N)` returns `editor` alongside `definition`; change that map and pass it as `definition`. Keep its `structureIds` so the merge/decision node ids (and a `branchMerge` whose common tail you emptied) survive the edit unchanged. The definition always replaces the rule WHOLESALE; there is no partial patch.
-If a stored graph cannot be decomposed into the editor form, the read returns `editorError` in place of `editor` and keeps the raw `definition`.
-
-### The graph document (what actually goes on the wire)
+### The document
 
 ```text
 {"version": 1,
@@ -1310,133 +1261,47 @@ If a stored graph cannot be decomposed into the editor form, the read returns `e
  "edges": [{"from": "...", "to": "...", "port": "next|true|false"}, ...]}
 ```
 
-Conditions are NOT flow nodes — they are nested in the one decision node as `{"id", "type", "config"}` entries (no `kind`) under `config.conditions`. Topology:
+- Structure nodes: exactly one `{kind: "merge", type: "triggerMerge"}` and one `{kind: "decision", type: "all"|"any"}`; at most one `{kind: "merge", type: "branchMerge"}` before a common tail. The builder's ids are `trigger-merge`, `decision`, `branch-merge`.
+- Edges: every trigger -> triggerMerge (`next`); triggerMerge -> decision (`next`); decision -> first THEN action (`true`) and first ELSE action (`false`); each action -> the next (`next`); the last action of each branch may go to the branchMerge (`next`), which leads on (`next`) through the common actions. With a branchMerge, both branches must reach it: a branch without actions needs its own decision -> branchMerge edge (`true` for an empty THEN, `false` for an empty ELSE).
+- Conditions are not nodes: they sit in the decision as `config.conditions: [{id, type, config}]` (no `kind`). `all` needs every condition, `any` at least one (and needs at least one condition); an empty list is unconditional.
+- Every per-type field lives in `config`; device fields are lists of device ids (`hub_list_devices`) except `pushButton`'s `button`, which is one id, mode fields mode ids (`hub_list_modes`), times `HHmm` strings ("0730"). Names are never accepted in place of ids.
+- Type names (the hub says a type is unsupported but not which ones exist):
+  - Triggers: switch, motion, contact, presence, button, lock, garageDoor, temperature, humidity, illuminance, power, water, smoke, co, acceleration, shock, alarm, timeOfDay, sunriseSunset, systemMode.
+  - Conditions: timeIsBetween, daysOfWeek, systemModeCondition, thermostatModeCondition; with the suffix `Condition` (switchCondition): motion, contact, presence, acceleration, water, smoke, co, temperature, humidity, illuminance, power, switch, lock, garageDoor.
+  - Actions: turnOn, turnOff, toggle, setBrightness, setColorTemp, setColor, setLightEffect, lock, unlock, turnOnAlarm, turnOffAlarm, openValve, closeValve, openGarageDoor, closeGarageDoor, openWindowShade, closeWindowShade, setShadePosition, pushButton, sendNotification, speakNotification, controlPlayer, controlThermostat, setFanSpeed, setMode, setModeUnlessAway, exitAwayMode, runRule, wait, cancelWait, repeatAction, sample.
+- Find a type's `config` fields by sending it: `validationErrors` names each missing or wrong field with the values it accepts. An unknown `config` key is stored and ignored, with no error. `hub_get_visual_rule` on a rule built in the hub's builder shows a working document to copy from.
+
+Example: a switch turning on dims a light after sunset, otherwise turns it off.
 
 ```text
-trigger --+
-trigger --+--> triggerMerge --> decision --true--> linear THEN chain --+
-trigger --+                              --false-> linear ELSE chain --+--> optional branchMerge --> linear common chain
+hub_set_visual_rule(name="Hall light", confirm=true, definition={
+  "version": 1,
+  "nodes": [
+    {"id": "t1", "kind": "trigger", "type": "switch", "config": {"switches": [59], "switchEvent": "Turns on"}},
+    {"id": "trigger-merge", "kind": "merge", "type": "triggerMerge", "config": {}},
+    {"id": "decision", "kind": "decision", "type": "all", "config": {"conditions": [
+      {"id": "c1", "type": "timeIsBetween", "config": {"triggerCondition": "sunsetToSunrise"}}]}},
+    {"id": "a1", "kind": "action", "type": "setBrightness", "config": {"dimmers": [201], "brightness": 45}},
+    {"id": "a2", "kind": "action", "type": "turnOff", "config": {"switches": [201]}}],
+  "edges": [
+    {"from": "t1", "to": "trigger-merge", "port": "next"},
+    {"from": "trigger-merge", "to": "decision", "port": "next"},
+    {"from": "decision", "to": "a1", "port": "true"},
+    {"from": "decision", "to": "a2", "port": "false"}]})
 ```
 
-Ports by source: trigger `next`, `triggerMerge` `next`, decision `true` / `false`, action `next`, `branchMerge` `next`. Default structure ids are `trigger-merge`, `decision`, `branch-merge`. `branchMerge` is merge-any continuation, not a synchronization barrier — only the branch that ran continues through it.
+### Version 1.0 rules
 
-Pre-flight validation runs BEFORE anything is created or saved; on failure the call is rejected as an `isError` validation result whose message lists every structural problem it can establish (node reachability is judged only once every branch chain walked to its end), and no child app is created. It rejects a `version` other than the integer 1; a non-array `nodes`/`edges`; a blank, duplicate, or unknown-in-an-edge node id; a `kind` outside trigger/merge/decision/action; a missing or non-object `config`; zero triggers; anything but exactly one `triggerMerge` and one decision; a second `branchMerge`; an `any` decision with no conditions; duplicate condition ids; a wrong or duplicated port, or two edges leaving one node on the same port (fan-out); a node reached by more than one path (the two structural exceptions: trigger paths converge only at the triggerMerge, and the then/else branches rejoin only at the branchMerge); a declared node the flow never reaches; a branch that fails to reach the branchMerge when one exists; a trigger not wired to the trigger merge, or a trigger merge not wired to the decision; a non-action node in a branch chain; and cycles. It does NOT check config CONTENTS (device ids, enum spelling, ranges), and it does not refuse a trigger/condition/action `type` outside the catalogs below — newer firmware may know it, so on CREATE that comes back as `preflightWarnings` (so does a rule with no action on any branch) and the hub validator owns the verdict, answering with its own `validationErrors` on the save. On EDIT a running rule is at stake, so a type name this build does not know is refused unless the rule already uses it (the hub having accepted it is the oracle). The editor form's key set is closed: a misspelled key (`conditons`) is refused rather than silently read as "none".
+Not supported: the hub keeps 1.0 rules read-only. `hub_list_rules` lists them with `version` '1.0', `hub_get_rule` reports it as unreadable, and the other rule tools refuse one. Its owner opens the Visual Rules Builder app on the hub and uses its Migrate a 1.0 rule page, which makes a paused 2.0 copy and keeps the original.
 
-### Trigger catalog (2.0)
+### hub_set_visual_rule
 
-Multiple triggers are OR: one matching event enters the decision once.
-
-| `type` | Required config |
-|---|---|
-| `timeOfDay` | `timeOfDay`: HHmm |
-| `sunriseSunset` | `triggerCondition`: beforeSunrise / sunrise / afterSunrise / beforeSunset / sunset / afterSunset; an offset selector also needs the matching `minutesBeforeSunrise` / `minutesAfterSunrise` / `minutesBeforeSunset` / `minutesAfterSunset` |
-| `motion` | `motionSensors`; `motionSensorEvent`: "Motion starts" / "Motion stops" / "Motion stops and stays inactive for..." |
-| `contact` | `contactSensors`; `contactSensorEvent`: "Contact opens" / "Contact closes" / "Contact opens and stays open for..." / "Contact closes and stays closed for..." |
-| `presence` | `presenceSensors`; `presenceSensorEvent`: "Everyone leaves" / "Someone arrives" |
-| `acceleration` | `accelerationSensors`; `accelerationSensorEvent`: "Acceleration or vibration has started" / "... has stopped" / "... has stopped and stayed inactive for..." |
-| `water` | `waterSensors`; `waterSensorEvent`: "Water is leaking" / "Water sensor is dry" |
-| `smoke` | `smokeSensors`; `smokeSensorEvent`: "Smoke is present" / "Smoke has cleared" |
-| `co` | `coSensors`; `coSensorEvent`: "Carbon monoxide is present" / "Carbon monoxide has cleared" |
-| `alarm` | `alarms`; `alarmEvent`: "Alarm turns on" (siren/strobe/both) / "Alarm turns off" |
-| `temperature` | `temperatureSensors`; `temperatureSensorEvent`: "Temperature has risen above..." / "Temperature has fallen below..."; numeric `temperature` |
-| `humidity` | `humiditySensors`; `humiditySensorEvent`: "Humidity has risen above..." / "Humidity has fallen below..."; numeric `humidity` 0-100 |
-| `illuminance` | `illuminanceSensors`; `illuminanceSensorEvent`: "Illuminance has risen above..." / "Illuminance has fallen below..."; nonnegative `illuminance` |
-| `power` | `powerMeters`; `powerMeterEvent`: "Power has risen above..." / "Power has fallen below..." / "Power has become and stayed above..." / "Power has become and stayed below..."; nonnegative `power` |
-| `switch` | `switches`; `switchEvent`: "Turns on" / "Turns off" / "Turns on and stays on for..." / "Turns off and stays off for..." |
-| `button` | `buttons`; `buttonEvent`: "Pushed" / "Held" / "Released" / "Double tapped"; positive `buttonIndex` |
-| `lock` | `locks`; `lockEvent`: "Locked" / "Unlocked" |
-| `shock` | `shockSensors`; `shockSensorEvent`: "Shock has been detected" / "Shock has been cleared" |
-| `systemMode` | `modes` |
-
-"Stays for..." duration fields are prefixed per trigger: `motionStaysMinutes`/`motionStaysSeconds`, `contactStays*`, `accelerationStays*`, `powerStays*`, `switchStays*`. Each countdown is per device; the opposite state cancels only that device's countdown.
-
-### Condition catalog (2.0)
-
-Nested in the decision. A multi-device state or numeric condition is true when ANY selected device matches, except where noted.
-
-| `type` | Required config |
-|---|---|
-| `timeIsBetween` | `triggerCondition`: specificTimes / sunriseToSunset / sunsetToSunrise; `specificTimes` also needs `startTime` + `endTime` (HHmm). Crossing midnight is supported. |
-| `daysOfWeek` | `daysOfWeek`: nonempty ints, 0 = Sunday |
-| `motionCondition` | `motionSensors`; `motionSensorState`: "Motion is active" / "Motion is inactive" |
-| `contactCondition` | `contactSensors`; `contactSensorState`: "Contact is open" / "Contact is closed" |
-| `presenceCondition` | `presenceSensors`; `presenceSensorState`: "Presence is detected" (ALL devices present) / "No presence is detected" (any not present) |
-| `accelerationCondition` | `accelerationSensors`; `accelerationSensorState`: "Acceleration or vibration is detected" / "No acceleration or vibration is detected" |
-| `waterCondition` | `waterSensors`; `waterSensorState`: "Water leak is detected" / "Water sensor is dry" |
-| `smokeCondition` | `smokeSensors`; `smokeSensorState`: "Smoke is detected" / "Smoke is cleared" |
-| `coCondition` | `coSensors`; `coSensorState`: "Carbon monoxide is detected" / "Carbon monoxide is cleared" |
-| `temperatureCondition` | `temperatureSensors`; `temperatureSensorState`: "Temperature is above..." / "Temperature is below..."; numeric `temperature` |
-| `humidityCondition` | `humiditySensors`; `humiditySensorState`: "Humidity is above..." / "Humidity is below..."; numeric `humidity` 0-100 |
-| `illuminanceCondition` | `illuminanceSensors`; `illuminanceSensorState`: "Illuminance is above..." / "Illuminance is below..."; nonnegative `illuminance` |
-| `powerCondition` | `powerMeters`; `powerMeterState`: "Power is above..." / "Power is below..."; nonnegative `power` |
-| `switchCondition` | `switches`; `switchState`: "Turned on" / "Turned off" |
-| `lockCondition` | `locks`; `lockState`: "Locked" (ALL locked) / "Unlocked" (any unlocked) |
-| `thermostatModeCondition` | `thermostats`; `thermostatMode`: auto / cool / heat / "emergency heat" / off |
-| `systemModeCondition` | `modes` |
-
-Threshold equality is neither above nor below.
-
-### Action catalog (2.0)
-
-| `type` | Required config |
-|---|---|
-| `turnOn` / `turnOff` / `toggle` | `switches` |
-| `setBrightness` | `dimmers`; `brightness` 0-100 |
-| `setColorTemp` | `colorTempBulbs`; positive `colorTemp` |
-| `setColor` | `colorBulbs`; `color` object with numeric `h`, `s`, `b` (each 0-100) |
-| `setLightEffect` | `effectDevices`; positive `effectId` advertised by every selected device |
-| `lock` / `unlock` | `locks` |
-| `turnOnAlarm` / `turnOffAlarm` | `alarms` |
-| `openValve` / `closeValve` | `valves` |
-| `openGarageDoor` / `closeGarageDoor` | `garageDoors` |
-| `openWindowShade` / `closeWindowShade` | `windowShades` |
-| `pushButton` | single `button`; `buttonAction`: Push / Hold / Release / "Double Tap"; positive `buttonIndex` |
-| `sendNotification` | `notificationDevices`; nonblank `notificationMessage` |
-| `speakNotification` | `speechDevices`; nonblank `speakMessage` |
-| `controlPlayer` | `musicPlayers`; `musicPlayerAction`: previousTrack / play / pause / nextTrack / volumeUp / volumeDown / mute / unmute / togglePlayPause / toggleMuteUnmute / stop / setVolume (setVolume also needs `musicPlayerVolume` 0-100) |
-| `controlThermostat` | `thermostats`; at least one of `setThermostatMode` / `setThermostatFanMode` / `setThermostatHeatingSetpoint` / `setThermostatCoolingSetpoint` plus its matching `thermostatMode` / `thermostatFanMode` / `thermostatHeatingSetpoint` / `thermostatCoolingSetpoint` |
-| `setFanSpeed` | `fans`; nonblank `fanSpeed` supported by every selected device (low / medium-low / medium / medium-high / high / on / off / auto) |
-| `setMode` / `setModeUnlessAway` | `mode` (single mode id) |
-| `exitAwayMode` | no config |
-| `runRule` | positive `appId`; invokes that app's `runRule()`. A rule cannot target itself, and VRB2 does not detect indirect cycles across rules. |
-| `wait` | `minutes`, `seconds` — suspends this execution and resumes at the next edge |
-| `cancelWait` | no config — cancels every pending wait in this app |
-| `sample` | no config, intentional no-op |
-
-A per-device command failure is logged and does not stop the rest of the branch. Waits survive a restart but are cancelled when the graph changes; pausing does not stop a branch already running.
-
-### Common value formats
-
-- Device fields: nonempty arrays of positive device ids (`hub_list_devices`); numeric strings accepted, duplicates rejected. Mode fields: mode ids (`hub_list_modes`); `mode` is a single id. Always ids, never names.
-- Times: four-digit 24-hour `HHmm` strings, e.g. "0730", "2215" — no colon. Durations: integer `minutes` / `seconds`, positive and under 24 hours.
-- Numeric thresholds are JSON numbers, never numeric strings. Percentages are integers 0-100.
-- Enum labels are EXACT and case-sensitive, including the trailing "..." where the table shows one — protocol values, not display text.
-
-### Save semantics: stored vs activated
-
-VRB2 separates STORAGE from ACTIVATION. A document that fails the hub's own validation is still STORED — as an inactive draft — and the rule stops running until it is fixed. So on a graph rule:
-
-- `success` / `verified` — the write landed and the read-back confirmed name, pause state and node counts.
-- `activated` — whether the rule actually RUNS. `false` with a non-empty `validationErrors` is an inactive draft; `false` with an empty list means the hub stored the document but reports no live runtime (an `activationError` is passed through when the hub gives one). The response note says which.
-- `validationErrors` — the hub's human-readable problems. `validationIssues` is the same list in editor form (`{nodeId, field, message}`) so you can highlight the offending node, and `referencedDeviceIds` lists the devices the graph touched.
-- `revision` (reads and writes) — the hub's opaque optimistic-concurrency token for the stored document. `ruleApps` (reads with `includeRuleApps: true`; otherwise `ruleAppCount`) lists the installed apps a `runRule` action can legally target. The raw `ruleJson` string is left out of a read whose `definition` parsed. `runtimeGraph` (reads) summarizes the live runtime, and is absent when nothing is active.
-- `createRoute` (create and restore-recreate) — always `createchild`, the Visual Rules Builder app's own route for a new 2.0 rule. On a hub that does not have that app yet, the create adds it first, the same as Automations > Add Automation in the hub UI. `createRouteNote` appears beside it when the child route answered with a redirect to the new rule's builder page instead of a configure Location (the id was adopted from that redirect).
-- Every field in the two bullets above is OPTIONAL on the wire and appears only when the firmware sends it. `hub_get_rule(ruleId)` reads the same verdict later as `health`; for a graph Visual Rule `broken: true` means non-empty `validationErrors`.
-- When the firmware sends them, the hub's own `storedSuccessfully` / `activatedSuccessfully` flags are passed through verbatim. `activatedSuccessfully` takes precedence over the inferred `activated`.
-
-The serialized document is capped at 100,000 UTF-8 bytes; an oversized one is not stored at all. On the wire the graph travels as a JSON STRING inside `{name, ruleJson}` — the tool handles the double-encoding; always pass `definition` as a normal JSON object.
-
-### Classic node-list (translated to 2.0)
-
-`{whenNodes: [...], thenNodes: [...], elseNodes: [...]}`. Every node is flat: `triggerType` (or `actionType`), the per-type field keys, `deviceIds` mirroring the device array, `index` (0-based per list), `type` ("when"/"then"/"else"), optional `description`. The 1.0 field keys match the 2.0 tables with two differences: 1.0 `controlThermostat` uses `setMode`/`mode`, `setFanMode`/`fanMode`, `setHeatingSetpoint`/`heatingSetpoint`, `setCoolingSetpoint`/`coolingSetpoint` (2.0 accepts these legacy names too), and 1.0 has none of the 2.0-only types — the `alarm` trigger, `thermostatModeCondition`, `turnOnAlarm`/`turnOffAlarm`, `setLightEffect`, `setFanSpeed`, `runRule`, and `pushButton`'s `buttonAction`. Example: `{"triggerType": "switch", "switches": [59], "deviceIds": [59], "switchEvent": "Turns off", "index": 0, "type": "when"}` / `{"actionType": "turnOff", "switches": [122], "deviceIds": [122], "index": 0, "type": "then"}`. At least one whenNode must be a REAL trigger — a rule whose only whenNodes are `timeIsBetween`/`daysOfWeek` is refused.
-
-A classic definition is always translated to a 2.0 rule, on create and on edit: whenNodes whose `triggerType` is in the condition catalog become nested conditions, the rest become triggers, thenNodes/elseNodes become the two branches, the decision is `all`, and the response carries `translatedFrom: 'classic'`.
-
-### Delete and recovery
-
-`hub_delete_visual_rule(appId, confirm=true)` is TYPE-GATED: it refuses appIds that are not VRB rules and routes them to `hub_delete_native_app` (Rule Machine rules and other classic apps). The response returns `predeleteDefinition` — the rule as it was — so `hub_set_visual_rule` can recreate it. A full replacement edit likewise returns `previousDefinition`. Pause/resume without touching the definition: `hub_set_visual_rule(appId=N, paused=true|false, confirm=true)`.
-
-`hub_set_visual_rule` (create, edit or pause) and `hub_delete_visual_rule` both require the Write master, `confirm=true` and a hub backup from the last 24 hours.
+- Create: omit `ruleId`, send `name` and `definition`. `paused: true` pauses the new rule before its document is saved, so it never runs first. A hub without the Visual Rules Builder app gets it added.
+- Edit: `ruleId` plus `definition` (a whole replacement, never a patch) and/or `name` (a rename re-saves the stored document under the new name). The rule's pause state is kept. The hub does not save a disabled rule: enable it first with `hub_set_app_disabled`. An edit that sends `definition` returns the document it replaced as `previousDefinition`, when that could be read; one too large for the response is left out and `previousDefinitionOmitted` says so.
+- The hub checks the document before anything is saved. A refused one returns `success: false` with the hub's `validationErrors` and `validationIssues` (`{nodeId, field, message}`): an edited rule keeps its name and document, and a new rule is deleted again (if that delete fails, the note names the rule to delete). A rename checks the stored document too, so a rule that uses a deleted device needs a corrected `definition` with the new name.
+- `success: true` means the hub stored the document; `activated` says whether the hub made it live. `activationError`, `deviceTrackingError`, `revision` and `referencedDeviceIds` are passed through when the hub sends them. A rule stored but not activated is kept and returns `activated: false` with a note.
+- `hub_restore_backup` checks the backup's document the same way, in place when the rule still exists, else as a new rule. It refuses to restore over a disabled rule: enable the rule first with `hub_set_app_disabled`. A delete's reply says in `backup.rollbackScope` when the hub already refuses the document, for example because a device it uses was deleted.
+- Write master, `confirm=true` and a hub backup from the last 24 hours are required. Make tool calls one at a time.
 
 ## Hub Variables
 
@@ -1591,19 +1456,18 @@ Write op. `type` selects the kind: `easy` (default) or `legacy`.
 
 **Pre-flight:** 1) verify the `deviceIds` exist with `hub_list_devices` (for a copy, verify `sourceId` with `hub_list_dashboards`); 2) tell the user what will be created.
 
-- **Easy** — needs >=1 device. The tile toggles (`showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile`, `showTutorial`) default off; `showEdit` and `showNavigation` default on, the hub's own default; theme defaults to `legacy` (the theme name, unrelated to the dashboard kind). The hub's create turns `showEdit` and `showNavigation` on whatever it is sent, so when either is set to `false` the create is followed by an update that turns it off; the result lists them in `offAfterCreate`. If that update fails, the result is still `success: true` with the new `id` and a warning naming the two settings; set them with `hub_update_dashboard`.
+- **Easy** — needs >=1 device. The tile toggles (`showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile`, `showTutorial`) default off; `showEdit` and `showNavigation` default on, the hub's own default; theme defaults to `legacy` (the theme name, unrelated to the dashboard kind). The hub's create turns `showEdit` and `showNavigation` on whatever it is sent, so when either is set to `false` the create is followed by an update that turns it off; the result lists them in `offAfterCreate`. If that update fails, the result is still `success: true` with the new `id` and a warning naming the settings; set them with `hub_update_dashboard`.
 
-  **`options` (optional config object):**
+  **`options` (optional config object; a null value counts as omitted, and an unknown key or a toggle that is not true or false is refused before anything is written):**
   - `showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile` (bool)
   - `showEdit`, `showNavigation`, `showTutorial` (bool)
-  - `navigationSelection`
+  - `navigationSelection` — dashboard ids, as an array or comma-separated; anything else is refused. `0` shows the Home button. An id that is not a dashboard is not shown, and a warning names it when the hub's dashboard list can be read. The hub's create ignores this one, so the create is followed by an update that sets it
   - `theme` — one of `legacy` | `light` | `dark` | `auto`
-  - `dashboardPin`
-  - `hsmPin`
+  - `dashboardPin`, `hsmPin` — exactly 4 digits, or `""` for no PIN; anything else is refused, because the PIN prompt takes no other length. On an update, leave out a stored PIN of another length to keep it
   - `localOnly` (bool) — the "Local access only" setting; left as the hub's default when omitted on create
 - **Legacy** (`type: "legacy"`) — creates the dashboard with an EMPTY layout (no tiles). `name` is required; `deviceIds` is OPTIONAL and sets the dashboard's authorized-device list (NOT tiles). The `options` arg is REJECTED (Easy-only) — a legacy dashboard's look lives in its layout, set via `hub_update_dashboard` after creation. Requires the built-in "Hubitat® Dashboard" app (installed automatically through Add Built-In App when missing).
 - **MCP device selection:** while Bypass Device Allowlist is off, every id in `deviceIds` must be a device selected in the MCP app's device list (or a device this app created); otherwise the call is refused before anything is written, naming the ids. A copy is checked the same way against the source's devices. Select the devices, or turn on Bypass Device Allowlist.
-- **Copy** (`sourceId`) — copies an existing dashboard by value; the source is never touched. An Easy copy takes the source's devices and config (PINs and `localOnly` included; `showEdit` / `showNavigation` that are off are set by the follow-up update described above, and take the default when the source's value can't be read); when the hub's dashboard list is unreadable the source's theme can't be read, so the copy gets the default theme and the result carries a warning. A legacy copy is a new legacy dashboard with the same authorized devices, then the source's layout saved into it. Only `name` may accompany `sourceId` (default `"<source name> (copy)"`); `type`, `deviceIds` and `options` are rejected — change the copy afterwards with `hub_update_dashboard`. The result carries the new `id` and the `sourceId`; a legacy copy whose layout could not be written returns `success: false` with the new `id`, so the layout can be re-applied.
+- **Copy** (`sourceId`) — copies an existing dashboard by value; the source is never touched. An Easy copy takes the source's devices and config (PINs and `localOnly` included; `navigationSelection`, and `showEdit` / `showNavigation` that are off, are set by the follow-up update described above; the two switches take the default when the source's value can't be read); when the hub's dashboard list is unreadable the source's theme can't be read, so the copy gets the default theme and the result carries a warning. A legacy copy is a new legacy dashboard with the same authorized devices, then the source's layout saved into it; a warning names any layout field except the tiles that the copy did not take, such as its HSM and mode PINs. Only `name` may accompany `sourceId` (default `"<source name> (copy)"`); `type`, `deviceIds` and `options` are rejected — change the copy afterwards with `hub_update_dashboard`. The result carries the new `id` and the `sourceId`; a legacy copy whose layout could not be written returns `success: false` with the new `id`, so the layout can be re-applied.
 
 ### hub_update_dashboard
 
@@ -1612,8 +1476,8 @@ Update by id; the behavior depends on the dashboard's kind.
 **Pre-flight:** 1) read the dashboard with `hub_get_dashboard` to confirm the target id and its current config (an Easy update is wholesale); 2) tell the user what will change.
 
 **Easy Dashboard** — wholesale config replace:
-- **Read `hub_get_dashboard` first** and pass the FULL config back; this is a wholesale replace, not a partial patch. `name` and `deviceIds` (>=1) are required; any omitted field reverts to its default (see `hub_create_dashboard`), except an omitted PIN or `localOnly`, which is read and re-sent (the result flags `pinPreserveFailed` / `localOnlyPreserveFailed` when it could not be read). Pass `dashboardPin: ""` or `hsmPin: ""` to clear a PIN.
-- `options`: same keys as `hub_create_dashboard.options`. Every config field goes inside `options`; only `name` and `deviceIds` are top level.
+- **Read `hub_get_dashboard` first** and pass the FULL config back; this is a wholesale replace, not a partial patch. `name` and `deviceIds` (>=1) are required; any omitted field reverts to its default (see `hub_create_dashboard`), except an omitted PIN or `localOnly`, which is read and re-sent (the result flags `pinPreserveFailed` / `localOnlyPreserveFailed` when it could not be read). A null counts as omitted. Pass `dashboardPin: ""` or `hsmPin: ""` to clear a PIN.
+- `options`: same keys as `hub_create_dashboard.options` except `showTutorial`, which only a create uses and an update refuses. Every config field goes inside `options`; only `name` and `deviceIds` are top level.
 - Passing any legacy-only arg (`layout`, `setOptions`, `addTiles`, `updateTiles`, `removeTileIds`) at an Easy Dashboard is rejected.
 
 **Legacy Hubitat® Dashboard** — edit the label, devices, and/or layout:
@@ -1632,7 +1496,8 @@ Update by id; the behavior depends on the dashboard's kind.
 - **One at a time:** send dashboard updates one at a time. An update reads the dashboard and then saves it, so a change made on the hub's Dashboards page between the read and the save is overwritten.
 
 **Legacy layout shape:**
-- Top-level fields: `cols`, `rows`, `colWidth`, `rowHeight`, `gridGap`, `bgColor`, `iconSize`, `fontSize`, `customColors`, `roundedCorners`, `hideLabels`, and `tiles`. `setOptions` merges any of the top-level fields (the `tiles` and `name` keys are rejected there).
+- Top-level fields: every field in the `layout` `hub_get_dashboard` returns (`cols`, `rows`, `colWidth`, `rowHeight`, `gridGap`, `bgColor`, `fontSize`, `customColors`, `roundedCorners` and others), and these, which a new dashboard does not hold until they are set: `iconSize`, `hideLabels`, `hideIconText`, `hideTextShadow`, `hideEvents`, `hide3dot`, `goBack`, `dateFormat`, `background`, `customCSS`. `setOptions` merges any of them and refuses any other key before the save; `tiles` and `name` are refused there too. `layout` refuses an unknown top-level key the same way, or warns that the keys were not checked when the current layout can't be read.
+- A layout save does not store `hsmPin`, `modesPin`, `lanRefresh`, `readOnly` or `tempScale`: changing one returns `success: false` naming it, with the other layout fields sent stored; the returned `layout` shows the tiles as saved. `tempScale` follows the hub's temperature scale; set the others with `hub_set_native_app(operation='update', appId=<dashboardId, as a number>, args={fields: {...}}, confirm=true)`, whose fields are `hsmPin` and `modesPin` (the PIN itself, not the hash a layout holds), `lanRefresh`, and `dbReadOnly` for `readOnly`. The PINs read masked while Hide passwords and credentials is on: send them back as they are in a layout, but never to `hub_set_native_app`, which refuses a masked value; send it the real PIN or omit the field.
 - Each tile: `id` (integer, auto-assigned on add: one above the highest existing id, 0 on an empty layout), `template`, `device` (a device id), `col`, `row` (1-indexed, top-left cell is col 1 / row 1), `colSpan`, `rowSpan` (default 1), and the optional keys the hub's tile editor saves: `templateExtra`, `globalVar` (the hub variable a `global-variable` tile shows), `linkName` (a `links` tile's caption), `bgImage`, `hideUnit`, `refreshInterval`. `addTiles` requires `template`, `col`, and `row`; an `addTiles`/`updateTiles` key outside this list is rejected.
 - **Device authorization:** a tile's `device` must be in the dashboard's authorized `deviceIds` or the tile renders empty. Adds/updates referencing an unauthorized device still apply but surface a warning; authorize it via `deviceIds`.
 - Tile `template` names: acceleration, attribute, battery, bulb, bulb-color, buttons, carbon-dioxide, carbon-monoxide, clock, clock-analog, clock-date, contact, dashboard, date, dimmer, door, door-control, energy, fan, garage, garage-control, generic, global-variable, hsm, humidity, illuminance, images, level-step, level-vertical, links, lock, mode, momentary, motion, multi, music-player, outlet, power, presence, relay, scene, shades, shock, smoke, switches, temperature, texttile, thermostat, valve, variable-bool, variable-date, variable-decimal, variable-number, variable-string, variable-time, video-player, volume, water, weather, window.
