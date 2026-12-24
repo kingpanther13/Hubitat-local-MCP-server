@@ -148,6 +148,9 @@ class MasterVisibilitySpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def "#gateway does not know the hidden legacy tool #tool"() {
+        given:
+        settingsMap.useGateways = true
+
         when:
         def response = mcpDriver.callTool(gateway, [tool: tool, args: [:]])
 
