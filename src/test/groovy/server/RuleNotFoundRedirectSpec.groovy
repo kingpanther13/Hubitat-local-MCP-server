@@ -330,7 +330,7 @@ class RuleNotFoundRedirectSpec extends ToolSpecBase {
         'Rule-5.1' | 'hub_set_rule(ruleId=300)'
         'Room Lights' | "hub_set_native_app(operation='update', appId=300)"
         'Basic Rules' | "hub_set_native_app(operation='update', appId=300)"
-        'Visual Rule Builder 2.0' | 'hub_set_visual_rule(appId=300)'
+        'Visual Rule Builder 2.0' | 'hub_set_visual_rule(ruleId=300)'
     }
 
     def "hub_update_custom_rule (c) id not found anywhere -- generic not found"() {

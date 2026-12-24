@@ -294,18 +294,17 @@ private Map _toolRestoreSourceBackup(args) {
             ]
         }
 
-        // Library restores don't ride this path -- the version fetch + pre-restore backup here
-        // are wired to /app|driver/ajax/code, which has no library twin.
-        // Direct the caller to use hub_create_library or hub_update_library with the backup source.
+        // This path saves apps and drivers only; hub_update_library saves a library from a file. backup=false,
+        // because its own backup would replace this entry and delete the very file being restored.
         if (entry.type == "library") {
             return [
                 success: false,
-                error: "Library backups cannot be restored via hub_restore_backup -- use hub_create_library or hub_update_library with the backup source from '${entry.fileName}' instead.",
+                error: "hub_restore_backup restores apps, drivers and rules, not libraries. Nothing was restored. Restore this library with hub_update_library(libraryId='${entry.id}', sourceFile='${entry.fileName}', backup=false, confirm=true), or with hub_create_library if it was deleted.",
                 backupKey: args.backupKey,
                 type: "library",
                 backupFile: entry.fileName,
                 directDownload: "http://<HUB_IP>/local/${entry.fileName}",
-                hint: "Download the backup from File Manager or use hub_get_backup to retrieve the source, then call hub_update_library with sourceFile mode."
+                hint: "backup=false keeps this backup file. The current source is then not saved: if you may need it, read it with hub_get_source and store it with hub_write_file first."
             ]
         }
 

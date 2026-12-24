@@ -149,6 +149,10 @@ test {
     // metaclass methods on hubitat.helper.RMUtils / .NetworkUtils — concurrent
     // specs installing and uninstalling these at the same time would race.
     maxParallelForks = 1
+    // Specs read the app, library and watchdog sources at run time, so a change to them reruns the task.
+    // One file per call: Renovate reads three string arguments as a group, name and version.
+    ['hubitat-mcp-server.groovy', 'hubitat-mcp-rule.groovy', 'e2e-deadman-watchdog-v3-1.groovy'].each { inputs.file(it) }
+    inputs.dir('libraries')
     // Each spec parses the inlined server plus every library (over 3 MB of Groovy); Gradle's 512m
     // default runs out of heap in the parser.
     maxHeapSize = '1g'

@@ -147,6 +147,10 @@ test {
     // hubitat.helper.RMUtils / .NetworkUtils — concurrent install/uninstall would race. (The
     // CURRENT_FEATURE static hand-off in the lane HarnessSpec/RuleHarnessSpec also depends on this.)
     maxParallelForks = 1
+    // Specs read the app, library and watchdog sources at run time, so a change to them reruns the task.
+    // One file per call: Renovate reads three string arguments as a group, name and version.
+    ['hubitat-mcp-server.groovy', 'hubitat-mcp-rule.groovy', 'e2e-deadman-watchdog-v3-1.groovy'].each { inputs.file("${repoRoot}/${it}") }
+    inputs.dir("${repoRoot}/libraries")
     // As in the root build.
     maxHeapSize = '1g'
     // Forward the same harness-debug flags the root build does, so this lane can exercise the

@@ -198,7 +198,7 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         refused.message.startsWith(expected)
         where:
         label                       | request                                                                         | app                        | namespace || expected
-        'read, no app'              | [operation: 'read']                                                             | null                       | 'hubitat' || "No app with id 42 is installed. Find rule ids with hub_list_rules (Rule Machine), hub_list_apps (Button Rules and Basic Rules) or hub_get_visual_rule (Visual Rules)"
+        'read, no app'              | [operation: 'read']                                                             | null                       | 'hubitat' || "No app with id 42 is installed. Find rule ids with hub_list_rules (Rule Machine and Visual Rules) or hub_list_apps (Button Rules and Basic Rules)"
         'form, no app'              | [operation: 'form', confirm: true, args: [steps: [[kind: 'open']]]]             | null                       | 'hubitat' || "No app with id 42 is installed"
         'read, a non-rule app'      | [operation: 'read']                                                             | 'Motion Lighting'          | 'hubitat' || 'App 42 is a Motion Lighting app; only Rule Machine 5.1 rules and Button Rules can be edited here'
         'read, a Visual Rule'       | [operation: 'read']                                                             | 'Visual Rule Builder 2.0'  | 'hubitat' || 'App 42 is a Visual Rule Builder 2.0 rule: Visual Rules are read with hub_get_visual_rule, but only Rule Machine 5.1 rules and Button Rules can be edited here'

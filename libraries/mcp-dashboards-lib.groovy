@@ -151,14 +151,16 @@ private boolean _isLegacyDashboardParentType(String t) {
     return t && t.startsWith("Hubitat") && t.endsWith("Dashboard")
 }
 
-// Dashboard ids are numeric; reject anything else so a bad value can't be spliced into a path.
+// Dashboard ids are app ids: digits within the Integer range. Anything else could be spliced into
+// a path, or overflow a later toInteger().
 private String _requireDashboardId(rawId, String param, String verbNote) {
     def s = rawId?.toString()?.trim()
     if (!s) {
         throw new IllegalArgumentException("${param} is required (the dashboard id${verbNote}). Call hub_list_dashboards to find it.")
     }
-    if (!(s ==~ /\d+/)) {
-        throw new IllegalArgumentException("${param} must be a numeric dashboard id; got '${rawId}'. Call hub_list_dashboards to find it.")
+    if (!(s ==~ /\d+/) || !s.isInteger()) {
+        String problem = (s ==~ /\d+/) ? "is too large for a dashboard id" : "must be a numeric dashboard id"
+        throw new IllegalArgumentException("${param} ${problem}; got '${rawId}'. Call hub_list_dashboards to find it.")
     }
     return s
 }
@@ -363,6 +365,7 @@ private Map _dashboardConfigFromApp(String id) {
 }
 
 def toolCreateDashboard(args) {
+    _requireDashboardPins(args?.options)
     return _dashboardFailureNote(_createDashboard(args ?: [:]))
 }
 
@@ -389,15 +392,16 @@ private Map _createDashboard(Map args) {
         return [success: false, outcomeUnknown: true, error: "Failed to confirm dashboard creation: ${e.message}",
                 note: "A dashboard may have been created. Inspect hub_list_dashboards before retrying; retrying blindly may create a duplicate."]
     }
-    return created.success == true ? _applyEasyCreateOnlyOffSettings(created, q) : created
+    return created.success == true ? _applyEasyCreateIgnoredSettings(created, q) : created
 }
 
-// The hub's create stores showEdit and showNavigation as true whatever it is sent, so a create that
-// sets either off re-sends the same config as an update. The dashboard exists either way, so a
-// failed follow-up stays a success with a warning naming the two settings.
-private Map _applyEasyCreateOnlyOffSettings(Map created, Map q) {
+// The hub's create stores showEdit and showNavigation as true and drops navigationSelection, whatever it is
+// sent, so a create that turns either switch off or sets the third re-sends the same config as an update. The dashboard exists either
+// way, so a failed follow-up stays a success with a warning naming the settings.
+private Map _applyEasyCreateIgnoredSettings(Map created, Map q) {
     def off = ["showEdit", "showNavigation"].findAll { q.get(it) == "false" }
-    if (!off) return created
+    def ignored = off + (q.navigationSelection ? ["navigationSelection"] : [])
+    if (!ignored) return created
     String failure = null
     if (created.id == null) {
         failure = "the create answer carried no dashboard id"
@@ -410,9 +414,21 @@ private Map _applyEasyCreateOnlyOffSettings(Map created, Map q) {
             failure = e.message
         }
     }
-    if (failure == null) return created + [offAfterCreate: off]
-    def warnings = (created.warnings ?: []) + ["The dashboard was created with ${off.join(' and ')} on: the hub's create turns ${off.size() == 1 ? 'it' : 'them'} on, and the follow-up update that turns ${off.size() == 1 ? 'it' : 'them'} off failed (${failure}). Set ${off.size() == 1 ? 'it' : 'them'} with hub_update_dashboard."]
+    if (failure == null) return _warnDroppedNavigation(created + (off ? [offAfterCreate: off] : [:]), q.navigationSelection)
+    def warnings = (created.warnings ?: []) + ["The dashboard was created, but ${ignored.join(' and ')} may not have taken effect: the hub's create ignores that, and the follow-up update that sets it failed (${failure}). Set it with hub_update_dashboard."]
     return created + [warnings: warnings]
+}
+
+// The hub answers with success for an id that is not a dashboard, and can store it, so the ids sent are compared
+// with the dashboards that exist. 0 is the Home button. A list without the dashboard just written proves nothing.
+private Map _warnDroppedNavigation(Map result, String sent) {
+    if (!sent || result.success != true) return result
+    def out = _readDashboards().out
+    if (out.success == false || out.partial) return result
+    def known = ["0"] + (out.dashboards ?: []).collect { it.id?.toString() }
+    def dropped = (sent.split(",") as List).findAll { !(it in known) }
+    if (!dropped || !(result.id?.toString() in known)) return result
+    return result + [warnings: (result.warnings ?: []) + ["navigationSelection ${dropped.join(', ')} is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards."]]
 }
 
 private void _requireUnprotectedEasyDashboardParent() {
@@ -602,7 +618,7 @@ private Map _copyDashboard(Map args) {
     }
     _requireDashboardDevicesSelected(src.deviceIds, "a copy of dashboard ${sourceId}", "authorize")
     def opts = [:]
-    (_dashboardTileKeys() + ["theme", "navigationSelection", "dashboardPin", "hsmPin", "localOnly"]).each { k ->
+    _dashboardOptionKeys().each { k ->
         if (src.containsKey(k)) opts.put(k, src.get(k))
     }
     def created = _createDashboard([name: name, deviceIds: src.deviceIds, options: opts])
@@ -646,25 +662,32 @@ private Map _copyLegacyDashboard(String sourceId, Map src, String name) {
     def newId = created.id.toString()
     def status = _dashboardStatus(newId)
     String saveError
+    List notStored = []
     if (status?.legacy == true && status.accessToken) {
         try {
             def post = _legacyLayoutPost(newId, status.accessToken, new LinkedHashMap(src.layout as Map))
             if (!post.sent) saveError = "Could not mint a dashboard requestToken (the dashboard page render failed), so the layout was not saved."
             else if (post.saved == null) saveError = "the layout endpoint did not echo a saved layout (outcome unconfirmed)"
-        } catch (Exception e) { saveError = e.message }
+            else notStored = _layoutFieldsNotStored(src.layout as Map, post.saved as Map)
+        } catch (Exception e) {
+            mcpLogError("dashboard", "legacy copy layout save failed", e)
+            saveError = e.message ?: e.toString()
+        }
     } else {
         saveError = "the new dashboard's access token was unreadable"
     }
     if (saveError) {
         return [success: false, id: newId, sourceId: sourceId, type: "legacy",
                 error: "Copy ${newId} was created but its layout could not be written: ${saveError}",
-                note: "Re-apply with hub_update_dashboard(dashboardId=${newId}, layout=<the layout from hub_get_dashboard(dashboardId=${sourceId})>)."]
+                note: "Re-apply with hub_update_dashboard(dashboardId=${newId}, layout=<the layout from hub_get_dashboard(dashboardId=${sourceId})>). It names any field the copy cannot take, such as the PINs; leave out a key it refuses as unknown."]
     }
     def out = [success: true, id: newId, sourceId: sourceId, type: "legacy",
                message: "Copied legacy dashboard ${sourceId} with its devices and layout into a new dashboard (${newId})."]
     if (created.name) out.name = created.name
     // A copy that landed with caveats (e.g. device authorization didn't take) must say so.
-    if (created.warnings) out.warnings = created.warnings
+    def warnings = (created.warnings ?: []) as List
+    if (notStored) warnings << "The copy did not take ${notStored.join(', ')} from the source. ${_notStoredHelp()}".toString()
+    if (warnings) out.warnings = warnings
     return out
 }
 
@@ -707,14 +730,18 @@ private Map _updateDashboardLocked(String updateId, Map args) {
     if (!args.name?.toString()?.trim()) {
         throw new IllegalArgumentException("name is required. Update REPLACES the dashboard's config wholesale (there is no server-side read-merge), so pass the full desired config every time.")
     }
+    if (args.options instanceof Map && args.options.showTutorial != null) {
+        throw new IllegalArgumentException("options.showTutorial applies only when a dashboard is created: the hub ignores it on an update. Leave it out. Nothing was changed.")
+    }
+    _requireDashboardPins(args.options)
     // Update is wholesale and requires the full device set, so an omitted list never blanks the devices.
     def deviceCsv = _dashboardDeviceCsv(args.deviceIds, true)
     // A wholesale replace would CLEAR an omitted dashboardPin/hsmPin and turn localOnly off, so re-send
     // the stored values. A read returns PINs masked while Hide passwords and credentials is on;
-    // passing that back keeps the stored PIN.
+    // passing that back keeps the stored PIN. A null counts as omitted.
     String pinMarker = _appConfigRedactedMarker()
     args = [:] + args
-    def opts = (args.options instanceof Map) ? args.options.findAll { k, v -> !(k in ["dashboardPin", "hsmPin"] && v?.toString() == pinMarker) } : [:]
+    def opts = _dashboardOptionsArg(args.options).findAll { k, v -> !(k in ["dashboardPin", "hsmPin", "localOnly"] && (v == null || v.toString() == pinMarker)) }
     def kept = ["dashboardPin", "hsmPin", "localOnly"].findAll { k -> !opts.containsKey(k) }
     boolean selectionGate = _mcpAuthorizedIds(getChildDevices() ?: []) != null
     def cur = (kept || selectionGate) ? _dashboardConfigFromApp(updateId) : null
@@ -746,7 +773,7 @@ private Map _updateDashboardLocked(String updateId, Map args) {
             }
             result.note = "Update applied, but the current config couldn't be read to keep the omitted settings: ${lost.join(', and ')}. Re-set them with another update if needed."
         }
-        return result
+        return _warnDroppedNavigation(result, q.navigationSelection)
     } catch (Exception e) {
         mcpLogError("dashboard", "update dashboard failed", e)
         return [success: false, error: "Failed to update dashboard: ${e.message}", note: "The dashboard may be unchanged; verify with hub_get_dashboard."]
@@ -786,13 +813,16 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
             return failed("The dashboard's access token could not be read from its app state, so its layout endpoint is unreachable. Nothing was changed.",
                 "Open the dashboard app page once (or reset its token) and retry.")
         }
+        Map current = null
+        try { current = _legacyLayoutFetch(id, status.accessToken) } catch (Exception e) {
+            mcpLogError("dashboard", "legacy layout read-before-edit failed", e)
+        }
         if (hasWholesale) {
             newLayout = new LinkedHashMap(args.layout as Map)
+            // A wholesale save can repair a layout that cannot be read, so it goes ahead unchecked then.
+            if (current != null) _requireKnownKeys(newLayout, "layout", "key", _legacyLayoutKeys(current))
+            else warnings << "The current layout could not be read, so the keys of the layout sent were not checked."
         } else {
-            Map current = null
-            try { current = _legacyLayoutFetch(id, status.accessToken) } catch (Exception e) {
-                mcpLogError("dashboard", "legacy layout read-before-edit failed", e)
-            }
             if (current == null) {
                 return failed("Could not read the current layout to apply the edits. Nothing was changed.", "Retry; if it persists, check hub connectivity." + _lanAccessHint(status))
             }
@@ -847,10 +877,33 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
         applied.addAll(hasWholesale ? ["layout"] : ["removeTileIds", "updateTiles", "addTiles", "setOptions"].findAll { it in granular })
         out.tileCount = saved.tiles.size()
         out.layout = saved
+        def notStored = _layoutFieldsNotStored(hasWholesale ? newLayout : (args.setOptions ?: [:]), saved)
+        if (notStored) {
+            out.success = false
+            out.error = "The hub kept its own value for ${notStored.join(', ')}. The other layout fields sent were stored; the returned layout shows the tiles as saved."
+            out.note = _notStoredHelp()
+        }
+        if (hasWholesale && !hasName && newLayout.name != null && newLayout.name?.toString() != saved.name?.toString()) {
+            warnings << "layout.name was ignored: the dashboard name is its app label; pass the top-level name arg to change it."
+        }
     }
     out.applied = applied
     if (warnings) out.warnings = warnings
     return out
+}
+
+// The hub keeps some layout fields elsewhere: a layout save ignores them and still answers with success, echoing
+// its own values. A masked PIN counts as stored when the dashboard has one.
+private List _layoutFieldsNotStored(Map sent, Map saved) {
+    return sent.findAll { k, v ->
+        if (k in ["tiles", "name"]) return false
+        def kept = saved.get(k)
+        return v?.toString() == _appConfigRedactedMarker() ? !kept : (kept != v && kept?.toString() != v?.toString())
+    }.keySet() as List
+}
+
+private String _notStoredHelp() {
+    return "Set the PINs, lanRefresh and readOnly with hub_set_native_app(operation='update', appId=<dashboardId, as a number>, args={fields: {...}}, confirm=true): the fields are hsmPin and modesPin (the PIN itself, not the hash a layout holds), lanRefresh, and dbReadOnly for readOnly. tempScale follows the hub's temperature scale. For any other field, the hub did not accept the value."
 }
 
 // Apply the granular ops to a copy of the current layout: removals, then updates, then adds, then
@@ -923,12 +976,10 @@ private Map _applyLegacyLayoutOps(Map current, Map args, Map status, List warnin
         if (!(args.setOptions instanceof Map)) {
             throw new IllegalArgumentException("setOptions must be an object of top-level layout fields (e.g. cols, rows, bgColor, iconSize, fontSize, gridGap, roundedCorners).")
         }
-        args.setOptions.each { k, v ->
-            def key = k?.toString()
-            if (key == "tiles") throw new IllegalArgumentException("setOptions cannot replace tiles; use addTiles / updateTiles / removeTileIds (or a wholesale layout).")
-            if (key == "name") throw new IllegalArgumentException("The dashboard name is its app label; pass the top-level name arg, not setOptions.name.")
-            layout.put(key, v)
-        }
+        if (args.setOptions.containsKey("tiles")) throw new IllegalArgumentException("setOptions cannot replace tiles; use addTiles / updateTiles / removeTileIds (or a wholesale layout).")
+        if (args.setOptions.containsKey("name")) throw new IllegalArgumentException("The dashboard name is its app label; pass the top-level name arg, not setOptions.name.")
+        _requireKnownKeys(args.setOptions, "setOptions", "key", _legacyLayoutKeys(current) - ["tiles", "name"])
+        layout.putAll(args.setOptions)
     }
     layout.tiles = tiles
     return layout
@@ -938,15 +989,24 @@ private Map _applyLegacyLayoutOps(Map current, Map args, Map status, List warnin
 // by the dashboard, so a typo is refused before anything is saved. An addTiles id is tolerated
 // because it is reassigned.
 private List _legacyTileKeys() {
-    return ["id", "template", "device", "col", "row", "colSpan", "rowSpan", "templateExtra",
-            "globalVar", "linkName", "bgImage", "hideUnit", "refreshInterval"]
+    return "id,template,device,col,row,colSpan,rowSpan,templateExtra,globalVar,linkName,bgImage,hideUnit,refreshInterval".tokenize(",")
+}
+
+// A layout's own fields, plus those the hub's layout editor saves that a new layout does not hold yet.
+// The hub returns no such list; resources/hub2-source/README.md says where these come from.
+private List _legacyLayoutKeys(Map current) {
+    return ((current.keySet() as List) +
+            "iconSize,hideLabels,hideIconText,hideTextShadow,hideEvents,hide3dot,goBack,dateFormat,background,customCSS".tokenize(",")).unique()
 }
 
 private void _requireKnownTileKeys(Map spec, String op) {
-    def allowed = _legacyTileKeys()
+    _requireKnownKeys(spec, op, "tile key", _legacyTileKeys())
+}
+
+private void _requireKnownKeys(Map spec, String op, String what, List allowed) {
     def unknown = spec.keySet().collect { it?.toString() }.findAll { !(it in allowed) }
     if (unknown) {
-        throw new IllegalArgumentException("${op}: unknown tile key${unknown.size() == 1 ? '' : 's'} ${unknown.join(', ')}. Allowed keys: ${allowed.join(', ')}.")
+        throw new IllegalArgumentException("${op}: unknown ${what}${unknown.size() == 1 ? '' : 's'} ${unknown.join(', ')}. Allowed keys: ${allowed.join(', ')}.")
     }
 }
 
@@ -1060,7 +1120,11 @@ private List _dashboardChangedDeviceIds(Collection current, Collection next) {
 }
 
 private List _dashboardTileKeys() {
-    return ["showModeTile", "showClockTile", "showCalendarTile", "showHSMTile", "showEdit", "showNavigation", "showTutorial"]
+    return "showModeTile,showClockTile,showCalendarTile,showHSMTile,showEdit,showNavigation,showTutorial".tokenize(",")
+}
+
+private List _dashboardOptionKeys() {
+    return _dashboardTileKeys() + ["theme", "navigationSelection", "dashboardPin", "hsmPin", "localOnly"]
 }
 
 // Normalize one /dashboard/all record (or a create/update echo) into the public shape. Fields are
@@ -1132,13 +1196,14 @@ private List _normalizeDeviceIdList(raw) {
     return (raw != null) ? [raw.toString()] : []
 }
 
-// A dashboard's PINs are app settings: Hide passwords and credentials masks them in every dashboard tool
-// result, at the tool boundary only, so internal reads keep the real PINs.
+// A dashboard's PINs are app settings, and a legacy layout carries a plain hash of its HSM and mode PINs.
+// Hide passwords and credentials masks them in every dashboard tool result, at the tool boundary only,
+// so internal reads keep the real PINs.
 private _dashboardPublic(result) {
     if (!_redactsCredentials()) return result
     if (result instanceof Map) {
         return result.collectEntries { k, v ->
-            [(k): (k in ["dashboardPin", "hsmPin"] && v != null && v.toString()) ? _appConfigRedactedMarker() : _dashboardPublic(v)]
+            [(k): (k in ["dashboardPin", "hsmPin", "modesPin"] && v != null && v.toString()) ? _appConfigRedactedMarker() : _dashboardPublic(v)]
         }
     }
     if (result instanceof List) return result.collect { _dashboardPublic(it) }
@@ -1150,13 +1215,13 @@ private _dashboardPublic(result) {
 // off; theme empty == legacy; localOnly is sent only when given. Every config value comes from the
 // `options` object; name and deviceIds are the only top-level args.
 private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
-    def opts = (args.options instanceof Map) ? args.options : [:]
+    def opts = _dashboardOptionsArg(args.options)
     def opt = { String k -> opts.get(k) }
     def q = [name: args.name.toString(), deviceIds: deviceCsv]
     _dashboardTileKeys().each { k ->
         def v = opt(k)
         if (v == null && k in ["showEdit", "showNavigation"]) v = true
-        q.put(k, (v == true || v?.toString()?.toLowerCase() == "true") ? "true" : "false")
+        q.put(k, _dashboardToggle(k, v))
     }
     ["dashboardPin", "hsmPin"].each { k ->
         def v = opt(k)
@@ -1166,14 +1231,44 @@ private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
         q.put(k, v != null ? v.toString() : "")
     }
     def localOnly = opt("localOnly")
-    if (localOnly != null) q.localOnly = (localOnly == true || localOnly.toString().toLowerCase() == "true") ? "true" : "false"
+    if (localOnly != null) q.localOnly = _dashboardToggle("localOnly", localOnly)
     q.navigationSelection = _dashboardNavSelectionCsv(opt("navigationSelection"))
+    // The hub stores 0 for anything that is not an id and answers with success.
+    if (!(q.navigationSelection ==~ /(\d+(,\d+)*)?/)) {
+        throw new IllegalArgumentException("options.navigationSelection must be dashboard ids, as an array or comma-separated (got '${opt("navigationSelection")}').")
+    }
     q.theme = _dashboardTheme(opt("theme"))
     return q
 }
 
-// navigationSelection: a CSV of dashboard navigation indices. The hub PERSISTS + returns it as a
-// JSON-array STRING ("[1,2]", "[]"), but /dashboard/create+update parse it as a bare CSV of indices,
+// Checks only a PIN the caller sends. A stored one the server re-sends (omitted, null or masked) is not checked, so
+// a dashboard that already has a PIN of another length can still be edited.
+private void _requireDashboardPins(options) {
+    ["dashboardPin", "hsmPin"].each { k ->
+        def v = (options instanceof Map) ? options.get(k)?.toString() : null
+        // The hub stores any text, and its PIN prompt takes exactly four digits, so another length locks the dashboard.
+        if (v && v != _appConfigRedactedMarker() && !(v ==~ /\d{4}/)) {
+            throw new IllegalArgumentException("options.${k} must be exactly 4 digits. Nothing was changed. On an update, leave it out to keep the stored PIN.")
+        }
+    }
+}
+
+// A misspelt key, if ignored, would change the real setting without an error.
+private Map _dashboardOptionsArg(options) {
+    if (options == null) return [:]
+    if (!(options instanceof Map)) throw new IllegalArgumentException("options must be an object of dashboard settings.")
+    _requireKnownKeys(options, "options", "key", _dashboardOptionKeys())
+    return options
+}
+
+private String _dashboardToggle(String key, value) {
+    def v = value == null ? "false" : value.toString().toLowerCase()
+    if (!(v in ["true", "false"])) throw new IllegalArgumentException("options.${key} must be true or false (got '${value}').")
+    return v
+}
+
+// navigationSelection: a CSV of dashboard ids. The hub PERSISTS + returns it as a
+// JSON-array STRING ("[1,2]", "[]"), but /dashboard/create+update parse it as a bare CSV,
 // so feeding a read value back verbatim misparses (the hub reads "[1]" as 0) and corrupts nav on a
 // read->update round-trip. Normalize every form (array, "[1,2]", "1,2") to "1,2".
 private String _dashboardNavSelectionCsv(navigationSelection) {
@@ -1280,7 +1375,7 @@ def _getAllToolDefinitions_partDashboards() {
                     dashboardId: idParam,
                     name: [type: "string", description: "Display name (Easy) or app label (legacy)."],
                     deviceIds: [type: "array", description: "Full device id set. Required (>=1) for Easy; replaces a legacy dashboard's authorized devices.", items: [type: "string"]],
-                    options: [type: "object", description: "Easy-only. Every config field (tile toggles, navigationSelection, theme, PINs, localOnly) goes here, never top level; same keys as hub_create_dashboard.options."],
+                    options: [type: "object", description: "Easy-only. Every config field (tile toggles, navigationSelection, theme, PINs, localOnly) goes here, never top level; same keys as hub_create_dashboard.options except showTutorial, which only a create uses."],
                     layout: [type: "object", description: "Legacy-only. Wholesale layout replace: the whole layout object hub_get_dashboard returns, edited (every top-level field, not only cols/rows/tiles)."],
                     setOptions: [type: "object", description: "Legacy-only. Merge top-level layout fields (cols, rows, bgColor, iconSize, fontSize, gridGap)."],
                     addTiles: [type: "array", description: "Legacy-only. Tiles to add; each needs template, col, row.", items: [type: "object"]],

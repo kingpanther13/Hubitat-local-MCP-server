@@ -5,7 +5,8 @@ package support
  * response; an unregistered call throws so tests fail loudly. A key is either the bare path or
  * {@code path?k=v&k=v} -- production passes query parameters as a MAP, so {@link #composeKey}
  * recomposes that form and it is tried first, keeping a query-bearing registration meaningful.
- * Key values are RAW; the query map does the wire encoding, so registrations never pre-encode.
+ * Query values are RAW; the query map does the wire encoding, so registrations never pre-encode them. A path sent
+ * with hubInternalGetEncoded is registered as sent, already encoded.
  *
  * {@link #call} re-enforces {@code _hubRequest}'s ?-in-path guard: the harness metaClass-shadows
  * hubInternalGet so production's guard never runs in a spec, and without it an embedded call and
@@ -24,7 +25,7 @@ class HubInternalGetMock {
      * Recompose the wire form a query map produces: {@code path?k=v&k=v} in the map's
      * insertion order (Groovy map literals preserve it, so the key is deterministic). Values
      * are rendered as plain text and NOT URL-encoded, matching the query map's own contract --
-     * production must not pre-encode, so a registration key must not either.
+     * production must not pre-encode query values, so a registration key must not either.
      */
     static String composeKey(String path, Map params) {
         if (!params) return path

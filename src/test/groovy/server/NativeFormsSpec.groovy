@@ -11,6 +11,8 @@ class NativeFormsSpec extends ToolSpecBase {
     Map model
     List calls
     List replies
+    List statusReads
+    def statusSettings
     List devices
 
     void setupSpec() {
@@ -21,6 +23,8 @@ class NativeFormsSpec extends ToolSpecBase {
         script.callerClient = null
         calls = []
         replies = []
+        statusReads = []
+        statusSettings = []
         devices = [[id: 7, label: 'Fixture one'], [id: 8, label: 'Fixture two']]
         model = [
             app: [id: 42, version: 4], formAction: 'update', pageBreadcrumbs: '%5B%22main%22%5D',
@@ -50,11 +54,12 @@ class NativeFormsSpec extends ToolSpecBase {
         }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path, query: query]
+            if (path == '/installedapp/statusJson/42') return JsonOutput.toJson([installedApp: statusReads ? statusReads.remove(0) : model.app, appSettings: statusSettings instanceof Closure ? statusSettings() : statusSettings])
             JsonOutput.toJson(path == '/device/listJson' ? devices : model)
         }
         script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
             calls << [path: path, body: decodeForm(encoded)]
-            if (!replies.empty) return replies.remove(0)
+            if (!replies.empty) { def reply = replies.remove(0); return reply instanceof Closure ? reply.call() : reply }
             [status: 200, data: JsonOutput.toJson(path == '/installedapp/btn' ? [status: 'success'] : model)]
         }
     }
@@ -233,7 +238,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !done.success
         done.error.contains('count: 11 is above the maximum 10')
-        done.error.contains('alarmCodeMail: the stored value fails the page check')
+        done.error.contains('alarmCodeMail: \'***redacted (password)***\' is not a valid email address')
         !done.error.contains('stored-secret') && !done.error.contains('notes')
         !cached.contains('stored-secret') && !cached.contains('"abc"')
         calls.empty
@@ -279,6 +284,34 @@ class NativeFormsSpec extends ToolSpecBase {
         !calls.any { it.path == '/installedapp/update/json' || it.path == '/installedapp/btn' }
         where:
         fields << [[selection: ['invalid']], [selection: 'a'], [sensor: ['7']], [enabled: 'true'], [count: 11], [count: 'not numeric'], [unknown: 'value'], [devices: ['8']]]
+    }
+
+    // Live (C-7): Rule Machine's action editor draws Cancel and Done as two buttons both named actionDone.
+    def 'buttons that differ only in title are one control carrying both titles, and pressing it posts once'() {
+        given:
+        ['Cancel editing Action', 'Done editing Action'].each { model.configPage.sections[0].input << [element: 'input', name: 'actionDone', type: 'button', title: it] }
+        2.times { model.configPage.sections[0].input << [element: 'input', name: 'toggle', type: 'button', title: 'On / Off'] }
+        when:
+        def opened = open()
+        def control = opened.controls.findAll { it.name == 'actionDone' }
+        calls.clear()
+        def pressed = submit([:], control[0].controlId)
+        then:
+        opened.success
+        control*.title == ['Cancel editing Action / Done editing Action']
+        opened.controls.findAll { it.name == 'toggle' }*.title == ['On / Off']
+        pressed.success
+        calls.count { it.path == '/installedapp/btn' } == 1
+    }
+
+    def 'two buttons of one name that do different things are still refused as ambiguous'() {
+        given:
+        model.configPage.sections[0].input << [element: 'input', name: 'apply', type: 'button', title: 'Apply', state: 'clicked', submitOnChange: false]
+        when:
+        def result = open()
+        then:
+        !result.success
+        result.error.contains('ambiguous controls')
     }
 
     def 'page guard and incomplete control ID fail before callbacks'() {
@@ -1040,15 +1073,28 @@ class NativeFormsSpec extends ToolSpecBase {
         [status: 200, data: JsonOutput.toJson(copy)]
     }
 
-    def 'a mode write whose answer renders an older label posts the label once more on its own and reports labelRestored'() {
+    // As live: the hub's answer to a post always shows the label posted, and only a read shows the one it stored.
+    private void labelStored(String posted, List stored) {
+        stored.eachWithIndex { label, index ->
+            replies << renderedWithLabel(posted, 5 + index, index)
+            statusReads << [label: label, version: 5 + index]
+        }
+    }
+
+    private void ownNameFields() {
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'Porch'
+        model.configPage.sections[0].input.addAll([[element: 'label', name: 'label', type: 'text', title: 'Name'], [element: 'mode', title: 'Modes']])
+    }
+
+    def 'a mode write that stored an older label posts the label once more on its own and reports labelRestored'() {
         given:
         model.defaultFields = true
         model.modeMap = ['1': 'Day', '2': 'Night']
         model.app.label = 'Porch'
         assert open().success
         calls.clear()
-        replies << renderedWithLabel('Old porch', 5)
-        replies << renderedWithLabel('Porch', 6, 7)
+        labelStored('Porch', ['Old porch', 'Porch'])
         when:
         def result = submit(['mode[mode]': ['1']])
         def posts = calls.findAll { it.path == '/installedapp/update/json' }
@@ -1060,14 +1106,389 @@ class NativeFormsSpec extends ToolSpecBase {
         posts[0].body['mode[mode]'] == '["1"]'
         posts[0].body.label == 'Porch'
         posts[1].body.label == 'Porch'
-        !posts[1].body.containsKey('_action_update')
         posts[1].body.version == '5'
         !posts[1].body.keySet().any { it.startsWith('mode[mode]') }
         result.fields.find { it.name == 'label' }.value == 'Porch'
-        result.fields.find { it.name == 'count' }.value == 7
+        result.fields.find { it.name == 'count' }.value == 1
     }
 
-    def 'a mode write whose answer renders the posted label posts nothing more'() {
+    // Live: an app page with its own label and mode fields lost its name on a mode write, and nothing said so.
+    @Unroll
+    def 'a page that declares its own name and mode fields gets the same label check and repair: #outcome #supplied'() {
+        given:
+        ownNameFields()
+        assert open().success
+        calls.clear()
+        labelStored(posted, stored)
+        when:
+        def result = submit(supplied)
+        def posts = calls.findAll { it.path == '/installedapp/update/json' }*.body
+        then:
+        result.success == (outcome != 'lost')
+        result.labelRestored == (outcome == 'restored' ? true : null)
+        result.fieldsNotLanded == (outcome == 'lost' ? ['label'] : null)
+        posts.size() == stored.size()
+        posts[0]['mode[mode]'] == '["1"]'
+        posts*.label.unique() == [posted]
+        posts.drop(1).every { body -> !body.keySet().any { it.startsWith('mode[mode]') } }
+        where:
+        outcome    | supplied                                    | posted       | stored
+        'kept'     | ['mode[mode]': ['1']]                       | 'Porch'      | ['Porch']
+        'restored' | ['mode[mode]': ['1']]                       | 'Porch'      | ['My App', 'Porch']
+        'restored' | [label: 'Back porch', 'mode[mode]': ['1']]  | 'Back porch' | ['My App', 'Back porch']
+        'lost'     | ['mode[mode]': ['1']]                       | 'Porch'      | ['My App', 'My App', 'My App']
+    }
+
+    // The link is followed after the repair, so the repair's answer, the page the caller left, never replaces it.
+    @Unroll
+    def 'a mode write with a link posts the fields, checks the label, then follows the link: #label'() {
+        given:
+        ownNameFields()
+        String link = open().controls.find { it.kind == 'href' }.controlId
+        calls.clear()
+        labelStored('Porch', stored)
+        Map next = new groovy.json.JsonSlurper().parseText(renderedWithLabel('Porch', 9).data) as Map
+        next.configPage.name = 'next'
+        replies << [status: 200, data: JsonOutput.toJson(next)]
+        when:
+        def result = submit(['mode[mode]': ['1'], count: 3], link)
+        def posts = calls.findAll { it.path == '/installedapp/update/json' }*.body
+        then:
+        result.success == landed
+        result.labelRestored == (landed && stored.size() > 1 ? true : null)
+        result.fieldsNotLanded == (landed ? null : ['label'])
+        result.page.name == 'next'
+        posts.size() == stored.size() + 1
+        posts[0]['settings[count]'] == '3' && posts[0]['mode[mode]'] == '["1"]'
+        posts.dropRight(1).every { body -> !body.keySet().any { it.startsWith('_action_') } }
+        posts.last().keySet().any { it.startsWith('_action_href') }
+        posts.last().version == (4 + stored.size()).toString()
+        !posts.last().containsKey('label') && !posts.last().containsKey('mode[mode]') && !posts.last().containsKey('settings[count]')
+        when: 'the next step goes on from that page'
+        calls.clear()
+        def onward = submit([count: 3], null, 'next')
+        then:
+        onward.success
+        calls.find { it.path == '/installedapp/update/json' }.body.version == '9'
+        where:
+        label      | stored                         | landed
+        'kept'     | ['Porch']                      | true
+        'restored' | ['My App', 'Porch']            | true
+        'lost'     | ['My App', 'My App', 'My App'] | false
+    }
+
+    @Unroll
+    def 'a link that fails after a #outcome label still reports the label: #error'() {
+        given:
+        ownNameFields()
+        String link = open().controls.find { it.kind == 'href' }.controlId
+        labelStored('Porch', stored)
+        replies << failure
+        when:
+        def result = submit(['mode[mode]': ['1']], link)
+        then:
+        !result.success
+        result.error.contains(error)
+        result.error.contains("put back an older label") == (outcome == 'lost')
+        result.error.count("put back an older label") == (outcome == 'lost' ? 1 : 0)
+        result.fieldsNotLanded == (outcome == 'lost' ? ['label'] : null)
+        result.labelRestored == (outcome == 'restored' ? true : null)
+        (result.note?.contains('the label was posted again on its own') == true) == (outcome == 'restored')
+        where:
+        outcome    | error                              | stored                         | failure
+        'lost'     | 'Native form rejected the request' | ['My App', 'My App', 'My App'] | [status: 200, data: JsonOutput.toJson([status: 'error'])]
+        'lost'     | 'Read timed out'                   | ['My App', 'My App', 'My App'] | { -> throw new SocketTimeoutException('Read timed out') }
+        'restored' | 'Native form rejected the request' | ['My App', 'Porch']            | [status: 200, data: JsonOutput.toJson([status: 'error'])]
+        'restored' | 'Read timed out'                   | ['My App', 'Porch']            | { -> throw new SocketTimeoutException('Read timed out') }
+    }
+
+    @Unroll
+    def 'a step that fails after an earlier mode write keeps its label outcome: #outcome'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'Porch'
+        assert open().success
+        labelStored('Porch', stored)
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]], [kind: 'submit', expectPage: 'elsewhere']], confirm: true])
+        then:
+        !result.success
+        result.completed.size() == 1
+        result.error.startsWith('expectPage does not match the last returned native page')
+        result.error.contains("put back an older label") == (outcome == 'lost')
+        result.fieldsNotLanded == (outcome == 'lost' ? ['label'] : null)
+        result.labelRestored == (outcome == 'restored' ? true : null)
+        (result.note?.contains('the label was posted again on its own') == true) == (outcome == 'restored')
+        where:
+        outcome    | stored
+        'lost'     | ['Old porch', 'Old porch', 'Old porch']
+        'restored' | ['Old porch', 'Porch']
+    }
+
+    // After a loss the page shows the older label, so a mode write that names none posts and confirms that one.
+    @Unroll
+    def 'a lost label stays reported until a later step confirms it or a new one: #second, then #last'() {
+        given:
+        ownNameFields()
+        assert open().success
+        labelStored('Porch', ['My App', 'My App', 'My App'])
+        labelStored(second.label ?: 'My App', stored)
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]],
+            [kind: 'submit', expectPage: 'edit', fields: (modeToo ? ['mode[mode]': ['1']] : [:]) + second]] +
+            (last == 'a failed step' ? [[kind: 'submit', expectPage: 'elsewhere']] : []), confirm: true])
+        then:
+        result.completed.size() == 2
+        result.success == (!lost && last == 'the end')
+        result.fieldsNotLanded == (lost ? ['label'] : null)
+        (result.error?.contains("posting '${second.label ?: 'Porch'}' again on its own did not change it".toString()) == true) == lost
+        result.labelRestored == (!lost && stored.size() > 1 ? true : null)
+        where:
+        second               | modeToo | stored                           | lost  | last
+        [label: 'Porch']     | true    | ['Porch']                        | false | 'the end'
+        [label: 'Porch']     | true    | ['Porch']                        | false | 'a failed step'
+        [label: 'Back door'] | true    | ['Back door']                    | false | 'the end'
+        [label: 'Back door'] | true    | ['My App', 'My App', 'My App']   | true  | 'the end'
+        [label: 'Porch']     | true    | ['My App', 'Porch']              | false | 'the end'
+        [label: 'Porch']     | false   | ['Porch']                        | false | 'the end'
+        [label: 'Porch']     | false   | ['My App', 'My App', 'My App']   | true  | 'the end'
+        [:]                  | true    | ['My App']                       | true  | 'the end'
+        [:]                  | true    | ['My App']                       | true  | 'a failed step'
+        [:]                  | true    | ['Other', 'My App']              | true  | 'the end'
+    }
+
+    // Both labels read the same once masked. A lock code can be the whole label.
+    @Unroll
+    def 'a lost label is not settled by the older one that differs only in a masked #secret'() {
+        given:
+        ownNameFields()
+        model.app.label = older
+        model.settings.putAll(['cCmd.3': 'setCode', 'cpVal1.3': '735102', 'cCmd.4': 'setCode', 'cpVal1.4': '482913'])
+        assert open().success
+        labelStored(newer, [older, older, older])
+        labelStored(older, [older])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1'], label: newer]],
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]], confirm: true])
+        then:
+        result.completed.size() == 2
+        !result.success
+        result.fieldsNotLanded == ['label']
+        result.error.contains('***redacted (password)***')
+        !(JsonOutput.toJson(result) =~ /old1|new1|735102|482913/)
+        where:
+        secret      | older                 | newer
+        'password'  | 'Cam http://u:old1@h' | 'Cam http://u:new1@h'
+        'lock code' | '735102'              | '482913'
+    }
+
+    // The app's older name is a lock code that a save has just replaced.
+    @Unroll
+    def 'a lock code replaced by #when stays masked in the name check, its log and the page'() {
+        given:
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
+        ownNameFields()
+        model.app.label = '735102'
+        model.settings.putAll(['cCmd.3': 'setCode', 'cpVal1.3': '735102'])
+        assert open().success
+        model.settings['cpVal1.3'] = '482913'
+        if (earlierStep) replies << renderedWithLabel('735102', 4)
+        labelStored('Porch', ['735102', '735102', '735102'])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps:
+            (earlierStep ? [[kind: 'submit', expectPage: 'edit', fields: [count: 3]]] : []) +
+            [[kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1'], label: 'Porch']]], confirm: true])
+        then:
+        result.fieldsNotLanded == ['label']
+        result.error.contains("put back an older label")
+        records.any { it.contains("the hub's mode write left an older label; posting the label again") }
+        !JsonOutput.toJson(result).contains('735102') && !records.toString().contains('735102')
+        where:
+        when                   | earlierStep
+        'the mode write'       | false
+        'the step before it'   | true
+    }
+
+    @Unroll
+    def 'a password in the app name is masked in the name check, its log and the page (#secret)'() {
+        given:
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
+        ownNameFields()
+        model.app.label = 'Cam R18OLDPW'
+        if (secret == 'of another page') statusSettings = [[name: 'brokerPw', type: 'password', value: 'R18OLDPW'], [name: 'otherPw', type: 'password', value: 'R18NEWPW']]
+        else {
+            model.configPage.sections[0].input << [element: 'input', name: 'brokerPw', type: 'password', title: 'Password']
+            model.settings.brokerPw = 'R18OLDPW'
+            statusSettings = [[name: 'brokerPw', type: 'password', value: 'R18NEWPW']]
+        }
+        if (sameCall) statusReads.clear()
+        else assert open().success
+        labelStored('Cam R18NEWPW', ['Cam R18OLDPW', 'Cam R18OLDPW', 'Cam R18OLDPW'])
+        Map fields = ['mode[mode]': ['1'], label: 'Cam R18NEWPW'] + (secret == 'of another page' ? [:] : [brokerPw: 'R18NEWPW'])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: (sameCall ? [[kind: 'open']] : []) +
+            [[kind: 'submit', expectPage: 'edit', fields: fields]], confirm: true])
+        then:
+        result.fieldsNotLanded == ['label']
+        result.error.contains("put back an older label, and posting 'Cam ***redacted (password)***'")
+        records.any { it.contains("left an older label; posting the label again") }
+        !(JsonOutput.toJson(result.error) + records).contains('R18OLDPW')
+        !(JsonOutput.toJson(result.error) + records).contains('R18NEWPW')
+        where:
+        secret             | sameCall
+        'of another page'  | false
+        'the save replaces' | false
+        'the save replaces' | true
+    }
+
+    @Unroll
+    def 'a password replaced in a later call than the open stays masked in #where'() {
+        given:
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [message, extra] }
+        ownNameFields()
+        model.configPage.sections[0].input << [element: 'input', name: 'brokerPw', type: 'password', title: 'Password']
+        model.settings.brokerPw = 'R18OLDPW'
+        assert open().success
+        Map after = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(model))
+        after.settings.brokerPw = 'R18NEWPW'
+        if (where == 'a page error') after.configPage.error = 'login R18OLDPW was replaced by R18NEWPW'
+        else after.configPage.sections[0].input << [element: 'paragraph', description: 'login R18OLDPW was replaced by R18NEWPW']
+        replies << [status: 200, data: JsonOutput.toJson(after)]
+        calls.clear()
+        // App Status holds the old password until the save.
+        statusSettings = { [[name: 'brokerPw', type: 'password', value: calls.any { it.path == '/installedapp/update/json' } ? 'R18NEWPW' : 'R18OLDPW']] }
+        assert !JsonOutput.toJson(cachedContexts()).contains('R18OLDPW')
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'submit', expectPage: 'edit', fields: [brokerPw: 'R18NEWPW']]], confirm: true])
+        then:
+        JsonOutput.toJson(result).contains('login ***redacted (password)*** was replaced by ***redacted (password)***')
+        !(JsonOutput.toJson(result) + records).contains('R18OLDPW')
+        !(JsonOutput.toJson(result) + records).contains('R18NEWPW')
+        where:
+        where << ['a page error', 'the page text']
+    }
+
+    def 'a password sent with a Done that fails the page check is in neither the error nor the log: #field, #call'() {
+        given:
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [message, extra] }
+        model.settings.count = 1
+        model.configPage.sections[0].input << [element: 'input', name: field, type: type, pattern: '[0-9]{6}']
+        Map submitted = [kind: 'submit', expectPage: 'edit', fields: [(field): 'R19BADPW'], activate: '_action_update|Done|']
+        if (call == 'a later call') assert open().success
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: (call == 'a later call' ? [] : [[kind: 'open']]) + [submitted], confirm: true])
+        then:
+        result.error.contains("${field}: '***redacted (password)***' does not match the required format")
+        !(JsonOutput.toJson(result) + records).contains('R19BADPW')
+        !calls.any { it.path == '/installedapp/update/json' }
+        where:
+        field      | type       | call
+        'brokerPw' | 'password' | 'the same call'
+        'brokerPw' | 'password' | 'a later call'
+        'apiKey'   | 'text'     | 'the same call'
+        'apiKey'   | 'text'     | 'a later call'
+    }
+
+    def 'a later call that replaces a password is refused before it writes while App Status is unreadable'() {
+        given:
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [message, extra] }
+        model.configPage.sections[0].input << [element: 'input', name: 'brokerPw', type: 'password']
+        model.settings.brokerPw = 'R19OLDPW'
+        assert open().success
+        calls.clear()
+        // The read before the save fails; one after it would hold the new password only.
+        statusSettings = {
+            if (!calls.any { it.path == '/installedapp/update/json' }) throw new IllegalStateException('statusJson timed out')
+            [[name: 'brokerPw', type: 'password', value: 'R19NEWPW']]
+        }
+        Map after = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(model))
+        after.configPage.error = 'login R19OLDPW was replaced by R19NEWPW'
+        replies << [status: 200, data: JsonOutput.toJson(after)]
+        when:
+        def result = submit([brokerPw: 'R19NEWPW'])
+        then:
+        !(JsonOutput.toJson(result) + records).contains('R19OLDPW')
+        !result.success
+        result.partial == false
+        result.error.contains('App Status unreadable: statusJson timed out')
+        !calls.any { it.path == '/installedapp/update/json' }
+        when: 'the kept page still works once App Status is readable'
+        replies.clear()
+        statusSettings = [[name: 'brokerPw', type: 'password', value: 'R19OLDPW']]
+        def again = submit([brokerPw: 'R19NEWPW'])
+        then:
+        again.success
+    }
+
+    def 'a first password sent in a later call needs no App Status read, as it replaces none'() {
+        given:
+        model.configPage.sections[0].input << [element: 'input', name: 'brokerPw', type: 'password']
+        assert open().success
+        calls.clear()
+        statusSettings = { throw new IllegalStateException('statusJson timed out') }
+        when:
+        def result = submit([brokerPw: 'R19FIRST'])
+        then:
+        result.success
+        calls*.path == ['/installedapp/update/json']
+        !JsonOutput.toJson(result).contains('R19FIRST')
+    }
+
+    def 'a label the hub could not read back is no failure once a later mode write finds it right'() {
+        given:
+        ownNameFields()
+        assert open().success
+        replies << renderedWithLabel('Porch', 5)
+        statusReads << null
+        labelStored('Porch', ['Porch'])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]] + later, confirm: true])
+        then:
+        result.success == !later.isEmpty()
+        (result.error?.contains('could not be checked after its mode write') == true) == later.isEmpty()
+        result.fieldsNotLanded == (later ? null : ['label'])
+        !result.containsKey('labelRestored')
+        where:
+        later << [[], [[kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]]]
+    }
+
+    def 'a restored label is still reported after a later mode write that finds it right'() {
+        given:
+        ownNameFields()
+        assert open().success
+        labelStored('Porch', ['My App', 'Porch', 'Porch'])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]],
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]], confirm: true])
+        then:
+        result.success && result.labelRestored == true
+    }
+
+    def 'a mode write sent with Cancel is one post with no label check'() {
+        given:
+        ownNameFields()
+        model.cancelButton = true
+        String cancel = open().controls.find { it.value == 'Cancel' || it.controlId.contains('Cancel') }.controlId
+        calls.clear()
+        when:
+        def result = submit(['mode[mode]': ['1']], cancel)
+        then:
+        result.success
+        calls*.path == ['/installedapp/update/json']
+        calls[0].body.find { it.key.startsWith('_action_') }?.value == 'Cancel'
+    }
+
+    def 'a mode write whose label the hub stored posts nothing more'() {
         given:
         model.defaultFields = true
         model.modeMap = ['1': 'Day']
@@ -1079,7 +1500,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         !result.containsKey('labelRestored')
-        calls*.path == ['/installedapp/update/json']
+        calls*.path == ['/installedapp/update/json', '/installedapp/statusJson/42']
     }
 
     def 'a label the hub keeps putting back after both re-posts is reported not landed with both labels'() {
@@ -1089,17 +1510,17 @@ class NativeFormsSpec extends ToolSpecBase {
         model.app.label = 'Porch'
         assert open().success
         calls.clear()
-        2.times { replies << renderedWithLabel('Old porch', 5) }
-        replies << renderedWithLabel('Old porch', 6, 9)
+        labelStored('Porch', ['Old porch', 'Old porch', 'Old porch'])
         when:
         def result = submit(['mode[mode]': ['1']])
         then:
         !result.success
         result.fieldsNotLanded == ['label']
         !result.containsKey('labelRestored')
-        result.error == "The hub's mode write put back the label 'Old porch', and posting 'Porch' again on its own did not change it."
+        result.error == "The hub's mode write put back an older label, and posting 'Porch' again on its own did not change it."
         calls.count { it.path == '/installedapp/update/json' } == 3
-        result.fields.find { it.name == 'count' }.value == 9
+        result.fields.find { it.name == 'label' }.value == 'Old porch'
+        result.fields.find { it.name == 'count' }.value == 2
     }
 
     def 'the label field reads trueLabel, the label without the HTML an app decorates it with'() {
@@ -1297,6 +1718,19 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         entry.extra.stackTrace.size() <= 2000
         !entry.extra.stackTrace.contains('R18S')
+    }
+
+    def "a form whose first page fails masks a stored lock code its error quotes"() {
+        given:
+        model.configPage.error = 'For input string: "739182"'
+        statusRows([[name: 'cCmd.1', type: 'enum', value: 'setCode'], [name: 'cpVal1.1', type: 'string', value: '739182']])
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [message: message, extra: extra] }
+        when:
+        def result = open()
+        then:
+        result.error == 'Native form reported an error: For input string: "***redacted (password)***"; inspect the native editor and logs'
+        !records.toString().contains('739182')
     }
 
     // Live: a form page quoting a password another page declares printed it in clear.
@@ -1514,13 +1948,17 @@ class NativeFormsSpec extends ToolSpecBase {
         result.unsupported.contains('Navigation requires a browser: Open http://h/?apikey=***redacted (password)***')
     }
 
-    def 'a form on a page whose settings hold a setCode PIN masks it in titles, paragraphs and its field'() {
+    def 'a form on a page whose settings hold a setCode PIN masks it in titles, paragraphs, option labels and its field'() {
         given:
         model.settings['cCmd.3'] = 'setCode'
         model.settings['cpVal2.3'] = '482913'
         model.configPage.sections[0].input << [element: 'input', name: 'cpVal2.3', type: 'text', title: 'Code']
         model.configPage.sections[0].input << [element: 'input', name: 'editAct3', type: 'button', title: 'Lock: setCode(1, 482913, Guest)']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Action 3 sets code 482913 on the lock']
+        model.configPage.sections[0].input << [element: 'input', name: 'editParam', type: 'enum', title: 'Edit parameter', options: [['1': '1'], ['2': '482913']]]
+        // While the code is edited the page still prints the one it replaces, which no setting holds any more.
+        model.configPage.sections[0].input << [element: 'paragraph', description: "setCode(1, '735102', 'Guest') on Front door"]
+        model.configPage.sections[0].input << [element: 'paragraph', description: "Parameters: 1, '735102', 'Guest'"]
         when:
         def result = open()
         then:
@@ -1530,6 +1968,68 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'cpVal2.3' }.redacted == true
         result.controls.find { it.name == 'editAct3' }.title == 'Lock: setCode(1, ***redacted (password)***, Guest)'
         result.messages.contains('Action 3 sets code ***redacted (password)*** on the lock')
+        result.fields.find { it.name == 'editParam' }.options == [[value: '1', label: '1'], [value: '2', label: '***redacted (password)***']]
+        result.messages.contains("setCode(1, '***redacted (password)***', 'Guest') on Front door")
+        result.messages.contains("Parameters: 1, '***redacted (password)***', 'Guest'")
+    }
+
+    @spock.lang.Unroll
+    def 'a lock action on #command hides a code its settings no longer hold'() {
+        given:
+        model.settings['myCapab.3'] = 'Lock'
+        model.settings['cCmd.3'] = command
+        model.settings['cpVal2.3'] = '12'
+        model.configPage.sections[0].input << [element: 'paragraph', description: "${shown}(3, '735102') on Front door".toString()]
+        model.configPage.sections[0].input << [element: 'paragraph', description: "Parameters: 3, '735102'"]
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'setColorTemperature(2700) on Lamp']
+        expect:
+        open().messages.containsAll(["${shown}(3, '***redacted (password)***') on Front door".toString(), "Parameters: 3, '***redacted (password)***'", 'setColorTemperature(2700) on Lamp'])
+        where:
+        command      | shown
+        'deleteCode' | 'deleteCode'
+        'lock'       | 'lock'
+        'lock'       | 'deleteCode'
+    }
+
+    // The pattern must try a command name once, not from each of its letters: that is quadratic on a long word.
+    @spock.lang.Timeout(10)
+    def 'a long word in a rule with a lock action is masked without rescanning it from every letter'() {
+        given:
+        Map lock = [names: [], codes: [], commands: ['deleteCode']]
+        expect:
+        script._ruleSecretsMasked([word], lock) == [word]
+        script._ruleSecretsMasked(["${word}(3, 735102) on Front door".toString()], lock) == ["${word}(3, ***redacted (password)***) on Front door".toString()]
+        script._ruleSecretsMasked(["\u00e9Code(735102)"], lock) == ["\u00e9Code(***redacted (password)***)"]
+        where:
+        word << ['Code' * 8000, 'a' * 32000 + 'Code']
+    }
+
+    def 'the Parameters line of an action that is on no lock stays readable'() {
+        given:
+        model.settings['myCapab.3'] = 'SwitchLevel'
+        model.settings['cCmd.3'] = 'setColorTemperature'
+        model.settings['cpVal1.3'] = '2700'
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Parameters: 2700']
+        expect:
+        open().messages.contains('Parameters: 2700')
+    }
+
+    @spock.lang.Unroll
+    def 'in a rule with a lock action, the Parameters line of #what'() {
+        given:
+        model.settings.putAll(['myCapab.5': 'Lock', 'cCmd.5': 'deleteCode', 'myCapab.3': 'SwitchLevel', 'cCmd.3': 'setLevel'])
+        model.configPage.sections[0].input << [element: 'input', name: "cCmd.${open}".toString(), type: 'text', title: 'Command']
+        if (editing) model.configPage.sections[0].input << [element: 'paragraph', description: "Editing: ${editing}(2700) on Lamp".toString()]
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Parameters: 2700']
+        expect:
+        this.open().messages.contains('Parameters: 2700') == readable
+        where:
+        what                                                         | open | editing      | readable
+        'another action stays readable'                              | 3    | 'setLevel'   | true
+        'the lock action is masked'                                  | 5    | 'deleteCode' | false
+        'an action whose text still prints a code command is masked' | 3    | 'setCode'    | false
+        "an action whose text prints the lock's command is masked"   | 3    | 'deleteCode' | false
+        'an action the page does not name is masked'                 | 3    | null         | false
     }
 
     def 'with Hide passwords and credentials off, a stored password reads as stored'() {
@@ -2497,19 +2997,120 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'luxOff', type: 'number', defaultValue: 100]
         assert open().success
         replies.addAll(answers)
+        statusReads.addAll([[id: 42, version: 4, label: 'Old']] * stale + (stale == 1 ? [[id: 42, version: 5, label: 'G']] : []))
         when:
         def result = submit(['mode[mode]': ['1']])
         then:
         !result.success
-        result.partial == true
+        // A failed label repair still returns the saved page, with the unchecked name as its error.
+        result.partial == (stale == 3 ? null : true)
+        stale != 3 || (result.fieldsNotLanded == ['label'] && result.error.startsWith("The app's name could not be checked after its mode write"))
         result.defaultsPosted == posted
+        calls.count { it.body?.label == 'G' && !it.body?.containsKey('mode[mode]') } == reposts
+        and: 'the hub took the write whose answer reports an app error, so the name was checked and put back'
+        result.labelRestored == (stale == 1 ? true : null)
+        stale != 1 || (result.error.contains('Rule is busy') && result.note.contains('the label was posted again on its own'))
         where:
-        label                                  | posted     | answers
-        'its answer reports an app error'      | ['luxOff'] | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
-        'the label repair after it fails'      | ['luxOff'] | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'Old']])], [status: 500, data: '']]
-        'the hub rejects the request'          | null       | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
-        'the answer is unreadable'             | null       | [[status: 200, data: '<html>login</html>']]
-        'the post fails'                       | null       | [[status: 500, data: '']]
+        label                                  | posted     | stale | reposts | answers
+        'its answer reports an app error'      | ['luxOff'] | 1     | 1       | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
+        'the label repair after it fails'      | ['luxOff'] | 3     | 1       | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])], [status: 500, data: '']]
+        'the hub rejects the request'          | null       | 0     | 0       | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
+        'the answer is unreadable'             | null       | 0     | 0       | [[status: 200, data: '<html>login</html>']]
+        'the post fails'                       | null       | 0     | 0       | [[status: 500, data: '']]
+    }
+
+    def 'a Done submitted with a mode write is still sent when the label cannot be read back'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        assert open().success
+        def served = script.metaClass.getMetaMethod('hubInternalGet', [String, Map, int, boolean] as Class[])
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            if (path == '/installedapp/statusJson/42') throw new IllegalStateException('Hub timed out')
+            served.invoke(delegate, path, query, timeout, retry)
+        }
+        when:
+        def result = submit(['mode[mode]': ['1'], label: 'New'], '_action_update|Done|')
+        then:
+        calls.count { it.path == '/installedapp/update/json' && it.body?.containsKey('mode[mode]') } == 1
+        calls.findAll { it.path == '/installedapp/update/json' }.last().body._action_update == 'Done'
+        !result.success && result.fieldsNotLanded == ['label']
+        result.error.contains("could not be checked after its mode write (Hub timed out)")
+    }
+
+    def 'a label repair the hub saved with a page error is read back like any other'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        assert open().success
+        replies.addAll([[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])],
+            [status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'page boom'])]])
+        statusReads.addAll([[id: 42, version: 4, label: 'Old'], [id: 42, version: 5, label: 'G']])
+        when:
+        def result = submit(['mode[mode]': ['1']])
+        then:
+        result.success && result.labelRestored == true
+    }
+
+    def 'a Done submitted with a mode write follows fields the hub saved with a page error, and no others: #label'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        assert open().success
+        replies.addAll(answers)
+        statusReads.addAll((1..3).collect { [id: 42, version: 5, label: 'New'] })
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
+        when:
+        def result = submit(['mode[mode]': ['1'], label: 'New'], '_action_update|Done|')
+        List posts = calls.findAll { it.path == '/installedapp/update/json' }
+        then:
+        posts*.body*._action_update == sent
+        result.success == (sent.size() == 2)
+        result.closed == (sent.size() == 2 ? true : null)
+        and: 'the page error is in the reply and the log, masked'
+        (result.note?.contains("the app's page then failed: Native form reported an error: page boom at http://u:***redacted (password)***@h.example/") ?: false) == (sent.size() == 2)
+        records.any { it.contains('the page failed after its fields were saved') && it.contains('page boom') } == (sent.size() == 2)
+        !(JsonOutput.toJson(result) + records).contains('PW77')
+        where:
+        label                             | sent           | answers
+        'saved, then the page threw'      | [null, 'Done'] | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'page boom at http://u:PW77@h.example/'])], [status: 200, data: JsonOutput.toJson([location: '/installedapp/list'])]]
+        'the hub rejects the request'     | [null]         | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
+        'the post fails'                  | [null]         | [[status: 500, data: '']]
+    }
+
+    // The read after a label repair can fail with an error that quotes a stored password, as a failed step's can.
+    def 'a failed read after a label repair that quotes a stored password is masked in the result and the log'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        assert open().success
+        boolean failed = false
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            calls << [path: path, query: query]
+            if (path == '/installedapp/statusJson/42' && calls.any { it.body?.label == 'G' && !it.body.containsKey('mode[mode]') } && !failed) {
+                failed = true
+                throw new IllegalStateException('For input string: "R18SECRETPW"')
+            }
+            JsonOutput.toJson(path == '/installedapp/statusJson/42' ? [installedApp: [id: 42, version: 4, label: 'Old'],
+                appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: [], eventSubscriptions: [], scheduledJobs: []] :
+                path == '/device/listJson' ? devices : model)
+        }
+        replies.addAll([[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])],
+            [status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])]])
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = submit(['mode[mode]': ['1']])
+        then:
+        !result.success && result.fieldsNotLanded == ['label']
+        result.error.contains('For input string: "***redacted (password)***"')
+        !result.toString().contains('R18SECRETPW') && !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.message.contains('***redacted (password)***') }
     }
 
     def 'a kept page is stored compactly and restored as the page it was read from'() {
@@ -2534,7 +3135,7 @@ class NativeFormsSpec extends ToolSpecBase {
         kept.fields.keySet() == context.fields.keySet()
         context.fields.every { name, field ->
             Map back = kept.fields[name]
-            ['multiple', 'required', 'supported', 'device', 'disabled', 'present', 'appField', 'hubDefault'].every { (back[it] == true) == (field[it] == true) } &&
+            ['multiple', 'required', 'supported', 'device', 'disabled', 'present', 'appField'].every { (back[it] == true) == (field[it] == true) } &&
                 ['name', 'type', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'sidecars', 'navProblem'].every { back[it] == field[it] } &&
                 back.containsKey('defaultValue') == field.containsKey('defaultValue') && back.defaultValue == field.defaultValue &&
                 back.optionKeys == field.options?.collect { it.value }
@@ -2860,7 +3461,41 @@ class NativeFormsSpec extends ToolSpecBase {
         opened.page.name == 'edit'
         opened.backup.skipped
         !failed.success
+        // The context for this app is still live, so a corrected submit needs no reopen.
+        failed.reopenRequired == false
+        failed.partial == false
         logged.any { it.contains('hub_set_native_app form failed for app 42') && it.contains('expectPage does not match') }
+    }
+
+    def 'a submit whose caller context belongs to another app asks for a reopen and sends nothing'() {
+        given:
+        assert open().success
+        calls.clear()
+        when:
+        def result = script.toolCallAppForm([appId: 43, steps: [[kind: 'submit', expectPage: 'edit']], confirm: true])
+        then:
+        !result.success
+        result.reopenRequired == true
+        result.partial == false
+        result.error.contains('Open the native form first')
+        calls.empty
+        cachedContexts().values()*.appId == [42L]
+    }
+
+    def 'a submit after the caller context expired asks for a reopen and sends nothing'() {
+        given:
+        assert open().success
+        cachedContexts().values().first().expires = 0L
+        calls.clear()
+        when:
+        def result = submit()
+        then:
+        !result.success
+        result.reopenRequired == true
+        result.partial == false
+        result.error.contains('Open the native form first')
+        calls.empty
+        cachedContexts().isEmpty()
     }
 
     def 'native Remove is reported unsupported and is never a form control'() {

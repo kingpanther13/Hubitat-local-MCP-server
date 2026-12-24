@@ -70,12 +70,15 @@
   "_rmStructuralIssuesFromSequence | (sType in [\"getRepeat\", \"getWhile\", \"getUntil\", \"getRepeatWhile\"]": "copies-hub",
   "_rmStructuralSequenceFromSettings | (aType in [\"condActs\", \"repeatActs\"]": "copies-hub",
   "_rmStructuralSequenceFromSettings | /^act(?:Type|SubType)\\.(\\d+)$/": "reads-hub",
+  "_ruleLockOnPage | /Editing: (\\w+)\\(/": "reads-hub",
+  "_ruleLockOnPage | /\\bcCmd\\.(\\d+)/": "reads-hub",
+  "_ruleLockParams | \"${field}\\\\.\\\\d+\"": "reads-hub",
   "_ruleLockParams | /\\d{4,}/": "arg",
-  "_ruleLockParams | /cCmd\\.\\d+/": "arg",
-  "_ruleLockParams | /cpVal\\d+\\.${it}/": "reads-hub",
+  "_ruleLockParams | /cpVal\\d+\\.\\d+/": "reads-hub",
   "_ruleSecretsMasked | /([?&;#])([^=&;\\s\"'<>#?]+)=([^&;\\s\"'<>#?]*)/": "reads-hub",
   "_ruleSecretsMasked | /[&\\s\"'<>#]/": "reads-hub",
   "_ruleSecretsMasked | /\\s/": "arg",
+  "_toolLogDetails | (reactiveToolName in ['hub_set_rule', 'hub_set_visual_rule', 'hub_get_visual_rule']": "arg",
   "_uiNavigationViolations | !(t in [\"textarea\", \"date\", \"time\", \"color\", \"bool\", \"enum\", \"mode\"]": "copies-hub",
   "_uiNavigationViolations | (t in [\"number\", \"decimal\"]": "copies-hub",
   "_uiNavigationViolations | meta?.type in [\"button\", \"menu\", \"file-text\", \"download-text\"]": "copies-hub",
@@ -122,20 +125,25 @@
   "toolGetAppConfig | (element in ['label', 'mode']": "copies-hub",
   "toolGetAppConfig | /[A-Za-z0-9_]+/": "arg",
   "toolGetSource | (!(type in [\"app\", \"driver\", \"library\"]": "arg",
+  "toolListApps | (!(scope in [\"instances\", \"types\"]": "arg",
   "toolListHubDrivers | (!(include in [\"user\", \"all\"]": "arg"
  },
  "libraries/mcp-dashboards-lib.groovy": {
+  "_buildDashboardConfigQuery | /(\\d+(,\\d+)*)?/": "arg",
   "_buildDashboardConfigQuery | k in [\"showEdit\", \"showNavigation\"]": "arg",
   "_createLegacyDashboard | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "_dashboardDeviceCsv | /\\d+/": "arg",
-  "_dashboardPublic | (k in [\"dashboardPin\", \"hsmPin\"]": "arg",
+  "_dashboardPublic | (k in [\"dashboardPin\", \"hsmPin\", \"modesPin\"]": "arg",
   "_dashboardTheme | (!(t in [\"legacy\", \"light\", \"dark\", \"auto\"]": "arg",
+  "_dashboardToggle | (!(v in [\"true\", \"false\"]": "arg",
   "_dashboardTypeArg | (!(t in [\"easy\", \"legacy\"]": "arg",
   "_fetchDashboardPinToken | /globalDashboardPinToken\\s*=\\s*['\"]([^'\"]+)['\"]/": "reads-hub",
+  "_layoutFieldsNotStored | (k in [\"tiles\", \"name\"]": "arg",
   "_legacyDashboardParentId | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "_legacyMintRequestToken | /javascriptRequestToken\\s*=\\s*[\"']([^\"']+)[\"']/": "reads-hub",
   "_requireDashboardId | /\\d+/": "arg",
-  "_updateDashboardLocked | !(k in [\"dashboardPin\", \"hsmPin\"]": "arg",
+  "_requireDashboardPins | /\\d{4}/": "arg",
+  "_updateDashboardLocked | !(k in [\"dashboardPin\", \"hsmPin\", \"localOnly\"]": "arg",
   "_warnUnauthorizedTileDevice | /\\d+/": "arg"
  },
  "libraries/mcp-debug-logging-lib.groovy": {
@@ -265,7 +273,8 @@
  },
  "libraries/mcp-files-lib.groovy": {
   "_filesRequireRootName | /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/": "arg",
-  "_filesValidFolder | /[A-Za-z0-9_\\/-]+/": "reads-hub"
+  "_filesValidFolder | /[A-Za-z0-9_\\/-]+/": "reads-hub",
+  "toolDeleteFile | /mcp-(backup|prerestore)-(app|driver|library)-\\d+${uuid}\\.groovy|mcp-backup-index(\\.corrupt-\\d{8}-\\d{6})?\\.json|mcp-rm-backup-\\d+-\\d{8}-\\d{6}(-\\d{3})?${uuid}\\.json|mcp_rule_backup_\\w+_\\d{8}-\\d{6}\\.json|.+_backup_\\d{8}-\\d{6}(-\\d{3})?(\\.[^.]*)?/": "arg"
  },
  "libraries/mcp-item-backups-lib.groovy": {
   "_downloadCloudBackup | (!(part in [\"database\", \"files\"]": "arg",
@@ -282,6 +291,7 @@
  "libraries/mcp-native-documents-lib.groovy": {
   "_ndBlockIssues | (action.method in ['getElse', 'getElseIf']": "copies-hub",
   "_ndBlockIssues | (action.method in ['getRepeat', 'getWhile', 'getUntil', 'getRepeatWhile']": "copies-hub",
+  "_ndPreflight | !(it.part in ['action', 'terminator']": "arg",
   "_ndPreflight | (change.part in ['action', 'terminator']": "arg",
   "_ndPreflight | (change.part in ['condition', 'trigger']": "arg",
   "_ndPreflight | (change.part in ['expression', 'required']": "arg",
@@ -295,7 +305,6 @@
   "_ndValidateChange | (!(value.part in ['action', 'condition', 'trigger']": "arg",
   "_ndValidateChange | (change.part in ['condition', 'trigger']": "arg",
   "_ndValidateChange | (value.operation in ['create', 'set']": "arg",
-  "_ndValidateChange | /[A-Za-z_][A-Za-z0-9_ ]{0,79}/": "reads-hub",
   "_ndValidateChange | change.part in ['expression', 'required']": "arg",
   "_ndValidateChange | value.type in ['condActs', 'repeatActs', 'delayActs']": "copies-hub",
   "_ndWriteLock | /\\d{4,}/": "arg",
@@ -306,7 +315,8 @@
  "libraries/mcp-native-forms-lib.groovy": {
   "_nfAttrs | /([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')/": "reads-hub",
   "_nfCache | k in ['kind', 'submitOnChange', 'params', 'disabled', 'page']": "arg",
-  "_nfCache | k in ['type', 'multiple', 'required', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem']": "arg",
+  "_nfCache | k in ['type', 'multiple', 'required', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'navProblem']": "reads-hub",
+  "_nfExecute | k in ['labelRestored', 'labelLost']": "arg",
   "_nfHtml | /(?i)(?:^|\\s)disabled(?:\\s|$)/": "reads-hub",
   "_nfHtml | /(?is)<(a|div|button)\\b([^>]*\\bonclick\\s*=\\s*(?:\"[^\"]*\"|'[^']*')[^>]*)>(.*?)<\\/\\1>/": "reads-hub",
   "_nfHtml | /(?is)<a\\b([^>]*)>(.*?)<\\/a>/": "reads-hub",
@@ -327,22 +337,29 @@
   "_nfWalk | !(node.element in ['paragraph', 'section', 'input']": "copies-hub",
   "_nfWalk | (node.element in ['label', 'mode']": "copies-hub",
   "toolCallAppForm | !(step.kind in ['open', 'submit']": "arg",
-  "toolCallAppForm | /[A-Za-z_][A-Za-z0-9_.-]*/": "arg",
-  "toolCallAppForm | k in ['labelRestored', 'labelLost']": "arg"
+  "toolCallAppForm | /[A-Za-z_][A-Za-z0-9_.-]*/": "arg"
  },
  "libraries/mcp-native-model-lib.groovy": {
   "_nmActionLabel | /<span\\b[^>]*>\\s*\\*\\*Broken [^*]+\\*\\*\\s*<\\/span>/": "reads-hub",
   "_nmCanonicalId | /0|[1-9]\\d{0,9}/": "arg",
+  "_nmCloseParameter | /cpType\\d+\\..*/": "reads-hub",
   "_nmDateTimeValue | /(?:\\d{4}-\\d{2}-\\d{2})T(?:\\d{2}:\\d{2}:\\d{2}\\.\\d{3})(?:Z|[+-]\\d{4})/": "copies-hub",
   "_nmDateTimeValue | /[+-](?:[01]\\d|2[0-3])[0-5]\\d/": "copies-hub",
   "_nmDateTimeValue | Date.parse(\"yyyy-MM-dd'T'HH:mm:ss.SSSZ\"": "copies-hub",
+  "_nmDeleteRow | !(name in ['quick', 'nested']": "arg",
   "_nmDeleteRow | (!(part in ['action', 'condition', 'trigger']": "arg",
+  "_nmEmptyParameter | /(?:cpType|uVar)\\d+\\..*/": "reads-hub",
   "_nmFields | !(it in ['name', 'type', 'value']": "arg",
+  "_nmIncomplete | !(input.type in ['bool', 'button']": "reads-hub",
+  "_nmIncomplete | /[A-Za-z]+_?${id}/": "reads-hub",
   "_nmLocal | (!(operation in ['list', 'get', 'create', 'set', 'delete']": "arg",
-  "_nmLocal | /[A-Za-z_][A-Za-z0-9_ ]{0,79}/": "reads-hub",
+  "_nmOpenParameter | /(?:cpType|cpVal|uVar|xVar)\\d{1,4}\\..*/": "reads-hub",
+  "_nmOpenParameter | /cpType\\d+\\..*/": "reads-hub",
   "_nmTokens | (text in ['AND', 'OR', 'XOR']": "arg",
   "_nmUpsertAction | !(it in ['capability', 'fields']": "arg",
   "_nmUpsertAction | !(it in ['id', 'type', 'subtype', 'fields', 'expression', 'events', 'condition']": "arg",
+  "_nmUpsertAction | /cpType\\d+\\.${id}/": "reads-hub",
+  "_nmUpsertAction | /cpVal\\d+\\..*/": "reads-hub",
   "_nmUpsertAction | prior.method in ['getIfThen', 'getWhile', 'getUntil', 'getWaitRule']": "copies-hub",
   "_nmUpsertAction | row.type in ['condActs', 'repeatActs', 'delayActs']": "copies-hub",
   "_nmUpsertCondition | !(it in ['id', 'capability', 'fields']": "arg",
@@ -353,6 +370,7 @@
  "libraries/mcp-native-rules-lib.groovy": {
   "_collectLiveApps | /[1-9][0-9]*/": "arg",
   "_naComparable | !(field.type in ['bool', 'enum', 'mode', 'number', 'decimal', 'time']": "copies-hub",
+  "_naFailureLabel | k in ['fieldsNotLanded', 'labelRestored']": "arg",
   "_naSave | k in ['labelRestored', 'labelLost']": "arg",
   "_naValidateUpdate | /[A-Za-z_][A-Za-z0-9_.-]*/": "arg",
   "_rmActionIndicesFromSettings | /^act(?:Type|SubType)\\.(\\d+)$/": "reads-hub",
@@ -365,10 +383,10 @@
   "_rmPublicLocalVariable | /(?i)access_?token/": "arg",
   "_rmReplayConditionSlot | /^(.*?[A-Za-z])(_?)(\\d+)$/": "reads-hub",
   "_rmReplayConditionSlot | /^rCapab_(\\d+)$/": "reads-hub",
-  "_vrbTogglePaused | (!(compiled?.ruleFormat in [\"vrb-graph\", \"vrb-classic\"]": "copies-hub",
+  "_rmVisualRuleRow | /^Visual Rule Builder (1\\.0|2\\.0)$/": "reads-hub",
+  "_rmWriteRuleSnapshotLocked | snapshot.appType in ['rule_machine', 'button_rule', 'visual_rule']": "arg",
   "toolRunRmRule | (!(action in [\"actions\", \"stop\", \"start\", \"pause\", \"resume\"]": "arg",
   "toolRunRmRule | (action in [\"pause\", \"resume\"]": "arg",
-  "toolRunRmRule | /.*\\s1(\\.\\d+)*/": "reads-hub",
   "toolRunRmRule | action in [\"stop\", \"start\"]": "arg"
  },
  "libraries/mcp-native-runtime-lib.groovy": {
@@ -395,8 +413,10 @@
   "_validateMcpDeviceScope | (mode in [\"replace\", \"add\"]": "arg"
  },
  "libraries/mcp-system-lib.groovy": {
+  "_meshAlwaysFetch | (!(answer in [\"true\", \"false\"]": "reads-hub",
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
   "toolGetHubInfo | /\\((\\d+)\\)/": "reads-hub",
+  "toolGetHubMesh | (!(k in [\"hubMeshToken\", \"privateDevices\", \"localHubVariables\"]": "arg",
   "toolSetSystemSettings | !(args.temperatureScale?.toString() in [\"F\", \"C\"]": "arg"
  },
  "libraries/mcp-variables-lib.groovy": {
@@ -407,16 +427,6 @@
   "_incrementHubVariable | (!(type in [\"integer\", \"bigdecimal\"]": "copies-hub"
  },
  "libraries/mcp-visual-rules-lib.groovy": {
-  "_vrb2Compose | (!(decisionType in [\"all\", \"any\"]": "copies-hub",
-  "_vrb2Decompose | it.type in [\"all\", \"any\"]": "copies-hub",
-  "_vrb2TypeNames | (node.kind in [\"trigger\", \"action\"]": "copies-hub",
-  "_vrb2Validate | !(type in [\"all\", \"any\"]": "copies-hub",
-  "_vrb2Validate | !(type in [\"triggerMerge\", \"branchMerge\"]": "copies-hub",
-  "_vrb2Validate | (!(kind in [\"trigger\", \"merge\", \"decision\", \"action\"]": "copies-hub",
-  "_vrbCreateChild | /\\/app\\/ruleBuilder20\\/(\\d+)/": "reads-hub",
-  "_vrbCreateChild | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
-  "_vrbListRules | /(\\d+\\.\\d+)\\s*$/": "reads-hub",
-  "_vrbParentNode | /[1-9][0-9]*/": "arg",
-  "_vrbValidateClassicShape | !(it in [\"whenNodes\", \"thenNodes\", \"elseNodes\"]": "arg"
+  "_vrbCreateChild | /\\/app\\/ruleBuilder20\\/(\\d+)/": "reads-hub"
  }
 }

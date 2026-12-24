@@ -292,7 +292,7 @@ class _ChildFixtureHub:
                 raise et.McpToolError(name, '{"success": false, "error": "page unreadable"}')
             return {"devices": self.rows}
         if name == "hub_list_drivers":
-            return {"drivers": self.drivers, "source": "hub_api"}
+            return {"drivers": self.drivers, "count": len(self.drivers)}
         if name == "hub_manage_virtual_device":
             self.rows.append({"id": "77", "label": args["deviceLabel"]})
             return {"success": True, "device": {"id": "77"}}

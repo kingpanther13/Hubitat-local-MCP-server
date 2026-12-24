@@ -1,5 +1,5 @@
 > **Source:** Hubitat's own VRB 2.0 authoring guide, served verbatim by the hub's built-in AI Connector Integration as the MCP resource `hubitat://vrb2/schema`.
-> **Captured:** 2026-09-03 from a hub on platform **2.5.1.181**.
+> **Captured:** 2026-12-23 from a hub on platform **2.5.3.158**.
 > **License:** Hubitat's text, not ours — vendored under the same terms as the bundles (see `README.md` § *License note*); do not redistribute outside this repo.
 
 # Visual Rule Builder 2.0 JSON format
@@ -11,7 +11,13 @@ use the same two action branches. Independent workflows belong in separate app
 instances.
 
 This document describes schema version `1`, the only version currently accepted.
-VRB2 does not migrate Visual Rule Builder 1 documents.
+The Visual Rules Builder parent app can translate an installed 1.0 child into
+this format. **Migrate a 1.0 rule** previews the descriptions saved by the
+original editor and checks the graph against current devices and modes.
+**Create paused 2.0 copy** keeps the source running if it was running before.
+**Pause 1.0 and start 2.0** switches future events to the reviewed copy and
+keeps the original installed for existing callers. Shared multi-device timers
+require review because version 2 times each device separately.
 
 ## Storage and lifecycle
 
@@ -19,7 +25,11 @@ The source document is stored in the installed application's `state.ruleJson`
 field. It is not an app setting and is not directly editable on the app page. The
 current app page displays pretty-printed JSON for inspection only.
 
-On save, the hub:
+The hub uses `AppJsonConfigurationService` to check the app type and call the app-owned
+`editorData()` and `saveConfiguration(request)` methods. Existing editor URLs and response fields
+are unchanged. AppHandler persists the source and runtime state after the save method returns.
+
+On save, the app:
 
 1. stores the submitted text in `state.ruleJson`;
 2. invokes the app's `updated()` method;
@@ -150,7 +160,10 @@ and sends a common notification.
 | `edges` | array | yes | Directed connections between nodes. May be empty only where the topology permits no action branch. |
 
 Unknown schema versions are rejected. IDs are strings, must be nonblank, and are
-case-sensitive. Document order has no execution meaning; edges define order.
+case-sensitive. Use strings for node IDs, edge endpoints and condition IDs, including repeat stops.
+For compatibility, the editor and hub treat a numeric graph ID such as `1` as `"1"`. The editor writes
+string IDs on save. Changing only this representation preserves pending waits and repetitions.
+Document order has no execution meaning. Edges define order.
 
 ## Nodes
 
@@ -246,10 +259,10 @@ configured device group.
 | Type | Required config |
 | --- | --- |
 | `timeOfDay` | `timeOfDay`: `HHmm` |
-| `sunriseSunset` | `triggerCondition`: `beforeSunrise`, `sunrise`, `afterSunrise`, `beforeSunset`, `sunset`, or `afterSunset`; offset selectors also require the corresponding nonnegative `minutesBeforeSunrise`, `minutesAfterSunrise`, `minutesBeforeSunset`, or `minutesAfterSunset` |
+| `sunriseSunset` | `triggerCondition`: `beforeSunrise`, `sunrise`, `afterSunrise`, `beforeSunset`, `sunset`, or `afterSunset`; before and after triggers require an integer from 1 to 720 minutes inclusive in the corresponding field (`minutesBeforeSunrise`, `minutesAfterSunrise`, `minutesBeforeSunset`, or `minutesAfterSunset`). Use `sunrise` or `sunset` for the exact event. |
 | `motion` | `motionSensors`; `motionSensorEvent`: `Motion starts`, `Motion stops`, or `Motion stops and stays inactive for...` |
 | `contact` | `contactSensors`; `contactSensorEvent`: `Contact opens`, `Contact closes`, `Contact opens and stays open for...`, or `Contact closes and stays closed for...` |
-| `presence` | `presenceSensors`; `presenceSensorEvent`: `Everyone leaves` or `Someone arrives` |
+| `presence` | `presenceSensors`; `presenceSensorEvent`: `Everyone leaves`, `Anyone leaves`, or `Someone arrives` |
 | `acceleration` | `accelerationSensors`; `accelerationSensorEvent`: `Acceleration or vibration has started`, `Acceleration or vibration has stopped`, or `Acceleration or vibration has stopped and stayed inactive for...` |
 | `water` | `waterSensors`; `waterSensorEvent`: `Water is leaking` or `Water sensor is dry` |
 | `smoke` | `smokeSensors`; `smokeSensorEvent`: `Smoke is present` or `Smoke has cleared` |
@@ -262,6 +275,7 @@ configured device group.
 | `switch` | `switches`; `switchEvent`: `Turns on`, `Turns off`, `Turns on and stays on for...`, or `Turns off and stays off for...` |
 | `button` | `buttons`; `buttonEvent`: `Pushed`, `Held`, `Released`, or `Double tapped`; positive integer `buttonIndex` supported by every selected button |
 | `lock` | `locks`; `lockEvent`: `Locked` or `Unlocked` |
+| `garageDoor` | `garageDoors`; `doorState`: `open`, `closed`, `opening`, `closing`, or `unknown`. Matches a selected door reporting that value. |
 | `shock` | `shockSensors`; `shockSensorEvent`: `Shock has been detected` or `Shock has been cleared` |
 | `systemMode` | `modes` |
 
@@ -307,6 +321,7 @@ match” result.
 | `timeIsBetween` | `triggerCondition`: `specificTimes`, `sunriseToSunset`, or `sunsetToSunrise`. `specificTimes` also needs `startTime` and `endTime` as `HHmm`. A window crossing midnight is supported. Sunrise/sunset values are supplied by the location. |
 | `daysOfWeek` | `daysOfWeek`: nonempty integer array. `0` Sunday, `1` Monday, …, `6` Saturday. Evaluation uses `location.timeZone`. |
 | `motionCondition` | `motionSensors`; `motionSensorState`: `Motion is active` or `Motion is inactive` |
+| `garageDoorCondition` | `garageDoors`; true when any selected door reports the selected `doorState` (same choices as the garage door trigger). |
 | `contactCondition` | `contactSensors`; `contactSensorState`: `Contact is open` or `Contact is closed` |
 | `presenceCondition` | `presenceSensors`; `presenceSensorState`: `Presence is detected` requires **all** devices present; `No presence is detected` requires any device not present |
 | `accelerationCondition` | `accelerationSensors`; `accelerationSensorState`: `Acceleration or vibration is detected` or `No acceleration or vibration is detected` |
@@ -334,8 +349,9 @@ devices or later branch nodes from running.
 | --- | --- |
 | `turnOn` / `turnOff` | `switches`; calls `on()` / `off()` when the device supports `switch` and the matching command. A FanControl-only device may instead support `speed` and `setSpeed`; the action calls `setSpeed("on")` / `setSpeed("off")` as a fallback. |
 | `toggle` | `switches`; reads `switch`, then calls the opposite command |
+| `setShadePosition` | `windowShades`; integer `position` from 0 to 100; calls `setPosition(position)`. |
 | `setBrightness` | `dimmers`; integer `brightness` 0–100; calls `setLevel()` |
-| `setColorTemp` | `colorTempBulbs`; positive integer `colorTemp`; calls `setColorTemperature()` |
+| `setColorTemp` | `colorTempBulbs`; integer `colorTemp` from 1500 to 6500 K inclusive; calls `setColorTemperature()` |
 | `setColor` | `colorBulbs`; `color` object with numeric `h`, `s`, and `b`, each 0–100; converted to Hubitat `hue`, `saturation`, and `level` |
 | `setLightEffect` | `effectDevices`; positive integer `effectId` advertised by every device's `lightEffects` map; calls `setEffect(effectId)` |
 | `lock` / `unlock` | `locks`; calls the same-named command |
@@ -356,6 +372,72 @@ devices or later branch nodes from running.
 | `wait` | `minutes`, `seconds`; suspends this execution and resumes at its next edge |
 | `cancelWait` | no config; globally cancels every pending action wait in this app |
 | `sample` | no config; intentional no-op |
+| `repeatAction` | integer `hours`, `minutes`, `seconds` (omitted components default to zero), combined interval 1 second through 24 hours; `action`: object containing an existing action `type` and its `config`; required `stopWhen`: object with `type` (`all` or `any`) and a nonempty `conditions` array using the decision-condition schema |
+
+### Repeating one action
+
+`repeatAction` runs its contained action immediately on first arrival unless its inline stop condition is already true, then repeats until that condition becomes true.
+The outer branch continues immediately. Timer ticks execute only the contained action, never downstream
+nodes or the rule decision. Reaching an already active repeat node checks its stop condition but otherwise leaves its action and deadline unchanged;
+the arriving branch still continues. Different repeat nodes have independent timers.
+
+For example, an action node can contain:
+
+```json
+{
+  "id": "reminder",
+  "kind": "action",
+  "type": "repeatAction",
+  "config": {
+    "minutes": 5,
+    "stopWhen": {
+      "type": "all",
+      "conditions": [
+        {"id": "closed", "type": "contactCondition", "config": {"contactSensors": [302], "contactSensorState": "Contact is closed"}}
+      ]
+    },
+    "action": {
+      "type": "sendNotification",
+      "config": {"notificationDevices": [301], "notificationMessage": "Contact is still open"}
+    }
+  }
+}
+```
+
+The inline predicate uses existing condition types with `all` or `any` aggregation and locally unique condition IDs.
+Device and mode changes reevaluate active repetitions through dedicated subscriptions, without starting the rule or running ELSE.
+Conditions are also checked on first arrival, before each tick, and on resume or restart.
+Time and day conditions do not have dedicated stop schedules; they are checked at those same boundaries.
+If already true on arrival, the contained action is skipped and the outer branch continues.
+Stopping removes the activation permanently; a later arrival can create a new activation unless the predicate is true.
+Commands run only after a successful check reports that the predicate is false.
+Stop subscriptions remain effective while paused. No separate stop action is supported.
+`cancelWait` cancels action waits only and leaves repetition untouched.
+
+Contained actions cannot be `wait`, `cancelWait`, `sample`, or `repeatAction`.
+All other existing action configurations use their normal validation and error handling. Repeating
+`runRule` repeats the invocation; it does not cancel work already started inside the target rule.
+Stopping repetition cannot undo device commands already dispatched.
+
+Intervals use elapsed time. Late callbacks execute at most once and advance to the next future interval
+on the original cadence. Missed occurrences never produce a catch-up burst. Repetitions survive startup
+and unchanged saves; semantic graph changes or invalid drafts cancel them. Oversized rejected saves leave
+them untouched. Unexpected save activation failures clear runtime schedules and pending work.
+
+Pause suspends repetition and preserves remaining time. Resume restores that interval without replaying
+missed ticks. Existing action waits retain their normal ability to finish while paused; if such a wait
+reaches a repeat node, its first occurrence is deferred until resume. Action failures are logged and the
+next interval is retained. Scheduler timing is best effort, not a precision clock.
+
+If evaluating a stop condition throws an exception, the failure is logged and the activation is retained.
+No command is dispatched for that occurrence; evaluation is retried at the next normal interval, without
+blocking other repetitions. A failed initial check likewise defers the first command until the next interval.
+Stop-event, resume, and startup checks also retain the activation on failure so its timer can recover.
+
+`editorData()` returns `repetitions` separately from configuration. Each entry has string `nodeId`, boolean
+`suspended`, and nullable integer `nextRunAt` (epoch milliseconds, null while suspended). Reading this status
+does not rebuild or restart timers. The editor can refresh status without replacing unsaved configuration.
+The repeat action retains graph version 1 and the linear topology; older runtimes reject its type.
 
 Action waits are persisted across startup and unchanged graph rebuilds. They are
 canceled when the graph changes. Pausing prevents new executions but does not

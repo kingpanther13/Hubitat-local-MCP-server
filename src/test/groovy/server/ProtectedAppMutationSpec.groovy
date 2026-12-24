@@ -69,8 +69,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
             ['toolSetAppDisabled', [appId: 42, disabled: false]],
             ['toolDeleteNativeApp', [appId: 42]],
             ['toolDeleteNativeApp', [appId: ' 42 ', force: true]],
-            ['toolSetVisualRule', [appId: 42, paused: true]],
-            ['toolDeleteVisualRule', [appId: 42]],
+            ['toolSetVisualRule', [ruleId: 42, name: 'Renamed']],
             ['toolUpdateDashboard', [dashboardId: '42', name: 'Changed']],
             ['toolDeleteDashboard', [dashboardId: '42']],
             ['toolRunRmRule', [ruleId: 42, action: 'stop']],
@@ -470,101 +469,29 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         'invalid app ID'       | '{"apps":[{"id":"bad","type":"Easy Dashboard Parent"}]}'
     }
 
-    def 'visual child creation installs a confirmed absent parent through the hub and creates under it'() {
-        given:
-        hubGet.register('/hub2/appsList') {
-            writes.empty ? '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}}]}' :
-                '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}},{"data":{"id":70,"type":"Visual Rules Builder"},"children":[]}]}'
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            writes << path
-            [status: 302, location: path.startsWith('/installedapp/sysApp/') ? '/installedapp/configure/70' : '/installedapp/configure/73']
-        }
-
-        when:
-        def result = script._vrbCreateChild()
-
-        then:
-        result.appId == 73
-        writes == ['/installedapp/sysApp/Visual Rules Builder', '/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/70']
-    }
-
-    def 'visual child creation says how to install the parent when the hub does not add it'() {
-        given:
-        hubGet.register('/hub2/appsList') {
-            '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}}]}'
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            writes << path
-            [status: 302, location: '/installedapp/list']
-        }
-
-        when:
-        script._vrbCreateChild()
-
-        then:
-        def e = thrown(IllegalStateException)
-        e.message.contains('Automations -> Add Automation -> Visual Rules Builder')
-        writes == ['/installedapp/sysApp/Visual Rules Builder']
-    }
-
     @Unroll
-    def 'visual child creation creates nothing through #failure inventory when app protection is enabled'() {
-        given:
-        hubGet.register('/hub2/appsList') {
-            if (failure == 'unreadable') throw new IOException('offline')
-            response
+    def 'visual rule creation under #outcome'() {
+        given: 'app 42 is on the list'
+        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: protectedType]] }
+        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
+            writes << path
+            [status: 302, location: 'http://127.0.0.1:8080/app/ruleBuilder20/73']
         }
 
         when:
-        script._vrbCreateChild()
+        def created = null
+        def refusal = null
+        try { created = script._vrbCreateChild() } catch (IllegalArgumentException e) { refusal = e.message }
 
         then:
-        thrown(Exception)
-        writes.empty
+        created == newId
+        writes == (newId ? ['/app/createVisualRuleBuilder20Rule'] : [])
+        (refusal?.contains('App 42 is protected') ?: false) == (newId == null)
 
         where:
-        failure       | response
-        'unreadable'  | null
-        'empty'       | ''
-        'malformed'   | '{"apps":null}'
-        'incomplete'  | '{"apps":[{"data":{"id":42}}]}'
-    }
-
-    def 'visual child creation refuses a protected parent'() {
-        given:
-        hubGet.register('/hub2/appsList') {
-            '{"apps":[{"data":{"id":42,"type":"Visual Rules Builder"},"children":[]}]}'
-        }
-
-        when:
-        script._vrbCreateChild()
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.toLowerCase().contains('protected')
-        writes.empty
-        hubGet.calls.count { it.path == '/hub2/appsList' } == 1
-    }
-
-    def 'visual child creation checks an existing unprotected parent once'() {
-        given:
-        hubGet.register('/hub2/appsList') {
-            '{"apps":[{"data":{"id":70,"type":"Visual Rules Builder"},"children":[]}]}'
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            writes << path
-            [status: 302, location: '/installedapp/configure/73']
-        }
-
-        when:
-        def result = script._vrbCreateChild()
-
-        then:
-        result.appId == 73
-        result.route == 'createchild'
-        writes == ['/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/70']
-        hubGet.calls.count { it.path == '/hub2/appsList' } == 1
+        outcome                                                 | protectedType          | newId
+        'a protected Visual Rules Builder app is refused'       | 'Visual Rules Builder' | null
+        'an unprotected one goes ahead while another app is on the list' | 'MCP Rule Server' | 73
     }
 
     @Unroll

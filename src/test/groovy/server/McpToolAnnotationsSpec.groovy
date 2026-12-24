@@ -321,7 +321,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
 
         def expectedIdempotent = [
             'hub_update_custom_rule', 'hub_delete_custom_rule',
-            'hub_set_hsm', 'hub_set_mode_manager', 'hub_update_hub_mesh',
+            'hub_set_hsm', 'hub_set_mode_manager',
             'hub_delete_variable', 'hub_create_connector', 'hub_delete_connector',
             'hub_set_log_level', 'hub_delete_logs',
             'hub_delete_captured_state',
@@ -334,7 +334,6 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_set_rule_private_boolean',
             'hub_set_app_disabled',
             'hub_export_native_app',
-            'hub_delete_visual_rule',
             'hub_set_zwave', 'hub_set_zigbee',
             'hub_update_package',
             'hub_update_dashboard', 'hub_delete_dashboard'
@@ -353,6 +352,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
             'hub_manage_virtual_device', 'hub_manage_mode',
             'hub_set_system_settings',
+            'hub_update_hub_mesh',   // regenerateToken mints another token; refreshNow / reconnect re-fire
             'hub_create_device',
             'hub_create_room',
             'hub_create_app', 'hub_create_driver', 'hub_create_library',
@@ -540,7 +540,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_call_rule', 'hub_set_rule_private_boolean',
             'hub_set_rule', 'hub_set_native_app', 'hub_set_app_disabled', 'hub_clone_native_app',
             'hub_import_native_app', 'hub_delete_native_app', 'hub_export_native_app',
-            'hub_set_visual_rule', 'hub_delete_visual_rule',
+            'hub_set_visual_rule',
             'hub_create_dashboard', 'hub_update_dashboard', 'hub_delete_dashboard'
         ] as Set
 
@@ -568,7 +568,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         names.size() == (names as Set).size()
 
         and: 'no chunk dropped — the full surface is present (bump on intentional add/remove)'
-        names.size() == 109
+        names.size() == 108
 
         and: 'sentinels from the first and last chunks survive the concatenation chain'
         names.contains('hub_list_devices')   // first chunk

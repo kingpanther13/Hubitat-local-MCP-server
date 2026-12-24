@@ -212,6 +212,37 @@ class NativeRuleEditBackupSpec extends ToolSpecBase {
         preflightFailure << [true, false]
     }
 
+    def 'a document update refused before it writes leaves the caller form open, and a submit after it proceeds'() {
+        given:
+        settingsMap.backupBeforeRuleEdits = false
+        assert script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], confirm: true]).success
+        def invalid = update()
+        invalid.changes = [[part: 'required', value: [tokens: ['999']]]]
+        when:
+        def refused = script.toolUpdateRuleDocument(invalid)
+        def submitted = script.toolCallAppForm([appId: 42, steps: [[kind: 'submit', expectPage: 'mainPage']], confirm: true])
+        then:
+        !refused.success && !refused.partial
+        submitted.success
+        events == ['open', 'preflight', 'submit']
+    }
+
+    def 'a document update that writes ends every caller form of the rule, and a submit after it asks for a reopen'() {
+        given:
+        settingsMap.backupBeforeRuleEdits = false
+        assert script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], confirm: true]).success
+        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 42L]
+        sharedMap('NATIVE_FORM_CONTEXTS').otherRule = [appId: 43L]
+        when:
+        def result = script.toolUpdateRuleDocument(update())
+        def submitted = script.toolCallAppForm([appId: 42, steps: [[kind: 'submit', expectPage: 'mainPage']], confirm: true])
+        then:
+        result.success
+        !submitted.success && submitted.reopenRequired == true && submitted.partial == false
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['otherRule'] as Set
+        !events.contains('submit')
+    }
+
     def 'failed mutation invalidates target form contexts and releases document lock'() {
         given:
         cacheForms()
@@ -260,7 +291,7 @@ class NativeRuleEditBackupSpec extends ToolSpecBase {
         nativeApp = [id: 42L, appType: [namespace: 'hubitat', name: 'Room Lights']]
         script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page ->
             events << "baseline:${reason}${page ? ':' + page : ''}".toString()
-            [backupKey: 'rm-rule_42_baseline', ruleId: id]
+            [backupKey: 'rm-rule_42_baseline', appId: id]
         }
         when:
         def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], confirm: true])

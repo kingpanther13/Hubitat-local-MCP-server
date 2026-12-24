@@ -5,12 +5,13 @@ import support.ToolSpecBase
 
 /**
  * Spec for toolListRmRules (libraries/mcp-native-rules-lib.groovy).
- * Gateway: hub_manage_native_rules_and_apps -> hub_list_rules.
+ * Gateways: hub_read_rules, hub_manage_native_rules_and_apps and hub_manage_rule_machine -> hub_list_rules.
  *
  * Covers: gate-throw, the single-entry Map shape with Integer key coercion, the
  * "RM not installed" quiet path (count=0 note without success=false), a hard lookup
  * failure, the narrow-scope classifier (Cannot-get-property only with the 'helper'
- * substring), ghost filtering and the status read from name decoration and state.
+ * substring), ghost filtering, the status read from name decoration and state, and
+ * the Visual Rule rows (kind, version, status) read from the same app list.
  */
 class ToolListRmRulesSpec extends ToolSpecBase {
 
@@ -950,5 +951,132 @@ class ToolListRmRulesSpec extends ToolSpecBase {
 
         then:
         result.rules[0].type == 'Rule-5.1'
+    }
+
+    // ==================== Visual Rules rows ====================
+
+    /** appsList with the RM parent and a Visual Rules Builder parent (id 13) holding the given rules. */
+    private void registerAppsListWithVisualRules(List rmChildren, List visualChildren) {
+        hubGet.register('/hub2/appsList') { params ->
+            groovy.json.JsonOutput.toJson([apps: [
+                [data: [id: 21, name: 'Rule Machine', type: 'Rule Machine'], children: rmChildren],
+                [data: [id: 13, name: 'Visual Rules Builder', type: 'Visual Rules Builder'], children: visualChildren]
+            ]])
+        }
+    }
+
+    def "Visual Rules are listed beside Rule Machine rules with kind, version and status from the app list"() {
+        given:
+        rmUtils.stubRuleList5 = [[413: 'Kitchen']]
+        registerAppsListWithVisualRules([ruleNode(413, 'Kitchen')], [
+            ruleNode(500, 'Hall light', false, 'Visual Rule Builder 2.0'),
+            ruleNode(501, "Porch <span class='text-red'>(Paused)</span>", false, 'Visual Rule Builder 1.0'),
+            ruleNode(502, 'Garage', true, 'Visual Rule Builder 2.0'),
+            ruleNode(503, 'Den (Paused)', false, 'Visual Rule Builder 2.0')
+        ])
+        hubGet.calls.clear()
+
+        when:
+        def result = script.toolListRmRules([:])
+
+        then: 'one appsList read serves both kinds; no per-rule read for a Visual Rule'
+        hubGet.calls*.path == ['/hub2/appsList']
+        result.count == 5
+        result.rules.find { it.id == 413 }.kind == 'ruleMachine'
+
+        and: 'each Visual Rule row carries its builder version and its status'
+        def rows = result.rules.findAll { it.kind == 'visualRule' }.collectEntries { [(it.id): it] }
+        rows.keySet() == [500, 501, 502, 503] as Set
+        rows[500].subMap(['name', 'label', 'version', 'paused', 'disabled', 'status', 'type']) ==
+            [name: 'Hall light', label: 'Hall light', version: '2.0', paused: false, disabled: false, status: 'active', type: 'Visual Rule Builder 2.0']
+        rows[501].name == 'Porch' && rows[501].version == '1.0' && rows[501].paused == true && rows[501].status == 'paused'
+        rows[502].disabled == true && rows[502].status == 'disabled'
+
+        and: 'a name the user typed with (Paused) is not the builder marker'
+        rows[503].name == 'Den (Paused)' && rows[503].paused == false && rows[503].status == 'active'
+
+        and: 'the parent app itself is not a rule'
+        !result.rules.any { it.id == 13 }
+        !result.containsKey('visualRulesNote')
+    }
+
+    def "a Visual Rule row with no name or no disabled flag reads status unknown"() {
+        given:
+        rmUtils.stubRuleList5 = []
+        registerAppsListWithVisualRules([], [
+            [data: [id: 510, name: null, type: 'Visual Rule Builder 2.0', disabled: false], children: []],
+            [data: [id: 511, name: 'No flag', type: 'Visual Rule Builder 2.0'], children: []]
+        ])
+
+        when:
+        def result = script.toolListRmRules([:])
+
+        then:
+        def rows = result.rules.collectEntries { [(it.id): it] }
+        rows[510].status == 'unknown' && !rows[510].containsKey('paused') && rows[510].disabled == false
+        rows[511].status == 'unknown' && !rows[511].containsKey('disabled') && rows[511].paused == false
+    }
+
+    def "Visual Rule names leave unchanged and labelFilter matches them"() {
+        given:
+        rmUtils.stubRuleList5 = []
+        registerAppsListWithVisualRules([], [ruleNode(520, 'Heat &amp; <b>cool</b>', false, 'Visual Rule Builder 2.0'),
+                                             ruleNode(521, 'Other', false, 'Visual Rule Builder 2.0')])
+
+        when:
+        def result = script.toolListRmRules([labelFilter: 'HEAT'])
+
+        then:
+        result.rules*.id == [520]
+        result.rules[0].name == 'Heat &amp; <b>cool</b>'
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_rules via dispatch says Visual Rules were not listed when the app list is unreadable (useGateways=#useGateways)"() {
+        given: '/hub2/appsList left unstubbed'
+        settingsMap.useGateways = useGateways
+        rmUtils.stubRuleList5 = [[460: 'Some rule']]
+
+        when:
+        def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_list_rules', [:]))
+
+        then:
+        inner.rules*.id == [460]
+        inner.rules[0].kind == 'ruleMachine'
+        inner.visualRulesNote.contains('Visual Rules are not listed')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "with Rule Machine not installed, the Visual Rules are still listed with the quiet note"() {
+        given:
+        rmUtils.throwOnGetRuleList5 = new NoClassDefFoundError("hubitat.helper.RMUtils")
+        registerAppsListWithVisualRules([], [ruleNode(530, 'Hall light', false, 'Visual Rule Builder 2.0')])
+
+        when:
+        def result = script.toolListRmRules([:])
+
+        then:
+        result.success != false
+        result.rules*.id == [530]
+        result.rules[0].kind == 'visualRule'
+        result.note == 'Rule Machine not detected on this hub.'
+    }
+
+    def "an RMUtils runtime error keeps the Visual Rule rows and says they are complete"() {
+        given:
+        rmUtils.throwOnGetRuleList5 = new RuntimeException("timeout connecting to RM")
+        registerAppsListWithVisualRules([], [ruleNode(531, 'Porch', false, 'Visual Rule Builder 1.0')])
+
+        when:
+        def result = script.toolListRmRules([:])
+
+        then:
+        result.success == false
+        result.error.startsWith('RMUtils.getRuleList failed: ')
+        result.rules*.id == [531]
+        result.rules[0].kind == 'visualRule'
+        result.note.contains('The Visual Rules listed are complete')
     }
 }

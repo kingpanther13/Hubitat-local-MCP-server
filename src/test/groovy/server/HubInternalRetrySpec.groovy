@@ -594,6 +594,20 @@ class HubInternalRetrySpec extends ToolSpecBase {
         seen.query == [deviceTypeId: '500', deviceLabel: 'Garage Bridge']
     }
 
+    def "an already-encoded path rides uri, which the platform client takes as is, not path, which it encodes again"() {
+        given:
+        Map seen = null
+        httpGetHandler = { Map params, Closure cb -> seen = params; cb.call([status: 200, data: '']) }
+
+        when:
+        // The harness shadows the wrapper on the metaClass, so this reaches the compiled method.
+        script.class.getDeclaredMethod('hubInternalGetEncoded', String, int).invoke(script, '/hub2/addVarToMesh/BH_A%2FB%3F', 30)
+
+        then:
+        seen.uri == 'http://127.0.0.1:8080/hub2/addVarToMesh/BH_A%2FB%3F'
+        !seen.containsKey('path')
+    }
+
     @spock.lang.Unroll
     def "hubInternalPostForm records the trail an update/json answer returns and the next submit from that page reuses it (#form)"() {
         given: 'the first answer renders offMeansPage with its trail; later answers render nothing'

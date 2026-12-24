@@ -596,6 +596,26 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.content.contains('native names')
     }
 
+    def "a native-app delete whose request fails says it may have landed and keeps the backup"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/200') { params -> ruleConfigJson(200, "to-delete") }
+        hubGet.register('/installedapp/statusJson/200') { params -> statusJson(200) }
+        def files = [:]
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> files.put(fn, b) }
+        script.metaClass.downloadHubFile = { String fn -> files.get(fn) }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('Read timed out')
+        result.note.contains('may have landed')
+        result.backup?.backupKey?.startsWith('rm-rule_200_')
+    }
+
     def "delete_rm_rule snapshots, then force-deletes when force=true"() {
         given:
         enableWrite()
@@ -636,6 +656,38 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def snapshot = new JsonSlurper().parseText(backup.source)
         snapshot.appId == 200
         snapshot.appLabel == 'to-delete'
+    }
+
+    @spock.lang.Unroll
+    def "a delete's backup of a #typeName names it as #noun"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/200') { params ->
+            Map page = new JsonSlurper().parseText(ruleConfigJson(200, "to-delete"))
+            page.app.name = typeName
+            page.app.appType.name = typeName
+            JsonOutput.toJson(page)
+        }
+        hubGet.register('/installedapp/statusJson/200') { params -> statusJson(200) }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapps", data: ""] }
+
+        when:
+        def backup = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true]).backup
+
+        then: "the stored key and type stay rm-rule, which restore and listing go by"
+        backup.backupKey.startsWith('rm-rule_200_') && backup.type == 'rm-rule'
+        backup.rollbackScope.startsWith("Restoring this baseline returns ${noun} 200 to its state at ")
+        (backup.ruleId == 200) == (noun == 'rule')
+        (backup.appId == 200) == (noun == 'app')
+        backupIndex.values().find { it.type == 'rm-rule' }.ruleId == 200
+
+        where:
+        typeName          | noun
+        'Rule-5.1'        | 'rule'
+        'Button Rule-5.1' | 'rule'
+        'Group-2.1'       | 'app'
+        'Some User App'   | 'app'
     }
 
     def "delete_rm_rule reports a structured refusal when the pre-delete snapshot cannot be taken"() {
@@ -702,6 +754,92 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         bodies[0]["settings[note]"] == "root"
     }
 
+    @Unroll
+    def "deleting an app with children names them and needs force (force #force)"() {
+        given:
+        enableWrite()
+        def config = new groovy.json.JsonSlurper().parseText(ruleConfigJson(201, "parent"))
+        config.childApps = [[id: 251, label: "Desk <span>(Not Installed)</span>"]]
+        config.childDevices = [[id: 42, name: "Scene switch"]]
+        hubGet.register('/installedapp/configure/json/201') { params -> JsonOutput.toJson(config) }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        List deletes = [], uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << fn }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> deletes << path; [status: 302, location: '/installedapps', data: ''] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
+
+        then:
+        result.success == force
+        (force ? result.note : result.error).contains("1 child app(s): 251 'Desk (Not Installed)'; 1 child device(s): 42 'Scene switch'")
+        force || result.note.contains('force=true')
+        deletes.any { it.contains('forcedelete/201') } == force
+        uploads.isEmpty() == !force
+
+        where:
+        force << [false, true]
+    }
+
+    @Unroll
+    def "a delete whose child apps cannot be read is refused without force (force #force)"() {
+        given: 'the first read of the page fails and the backup that follows works'
+        enableWrite()
+        int reads = 0
+        hubGet.register('/installedapp/configure/json/201') { params ->
+            if (reads++ == 0) throw new IOException('read timed out')
+            ruleConfigJson(201, "parent")
+        }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        List deletes = []
+        hubGet.register('/installedapp/delete/201') { params -> deletes << 'soft'; JsonOutput.toJson([success: true]) }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> if (path.contains('forcedelete')) deletes << 'force'; [status: 302, location: '/installedapps', data: ''] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
+
+        then:
+        result.success == force
+        result.backup != null
+        deletes == (force ? ['force'] : [])
+        (force ? result.note : result.error).contains('read timed out')
+        force || result.note.contains('pass force=true')
+
+        where:
+        force << [false, true]
+    }
+
+    @Unroll
+    def "hub_delete_native_app via dispatch refuses an app with only #children and offers force (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        def config = new groovy.json.JsonSlurper().parseText(ruleConfigJson(201, "parent")) + rows
+        hubGet.register('/installedapp/configure/json/201') { params -> JsonOutput.toJson(config) }
+        List deletes = []
+        hubGet.register('/installedapp/delete/201') { params -> deletes << 'soft'; JsonOutput.toJson([success: true]) }
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << fn }
+
+        when:
+        def response = mcpDriver.callTool('hub_delete_native_app', [appId: 201, confirm: true])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        inner.error.contains("App 201 has ${children}. The hub would delete them with it")
+        inner.note.contains('Nothing was deleted')
+        inner.note.contains('force=true')
+        deletes.isEmpty()
+        uploads.isEmpty()
+
+        where:
+        useGateways | children                         | rows
+        true        | "1 child app(s): 251 'Desk'"     | [childApps: [[id: 251, label: 'Desk']], childDevices: []]
+        false       | "1 child device(s): 42 'Switch'" | [childApps: [], childDevices: [[id: 42, name: 'Switch']]]
+    }
+
     def "delete_rm_rule soft-delete surfaces hubMessage on refusal"() {
         given:
         enableWrite()
@@ -718,6 +856,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         result.success == false
         result.hubMessage?.contains("child devices")
+        result.error.contains("The hub refused to delete app") && result.error.contains("child devices")
         result.note?.contains("force=true")
         result.backup != null
     }
@@ -821,9 +960,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         when:
         def first = script._rmBackupBeforeEdit(504, "pre-native-form")
         clock[0] += 1000L
-        def second = script._rmBackupBeforeEdit(504, "pre-native-form")
+        def second = script._rmBackupBeforeEdit(504, "pre-native-update")
         clock[0] += 61 * 60 * 1000L
-        def later = script._rmBackupBeforeEdit(504, "pre-native-form")
+        def later = script._rmBackupBeforeEdit(504, "pre-native-update")
 
         then: 'the second edit reuses the first snapshot; an edit an hour later takes a new one'
         second.backupKey == first.backupKey
@@ -832,6 +971,18 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         later.baselineReused == false
         files.size() == 2
         !second.containsKey('retention')
+
+        and: 'a reused baseline keeps the reason it was first taken under'
+        first.reason == 'pre-native-form'
+        second.reason == 'pre-native-form'
+        later.reason == 'pre-native-update'
+
+        and: 'the reply names the app, while the stored entry keeps the rm-rule key and type that restore and listing go by'
+        [first, second, later].every { it.appId == 504 && !it.containsKey('ruleId') && !it.rollbackScope.contains('rule') }
+        first.rollbackScope == "Restoring this baseline returns app 504 to its state at ${script.formatTimestamp(first.timestamp as Long)}.".toString()
+        second.rollbackScope == "Restoring this baseline reverts every edit to app 504 since ${script.formatTimestamp(first.timestamp as Long)}.".toString()
+        first.backupKey.startsWith('rm-rule_504_')
+        backupIndex[first.backupKey].type == 'rm-rule' && backupIndex[first.backupKey].ruleId == 504
     }
 
     def "a reused baseline refuses a rule that no longer exists, without rendering its page"() {
@@ -3516,6 +3667,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'decimal may be negative without a range'    | [type: 'decimal']                                           | '-3.5'  | []
         'not a number'                               | [type: 'number']                                            | 'abc'   | ["'abc' is not a number"]
         'pattern mismatch'                           | [type: 'text', pattern: '[0-9]{3}']                         | '12a'   | ["'12a' does not match the required format"]
+        'a password is not quoted'                   | [type: 'password', pattern: '[0-9]{3}']                     | '12a'   | ["'***redacted (password)***' does not match the required format"]
         'email syntax'                               | [type: 'email']                                             | 'nope'  | ["'nope' is not a valid email address"]
         'disabled input is skipped'                  | [type: 'text', required: true, disabled: true]              | ''      | []
         'buttons are never checked'                  | [type: 'button', required: true]                            | ''      | []
