@@ -842,7 +842,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 
 ### hub_delete_backup
 
-`scope=hub_local` deletes a local whole-hub backup by `fileName` (its `name` in hub_list_backups); `scope=hub_cloud` deletes a cloud backup by `path`. A name the hub's list does not have is refused with that reason. A delete the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: check hub_list_backups with the same `scope` before retrying. Destructive: Write master, confirm=true and a backup within 24 hours.
+`scope=hub_local` deletes a local whole-hub backup by `fileName` (its `name` in hub_list_backups); `scope=hub_cloud` deletes a cloud backup by `path`. The hub's cloud list can still show a deleted backup for about five minutes. A name the hub's list does not have is refused with that reason. A delete the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: check hub_list_backups with the same `scope` before retrying. Destructive: Write master, confirm=true and a backup within 24 hours.
 
 ### hub_restore_backup
 

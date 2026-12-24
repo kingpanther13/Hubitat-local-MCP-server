@@ -997,6 +997,7 @@ class ToolBackupSpec extends ToolSpecBase {
         r.success == true
         r.scope == 'hub_cloud'
         hubGet.calls.find { it.path == '/hub2/deleteCloudBackup' }.params == [path: 'cloud/abc.lzf']
+        r.note.contains('can still show it')
     }
 
     def "delete without confirm is refused for the missing confirm, not for the backup gate"() {

@@ -566,7 +566,7 @@ private Map _restoreRuleSnapshotFile(Map args) {
 // ==================== Hub-DB (whole-hub database) backup tools — issue #259 item #1 ====================
 // These manage the WHOLE-HUB database backup (settings/devices/automations/state), a DIFFERENT domain
 // from the source-code item backups above. Wire format reverse-engineered from resources/hub2-source
-// (vue-hub2.min.js): list = GET /hub2/localBackups (array) and GET /hub2/cloudBackups?force= ({backups:[]});
+// (vue-hub2.min.js): list = GET /hub2/localBackups (array) and GET /hub2/cloudBackups?reload= ({backups:[]});
 // restore = GET /hub2/restoreLocalBackup?fileName= and GET /hub2/restoreCloudBackup?fileName=<path>&restorePassword=<pwd>&t=<ms>
 // (BOTH reboot the hub); delete = GET /hub2/deleteLocalBackup?fileName= and GET /hub2/deleteCloudBackup?path=;
 // schedule = POST /hub2/updateBackupSchedule; cloud backup now = GET /hub/cloud/triggerBackupWithStatus?migration=false
@@ -1171,7 +1171,7 @@ private _listHubBackups(boolean wantLocal, boolean wantCloud) {
     }
     if (wantCloud) {
         try {
-            def raw = hubInternalGet("/hub2/cloudBackups", [force: false])
+            def raw = hubInternalGet("/hub2/cloudBackups", [reload: false])
             def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : [:]
             def list = (parsed instanceof Map) ? (parsed.backups ?: []) : []
             out.cloud = list.collect { [path: it.path, createTime: it.createTime, size: it.fileSize, hubVersion: it.hubVersion, hubName: it.hubName] }
@@ -1210,7 +1210,7 @@ private Long _largestDatabaseBackupSize() {
 private Map _cloudBackupSize(String path) {
     def parsed
     try {
-        parsed = _parseJsonOrNull(hubInternalGet("/hub2/cloudBackups", [force: false]))
+        parsed = _parseJsonOrNull(hubInternalGet("/hub2/cloudBackups", [reload: false]))
     } catch (Exception e) {
         mcpLog("warn", "hub-admin", "cloud backup list unreadable (${e.message})")
     }
@@ -1425,7 +1425,9 @@ def toolDeleteHubBackup(args) {
         def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
         if (!(parsed instanceof Map)) throw new IllegalStateException("the hub's answer was not readable")
         if (parsed.success == true) {
-            return [success: true, scope: scope, message: "Hub-DB ${local ? 'local' : 'cloud'} backup deleted."]
+            def out = [success: true, scope: scope, message: "Hub-DB ${local ? 'local' : 'cloud'} backup deleted."]
+            if (!local) out.note = "The hub's cloud list can still show it for about five minutes."
+            return out
         }
         def error = parsed.message ?: parsed.error
         // The hub gives no reason with a bare {success:false}; its list shows whether the name is unknown.
