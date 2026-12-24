@@ -12218,7 +12218,7 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 ### hub_update_app / hub_update_driver / hub_update_library — source modes and large sources
 
-- Exactly one source mode per call: `importUrl` (the hub fetches the file itself; cheapest on context), `sourceFile` (a File Manager file), inline `source` (stubs only), or `resave` (recompile the current source unchanged, entirely on-hub).
+- Exactly one source mode per call: `importUrl` (the hub fetches the file itself; cheapest on context), `sourceFile` (a File Manager file), inline `source` (stubs only), or `resave` (recompile the current source unchanged, entirely on-hub). `resave` and `backup` must be JSON booleans; a quoted `"false"` is refused.
 - `hub_get_source(type, id)` returns the code's `version` with the source, plus `name` for an app and `name` and `namespace` for a library. The hub does not share the source of its built-in apps and drivers, so those return success:false. An ID the hub does not have returns success:false naming the list tool to find it.
 - `hub_get_source` returns 30000 characters per call by default (`length` up to 64000); follow `nextOffset` while `hasMore`. Offsets count UTF-16 units, so most emoji take two; a pair that a chunk boundary falls in goes whole to the chunk it starts in, so `offset` and `chunkLength` can differ by one from what you asked. A source over 64000 characters is also saved whole to File Manager as `mcp-source-<app|driver|library>-<id>.groovy` and returned as `sourceFile`, ready for the update tools' `sourceFile` mode. Only the read at offset 0 writes that file, so an edit made to it survives later chunk reads. `offset` must be an integer of 0 or more and `length` one of 1 or more (whole numbers sent as decimals, like 3.0, are accepted); anything else is refused before the hub is read. An offset past the end returns an empty chunk.
 
@@ -13296,10 +13296,9 @@ Write op. `type` selects the kind: `easy` (default) or `legacy`.
   **`options` (optional config object; a null value counts as omitted, and an unknown key or a toggle that is not true or false is refused before anything is written):**
   - `showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile` (bool)
   - `showEdit`, `showNavigation`, `showTutorial` (bool)
-  - `navigationSelection` — dashboard ids, as an array or comma-separated; anything else is refused. An id the hub does not have is not shown, and a warning names it when the hub's dashboard list can be read. The hub's create ignores this one, so the create is followed by an update that sets it
+  - `navigationSelection` — dashboard ids, as an array or comma-separated; anything else is refused. `0` shows the Home button. An id that is not a dashboard is not shown, and a warning names it when the hub's dashboard list can be read. The hub's create ignores this one, so the create is followed by an update that sets it
   - `theme` — one of `legacy` | `light` | `dark` | `auto`
-  - `dashboardPin`
-  - `hsmPin`
+  - `dashboardPin`, `hsmPin` — exactly 4 digits; anything else is refused, because the PIN prompt takes no other length
   - `localOnly` (bool) — the "Local access only" setting; left as the hub's default when omitted on create
 - **Legacy** (`type: "legacy"`) — creates the dashboard with an EMPTY layout (no tiles). `name` is required; `deviceIds` is OPTIONAL and sets the dashboard's authorized-device list (NOT tiles). The `options` arg is REJECTED (Easy-only) — a legacy dashboard's look lives in its layout, set via `hub_update_dashboard` after creation. Requires the built-in "Hubitat® Dashboard" app (installed automatically through Add Built-In App when missing).
 - **MCP device selection:** while Bypass Device Allowlist is off, every id in `deviceIds` must be a device selected in the MCP app's device list (or a device this app created); otherwise the call is refused before anything is written, naming the ids. A copy is checked the same way against the source's devices. Select the devices, or turn on Bypass Device Allowlist.
@@ -13313,7 +13312,7 @@ Update by id; the behavior depends on the dashboard's kind.
 
 **Easy Dashboard** — wholesale config replace:
 - **Read `hub_get_dashboard` first** and pass the FULL config back; this is a wholesale replace, not a partial patch. `name` and `deviceIds` (>=1) are required; any omitted field reverts to its default (see `hub_create_dashboard`), except an omitted PIN or `localOnly`, which is read and re-sent (the result flags `pinPreserveFailed` / `localOnlyPreserveFailed` when it could not be read). A null counts as omitted. Pass `dashboardPin: ""` or `hsmPin: ""` to clear a PIN.
-- `options`: same keys as `hub_create_dashboard.options`. Every config field goes inside `options`; only `name` and `deviceIds` are top level.
+- `options`: same keys as `hub_create_dashboard.options` except `showTutorial`, which only a create uses and an update refuses. Every config field goes inside `options`; only `name` and `deviceIds` are top level.
 - Passing any legacy-only arg (`layout`, `setOptions`, `addTiles`, `updateTiles`, `removeTileIds`) at an Easy Dashboard is rejected.
 
 **Legacy Hubitat® Dashboard** — edit the label, devices, and/or layout:
@@ -13333,7 +13332,7 @@ Update by id; the behavior depends on the dashboard's kind.
 
 **Legacy layout shape:**
 - Top-level fields: every field in the `layout` `hub_get_dashboard` returns (`cols`, `rows`, `colWidth`, `rowHeight`, `gridGap`, `bgColor`, `fontSize`, `customColors`, `roundedCorners` and others), and these, which a new dashboard does not hold until they are set: `iconSize`, `hideLabels`, `hideIconText`, `hideTextShadow`, `hideEvents`, `hide3dot`, `goBack`, `dateFormat`, `background`, `customCSS`. `setOptions` merges any of them and refuses any other key before the save; `tiles` and `name` are refused there too. `layout` refuses an unknown top-level key the same way, or warns that the keys were not checked when the current layout can't be read.
-- A layout save does not store `hsmPin`, `modesPin`, `lanRefresh`, `readOnly` or `tempScale`: changing one returns `success: false` naming it, with the other layout fields sent stored; the returned `layout` shows the tiles as saved. `tempScale` follows the hub's temperature scale; set the others on the dashboard's app page in the hub UI. The PINs read masked while Hide passwords and credentials is on; send them back as they are.
+- A layout save does not store `hsmPin`, `modesPin`, `lanRefresh`, `readOnly` or `tempScale`: changing one returns `success: false` naming it, with the other layout fields sent stored; the returned `layout` shows the tiles as saved. `tempScale` follows the hub's temperature scale; set the others with `hub_set_native_app(operation='update', appId=<dashboardId>, args={fields: {...}})`, whose fields are `hsmPin`, `modesPin`, `lanRefresh` and `dbReadOnly`. The PINs read masked while Hide passwords and credentials is on; send them back as they are.
 - Each tile: `id` (integer, auto-assigned on add: one above the highest existing id, 0 on an empty layout), `template`, `device` (a device id), `col`, `row` (1-indexed, top-left cell is col 1 / row 1), `colSpan`, `rowSpan` (default 1), and the optional keys the hub's tile editor saves: `templateExtra`, `globalVar` (the hub variable a `global-variable` tile shows), `linkName` (a `links` tile's caption), `bgImage`, `hideUnit`, `refreshInterval`. `addTiles` requires `template`, `col`, and `row`; an `addTiles`/`updateTiles` key outside this list is rejected.
 - **Device authorization:** a tile's `device` must be in the dashboard's authorized `deviceIds` or the tile renders empty. Adds/updates referencing an unauthorized device still apply but surface a warning; authorize it via `deviceIds`.
 - Tile `template` names: acceleration, attribute, battery, bulb, bulb-color, buttons, carbon-dioxide, carbon-monoxide, clock, clock-analog, clock-date, contact, dashboard, date, dimmer, door, door-control, energy, fan, garage, garage-control, generic, global-variable, hsm, humidity, illuminance, images, level-step, level-vertical, links, lock, mode, momentary, motion, multi, music-player, outlet, power, presence, relay, scene, shades, shock, smoke, switches, temperature, texttile, thermostat, valve, variable-bool, variable-date, variable-decimal, variable-number, variable-string, variable-time, video-player, volume, water, weather, window.
@@ -13511,6 +13510,25 @@ Map _textChunk(String text, String key, int offset, int length) {
         result
     }
     return chunk()
+}
+// An integer argument of a chunked read. Not private: hub_get_source calls it from inside a closure.
+int _intArg(v, String key, int defaultValue, int min, int max) {
+    if (v == null) return defaultValue
+    String t = (v instanceof Number || v instanceof CharSequence) ? v.toString().trim() : ""
+    String outOfRange = "${key} must be an integer from ${min} to ${max}; got ${v}."
+    // JSON clients may send 3 as 3.0; a number with no fractional part is still that integer.
+    if (v instanceof Number && !t.isLong() && t.isBigDecimal()) {
+        BigDecimal d = new BigDecimal(t)
+        // Range first: toBigInteger() on an exponent such as 1E+1000000000 builds the whole number.
+        if (d.compareTo(new BigDecimal(min)) < 0 || d.compareTo(new BigDecimal(max)) > 0) {
+            throw new IllegalArgumentException(outOfRange)
+        }
+        if (d.signum() == 0 || d.stripTrailingZeros().scale() <= 0) t = d.toBigInteger().toString()
+    }
+    if (!t.isLong() || t.toLong() < min || t.toLong() > max) {
+        throw new IllegalArgumentException(outOfRange)
+    }
+    return t.toInteger()
 }
 def fullGuidePageChars() { defaultReadChunkChars() }
 

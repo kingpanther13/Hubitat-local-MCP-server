@@ -521,7 +521,7 @@ class ToolDashboardSpec extends ToolSpecBase {
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message == "${param} must be a numeric dashboard id; got '4294967297'. Call hub_list_dashboards to find it."
+        e.message == "${param} is too large for a dashboard id; got '4294967297'. Call hub_list_dashboards to find it."
         hubGet.calls.isEmpty()
 
         where:
@@ -754,12 +754,10 @@ class ToolDashboardSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "create with navigationSelection follows with an update, since the hub's create drops it (stored: #stored)"() {
+    def "create with navigationSelection follows with an update, since the hub's create drops it (dashboards: #listed)"() {
         given:
         enableWrite()
-        // The app's settings keep a missing id; only the dashboard list leaves it out.
-        hubGet.register('/installedapp/configure/json/777') { params -> easyConfigJson('New Dash', [navigationSelection: '[5,6]']) }
-        hubGet.register('/dashboard/all') { params -> JsonOutput.toJson([easyRow(777, 'New Dash', [navigationSelection: stored])]) }
+        hubGet.register('/dashboard/all') { params -> JsonOutput.toJson(([777] + listed).collect { easyRow(it, "Dash ${it}".toString()) }) }
 
         when:
         def r = script.toolCreateDashboard([name: 'New Dash', deviceIds: ['12'], options: [navigationSelection: ['5', '6']]])
@@ -773,29 +771,102 @@ class ToolDashboardSpec extends ToolSpecBase {
         r.warnings == warnings
 
         where:
-        stored  | warnings
-        '[5,6]' | null
-        '[5]'   | ['navigationSelection 6 is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards.']
+        listed | warnings
+        [5, 6] | null
+        [5]    | ['navigationSelection 6 is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards.']
     }
 
     @Unroll
-    def "update warns when a navigationSelection id is not a dashboard (list readable: #listed)"() {
-        given:
+    def "update warns about a navigationSelection id that is not a dashboard, stored or not (#label)"() {
+        given: 'the hub can store the id of an app that is not a dashboard, so the stored field proves nothing'
         enableWrite()
-        hubGet.register('/installedapp/configure/json/412') { params -> easyConfigJson('Living Room', [navigationSelection: '[999]']) }
-        hubGet.register('/dashboard/all') { params -> listed ? JsonOutput.toJson([easyRow(412, 'Living Room')]) : '' }
+        hubGet.register('/dashboard/all') { params ->
+            rows == null ? '' : JsonOutput.toJson(rows.collect { easyRow(it, 'Living Room', [navigationSelection: "[${sent.join(',')}]".toString()]) })
+        }
 
         when:
-        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['2'], options: [navigationSelection: ['999']]])
+        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['2'], options: [navigationSelection: sent]])
 
         then:
         r.success == true
-        r.warnings == warnings
+        r.warnings == (named ? ["navigationSelection ${named} is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards.".toString()] : null)
 
-        where: 'an unreadable list says nothing about the id'
-        listed | warnings
-        true   | ['navigationSelection 999 is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards.']
-        false  | null
+        where:
+        label                                | rows       | sent         | named
+        'an app that is not a dashboard'     | [412, 500] | ['9', '500'] | '9'
+        '0, the Home button'                 | [412]      | [0]          | null
+        'the list cannot be read'            | null       | ['999']      | null
+        'the list lacks this dashboard too'  | [500]      | ['999']      | null
+    }
+
+    def "an Easy copy keeps the source's navigationSelection through the follow-up update"() {
+        given:
+        enableWrite()
+        hubGet.register('/dashboard/all') { params ->
+            JsonOutput.toJson([easyRow(412, 'Living Room', [deviceIds: [12], navigationSelection: '[5,6]']), easyRow(5, 'A'), easyRow(6, 'B'), easyRow(777, 'Living Room (copy)')])
+        }
+
+        when:
+        def r = script.toolCreateDashboard([sourceId: '412'])
+
+        then:
+        r.success == true
+        r.warnings == null
+        def upd = hubGet.calls.find { it.path == '/dashboard/update' }
+        upd.params.id == '777'
+        upd.params.navigationSelection == '5,6'
+    }
+
+    @Unroll
+    def "#tool refuses #label before any hub call"() {
+        given:
+        enableWrite()
+
+        when:
+        script.executeTool(tool, args + [name: 'Den', deviceIds: ['12'], options: options])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains(expected)
+        !hubGet.calls.any { it.path in ['/dashboard/create', '/dashboard/update'] }
+
+        where:
+        tool                   | args                 | label                  | options                 | expected
+        'hub_create_dashboard' | [:]                  | 'a 3-digit PIN'        | [dashboardPin: '123']   | 'options.dashboardPin must be exactly 4 digits'
+        'hub_create_dashboard' | [:]                  | 'a 5-digit HSM PIN'    | [hsmPin: 12345]         | 'options.hsmPin must be exactly 4 digits'
+        'hub_update_dashboard' | [dashboardId: '412'] | 'a 3-digit PIN'        | [dashboardPin: '123']   | 'options.dashboardPin must be exactly 4 digits'
+        'hub_update_dashboard' | [dashboardId: '412'] | 'a PIN with a letter'  | [hsmPin: '12a4']        | 'options.hsmPin must be exactly 4 digits'
+        'hub_update_dashboard' | [dashboardId: '412'] | 'showTutorial'         | [showTutorial: true]    | 'options.showTutorial applies only when a dashboard is created'
+    }
+
+    def "an update keeps a stored PIN of another length, so the dashboard can still be edited"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/412') { params -> easyConfigJson('Living Room', [dashboardPin: '123']) }
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['12']])
+
+        then:
+        r.success == true
+        hubGet.calls.find { it.path == '/dashboard/update' }.params.dashboardPin == '123'
+    }
+
+    def "update legacy: a number sent as text that the hub stores as a number counts as stored"() {
+        given: 'the hub stores cloudRefresh "9" as 9'
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyLayout('700', LEGACY_LAYOUT)
+        script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean raw = false, Map q = null ->
+            new JsonSlurper().parseText(body) + [cloudRefresh: 9]
+        }
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '700', setOptions: [cloudRefresh: '9']])
+
+        then:
+        r.success == true
+        r.layout.cloudRefresh == 9
     }
 
     @Unroll
@@ -1492,7 +1563,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         bad.result.isError == true
         resultText(bad).contains('numeric')
         huge.result.isError == true
-        resultText(huge).contains("dashboardId must be a numeric dashboard id; got '4294967297'")
+        resultText(huge).contains("dashboardId is too large for a dashboard id; got '4294967297'")
 
         where:
         gatewayMode << [true, false]
@@ -1603,7 +1674,7 @@ class ToolDashboardSpec extends ToolSpecBase {
 
         then:
         resp.result.isError == true
-        resultText(resp).contains("dashboardId must be a numeric dashboard id; got '4294967297'")
+        resultText(resp).contains("dashboardId is too large for a dashboard id; got '4294967297'")
         hubGet.calls.isEmpty()
 
         where:
@@ -2453,7 +2524,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         then:
         r.success == false
         r.error == 'The hub kept its own value for tempScale. The other layout fields sent were stored; the returned layout shows the tiles as saved.'
-        r.note.contains("the dashboard's app page")
+        r.note.contains("hub_set_native_app(operation='update'") && r.note.contains('dbReadOnly')
         r.applied == applied
         r.layout.cols == 5
         r.warnings == warnings
@@ -3320,7 +3391,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         settingsMap.bypassDeviceAllowlist = true
 
         when:
-        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Den', deviceIds: ['700'], options: [dashboardPin: '1', hsmPin: '2', localOnly: false]])
+        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Den', deviceIds: ['700'], options: [dashboardPin: '1111', hsmPin: '2222', localOnly: false]])
 
         then:
         r.success == true

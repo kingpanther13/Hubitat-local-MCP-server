@@ -141,6 +141,7 @@
   "_legacyDashboardParentId | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "_legacyMintRequestToken | /javascriptRequestToken\\s*=\\s*[\"']([^\"']+)[\"']/": "reads-hub",
   "_requireDashboardId | /\\d+/": "arg",
+  "_requireDashboardPins | /\\d{4}/": "arg",
   "_updateDashboardLocked | !(k in [\"dashboardPin\", \"hsmPin\", \"localOnly\"]": "arg",
   "_warnUnauthorizedTileDevice | /\\d+/": "arg"
  },

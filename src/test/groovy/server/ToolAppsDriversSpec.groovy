@@ -305,6 +305,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         'filter with scope=types'          | [scope: 'types', filter: 'user']               | "filter applies only to scope='instances'"
         'includeHidden with scope=types'   | [scope: 'types', includeHidden: true]          | "includeHidden applies only to scope='instances'"
         'both with scope=types'            | [scope: 'types', filter: 'all', includeHidden: true] | "filter and includeHidden apply only to scope='instances'"
+        'a quoted includeHidden'           | [includeHidden: 'true']                        | "includeHidden must be a JSON boolean (true or false, unquoted), got 'true'"
+        'a quoted false with scope=types'  | [scope: 'types', includeHidden: 'false']       | "includeHidden must be a JSON boolean (true or false, unquoted), got 'false'"
     }
 
     def "hub_list_apps scope='types' accepts the includeHidden default a client may fill in"() {
@@ -941,13 +943,13 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         'a decimal id'     | [type: 'app', id: '1.5']                    | 'id must be a positive integer'
         'a missing type'   | [id: '5']                                   | 'type is required'
         'an unknown type'  | [type: 'bundle', id: '5']                   | 'type is required'
-        'a negative offset'| [type: 'app', id: '5', offset: -1]          | 'offset must be an integer of at least 0'
-        'offset -5'        | [type: 'app', id: '5', offset: -5]          | 'offset must be an integer of at least 0'
-        'a text offset'    | [type: 'app', id: '5', offset: 'ten']       | 'offset must be an integer of at least 0'
-        'a zero length'    | [type: 'app', id: '5', length: 0]           | 'length must be an integer of at least 1'
-        'a negative length'| [type: 'app', id: '5', length: -1]         | 'length must be an integer of at least 1'
-        'a decimal length' | [type: 'library', id: '5', length: 2.5]     | 'length must be an integer of at least 1'
-        'a huge offset'    | [type: 'app', id: '5', offset: 1E+1000000000G] | 'offset must be an integer of at least 0'
+        'a negative offset'| [type: 'app', id: '5', offset: -1]          | 'offset must be an integer from 0 to 2147483647'
+        'offset -5'        | [type: 'app', id: '5', offset: -5]          | 'offset must be an integer from 0 to 2147483647'
+        'a text offset'    | [type: 'app', id: '5', offset: 'ten']       | 'offset must be an integer from 0 to 2147483647'
+        'a zero length'    | [type: 'app', id: '5', length: 0]           | 'length must be an integer from 1 to 2147483647'
+        'a negative length'| [type: 'app', id: '5', length: -1]         | 'length must be an integer from 1 to 2147483647'
+        'a decimal length' | [type: 'library', id: '5', length: 2.5]     | 'length must be an integer from 1 to 2147483647'
+        'a huge offset'    | [type: 'app', id: '5', offset: 1E+1000000000G] | 'offset must be an integer from 0 to 2147483647'
     }
 
     @spock.lang.Unroll
@@ -973,12 +975,12 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         'a text id'       | [type: 'driver', id: 'abc']          | 'id must be a positive integer'           | false
         'the old appId'   | [type: 'app', appId: '5']            | 'appId'                                   | true
         'the old appId'   | [type: 'app', appId: '5']            | 'appId'                                   | false
-        'length -1'       | [type: 'app', id: '5', length: -1]   | 'length must be an integer of at least 1' | true
-        'length -1'       | [type: 'app', id: '5', length: -1]   | 'length must be an integer of at least 1' | false
-        'offset -5'       | [type: 'app', id: '5', offset: -5]   | 'offset must be an integer of at least 0' | true
-        'offset -5'       | [type: 'app', id: '5', offset: -5]   | 'offset must be an integer of at least 0' | false
-        'length 0'        | [type: 'driver', id: '5', length: 0] | 'length must be an integer of at least 1' | true
-        'length 0'        | [type: 'driver', id: '5', length: 0] | 'length must be an integer of at least 1' | false
+        'length -1'       | [type: 'app', id: '5', length: -1]   | 'length must be an integer from 1 to 2147483647' | true
+        'length -1'       | [type: 'app', id: '5', length: -1]   | 'length must be an integer from 1 to 2147483647' | false
+        'offset -5'       | [type: 'app', id: '5', offset: -5]   | 'offset must be an integer from 0 to 2147483647' | true
+        'offset -5'       | [type: 'app', id: '5', offset: -5]   | 'offset must be an integer from 0 to 2147483647' | false
+        'length 0'        | [type: 'driver', id: '5', length: 0] | 'length must be an integer from 1 to 2147483647' | true
+        'length 0'        | [type: 'driver', id: '5', length: 0] | 'length must be an integer from 1 to 2147483647' | false
         'a missing type'  | [id: '5']                            | 'type is required and must be one of'     | true
         'a missing type'  | [id: '5']                            | 'type is required and must be one of'     | false
         'an unknown type' | [type: 'bundle', id: '5']            | 'type is required and must be one of'     | true
@@ -1091,7 +1093,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
         then:
         result == [success: false, type: type, id: '999999', error: "No ${type} code with ID 999999 was found on the hub.".toString(),
-                   note: "Find the ${type} code ID with ${listTool} and call again.".toString()]
+                   note: "Find the ${type} code ID with ${listTool} and call again. See hub_get_tool_guide(section='hub_admin_write_code').".toString()]
         response.error == null
         response.result.isError == true
         mcpDriver.parseInner(response) == result
@@ -1146,6 +1148,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.success == false
         result.error == "The hub returned no source for ${type} ID 5${named}: it does not share the code of its built-in apps and drivers.".toString()
         result.note.contains(recovery)
+        result.note.endsWith("See hub_get_tool_guide(section='hub_admin_write_code').")
         response.result.isError == true
         mcpDriver.parseInner(response).error == result.error
 

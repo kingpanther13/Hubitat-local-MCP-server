@@ -159,7 +159,8 @@ private String _requireDashboardId(rawId, String param, String verbNote) {
         throw new IllegalArgumentException("${param} is required (the dashboard id${verbNote}). Call hub_list_dashboards to find it.")
     }
     if (!(s ==~ /\d+/) || !s.isInteger()) {
-        throw new IllegalArgumentException("${param} must be a numeric dashboard id; got '${rawId}'. Call hub_list_dashboards to find it.")
+        String problem = (s ==~ /\d+/) ? "is too large for a dashboard id" : "must be a numeric dashboard id"
+        throw new IllegalArgumentException("${param} ${problem}; got '${rawId}'. Call hub_list_dashboards to find it.")
     }
     return s
 }
@@ -364,6 +365,7 @@ private Map _dashboardConfigFromApp(String id) {
 }
 
 def toolCreateDashboard(args) {
+    _requireDashboardPins(args?.options)
     return _dashboardFailureNote(_createDashboard(args ?: [:]))
 }
 
@@ -417,15 +419,15 @@ private Map _applyEasyCreateIgnoredSettings(Map created, Map q) {
     return created + [warnings: warnings]
 }
 
-// The hub saves the id of a dashboard that does not exist and answers with success; only its dashboard list
-// leaves the id out (the app's own settings still show it), so the list is what is compared.
+// The hub answers with success for an id that is not a dashboard, and can store it, so the ids sent are compared
+// with the dashboards that exist. 0 is the Home button. A list without the dashboard just written proves nothing.
 private Map _warnDroppedNavigation(Map result, String sent) {
     if (!sent || result.success != true) return result
-    def row = _dashboardRecord(result.id.toString(), _readDashboards())
-    if (!row?.containsKey("navigationSelection")) return result
-    def stored = _dashboardNavSelectionCsv(row.navigationSelection).split(",") as List
-    def dropped = (sent.split(",") as List).findAll { !(it in stored) }
-    if (!dropped) return result
+    def out = _readDashboards().out
+    if (out.success == false || out.partial) return result
+    def known = ["0"] + (out.dashboards ?: []).collect { it.id?.toString() }
+    def dropped = (sent.split(",") as List).findAll { !(it in known) }
+    if (!dropped || !(result.id?.toString() in known)) return result
     return result + [warnings: (result.warnings ?: []) + ["navigationSelection ${dropped.join(', ')} is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards."]]
 }
 
@@ -728,6 +730,10 @@ private Map _updateDashboardLocked(String updateId, Map args) {
     if (!args.name?.toString()?.trim()) {
         throw new IllegalArgumentException("name is required. Update REPLACES the dashboard's config wholesale (there is no server-side read-merge), so pass the full desired config every time.")
     }
+    if (args.options instanceof Map && args.options.showTutorial != null) {
+        throw new IllegalArgumentException("options.showTutorial applies only when a dashboard is created: the hub ignores it on an update. Leave it out. Nothing was changed.")
+    }
+    _requireDashboardPins(args.options)
     // Update is wholesale and requires the full device set, so an omitted list never blanks the devices.
     def deviceCsv = _dashboardDeviceCsv(args.deviceIds, true)
     // A wholesale replace would CLEAR an omitted dashboardPin/hsmPin and turn localOnly off, so re-send
@@ -897,7 +903,7 @@ private List _layoutFieldsNotStored(Map sent, Map saved) {
 }
 
 private String _notStoredHelp() {
-    return "The PINs, lanRefresh and readOnly are set on the dashboard's app page in the hub UI, and tempScale follows the hub's temperature scale. For any other field, the hub did not accept the value."
+    return "Set the PINs, lanRefresh and readOnly with hub_set_native_app(operation='update', appId=<dashboardId>, args={fields: {...}}): the fields are hsmPin, modesPin, lanRefresh and dbReadOnly. tempScale follows the hub's temperature scale. For any other field, the hub did not accept the value."
 }
 
 // Apply the granular ops to a copy of the current layout: removals, then updates, then adds, then
@@ -1235,6 +1241,17 @@ private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
     return q
 }
 
+// Only the PINs a caller sends: a stored PIN that is re-sent stays as it is, so the dashboard can still be edited.
+private void _requireDashboardPins(options) {
+    ["dashboardPin", "hsmPin"].each { k ->
+        def v = (options instanceof Map) ? options.get(k)?.toString() : null
+        // The hub stores any text, and its PIN prompt takes exactly four digits, so another length locks the dashboard.
+        if (v && v != _appConfigRedactedMarker() && !(v ==~ /\d{4}/)) {
+            throw new IllegalArgumentException("options.${k} must be exactly 4 digits. Nothing was changed.")
+        }
+    }
+}
+
 // A misspelt key, if ignored, would change the real setting without an error.
 private Map _dashboardOptionsArg(options) {
     if (options == null) return [:]
@@ -1357,7 +1374,7 @@ def _getAllToolDefinitions_partDashboards() {
                     dashboardId: idParam,
                     name: [type: "string", description: "Display name (Easy) or app label (legacy)."],
                     deviceIds: [type: "array", description: "Full device id set. Required (>=1) for Easy; replaces a legacy dashboard's authorized devices.", items: [type: "string"]],
-                    options: [type: "object", description: "Easy-only. Every config field (tile toggles, navigationSelection, theme, PINs, localOnly) goes here, never top level; same keys as hub_create_dashboard.options."],
+                    options: [type: "object", description: "Easy-only. Every config field (tile toggles, navigationSelection, theme, PINs, localOnly) goes here, never top level; same keys as hub_create_dashboard.options except showTutorial, which only a create uses."],
                     layout: [type: "object", description: "Legacy-only. Wholesale layout replace: the whole layout object hub_get_dashboard returns, edited (every top-level field, not only cols/rows/tiles)."],
                     setOptions: [type: "object", description: "Legacy-only. Merge top-level layout fields (cols, rows, bgColor, iconSize, fontSize, gridGap)."],
                     addTiles: [type: "array", description: "Legacy-only. Tiles to add; each needs template, col, row.", items: [type: "object"]],

@@ -184,6 +184,7 @@ def helperMethod() { return "ok" }
         result.success == false
         result.error == 'No library code with ID 999 was found on the hub.'
         result.note.contains('hub_list_libraries')
+        result.note.contains("hub_get_tool_guide(section='hub_admin_write_code')")
     }
 
     @spock.lang.Unroll

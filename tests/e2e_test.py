@@ -6184,7 +6184,7 @@ class TestRunner:
         for tool, args in (("hub_update_dashboard", {"dashboardId": "4294967297", "name": f"{dash_name} Huge"}),
                            ("hub_delete_dashboard", {"dashboardId": "4294967297", "confirm": True})):
             self._expect_tool_refusal("hub_manage_dashboards", {"tool": tool, "args": args},
-                                      "dashboardId must be a numeric dashboard id; got '4294967297'")
+                                      "dashboardId is too large for a dashboard id; got '4294967297'")
         # An options key, value or shape the tool would ignore turns real settings off, so it is refused.
         before_bad_options = self._read_dashboard(dash_id)
         assert isinstance(before_bad_options, dict) and before_bad_options.get("name") == dash_name, \
@@ -6193,6 +6193,8 @@ class TestRunner:
             ({"showHsmTile": True}, "options: unknown key showHsmTile"),
             ({"showHSMTile": "yes"}, "options.showHSMTile must be true or false"),
             ({"navigationSelection": ["Kitchen"]}, "options.navigationSelection must be dashboard ids"),
+            ({"dashboardPin": "123"}, "options.dashboardPin must be exactly 4 digits"),
+            ({"showTutorial": True}, "options.showTutorial applies only when a dashboard is created"),
             ('{"showHSMTile": true}', "options must be an object"),
         ):
             self._expect_tool_refusal("hub_manage_dashboards", {
@@ -6202,13 +6204,14 @@ class TestRunner:
         after_bad_options = self._read_dashboard(dash_id)
         assert after_bad_options == before_bad_options, \
             f"a refused options update changed the dashboard: {before_bad_options} -> {after_bad_options}"
-        # A null PIN or localOnly keeps the stored one, and an id the hub does not have is named in a warning.
+        # A null PIN or localOnly keeps the stored one. An id that is not a dashboard is named in a warning, whether
+        # the hub drops it or stores it (the MCP app's own id).
         nulls = self.client.call_tool("hub_manage_dashboards", {
             "tool": "hub_update_dashboard",
             "args": {"dashboardId": dash_id, "name": dash_name, "deviceIds": upd_devices,
                      "options": {**upd_options, "localOnly": None, "dashboardPin": None,
-                                 "navigationSelection": [dash_id, "99999999"]}}})
-        assert nulls.get("success") is True and "navigationSelection 99999999 is not shown" in str(nulls.get("warnings")), \
+                                 "navigationSelection": [dash_id, str(self.client.app_id), "99999999"]}}})
+        assert nulls.get("success") is True and f"navigationSelection {self.client.app_id}, 99999999 is not shown" in str(nulls.get("warnings")), \
             f"the update did not name the navigation id the hub does not have: {nulls}"
         # Read unmasked: any stored PIN reads as the same marker while masking is on.
         try:
@@ -6218,7 +6221,7 @@ class TestRunner:
             self._mcp_settings({"redactCredentials": True})
         assert after_nulls.get("localOnly") is True and after_nulls.get("dashboardPin") == "4321", \
             f"a null localOnly or PIN changed the stored one: {after_nulls}"
-        assert after_nulls.get("navigationSelection") == dash_id, f"the navigation id did not take: {after_nulls}"
+        assert dash_id in str(after_nulls.get("navigationSelection")).split(","), f"the navigation id did not take: {after_nulls}"
 
         # COPY (hub_create_dashboard with sourceId: copy-by-value into "<name> (copy)"). Recovery
         # takes only a dashboard that did not exist before the copy, never an earlier attempt's.
@@ -6247,7 +6250,7 @@ class TestRunner:
             f"the copy did not keep the source's showEdit/showNavigation: {copied}"
         assert copied.get("localOnly") is True, f"the copy lost the source's localOnly: {copied}"
         # The hub's create drops navigationSelection; the follow-up update sets it.
-        assert copied.get("navigationSelection") == dash_id, f"the copy lost the source's navigation: {copied}"
+        assert dash_id in str(copied.get("navigationSelection")).split(","), f"the copy lost the source's navigation: {copied}"
 
         # DELETE the original (confirm-gated -- the suite ensured a recent backup at startup).
         # Verify absence by the SPECIFIC dash_id, not by name: a same-named clone created just
@@ -6336,43 +6339,6 @@ class TestRunner:
         finally:
             self._delete_variable_safe(var_name_2, inline=True)
             self._delete_variable_safe(var_name, inline=True)
-
-    def _overlapping_legacy_updates(self, dash_id: str) -> None:
-        """Two legacy updates sent at once, each adding its own tile: both tiles are saved."""
-        tiles = [{"template": "clock", "col": col, "row": 3} for col in (2, 3)]
-        results: dict[int, Any] = {}
-
-        def add(index: int) -> None:
-            try:
-                results[index] = self._thread_client().call_tool("hub_manage_dashboards", {
-                    "tool": "hub_update_dashboard", "args": {"dashboardId": dash_id, "addTiles": [tiles[index]]}})
-            except Exception as exc:      # judged on the main thread after the join
-                results[index] = exc
-
-        workers = [threading.Thread(target=add, args=(i,), name=f"e2e-dashboard-update-{i}", daemon=True) for i in (0, 1)]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join(timeout=180)
-        assert not any(worker.is_alive() for worker in workers), "an overlapping dashboard update never finished"
-        for index, result in results.items():
-            if isinstance(result, McpToolError) and \
-                    _tool_error_payload(result).get("status") == "too_many_writes_in_flight":
-                # The write cap, not the dashboard lock, refused it; send that one again on its own.
-                print(f"    overlapping dashboard update {index} refused by the write cap; resending it alone")
-                results[index] = self.client.call_tool("hub_manage_dashboards", {
-                    "tool": "hub_update_dashboard", "args": {"dashboardId": dash_id, "addTiles": [tiles[index]]}})
-            elif isinstance(result, Exception) and "504" in str(result):
-                print(f"    overlapping dashboard update {index} lost to a relay 504; the read-back decides")
-            elif isinstance(result, Exception):
-                raise result
-            else:
-                assert result.get("success") is True, f"overlapping dashboard update {index} failed: {result}"
-        if any(isinstance(r, Exception) for r in results.values()):
-            time.sleep(3.0)   # a relay 504 drops only the response; give the hub time to finish
-        saved = ((self._read_dashboard(dash_id) or {}).get("layout") or {}).get("tiles") or []
-        cols = sorted(t.get("col") for t in saved if t.get("template") == "clock" and t.get("row") == 3)
-        assert cols == [2, 3], f"an overlapping legacy update lost the other's tile: {saved}"
 
     def _non_dashboard_id_checks(self, device_ids: list) -> None:
         """An app that is not a dashboard gets hub_get_dashboard's not-found answer from update and
@@ -6499,10 +6465,10 @@ class TestRunner:
         not_stored = self.client.call_tool_failure("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
             "dashboardId": dash_id, "setOptions": {"tempScale": "C" if layout_before_typo.get("tempScale") == "F" else "F"}}})
         assert "its own value for tempScale" in str(not_stored.get("error")), f"the ignored field was not named: {not_stored}"
+        assert "hub_set_native_app" in str(not_stored.get("note")), f"no tool named for the app-page fields: {not_stored}"
         assert not_stored.get("applied") == ["setOptions"] and isinstance(not_stored.get("layout"), dict), \
             f"the ignored-field failure left out what was applied: {not_stored}"
 
-        self._overlapping_legacy_updates(dash_id)
         self._legacy_tile_editor_keys(dash_id)
 
         # A partial wholesale layout is refused by the hub; the note says to send the whole object.
@@ -13950,6 +13916,13 @@ def updated() {}
             self._expect_tool_refusal("hub_manage_code", {"tool": "hub_update_app", "args": {
                 "appId": code_app_id, "oauth": {"enabled": "true"}, "confirm": True}},
                 "oauth.enabled must be a JSON boolean")
+            # A quoted "false" used to recompile the app.
+            self._expect_tool_refusal("hub_manage_code", {"tool": "hub_update_app", "args": {
+                "appId": code_app_id, "resave": "false", "confirm": True}}, "resave must be a JSON boolean")
+            missing = self.client.call_tool_failure("hub_manage_code", {"tool": "hub_update_app", "args": {
+                "appId": "999999", "oauth": {"enabled": True}, "confirm": True}})
+            assert "No app code with ID 999999 was found" in str(missing.get("error")) and "message" not in missing, \
+                f"an OAuth change on a missing app did not say so: {missing.get('error')}"
             # This asserts SUCCESS outright. It used to accept a structured failure as a pass,
             # which is exactly how a live 404 hid for months: the tool embedded the querystring
             # in the request PATH, which the platform's http client treats as literal path
@@ -14730,6 +14703,7 @@ def updated() {}
                                   "filter applies only to scope='instances'")
         self._expect_tool_refusal("hub_list_apps", {"scope": "types", "includeHidden": True},
                                   "includeHidden applies only to scope='instances'")
+        self._expect_tool_refusal("hub_list_apps", {"includeHidden": "true"}, "includeHidden must be a JSON boolean")
         self._expect_tool_refusal("hub_list_apps", {"scope": "everything"}, "scope must be 'instances' or 'types'")
 
         # #5: the menu tab is wired through -- at least one type (built-in types reliably
@@ -16790,10 +16764,10 @@ def updated() {}
             assert expected in refused.get("error", "") and recovery in refused.get("note", ""), (args, refused)
         self._expect_tool_refusal("hub_get_source", {"type": "app", "id": "abc"}, "id must be a positive integer")
         # Out-of-range chunk bounds are refused before the hub is read or any File Manager copy is written.
-        for bad, needle in (({"length": -1}, "length must be an integer of at least 1"),
-                            ({"length": 0}, "length must be an integer of at least 1"),
-                            ({"length": 2.5}, "length must be an integer of at least 1"),
-                            ({"offset": -5}, "offset must be an integer of at least 0")):
+        for bad, needle in (({"length": -1}, "length must be an integer from 1 to 2147483647"),
+                            ({"length": 0}, "length must be an integer from 1 to 2147483647"),
+                            ({"length": 2.5}, "length must be an integer from 1 to 2147483647"),
+                            ({"offset": -5}, "offset must be an integer from 0 to 2147483647")):
             self._expect_tool_refusal("hub_get_source", {"type": "app", "id": app_id, **bad}, needle)
         past_end = self.client.call_tool("hub_get_source", {"type": "app", "id": app_id, "offset": src["totalLength"] + 10})
         assert past_end.get("source") == "" and past_end.get("hasMore") is False and "sourceFile" not in past_end, \

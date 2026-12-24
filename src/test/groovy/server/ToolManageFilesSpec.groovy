@@ -1473,6 +1473,27 @@ class ToolManageFilesSpec extends ToolSpecBase {
         'mcp-backup-index.corrupt-20260419-100000.json' | _ // an unreadable index, set aside
     }
 
+    def "hub_delete_file knows the name a rule snapshot is really saved under"() {
+        given:
+        enableWrite()
+        def uploads = []
+        def deleted = []
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name }
+        script.metaClass.downloadHubFile = { String name -> 'snapshot'.getBytes('UTF-8') }
+        script.metaClass.deleteHubFile = { String name -> deleted << name }
+        String saved = script._rmWriteRuleSnapshotLocked(42, 'spec', [ruleId: 42, timestamp: 1L]).fileName
+        listing([fileEntry(saved)])
+
+        when:
+        def result = script.toolDeleteFile([fileName: saved, confirm: true])
+
+        then: 'no copy of a copy'
+        saved in uploads
+        result.success == true
+        !uploads.any { it.contains('_backup_') }
+        deleted == [saved]
+    }
+
     def "hub_delete_file takes a copy of a user's file whose name only looks like a backup (#fileName)"() {
         given:
         enableWrite()

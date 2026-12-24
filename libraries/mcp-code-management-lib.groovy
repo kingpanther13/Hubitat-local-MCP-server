@@ -4,11 +4,18 @@ library(name: "McpCodeManagementLib", namespace: "mcp", author: "kingpanther13",
 def toolListApps(args) {
     String scope = (args?.scope == null) ? "instances" : args.scope.toString()
     if (!(scope in ["instances", "types"])) throw new IllegalArgumentException("scope must be 'instances' or 'types' (got '${scope}').")
+    _requireJsonBooleans(args, ["includeHidden"])
     if (scope == "instances") return toolListInstalledApps(args)
     // includeHidden=false is the declared default, which a client may fill in on every call.
-    def wrong = ["filter", "includeHidden"].findAll { args?.get(it) != null && !(it == "includeHidden" && args.get(it).toString() == "false") }
+    def wrong = ["filter", "includeHidden"].findAll { args?.get(it) != null && !(it == "includeHidden" && args.get(it) == false) }
     if (wrong) throw new IllegalArgumentException("${wrong.join(' and ')} appl${wrong.size() == 1 ? 'ies' : 'y'} only to scope='instances'. Call again without ${wrong.size() == 1 ? 'it' : 'them'}, or with scope='instances'.")
     return toolListHubApps(args)
+}
+
+// A quoted "false" is truthy and a quoted "true" is not == true, so a flag that is not a JSON boolean is refused.
+private void _requireJsonBooleans(args, List keys, String prefix = "") {
+    def bad = keys.find { args?.get(it) != null && !(args.get(it) instanceof Boolean) }
+    if (bad) throw new IllegalArgumentException("${prefix}${bad} must be a JSON boolean (true or false, unquoted), got '${args.get(bad)}'. Nothing was changed.".toString())
 }
 
 // Parsed JSON of a code list or a single code record. Throws with the reason when the hub answers nothing or not JSON.
@@ -792,7 +799,7 @@ private Map _appConfigSettingTypes(Integer appId, Map fetched = [:]) {
 
 // hub_get_source: one reader for app, driver and library code. Apps and drivers use ajax/code, because each read
 // of /<type>/list/single/data/<id> keeps about the source's size in hub memory (measured: resources/hub2-source/README.md).
-// Libraries are read from that record all the same: it is the only library source endpoint known.
+// Libraries are read from that record: a library read keeps no hub memory, and ajax/code leaves out the namespace.
 def toolGetSource(args) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     def run = {
@@ -802,11 +809,12 @@ def toolGetSource(args) {
         if (!id?.isInteger() || id.toInteger() <= 0) throw new IllegalArgumentException("id must be a positive integer (got '${args?.id}').")
         id = id.toInteger().toString()
         int maxChunkSize = 64000
-        int requestedOffset = _sourceChunkArg(args?.offset, "offset", 0, 0)
-        int requestedLength = Math.min(_sourceChunkArg(args?.length, "length", defaultReadChunkChars(), 1), maxChunkSize)
+        int requestedOffset = _intArg(args?.offset, "offset", 0, 0, Integer.MAX_VALUE)
+        int requestedLength = Math.min(_intArg(args?.length, "length", defaultReadChunkChars() as int, 1, Integer.MAX_VALUE), maxChunkSize)
 
+        String guide = " See ${_codeGuidePointer()}."
         Map notFound = [success: false, type: type, id: id, error: "No ${type} code with ID ${id} was found on the hub.".toString(),
-                        note: "Find the ${type} code ID with ${_codeListCall(type)} and call again.".toString()]
+                        note: "Find the ${type} code ID with ${_codeListCall(type)} and call again.${guide}".toString()]
         def parsed
         try {
             parsed = type == "library" ? _codeListJson("/library/list/single/data/${id}") : [_codeListJson("/${type}/ajax/code", [id: id])]
@@ -815,7 +823,7 @@ def toolGetSource(args) {
             if (type == "driver" && _httpStatusOf(e) == 500) return notFound
             mcpLogError("hub-admin", "hub_get_source could not read ${type} ${id}: ${e.message}", e)
             return [success: false, type: type, id: id, error: "Could not read ${type} ID ${id} from the hub: ${e.message}.".toString(),
-                    note: "Nothing was read. Retry in a moment; if it keeps failing, check that the ${type}'s code page opens in the hub's web UI.".toString()]
+                    note: "Nothing was read. Retry in a moment; if it keeps failing, check that the ${type}'s code page opens in the hub's web UI.${guide}".toString()]
         }
         def rec = (parsed instanceof List && parsed) ? parsed[0] : null
         if (!(rec instanceof Map) || rec.id == null) return notFound
@@ -823,12 +831,12 @@ def toolGetSource(args) {
             String named = rec.name ? " (${rec.name})" : ""
             if (type == "library") {
                 return [success: false, type: type, id: id, error: "The hub returned no source for library ID ${id}${named}.".toString(),
-                        note: "Retry; if it stays empty, open the library in the hub's Libraries Code page."]
+                        note: "Retry; if it stays empty, open the library in the hub's Libraries Code page.${guide}".toString()]
             }
             return [success: false, type: type, id: id,
                     error: "The hub returned no source for ${type} ID ${id}${named}: it does not share the code of its built-in apps and drivers.".toString(),
-                    note: (type == "app" ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
-                        "Only user-installed code can be read: hub_list_drivers lists the user drivers.")]
+                    note: ((type == "app" ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
+                        "Only user-installed code can be read: hub_list_drivers lists the user drivers.") + guide).toString()]
         }
         String fullSource = rec.source.toString()
         int totalLength = fullSource.length()
@@ -864,18 +872,6 @@ def toolGetSource(args) {
         return result
     }
     return run()
-}
-
-int _sourceChunkArg(value, String name, int dflt, int min) {
-    if (value == null) return dflt
-    String s = value.toString().trim()
-    // JSON clients may send 3 as 3.0; a number with no fractional part is still that integer.
-    if (value instanceof Number) {
-        double d = value.doubleValue()
-        if (d == Math.rint(d) && Math.abs(d) <= Integer.MAX_VALUE) s = ((int) d).toString()
-    }
-    if (!s.isInteger() || s.toInteger() < min) throw new IllegalArgumentException("${name} must be an integer of at least ${min} (got '${value}').")
-    return s.toInteger()
 }
 
 private String _appInstanceCreateHint(Integer codeAppId, status) {
@@ -1499,6 +1495,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
     // Validate source mode: exactly one of resave/sourceFile/source/importUrl. Tool schemas
     // advertise these as mutually exclusive, so the API boundary must reject the combination
     // rather than silently picking one via if/else precedence.
+    _requireJsonBooleans(args, ['resave', 'backup'])
     def modesSet = [args.resave, args.sourceFile, args.source, args.importUrl].count { it }
     if (modesSet == 0) {
         throw new IllegalArgumentException("One of 'source', 'sourceFile', 'importUrl', or 'resave' is required")
@@ -1989,6 +1986,11 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     if (oauthRes.success != true) {
         result.success = false
         if (hasSourceMode) result.partial = true   // source saved, OAuth leg failed
+        else {
+            result.remove("message")
+            result.error = "OAuth settings were not changed: ${oauthRes.error}".toString()
+            result.note = oauthRes.note
+        }
     }
     return result
 }
@@ -1999,10 +2001,7 @@ private void _validateOAuthArg(oauth) {
     }
     List unknown = ((oauth as Map).keySet().collect { it.toString() } - ['enabled', 'clientId', 'clientSecret', 'refreshSecret']).sort()
     if (unknown) throw new IllegalArgumentException("Unknown oauth field${unknown.size() == 1 ? '' : 's'}: ${unknown.join(', ')}. Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.".toString())
-    // A string "true" used to read as false and turned OAuth off.
-    ['enabled', 'refreshSecret'].each { k ->
-        if (oauth[k] != null && !(oauth[k] instanceof Boolean)) throw new IllegalArgumentException("oauth.${k} must be a JSON boolean (true or false, unquoted), got '${oauth[k]}'. Nothing was changed.".toString())
-    }
+    _requireJsonBooleans(oauth, ['enabled', 'refreshSecret'], "oauth.")
     ['clientId', 'clientSecret'].each { k ->
         if (oauth[k] != null && !(oauth[k] instanceof String)) throw new IllegalArgumentException("oauth.${k} must be a string. Nothing was changed.".toString())
     }
@@ -2039,6 +2038,10 @@ private Map _updateAppOAuth(appId, oauth) {
     String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
     if (clientId == null || clientSecret == null) {
         def cur = _readAppOAuthCreds(appId)
+        if (cur?.missing) {
+            return [success: false, error: "No app code with ID ${appId} was found on the hub.".toString(),
+                    note: "Find the app code ID with ${_codeListCall("app")} and call again. See ${_codeGuidePointer()}.".toString()]
+        }
         if (cur == null) {
             // Read FAILED -- can't tell whether the app already has creds. Submitting empty would
             // clobber existing ones, so refuse rather than risk blanking a live OAuth client.
@@ -2102,7 +2105,7 @@ private Map _updateAppOAuth(appId, oauth) {
 // Read an app code definition's current OAuth client id/secret from the app-detail JSON
 // (/app/list/single/data/<id> returns [{...oauthClientId, oauthClientSecret...}]). Used to preserve
 // existing creds on re-enable. Returns a Map {clientId, clientSecret} (values may be null for a fresh
-// app) on a SUCCESSFUL read, or NULL if the detail could not be read. The caller MUST distinguish
+// app) on a SUCCESSFUL read, {missing: true} for an id the hub does not have, or NULL if the detail could not be read. The caller MUST distinguish
 // these: "fresh app, no creds yet" (send empty -> hub generates) vs "read failed, don't know" (refuse
 // to submit empty, which would clobber an already-enabled app's live creds). No other read returns
 // the creds; the hub compiles the whole app to answer this one, so only an OAuth change makes it.
@@ -2110,6 +2113,7 @@ private _readAppOAuthCreds(appId) {
     try {
         def txt = hubInternalGet("/app/list/single/data/${java.net.URLEncoder.encode(appId.toString(), 'UTF-8')}", null, 30)
         def d = txt ? new groovy.json.JsonSlurper().parseText(txt) : null
+        if (d instanceof List && !d) return [missing: true]   // the hub's answer for an id it does not have
         def o = (d instanceof List && d) ? d[0] : (d instanceof Map ? d : null)
         if (!(o instanceof Map)) return null   // unreadable / unrecognized shape -- NOT "no creds"
         return [clientId: o.oauthClientId, clientSecret: o.oauthClientSecret]
@@ -2342,6 +2346,7 @@ def toolUpdateLibraryCode(args) {
     def sourceCode = null
     def sourceMode = null
     def freshVersion = null
+    _requireJsonBooleans(args, ['resave', 'backup'])
     def modesSet = [args.resave, args.sourceFile, args.source, args.importUrl].count { it }
     if (modesSet == 0) {
         throw new IllegalArgumentException("One of 'source', 'sourceFile', 'importUrl', or 'resave' is required")
