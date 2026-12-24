@@ -17937,13 +17937,13 @@ def updated() {}
                 f"healthAlerts.items must mirror the alert items: {redact_hub_payload(ha.get('items'), 'healthAlerts')}"
             assert all(isinstance(i.get("dismissible"), bool) for i in ha.get("items") or []), \
                 f"alert items must carry a dismissible flag: {redact_hub_payload(ha.get('items'), 'healthAlerts')}"
-        # includeSubscriptions (same opt-in call): the four subscriptions, or an explicit error on old firmware.
+        # includeSubscriptions (same opt-in call): every service the hub lists, or an explicit error on old firmware.
         subs = info.get("subscriptions") or {}
         assert "error" in subs or "hubProtect" in subs, f"subscriptions block has neither data nor an error: {subs}"
         if self._hub_fw_at_least("2.5.2"):
             assert "hubProtect" in subs, f"subscriptions unreadable on 2.5.2+: {subs}"
         if "hubProtect" in subs:
-            assert all(isinstance(subs[k].get("active"), bool) for k in ("hubProtect", "remoteAdmin", "cloudBackup", "fullLocalBackup") if k in subs), \
+            assert all(isinstance(subs[k].get("active"), bool) for k in subs if isinstance(subs[k], dict)), \
                 f"subscription entries must carry active: {subs}"
 
     @test("system_tools")

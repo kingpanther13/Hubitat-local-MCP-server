@@ -107,8 +107,8 @@ private Map _hubAlertsJson() {
     }
 }
 
-// Hubitat subscriptions from GET /hub/subscriptions/json (firmware 2.5.2+): Hub Protect, Remote
-// Admin, Cloud Backup and Full Local Backup, each with whether it is active and when it ends.
+// Hubitat subscriptions from GET /hub/subscriptions/json (firmware 2.5.2+): every entry with an
+// isActive flag, so a service Hubitat adds or renames is reported under the hub's own name.
 private Map _hubSubscriptions() {
     def raw
     try {
@@ -122,9 +122,8 @@ private Map _hubSubscriptions() {
     }
     if (!(raw instanceof Map)) return [error: "/hub/subscriptions/json returned an unexpected shape."]
     def out = [:]
-    ["hubProtect", "remoteAdmin", "cloudBackup", "fullLocalBackup"].each { k ->
-        def v = raw[k]
-        if (v instanceof Map) out[k] = [active: v.isActive == true, pendingCancellation: v.pendingCancellation == true, endsAt: v.end_ts, trialAvailable: v.trialAvailable == true]
+    raw.each { k, v ->
+        if (v instanceof Map && v.containsKey("isActive")) out.put(k, [active: v.isActive == true, pendingCancellation: v.pendingCancellation == true, endsAt: v.end_ts, trialAvailable: v.trialAvailable == true])
     }
     out.fullLocalBackupSupported = raw.fullLocalBackupSupported
     out.hasAvailableTrial = raw.hasAvailableTrial
@@ -1836,7 +1835,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
 
-**`includeSubscriptions=true`** (default false): returns the hub's Hubitat subscriptions under `subscriptions`: `hubProtect`, `remoteAdmin`, `cloudBackup`, `fullLocalBackup`, each `{active, pendingCancellation, endsAt, trialAvailable}`, plus `fullLocalBackupSupported`, `hasAvailableTrial`, `loaded` and `updatedAt`.
+**`includeSubscriptions=true`** (default false): returns the hub's Hubitat subscriptions under `subscriptions`: one entry per service the hub lists, under the hub's own name (such as `hubProtect`, `remoteAdmin`, `cloudExtend`), each `{active, pendingCancellation, endsAt, trialAvailable}`, plus `fullLocalBackupSupported`, `hasAvailableTrial`, `loaded` and `updatedAt`.
 
 **`includeAppUpdate=true`** (default false): also checks GitHub for a newer MCP (Rule) Server APP version, returned under `appUpdate`. The check is ASYNCHRONOUS — the first call may return `latestVersion: 'unknown (check in progress)'`; call again in a few seconds. This is DISTINCT from `platformUpdate` (the hub's own firmware). To INSTALL a pending hub firmware update, use hub_update_firmware.
 
