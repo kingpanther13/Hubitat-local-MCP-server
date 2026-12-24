@@ -44,16 +44,14 @@ Because the trigger is `pull_request_target`, the default branch's copy of the w
 ## Ephemeral hub E2E lane
 
 The [ephemeral hub lane](ephemeral-hub-e2e.md) runs the full E2E registry and the SDK
-conformance script against disposable test hubs that an external workflow boots for each
-run. It runs on every PR, forks included, without label gates, because the job that runs PR
-code holds no secrets; a first-time contributor's hub waits for a maintainer's approval. Automatic runs (PRs, pushes) test the `jvm` hub, which
-finishes in about ten minutes; the `os` hub kind is paused there and runs only on a manual dispatch
-with `include_os`. PR code runs only under `pull_request` in `hub-e2e-ephemeral.yml`; the
+conformance script against disposable test hubs that an external host boots for each
+run. It runs on every PR, forks included, without label gates, because nothing that runs PR
+code holds a secret; a first-time contributor's hub waits for a maintainer's approval. Automatic runs (PRs, pushes) test the `jvm` hub; the `os` hub kind is paused there and runs only on a manual dispatch
+with `include_os`. The hub host runs both scripts
+next to the hub, in a sandbox without a network, and returns scrubbed logs and a `results.json` that the test
+run, `hub-e2e-ephemeral.yml`, reports and gates on. The
 `pull_request_target` workflow `hub-e2e-ephemeral-request.yml` requests the hub from base code,
-so PR code never runs in the base branch's cache scope. By default the provider runs both scripts
-next to the hub and returns scrubbed logs and a `results.json` that the test run reports and gates
-on; `EPHEMERAL_RUN_SUITE: 'false'` in both workflows restores the test run driving the hub over the
-tunnel. `E2E_LANE=ephemeral` redacts hub
+so PR code never runs in the base branch's cache scope. `E2E_LANE=ephemeral` redacts hub
 identity from logs and registers the tests marked `ephemeral_only`.
 
 ## Additive hub-closer lanes

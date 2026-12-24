@@ -12,7 +12,8 @@
 #   verdict PROVIDER_RUN     wait for that provider run to end and post its conclusion as the head's
 #                            "Ephemeral e2e verdict (<kind>)" status (PROVIDER, GH_TOKEN, PUBLIC_SHA,
 #                            STATUS_TOKEN); an empty run id posts failure; VERDICT_DEADLINE
-#                            (seconds, default 900) bounds the wait for the run to end
+#                            (seconds, default 900) bounds the wait for the run to end. PASSED
+#                            (true|false), the hub host's own answer, is posted instead when it is set
 #   cancel                   cancel the unfinished provider runs this request dispatched (PROVIDER,
 #                            GH_TOKEN, CONSUMER_RUN_ID); run when the request job is cancelled
 #
@@ -173,14 +174,18 @@ cancel() {
   done
 }
 
-# The PR's own test workflow reports the results it received, so the trusted verdict is the provider
-# run's conclusion, read here with the provider token and posted from base code.
+# The PR's own test workflow reports the results it received, so the trusted verdict is the hub host's
+# answer, or the provider run's conclusion read here with the provider token, posted from base code.
 verdict() {
   : "${PUBLIC_SHA:?}" "${STATUS_TOKEN:?}"
   [[ "$PUBLIC_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "unexpected head SHA shape"
   local state=failure desc conclusion=""
-  if [ -z "${1:-}" ]; then
-    desc="no provider run was started for the $kind hub"
+  if [ "${PASSED:-}" = true ]; then
+    state=success; desc="the $kind hub's suite passed"
+  elif [ "${PASSED:-}" = false ]; then
+    desc="the $kind hub's suite did not pass"
+  elif [ -z "${1:-}" ]; then
+    desc="no $kind hub ran the suite to its end"
   elif ! [[ "$1" =~ ^[0-9]+$ ]]; then
     desc="the $kind hub's provider run id was unusable"
   elif [ -z "${PROVIDER:-}" ] || [ -z "${GH_TOKEN:-}" ]; then
