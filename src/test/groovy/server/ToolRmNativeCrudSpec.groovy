@@ -687,7 +687,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.success == false
         result.appId == 202
         result.error.contains("no snapshot was taken")
-        result.note.contains("Nothing was changed")
+        result.note.contains("Nothing was deleted")
         rawCalls.isEmpty()
     }
 
@@ -2457,7 +2457,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error == 'settings unreadable'
-        result.note.startsWith('Nothing was changed')
+        result.note.startsWith('Nothing was cleared')
         !hubGet.calls.any { it.path.contains('deleteState') }
     }
 
