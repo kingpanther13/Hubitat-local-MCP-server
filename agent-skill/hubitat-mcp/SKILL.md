@@ -60,7 +60,7 @@ MCP can create and delete virtual devices (switches, sensors, buttons, dimmers, 
 
 ## Automation Rules
 
-Prefer the **native** rule engines for new automations: Visual Rules Builder (`hub_set_visual_rule` — one clean JSON write) and Rule Machine (`hub_set_rule` — the full authoring surface), both in the `hub_manage_rule_machine` gateway. The MCP-native custom rule engine (`hub_*_custom_rule` tools, via the `hub_manage_custom_rules` / `hub_read_rules` gateways) is **legacy and hidden by default**: its tools appear only when the user has turned on one of its two toggles in the MCP Rule Server settings, so if they are not listed, don't look for them. `hub_get_tool_guide` has the native surfaces under `section='set_rule_reference'` / `section='visual_rule_reference'`, and the custom-rule reference under `section='rules'` while that engine is shown.
+Prefer the **native** rule engines for new automations: Visual Rules Builder (`hub_set_visual_rule` — the hub's own rule document, validated by the hub) and Rule Machine (`hub_set_rule` — the full authoring surface), both in the `hub_manage_rule_machine` gateway. The MCP-native custom rule engine (`hub_*_custom_rule` tools, via the `hub_manage_custom_rules` / `hub_read_rules` gateways) is **legacy and hidden by default**: its tools appear only when the user has turned on one of its two toggles in the MCP Rule Server settings, so if they are not listed, don't look for them. `hub_get_tool_guide` has the native surfaces under `section='set_rule_reference'` / `section='visual_rule_reference'`, and the custom-rule reference under `section='rules'` while that engine is shown.
 
 ### Other classic apps (Room Lighting, Button Controllers, Groups, Notifier, ...)
 
