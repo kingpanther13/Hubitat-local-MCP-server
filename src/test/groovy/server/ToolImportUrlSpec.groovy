@@ -667,7 +667,7 @@ class ToolImportUrlSpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def "hub_create_app installAsUserApp returns status-aware error for status #status"() {
-        // Pins the status-aware error hints so a 401 auth-expired case doesn't get
+        // Pins the status-aware error hints so a refused request doesn't get
         // misread as "codeAppId wrong" the way a generic non-302 message would.
         given:
         enableWrite()
@@ -685,8 +685,8 @@ class ToolImportUrlSpec extends ToolSpecBase {
 
         where:
         status | hint
-        401    | 'authentication'
-        403    | 'authentication'
+        401    | 'refused the request'
+        403    | 'refused the request'
         500    | 'server error'
         200    | 'without redirect'
     }

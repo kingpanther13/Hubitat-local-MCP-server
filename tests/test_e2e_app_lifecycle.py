@@ -91,7 +91,12 @@ class AppCodeClient:
                 if args.get(key) is not None and not isinstance(args[key], bool):
                     raise et.McpToolError(tool, f"{key} must be a JSON boolean (true or false, unquoted), got '{args[key]}'. "
                                                 "Nothing was changed.")
-            if "oauth" in args and app is None:
+            if "oauth" in args and app is None and args["oauth"].get("clientId") is not None:
+                # With both credentials given nothing is read first, so the hub's own refusal comes back.
+                error = "App type not found"
+                result = {"success": False, "appId": app_id, "error": error, "note": "If the hub did not find the app, get its ID.",
+                          "oauth": {"success": False, "error": error}}
+            elif "oauth" in args and app is None:
                 # The hub answers an unknown app id with an empty list.
                 error = f"No app code with ID {app_id} was found on the hub."
                 result = {"success": False, "appId": app_id, "error": error, "note": "Find the app code ID.",

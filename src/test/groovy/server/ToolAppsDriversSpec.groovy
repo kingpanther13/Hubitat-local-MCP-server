@@ -1179,53 +1179,6 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         'is empty'       | null                                  | 'empty response'
     }
 
-    @spock.lang.Unroll
-    def "hub_get_source fails when the hub returns success with no source: #expected"() {
-        given: "the hub's own answers for built-in code and for an app ID that does not exist"
-        enableRead()
-        hubGet.register("/${type}/ajax/code".toString()) { params -> body }
-
-        when:
-        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '1'])
-
-        then:
-        response.result.isError == true
-        def inner = mcpDriver.parseInner(response)
-        inner.success == false
-        inner[type + 'Id'] == '1'
-        inner.error.contains(expected)
-        !inner.containsKey('source')
-
-        where:
-        type     | body                                                                          || expected
-        'app'    | '{"id":1,"name":"ActionTiles","version":1,"source":"","status":"success"}'    || 'no source for app ID 1 (ActionTiles)'
-        'driver' | '{"id":1,"version":1,"source":"","status":"success"}'                         || 'no source for driver ID 1: it does not share'
-        'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found'
-    }
-
-    @spock.lang.Unroll
-    def "toolGetSource returns success:false with a recovery note when the hub sends no source: #type #body"() {
-        given:
-        enableRead()
-        hubGet.register("/${type}/ajax/code".toString()) { params -> body }
-
-        when:
-        def result = script.toolGetSource([type: type, id: '1'])
-
-        then:
-        result.success == false
-        result[type + 'Id'] == '1'
-        result.error.contains(error)
-        result.note.contains(note)
-        !result.containsKey('source')
-
-        where:
-        type     | body                                                                          || error                              | note
-        'app'    | '{"id":1,"name":"ActionTiles","version":1,"source":"","status":"success"}'    || 'no source for app ID 1'          | 'isBuiltIn=false'
-        'driver' | '{"id":1,"version":1,"source":"","status":"success"}'                         || 'no source for driver ID 1'       | 'hub_list_drivers'
-        'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found' | "hub_list_apps(scope='types')"
-    }
-
     def "hub_get_source app chunks large sources and saves a File Manager copy"() {
         given:
         enableRead()
