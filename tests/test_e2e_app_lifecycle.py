@@ -72,7 +72,7 @@ class AppCodeClient:
                 result.update(source=units[2 * start:2 * end].decode("utf-16-le"), nextOffset=end)
         elif tool == "hub_update_app":
             app_id = str(args["appId"])
-            app = self.apps[app_id]
+            app = self.apps.get(app_id)
             unknown = sorted(set(args) - UPDATE_APP_ARGS)
             if unknown:
                 # The server refuses arguments outside the strict schema as a validation error.
@@ -87,7 +87,16 @@ class AppCodeClient:
                 if value is not None and not isinstance(value, bool):
                     raise et.McpToolError(tool, f"oauth.{key} must be a JSON boolean (true or false, unquoted), got '{value}'. "
                                                 "Nothing was changed.")
-            if "oauth" in args:
+            for key in ("resave", "backup"):
+                if args.get(key) is not None and not isinstance(args[key], bool):
+                    raise et.McpToolError(tool, f"{key} must be a JSON boolean (true or false, unquoted), got '{args[key]}'. "
+                                                "Nothing was changed.")
+            if "oauth" in args and app is None:
+                # The hub answers an unknown app id with an empty list.
+                error = f"No app code with ID {app_id} was found on the hub."
+                result = {"success": False, "appId": app_id, "error": error, "note": "Find the app code ID.",
+                          "oauth": {"success": False, "error": error}}
+            elif "oauth" in args:
                 result = {"oauth": {"success": True, "enabled": True, "clientId": "fixture"}}
             elif "expectedVersion" in args and args["expectedVersion"] != app["version"]:
                 # The hub refuses a stale save version with no write.
@@ -147,7 +156,7 @@ def runner_for(client):
 
 
 @pytest.mark.parametrize("method,restore_count,update_count", [
-    ("test_update_app_code_lifecycle", 0, 7),
+    ("test_update_app_code_lifecycle", 0, 9),
     ("test_app_code_backup_restore_lifecycle", 4, 1),
 ])
 def test_app_lifecycle_scenarios_are_independent_and_clean_up(method, restore_count, update_count):

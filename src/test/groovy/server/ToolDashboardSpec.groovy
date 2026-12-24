@@ -818,7 +818,7 @@ class ToolDashboardSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "#tool refuses #label before any hub call"() {
+    def "#tool refuses #label before any write"() {
         given:
         enableWrite()
 

@@ -903,7 +903,7 @@ private List _layoutFieldsNotStored(Map sent, Map saved) {
 }
 
 private String _notStoredHelp() {
-    return "Set the PINs, lanRefresh and readOnly with hub_set_native_app(operation='update', appId=<dashboardId>, args={fields: {...}}): the fields are hsmPin, modesPin, lanRefresh and dbReadOnly. tempScale follows the hub's temperature scale. For any other field, the hub did not accept the value."
+    return "Set the PINs, lanRefresh and readOnly with hub_set_native_app(operation='update', appId=<dashboardId, as a number>, args={fields: {...}}, confirm=true): the fields are hsmPin and modesPin (the PIN itself, not the hash a layout holds), lanRefresh, and dbReadOnly for readOnly. tempScale follows the hub's temperature scale. For any other field, the hub did not accept the value."
 }
 
 // Apply the granular ops to a copy of the current layout: removals, then updates, then adds, then
@@ -1241,13 +1241,14 @@ private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
     return q
 }
 
-// Only the PINs a caller sends: a stored PIN that is re-sent stays as it is, so the dashboard can still be edited.
+// Checks only a PIN the caller sends. A stored one the server re-sends (omitted, null or masked) is not checked, so
+// a dashboard that already has a PIN of another length can still be edited.
 private void _requireDashboardPins(options) {
     ["dashboardPin", "hsmPin"].each { k ->
         def v = (options instanceof Map) ? options.get(k)?.toString() : null
         // The hub stores any text, and its PIN prompt takes exactly four digits, so another length locks the dashboard.
         if (v && v != _appConfigRedactedMarker() && !(v ==~ /\d{4}/)) {
-            throw new IllegalArgumentException("options.${k} must be exactly 4 digits. Nothing was changed.")
+            throw new IllegalArgumentException("options.${k} must be exactly 4 digits. Nothing was changed. On an update, leave it out to keep the stored PIN.")
         }
     }
 }

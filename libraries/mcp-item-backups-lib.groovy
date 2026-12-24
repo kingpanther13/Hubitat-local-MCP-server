@@ -294,17 +294,17 @@ private Map _toolRestoreSourceBackup(args) {
             ]
         }
 
-        // This path saves apps and drivers only. hub_update_library with the backup as its sourceFile is the
-        // library restore: it backs up the current source and saves the file, so the caller is sent there.
+        // This path saves apps and drivers only; hub_update_library saves a library from a file. backup=false,
+        // because its own backup would replace this entry and delete the very file being restored.
         if (entry.type == "library") {
             return [
                 success: false,
-                error: "hub_restore_backup restores apps, drivers and rules, not libraries. Nothing was restored. Restore this library with hub_update_library(libraryId='${entry.id}', sourceFile='${entry.fileName}', confirm=true), or with hub_create_library if it was deleted.",
+                error: "hub_restore_backup restores apps, drivers and rules, not libraries. Nothing was restored. Restore this library with hub_update_library(libraryId='${entry.id}', sourceFile='${entry.fileName}', backup=false, confirm=true), or with hub_create_library if it was deleted.",
                 backupKey: args.backupKey,
                 type: "library",
                 backupFile: entry.fileName,
                 directDownload: "http://<HUB_IP>/local/${entry.fileName}",
-                hint: "hub_update_library reads the backup file on the hub and backs up the current source first, so nothing needs downloading."
+                hint: "backup=false keeps this backup file. The current source is then not saved: if you may need it, read it with hub_get_source and store it with hub_write_file first."
             ]
         }
 

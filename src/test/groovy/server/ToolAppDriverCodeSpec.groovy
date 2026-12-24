@@ -1987,7 +1987,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "#tool refuses #args before any hub call (useGateways=#useGateways)"() {
+    def "#tool refuses #args before it reads or writes the code (useGateways=#useGateways)"() {
         given: 'a quoted "false" is truthy, so resave recompiled the code'
         settingsMap.useGateways = useGateways
         enableWrite()
@@ -2012,6 +2012,28 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         ], [true, false]].combinations().collect { it[0] + [it[1]] }
     }
 
+    @spock.lang.Unroll
+    def "hub_update_app oauth-only does not claim nothing changed when the answer is lost (#label)"() {
+        given: 'the request reached the hub, which may have rotated the secret'
+        enableWrite()
+        hubGet.register('/app/updateOAuth') { params -> answer() }
+
+        when:
+        def response = mcpDriver.callTool('hub_update_app', [appId: '60', oauth: [clientId: 'c', clientSecret: 's', refreshSecret: true], confirm: true])
+        def result = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        !result.containsKey('message')
+        !result.error.contains('not changed')
+        result.note.contains('may have landed')
+
+        where:
+        label        | answer
+        'a timeout'  | { -> throw new SocketTimeoutException('Read timed out') }
+        'empty body' | { -> '' }
+    }
+
     def "hub_update_app oauth-only on an app the hub does not have says so and claims no update"() {
         given: 'the hub answers an unknown app id with an empty list'
         enableWrite()
@@ -2024,7 +2046,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then:
         result.success == false
         !result.containsKey('message')
-        result.error == 'OAuth settings were not changed: No app code with ID 999999 was found on the hub.'
+        result.error == 'No app code with ID 999999 was found on the hub.'
         result.note.contains("hub_list_apps(scope='types')")
         result.oauth.success == false
     }
@@ -2183,6 +2205,9 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.sourceMode == 'source'   // source leg landed
         result.success == false         // overall failed because the OAuth leg failed
         result.partial == true          // half-applied: code saved, OAuth not
+        !result.containsKey('message')
+        result.error == 'The source was saved, but the OAuth change failed: /app/updateOAuth did not report success'
+        result.note.contains('Do not send the source again')
         result.oauth.success == false
     }
 
@@ -4281,7 +4306,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.contains("hub_update_library(libraryId='42', sourceFile='mcp-backup-library-42.groovy', confirm=true)")
+        result.error.contains("hub_update_library(libraryId='42', sourceFile='mcp-backup-library-42.groovy', backup=false, confirm=true)")
         result.backupFile == 'mcp-backup-library-42.groovy'
         result.type == 'library'
     }
@@ -5390,7 +5415,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error.contains("hub_update_library(libraryId='42', sourceFile='mcp-backup-library-42.groovy', confirm=true)")
+        inner.error.contains("hub_update_library(libraryId='42', sourceFile='mcp-backup-library-42.groovy', backup=false, confirm=true)")
         inner.backupFile == 'mcp-backup-library-42.groovy'
         inner.type == 'library'
 

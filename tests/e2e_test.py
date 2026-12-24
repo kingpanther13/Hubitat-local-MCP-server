@@ -6469,6 +6469,12 @@ class TestRunner:
         assert not_stored.get("applied") == ["setOptions"] and isinstance(not_stored.get("layout"), dict), \
             f"the ignored-field failure left out what was applied: {not_stored}"
 
+        # The tool that note names does set such a field.
+        self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+            "operation": "update", "appId": int(dash_id), "args": {"fields": {"lanRefresh": "7"}}, "confirm": True}})
+        kept = (self._read_dashboard(dash_id) or {}).get("layout") or {}
+        assert str(kept.get("lanRefresh")) == "7", f"hub_set_native_app did not set lanRefresh: {kept.get('lanRefresh')!r}"
+
         self._legacy_tile_editor_keys(dash_id)
 
         # A partial wholesale layout is refused by the hub; the note says to send the whole object.

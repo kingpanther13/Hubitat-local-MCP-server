@@ -1985,12 +1985,11 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     result.oauth = oauthRes
     if (oauthRes.success != true) {
         result.success = false
-        if (hasSourceMode) result.partial = true   // source saved, OAuth leg failed
-        else {
-            result.remove("message")
-            result.error = "OAuth settings were not changed: ${oauthRes.error}".toString()
-            result.note = oauthRes.note
-        }
+        result.remove("message")
+        // The request may have reached the hub, so the text does not claim that nothing changed.
+        result.error = (hasSourceMode ? "The source was saved, but the OAuth change failed: ${oauthRes.error}" : oauthRes.error).toString()
+        result.note = [result.note, hasSourceMode ? "Do not send the source again: retry with oauth alone." : null, oauthRes.note].findAll().join(" ")
+        if (hasSourceMode) result.partial = true
     }
     return result
 }
@@ -2014,100 +2013,104 @@ private void _validateOAuthArg(oauth) {
 // success:false) rather than submit empty creds and risk blanking a live client. Returns the
 // resulting clientId/clientSecret.
 private Map _updateAppOAuth(appId, oauth) {
-    // Self-protection: never alter the MCP server's OWN app OAuth -- the clientId/secret back the
-    // live /mcp access token, so changing them would break this very connection. Gated like the
-    // source self-update guard (Developer Mode required to override). Match BOTH the installed-INSTANCE
-    // id (app.id) AND the Apps Code CLASS id -- OAuth targets the class id, which differs from app.id,
-    // so an instance-id-only check would miss the real self-OAuth attempt.
-    boolean isSelf = false
-    def selfInstanceId = app?.id?.toString()
-    if (selfInstanceId != null && appId?.toString() == selfInstanceId) {
-        isSelf = true
-    } else {
-        def selfClassId = _resolveSelfAppClassId()
-        if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
-    }
-    if (isSelf && !settings.enableDeveloperMode) {
-        mcpLog("warn", "hub-admin", "hub_update_app: OAuth change to the MCP server's own app (id=${appId}) BLOCKED -- Developer Mode is off")
-        throw new IllegalArgumentException("hub_update_app refuses to change the MCP server's own OAuth (appId=${appId}) while Developer Mode is off -- its client id/secret back the live /mcp access token and changing them would break this connection. Enable Developer Mode to override.")
-    }
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def run = {
+        // Self-protection: never alter the MCP server's OWN app OAuth -- the clientId/secret back the
+        // live /mcp access token, so changing them would break this very connection. Gated like the
+        // source self-update guard (Developer Mode required to override). Match BOTH the installed-INSTANCE
+        // id (app.id) AND the Apps Code CLASS id -- OAuth targets the class id, which differs from app.id,
+        // so an instance-id-only check would miss the real self-OAuth attempt.
+        boolean isSelf = false
+        def selfInstanceId = app?.id?.toString()
+        if (selfInstanceId != null && appId?.toString() == selfInstanceId) {
+            isSelf = true
+        } else {
+            def selfClassId = _resolveSelfAppClassId()
+            if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
+        }
+        if (isSelf && !settings.enableDeveloperMode) {
+            mcpLog("warn", "hub-admin", "hub_update_app: OAuth change to the MCP server's own app (id=${appId}) BLOCKED -- Developer Mode is off")
+            throw new IllegalArgumentException("hub_update_app refuses to change the MCP server's own OAuth (appId=${appId}) while Developer Mode is off -- its client id/secret back the live /mcp access token and changing them would break this connection. Enable Developer Mode to override.")
+        }
 
-    boolean enabled = (oauth.enabled != null) ? (oauth.enabled == true) : true
-    boolean refreshSecret = (oauth.refreshSecret == true)
-    String clientId = (oauth.clientId != null) ? oauth.clientId.toString() : null
-    String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
-    if (clientId == null || clientSecret == null) {
-        def cur = _readAppOAuthCreds(appId)
-        if (cur?.missing) {
-            return [success: false, error: "No app code with ID ${appId} was found on the hub.".toString(),
-                    note: "Find the app code ID with ${_codeListCall("app")} and call again. See ${_codeGuidePointer()}.".toString()]
+        boolean enabled = (oauth.enabled != null) ? (oauth.enabled == true) : true
+        boolean refreshSecret = (oauth.refreshSecret == true)
+        String clientId = (oauth.clientId != null) ? oauth.clientId.toString() : null
+        String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
+        if (clientId == null || clientSecret == null) {
+            def cur = _readAppOAuthCreds(appId)
+            if (cur?.missing) {
+                return [success: false, error: "No app code with ID ${appId} was found on the hub.".toString(),
+                        note: "Find the app code ID with ${_codeListCall("app")} and call again. See ${_codeGuidePointer()}.".toString()]
+            }
+            if (cur == null) {
+                // Read FAILED -- can't tell whether the app already has creds. Submitting empty would
+                // clobber existing ones, so refuse rather than risk blanking a live OAuth client.
+                return [success: false, error: "Could not read the app's current OAuth credentials to preserve them.",
+                        note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass clientId + clientSecret explicitly, or retry."]
+            }
+            if (clientId == null) clientId = cur.clientId?.toString() ?: ""
+            if (clientSecret == null) clientSecret = cur.clientSecret?.toString() ?: ""
         }
-        if (cur == null) {
-            // Read FAILED -- can't tell whether the app already has creds. Submitting empty would
-            // clobber existing ones, so refuse rather than risk blanking a live OAuth client.
-            return [success: false, error: "Could not read the app's current OAuth credentials to preserve them.",
-                    note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass clientId + clientSecret explicitly, or retry."]
-        }
-        if (clientId == null) clientId = cur.clientId?.toString() ?: ""
-        if (clientSecret == null) clientSecret = cur.clientSecret?.toString() ?: ""
-    }
 
-    try {
-        // Query MAP, not an embedded querystring: the platform client escapes an embedded '?'
-        // into the literal path and /app/updateOAuth is an EXACT route, so the embedded form
-        // 404s (see the _hubRequest guard). No manual URLEncoder here either -- the query map
-        // encodes the values, and pre-encoding them would double-encode.
-        def respText = hubInternalGet("/app/updateOAuth", [
-            id: appId.toString(),
-            oauthEnabled: enabled,
-            clientId: clientId,
-            clientSecret: clientSecret,
-            refreshSecret: refreshSecret
-        ], 30)
-        // Distinguish "the hub answered, and said no" from "that was not a hub answer at all",
-        // mirroring hubInternalPostJson's _unparseable split. An HTML body here is almost always a
-        // Hub Security login page, and telling the caller to add an oauth block for that is a
-        // wrong-diagnosis dead end.
-        def parsed = null
-        boolean unparseable = false
-        if (respText) {
-            try { parsed = new groovy.json.JsonSlurper().parseText(respText) }
-            catch (Exception parseErr) { unparseable = true }
-        }
-        if (parsed instanceof Map) {
-            if (parsed.success == true) {
-                return [success: true, enabled: enabled,
-                        clientId: parsed.clientId ?: (clientId ?: null),
-                        clientSecret: parsed.clientSecret ?: (clientSecret ?: null)]
+        try {
+            // Query MAP, not an embedded querystring: the platform client escapes an embedded '?'
+            // into the literal path and /app/updateOAuth is an EXACT route, so the embedded form
+            // 404s (see the _hubRequest guard). No manual URLEncoder here either -- the query map
+            // encodes the values, and pre-encoding them would double-encode.
+            def respText = hubInternalGet("/app/updateOAuth", [
+                id: appId.toString(),
+                oauthEnabled: enabled,
+                clientId: clientId,
+                clientSecret: clientSecret,
+                refreshSecret: refreshSecret
+            ], 30)
+            // Distinguish "the hub answered, and said no" from "that was not a hub answer at all",
+            // mirroring hubInternalPostJson's _unparseable split. An HTML body here is almost always a
+            // Hub Security login page, and telling the caller to add an oauth block for that is a
+            // wrong-diagnosis dead end.
+            def parsed = null
+            boolean unparseable = false
+            if (respText) {
+                try { parsed = new groovy.json.JsonSlurper().parseText(respText) }
+                catch (Exception parseErr) { unparseable = true }
             }
-            // Surface the hub's own error text from a structured failure rather than a generic message.
-            if (parsed.error || parsed.message) {
-                return [success: false, error: (parsed.error ?: parsed.message)?.toString(), response: respText?.take(300),
-                        note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
+            if (parsed instanceof Map) {
+                if (parsed.success == true) {
+                    return [success: true, enabled: enabled,
+                            clientId: parsed.clientId ?: (clientId ?: null),
+                            clientSecret: parsed.clientSecret ?: (clientSecret ?: null)]
+                }
+                // Surface the hub's own error text from a structured failure rather than a generic message.
+                if (parsed.error || parsed.message) {
+                    return [success: false, error: (parsed.error ?: parsed.message)?.toString(), response: respText?.take(300),
+                            note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled. If the hub did not find the app, get its ID from ${_codeListCall("app")}.".toString()]
+                }
             }
+            if (unparseable) {
+                return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
+                        note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
+            }
+            if (!respText) {
+                return [success: false, error: "/app/updateOAuth returned an empty body",
+                        note: "The request reached the hub but produced no answer, so the change may have landed: check the app's OAuth settings on its code page before retrying."]
+            }
+            return [success: false, error: "/app/updateOAuth did not report success", response: respText?.take(300),
+                    note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "OAuth update failed", e)
+            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id and Hub Security credentials too."]
         }
-        if (unparseable) {
-            return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
-                    note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
-        }
-        if (!respText) {
-            return [success: false, error: "/app/updateOAuth returned an empty body",
-                    note: "The request reached the hub but produced no answer -- retry; if it persists, check Hub Security credentials."]
-        }
-        return [success: false, error: "/app/updateOAuth did not report success", response: respText?.take(300),
-                note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "OAuth update failed", e)
-        return [success: false, error: "OAuth update failed: ${e.message}", note: "Check the app id and Hub Security credentials."]
     }
+    return run()
 }
 
 // Read an app code definition's current OAuth client id/secret from the app-detail JSON
 // (/app/list/single/data/<id> returns [{...oauthClientId, oauthClientSecret...}]). Used to preserve
-// existing creds on re-enable. Returns a Map {clientId, clientSecret} (values may be null for a fresh
-// app) on a SUCCESSFUL read, {missing: true} for an id the hub does not have, or NULL if the detail could not be read. The caller MUST distinguish
-// these: "fresh app, no creds yet" (send empty -> hub generates) vs "read failed, don't know" (refuse
-// to submit empty, which would clobber an already-enabled app's live creds). No other read returns
+// existing creds on re-enable. Three answers, which the caller must keep apart:
+//   {clientId, clientSecret}: read; null values are a fresh app, so send empty and the hub generates them
+//   {missing: true}: the hub has no app with this id
+//   null: the read failed, so refuse rather than blank an enabled app's live creds. No other read returns
 // the creds; the hub compiles the whole app to answer this one, so only an OAuth change makes it.
 private _readAppOAuthCreds(appId) {
     try {
