@@ -120,6 +120,7 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
 
     def "a lifecycle initialization failure invalidates an already-current marker"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         stateMap.setupVersion = script.currentVersion()
         setFresh(true)
         script.metaClass.getAllGlobalVars = { -> throw new RuntimeException('inventory unavailable') }
@@ -132,8 +133,25 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
         stateMap.setupVersion != script.currentVersion()
     }
 
+    def "setup leaves the legacy engine alone while it is hidden"() {
+        given:
+        atomicStateMap.inUseHubVars = ['old']
+        atomicStateMap.capturedDeviceStates = [saved: [devices: [[id: '1']]]]
+        childAppsList << new Expando(id: 11L, label: 'Rule', getRuleData: { -> throw new AssertionError('a legacy rule was read') })
+
+        when:
+        script.initialize()
+
+        then:
+        fresh()
+        !stateMap.containsKey('ruleVariables')
+        atomicStateMap.inUseHubVars == ['old']
+        atomicStateMap.capturedDeviceStates == [saved: [devices: [[id: '1']]]]
+    }
+
     def "in-use refresh retains only successful operations so failed work is retried"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         atomicStateMap.inUseHubVars = ['old']
         script.metaClass.getAllGlobalVars = { -> [needed: [name: 'needed'], old: [name: 'old']] }
         def consumer = new TestChildApp(id: 11L, label: 'Needs variable')
@@ -171,6 +189,7 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
 
     def "empty inventory does not discard a failed stale-registration removal"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         atomicStateMap.inUseHubVars = ['old']
         script.metaClass.removeInUseGlobalVar = { String name -> throw new RuntimeException('remove unavailable') }
 

@@ -95,6 +95,8 @@ New code should be placed in the appropriate section. New sections should follow
 
 The server uses a **category gateway proxy** pattern to reduce the MCP `tools/list` from 109 items to 36. This keeps frequently-used tools immediately accessible while organizing lesser-used tools behind domain-named gateways. Gateways come in two flavors: `hub_read_<noun>` gateways whose every sub-tool is read-only, and `hub_manage_<noun>` gateways that contain at least one write (mixed read+write or write-only). A tool MAY appear in more than one gateway (multi-membership) — reads are listed in BOTH their mixed `manage_` gateway AND a pure-read `read_` gateway.
 
+The ten legacy rule-engine tools and the `hub_manage_custom_rules` gateway count in these numbers but are hidden by default. `_legacyEngineShown()` decides: while both legacy toggles are off, `getAllToolDefinitions()`, `getGatewayConfig()`, the display metadata and the guide leave them out, `executeTool()` answers their names as unknown tools, and text between `[[LEGACY]]` and `[[/LEGACY]]` is dropped.
+
 **Architecture:**
 - `getGatewayConfig()` — defines 23 gateways, each with a description, tools list, and summaries map
 - `getToolDefinitions()` — returns 13 core tools + 23 gateway tool definitions (client-visible)
@@ -334,7 +336,7 @@ Exception: `toolCreateHubBackup` checks `confirm` directly without requiring a p
 - Reduces context consumption when tools are loaded into AI context
 - New `hub_get_tool_guide` tool provides detailed reference on-demand (embedded in server, accessible via MCP)
 
-**Custom-engine Rule Deletion Safety** (hub_delete_custom_rule):
+**Custom-engine Rule Deletion Safety** (hub_delete_custom_rule, legacy engine on):
 - Automatically backs up rule to File Manager before deletion as `mcp_rule_backup_<name>_<timestamp>.json`
 - Backup includes full rule export (triggers, conditions, actions, device manifest)
 - Restore via: `hub_read_file(fileName)` → `hub_import_custom_rule(exportData: <json>)`

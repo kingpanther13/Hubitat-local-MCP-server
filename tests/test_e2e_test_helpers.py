@@ -1348,33 +1348,6 @@ def test_variable_fixture_deletes_defer_to_the_purge_only_when_flagged(defer):
     assert runner.deferred_variable_names == (["BAT_E2E_v"] if defer else [])
 
 
-def test_rule_engine_variables_are_deleted_inline_even_when_deferring():
-    # They live in the MCP app's state, which the watchdog purge cannot reach.
-    runner, calls = _variable_delete_runner(True)
-    runner.rule_engine_variable_names = {"BAT_E2E_v"}
-    runner._delete_variable_safe("BAT_E2E_v")
-    assert calls == ["BAT_E2E_v"]
-    assert runner.deferred_variable_names == []
-
-
-def test_the_rule_engine_sweep_deletes_only_prefixed_rule_variables():
-    runner = object.__new__(et.TestRunner)
-    runner.created_variable_names = ["BAT_E2E_CondVar"]
-    deleted = []
-
-    def call_tool(tool, args):
-        if args["tool"] == "hub_list_variables":
-            return {"ruleVariables": [{"name": "BAT_E2E_CondVar"}, {"name": "Real"}],
-                    "hubVariables": [{"name": "BAT_E2E_Hub"}]}
-        deleted.append(args["args"]["name"])
-        return {"success": True}
-
-    runner.client = SimpleNamespace(_last_op=None, call_tool=call_tool)
-    runner._sweep_rule_engine_variables()
-    assert deleted == ["BAT_E2E_CondVar"]
-    assert runner.created_variable_names == []
-
-
 def test_a_test_rerun_deletes_its_deferred_variables_first(monkeypatch):
     runner, calls = _variable_delete_runner(True)
     runner._delete_variable_safe("BAT_E2E_v")
@@ -3074,91 +3047,6 @@ def test_backup_gate_retries_when_an_async_state_write_replaces_the_fallback_sta
     assert client.list_calls == 2
     assert client.stale_stamps == 2
     assert client.write_calls == 2
-
-# ---------------------------------------------------------------------------
-# _inject_device_id
-# ---------------------------------------------------------------------------
-
-def test_inject_device_id_replaces_placeholder():
-    """PLACEHOLDER in deviceId is replaced with the given device ID."""
-    obj = {"type": "device_event", "deviceId": "PLACEHOLDER", "attribute": "switch"}
-    result = et._inject_device_id(obj, "99")
-    assert result["deviceId"] == "99"
-
-
-def test_inject_device_id_non_placeholder_unchanged():
-    """Non-PLACEHOLDER deviceId values are left unchanged."""
-    obj = {"type": "device_command", "deviceId": "42", "command": "on"}
-    result = et._inject_device_id(obj, "99")
-    assert result["deviceId"] == "42"
-
-
-def test_inject_device_id_no_device_id_key():
-    """Object with no deviceId key passes through unchanged."""
-    obj = {"type": "log", "message": "hello"}
-    result = et._inject_device_id(obj, "99")
-    assert result == obj
-
-
-def test_inject_device_id_does_not_mutate_original():
-    """Original dict is not mutated (shallow copy)."""
-    obj = {"deviceId": "PLACEHOLDER", "type": "x"}
-    original_id = obj["deviceId"]
-    et._inject_device_id(obj, "55")
-    assert obj["deviceId"] == original_id
-
-
-def test_inject_device_id_does_not_recurse_into_dict_condition():
-    """Singular `condition` is a dict, not a list — _inject_device_id only
-    recurses into list-valued keys (conditions/thenActions/elseActions/actions),
-    so a PLACEHOLDER inside a dict-typed `condition` is left untouched. This
-    locks in the documented limitation; a future refactor that adds dict
-    recursion will need to update this test."""
-    obj = {
-        "type": "if_then_else",
-        "condition": {"type": "device_state", "deviceId": "PLACEHOLDER"},
-        "thenActions": [],
-        "elseActions": [],
-    }
-    result = et._inject_device_id(obj, "77")
-    assert result["condition"]["deviceId"] == "PLACEHOLDER"
-
-
-def test_inject_device_id_recurses_into_actions_list():
-    """PLACEHOLDER inside an 'actions' list entry is replaced."""
-    obj = {
-        "type": "rule",
-        "actions": [
-            {"type": "device_command", "deviceId": "PLACEHOLDER", "command": "on"},
-            {"type": "log", "message": "done"},
-        ],
-    }
-    result = et._inject_device_id(obj, "33")
-    assert result["actions"][0]["deviceId"] == "33"
-    assert result["actions"][1].get("deviceId") is None
-
-
-def test_inject_device_id_recurses_into_then_actions():
-    """PLACEHOLDER inside 'thenActions' list entry is replaced."""
-    obj = {
-        "type": "if_then_else",
-        "thenActions": [{"type": "device_command", "deviceId": "PLACEHOLDER"}],
-        "elseActions": [],
-    }
-    result = et._inject_device_id(obj, "11")
-    assert result["thenActions"][0]["deviceId"] == "11"
-
-
-def test_inject_device_id_recurses_into_else_actions():
-    """PLACEHOLDER inside 'elseActions' list entry is replaced."""
-    obj = {
-        "type": "if_then_else",
-        "thenActions": [],
-        "elseActions": [{"type": "device_command", "deviceId": "PLACEHOLDER"}],
-    }
-    result = et._inject_device_id(obj, "22")
-    assert result["elseActions"][0]["deviceId"] == "22"
-
 
 # ---------------------------------------------------------------------------
 # _op_key (per-op timing key resolution)

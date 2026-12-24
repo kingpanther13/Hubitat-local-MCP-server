@@ -749,7 +749,7 @@ Local equivalents of the non-baseline lanes:
 - New Rule Machine e2e coverage goes into the matching existing per-concern rule test, and every test rule stays small: the classic wizard re-sends the whole rule page on each edit, so a rule that keeps growing trips the hub's per-app load limiter. Start another small rule test only when the scenario conflicts with an existing rule's state or is itself about creating or deleting a rule. That family treats a dropped relay response as a failure and re-runs the test once on a fresh rule; never soft-skip a wire-format assertion there.
 - A change to code a hub runs is tested live on a physical hub before merge. See [CONTRIBUTING.md](../CONTRIBUTING.md#live-testing-on-a-physical-hub).
 - Run the BAT scenarios in `tests/BAT-v2.md` that cover the changed behaviour and record the tested revision and results. Add or edit a scenario only when none covers the change. If the run is pending, say so: added scenarios and unit tests are not acceptance evidence.
-- The legacy rule engine is treated as off and its e2e and BAT coverage is frozen. Cover a fix for a bug a user reports there with unit tests.
+- Every test runs with the legacy rule engine hidden, its default. It has no e2e or BAT coverage: cover a fix for a bug a user reports there with unit tests, which turn on the toggle they need (`enableCustomRuleEngine` or `enableCustomRuleReadOnly`).
 - A protocol-layer change answers to the [conformance harness](#conformance-harness--official-mcp-tooling-as-the-referee), where the referee is the MCP authors' schemas and SDK, not our reading of the spec. Neither leg may skip.
 - While evaluating a tool, watch its error rate. Many invalid-argument errors usually mean the description is wrong, not the model.
 

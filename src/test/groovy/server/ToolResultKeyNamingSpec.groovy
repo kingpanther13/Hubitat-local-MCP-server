@@ -137,7 +137,7 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
         def tools = script.getAllToolDefinitions()
         keys.addAll(tools*.name)
         keys.addAll(script.getGatewayConfig().keySet()*.toString())
-        keys.addAll(script.getToolGuideSections().keySet()*.toString())
+        keys.addAll(script._servedGuideSections().keySet()*.toString())
         script.getToolGuideSubSections().values().each { keys.addAll(it.keySet()*.toString()) }
         keys.addAll(script._appTypeRegistry().keySet()*.toString())
         tools.each { enumValues(it.inputSchema, keys) }

@@ -60,13 +60,13 @@ MCP can create and delete virtual devices (switches, sensors, buttons, dimmers, 
 
 ## Automation Rules
 
-Prefer the **native** rule engines for new automations: Visual Rules Builder (`hub_set_visual_rule` — one clean JSON write) and Rule Machine (`hub_set_rule` — the full authoring surface), both in the `hub_manage_rule_machine` gateway. The MCP-native custom rule engine (`hub_*_custom_rule` tools, via the `hub_manage_custom_rules` / `hub_read_rules` gateways) is **legacy**: still supported, but don't reach for it first. See `hub_get_tool_guide(section='rules')` for the custom-rule reference and `section='set_rule_reference'` / `section='visual_rule_reference'` for the native surfaces.
+Prefer the **native** rule engines for new automations: Visual Rules Builder (`hub_set_visual_rule` — one clean JSON write) and Rule Machine (`hub_set_rule` — the full authoring surface), both in the `hub_manage_rule_machine` gateway. The MCP-native custom rule engine (`hub_*_custom_rule` tools, via the `hub_manage_custom_rules` / `hub_read_rules` gateways) is **legacy and hidden by default**: its tools appear only when the user has turned on one of its two toggles in the MCP Rule Server settings, so if they are not listed, don't look for them. `hub_get_tool_guide` has the native surfaces under `section='set_rule_reference'` / `section='visual_rule_reference'`, and the custom-rule reference under `section='rules'` while that engine is shown.
 
 ### Other classic apps (Room Lighting, Button Controllers, Groups, Notifier, ...)
 
 `hub_set_native_app` drives any classic app, user and community apps included: `operation:"create"` makes a built-in app type, `operation:"update"` writes a page's fields, and `operation:"form"` runs the same open/submit steps as `hub_set_rule` forms (call it without an operation for help; `hub_get_tool_guide(section='set_native_app_reference')` has the reference). Before deciding something can't be done, look at the app's pages: `hub_get_app_config` shows the default page's inputs plus the pages it links to (`page.hrefs`), and `hub_get_app_config(pageName=...)` reads each of those pages and the further pages it links. Inputs on a sub-page are written with `update` and `args.page`; inputs that appear only after an earlier choice (Room Lighting's motion and illuminance sensors, for example) are reached with `form`, whose next submit step sees each newly revealed field. An app type with no `appType` entry can usually still be created through its parent app's own page, such as the Room Lighting parent's "Create Room Lights from Group, Scene or Scene Transition" input. Navigation and a page's Done are refused, as in Hubitat's UI, while a required input is empty or a value is out of range; the error names the fields.
 
-Custom rules have **triggers** (what starts it), **conditions** (what must be true), and **actions** (what to do), created via `hub_create_custom_rule` with a JSON structure:
+While the legacy engine is on, custom rules have **triggers** (what starts it), **conditions** (what must be true), and **actions** (what to do), created via `hub_create_custom_rule` with a JSON structure:
 
 ```json
 {

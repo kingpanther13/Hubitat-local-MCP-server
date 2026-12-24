@@ -215,9 +215,33 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    @spock.lang.Unroll
+    def "hub_list_apps reports the hub's failure while the legacy engine is hidden (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        childAppsList << new support.TestChildApp(id: 5L, label: 'Legacy rule')
+        hubGet.register('/hub2/userAppTypes') { params ->
+            throw new RuntimeException('endpoint not available')
+        }
+
+        when:
+        def response = mcpDriver.callTool('hub_list_apps', [scope: 'types'])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        inner.success == false
+        inner.error.contains('endpoint not available')
+        !inner.containsKey('apps')
+
+        where:
+        useGateways << [true, false]
+    }
+
     def "hub_list_apps falls back to MCP child apps when hub API throws"() {
         given: 'hub API unavailable'
         enableRead()
+        settingsMap.enableCustomRuleReadOnly = true
         hubGet.register('/hub2/userAppTypes') { params ->
             throw new RuntimeException('endpoint not available')
         }
@@ -234,6 +258,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_list_apps via dispatch falls back to MCP child apps envelope when hub API throws (useGateways=#useGateways)"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.useGateways = useGateways
         enableRead()
         hubGet.register('/hub2/userAppTypes') { params ->

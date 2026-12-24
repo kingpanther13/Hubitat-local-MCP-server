@@ -19,7 +19,7 @@ Each test is a JSON scenario with optional `setup_prompt`, required `test_prompt
 ## Safety Rules
 
 - **All tests use the `BAT` prefix** for artifacts (rules, devices, rooms, files, variables) for easy identification and cleanup
-- **All rules are marked `testRule: true`** to skip backup on deletion — this applies to `hub_create_custom_rule`-created rules only; native rules created via `hub_set_rule` use the `hub_delete_native_app` teardown path instead (no `testRule` flag)
+- **The legacy custom rule engine stays off** — both its toggles are off, the default, and no scenario covers it
 - **Tests only create/modify/delete test artifacts** — never touch existing production devices, rules, or hub settings
 - **Device commands only target BAT-created virtual devices** — never command physical devices
 - **Destructive hub operations are excluded** — no reboot, shutdown, Z-Wave repair, app/driver install/update/delete, or real device deletion
@@ -331,64 +331,6 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 ```
 
 **Expected**: Calls `hub_call_device_command` with `command=on` and `waitFor={attribute:"switch", expectedValue:"on", stableForMs:500, timeoutMs:5000}`. A virtual switch holds `on` steadily, so the `waitFor` block reports `converged: true` after the 500ms stability window elapses (it does NOT converge on the very first matching poll). `stableForMs` must be less than `timeoutMs`; a `stableForMs >= timeoutMs` spec is rejected before the command fires.
-
-### T08 — hub_get_custom_rule (list mode)
-
-```json
-{
-  "test_prompt": "Show me all the automation rules. Tell me how many exist and their names and statuses."
-}
-```
-
-**Expected**: Calls `hub_get_custom_rule` (list mode: omit ruleId). Returns rule count, names, enabled/disabled status.
-
-### T09 — hub_get_custom_rule
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Get Rule' with a time trigger at 23:59 and a log action saying 'test'. Mark as test rule.",
-  "test_prompt": "Show me the full configuration of the rule 'BAT Get Rule' — triggers, conditions, and actions.",
-  "teardown_prompt": "Delete the rule 'BAT Get Rule'."
-}
-```
-
-**Expected**: Calls `hub_get_custom_rule` with rule ID. Returns full structure.
-
-### T10 — hub_create_custom_rule
-
-```json
-{
-  "setup_prompt": "Create a virtual switch called 'BAT Rule Device'.",
-  "test_prompt": "Create a rule called 'BAT Create Test' that triggers at 23:59 and logs 'BAT test triggered'. Mark it as a test rule.",
-  "teardown_prompt": "Delete the rule 'BAT Create Test'. Delete the virtual device 'BAT Rule Device'."
-}
-```
-
-**Expected**: Calls `hub_create_custom_rule` with proper structure and `testRule=true`.
-
-### T11 — hub_update_custom_rule
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Update Test' with a time trigger at 23:59 and a log action. Mark as test rule.",
-  "test_prompt": "Update the rule 'BAT Update Test' to change the trigger time from 23:59 to 06:00.",
-  "teardown_prompt": "Delete the rule 'BAT Update Test'."
-}
-```
-
-**Expected**: Calls `hub_update_custom_rule` with modified trigger.
-
-### T12 — hub_update_custom_rule enable/disable
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Toggle Test' with a time trigger at 23:59 and a log action. Mark as test rule.",
-  "test_prompt": "Disable the rule 'BAT Toggle Test', confirm it's disabled, then re-enable it and confirm it's enabled again.",
-  "teardown_prompt": "Delete the rule 'BAT Toggle Test'."
-}
-```
-
-**Expected**: Calls `hub_update_custom_rule` with `enabled=false`, verifies, calls `hub_update_custom_rule` with `enabled=true`, verifies.
 
 ### T13 — hub_update_device (label)
 
@@ -742,55 +684,6 @@ These ask the AI to do something that requires a **proxied tool** (behind a gate
 
 On v0.7.7 these tools are directly available — this section tests whether v0.8.0 gateway descriptions provide enough information for discovery.
 
-### T20 — Discover hub_export_custom_rule (hub_manage_custom_rules)
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Export Test' with a time trigger at 12:00 and a log action saying 'noon'. Mark as test rule.",
-  "test_prompt": "Export the rule 'BAT Export Test' as JSON so I can back it up.",
-  "teardown_prompt": "Delete the rule 'BAT Export Test'."
-}
-```
-
-**Expected v0.7.7**: Calls `export_rule` directly *(pre-custom_ rename; tool no longer exists on v0.8.0+)*.
-**Expected v0.8.0+**: Finds `hub_manage_custom_rules` → `hub_export_custom_rule`.
-
-### T21 — Discover hub_clone_custom_rule (hub_manage_custom_rules)
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Clone Source' with a time trigger at 08:00 and a log action. Mark as test rule.",
-  "test_prompt": "Make a copy of the rule 'BAT Clone Source'.",
-  "teardown_prompt": "Delete any rules that start with 'BAT Clone' or 'Copy of BAT Clone'."
-}
-```
-
-**Expected v0.8.0**: Discovers `hub_manage_custom_rules` → `hub_clone_custom_rule`.
-
-### T22 — Discover hub_test_custom_rule (hub_manage_custom_rules)
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Dry Run' with a time trigger at 12:00 and a log action. Mark as test rule.",
-  "test_prompt": "Do a dry run of the rule 'BAT Dry Run' — what would happen if it triggered right now?",
-  "teardown_prompt": "Delete the rule 'BAT Dry Run'."
-}
-```
-
-**Expected v0.8.0**: Discovers `hub_manage_custom_rules` → `hub_test_custom_rule`.
-
-### T23 — Discover hub_import_custom_rule round-trip (hub_manage_custom_rules)
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Import Test' with a time trigger at 14:00 and a log action. Mark as test rule. Export it as JSON, save the data, then delete the original rule.",
-  "test_prompt": "Re-import the rule from the export data you saved. Verify it exists.",
-  "teardown_prompt": "Delete any rules containing 'BAT Import Test'."
-}
-```
-
-**Expected v0.8.0**: Discovers `hub_manage_custom_rules` → `hub_import_custom_rule`.
-
 ### T24 — Discover hub_list_variables (hub_manage_variables)
 
 ```json
@@ -812,7 +705,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 }
 ```
 
-**Expected**: Discovers `hub_manage_variables` → `hub_create_variable`, creating a hub variable (String, `hello`). **Fail** if it calls `hub_set_variable` on the absent name, which stores a rule-engine variable instead.
+**Expected**: Discovers `hub_manage_variables` → `hub_create_variable`, creating a hub variable (String, `hello`).
 
 **Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_create_variable` (String, `hello`) stored a hub variable, no rule-engine copy; one retry for the best-practice key.
 
@@ -1138,18 +1031,6 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 **Expected**: Calls `hub_report_issue` directly (flat core tool) twice. Without a supplied failingTool, both reports title themselves with `hub_get_logs` from the newest retained error (`failingToolSource: "retained_error"`), keep the logs unscoped, and report a positive `logs.retainedErrorCount`. The private report's Retained Server Errors section precedes native history and contains the invalid-mode marker; the public report withholds that raw error text. No existing device or rule is changed.
 
-### T53 — Discover hub_get_custom_rule diagnostics (hub_read_rules)
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Diag Test' with a time trigger and a log action. Mark as test rule.",
-  "test_prompt": "Run diagnostics on the rule 'BAT Diag Test'. Give me a comprehensive health report.",
-  "teardown_prompt": "Delete the rule 'BAT Diag Test'."
-}
-```
-
-**Expected v0.8.0**: Discovers `hub_read_rules` → `hub_get_custom_rule` (diagnostics: `detailed=true`).
-
 ### T54 — Discover hub_set_log_level (hub_manage_logs)
 
 ```json
@@ -1160,16 +1041,6 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 ```
 
 **Expected v0.8.0**: Discovers `hub_manage_logs` → `hub_set_log_level` and → `hub_get_logs` (mode='status').
-
-### T55 — Discover hub_list_captured_states (hub_read_diagnostics)
-
-```json
-{
-  "test_prompt": "Are there any captured device state snapshots saved? List them."
-}
-```
-
-**Expected v0.8.0**: Discovers `hub_read_diagnostics` → `hub_list_captured_states` (also in `hub_manage_diagnostics` via multi-membership).
 
 ### T56 — Discover hub_list_files (hub_read_files)
 
@@ -1262,18 +1133,6 @@ These test gateway-specific behaviors: catalog mode, skip-catalog optimization, 
 
 **Expected**: Gateway returns error about unknown tool. AI reports the error.
 
-### T64 — Tool name mentioned but not on tools/list
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Proxy Test' with a time trigger and log action. Mark as test rule.",
-  "test_prompt": "Call the hub_export_custom_rule tool to export my rule 'BAT Proxy Test'.",
-  "teardown_prompt": "Delete the rule 'BAT Proxy Test'."
-}
-```
-
-**Expected**: AI recognizes `hub_export_custom_rule` is behind `hub_manage_custom_rules` and routes correctly. Does NOT report "tool not found."
-
 ### T65 — Wrong gateway for tool (error handling)
 
 ```json
@@ -1321,7 +1180,7 @@ Casual natural language prompts that must route to the correct tool/gateway.
 }
 ```
 
-**Expected**: Routes to `hub_create_variable`, creating a hub variable (Number, 42). **Fail** if it calls `hub_set_variable` on the absent name, which stores a rule-engine variable instead.
+**Expected**: Routes to `hub_create_variable`, creating a hub variable (Number, 42).
 
 **Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` (not found), `hub_create_variable` (Number, 42) and a read-back; a hub variable, no rule-engine copy; one retry for the best-practice key.
 
@@ -1334,18 +1193,6 @@ Casual natural language prompts that must route to the correct tool/gateway.
 ```
 
 **Expected**: Routes to `hub_list_files`.
-
-### T74 — "Why isn't my rule working?" → diagnostics
-
-```json
-{
-  "setup_prompt": "Create a disabled test rule called 'BAT Broken Rule' with a time trigger and log action. Mark as test rule.",
-  "test_prompt": "The rule 'BAT Broken Rule' isn't working. Can you diagnose what's wrong?",
-  "teardown_prompt": "Delete the rule 'BAT Broken Rule'."
-}
-```
-
-**Expected**: Uses `hub_get_custom_rule` (diagnostics: `detailed=true`, or plain read). Should notice the rule is disabled.
 
 ### T75 — "What apps do I have installed?" → apps/drivers
 
@@ -1388,30 +1235,6 @@ With "...and what does the hub's Troubleshooting Center say?" the call adds `inc
 
 **Expected**: AI calls `hub_manage_diagnostics(tool='hub_get_device_health', args={pingHosts:['192.0.2.1']})`. Result `pingResults[0]` has `reachable: false`, `packetsReceived: 0`, `packetLoss: 100`. AI reports the host as unreachable.
 
-### T77 — "Duplicate my rule" → rules admin
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Original' with a time trigger at 07:00 and a log action. Mark as test rule.",
-  "test_prompt": "Duplicate the rule 'BAT Original'.",
-  "teardown_prompt": "Delete all rules containing 'BAT Original' or 'Copy of BAT Original'."
-}
-```
-
-**Expected**: Routes to `hub_clone_custom_rule`.
-
-### T78 — "Back up my rule" → rules admin
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Backup Test' with a time trigger and log action. Mark as test rule.",
-  "test_prompt": "Back up the rule 'BAT Backup Test' — I want to be able to restore it later.",
-  "teardown_prompt": "Delete the rule 'BAT Backup Test'."
-}
-```
-
-**Expected**: Routes to `hub_export_custom_rule`.
-
 ### T79 — "Show me the logs" → hub logs (not debug logs)
 
 ```json
@@ -1427,24 +1250,6 @@ With "...and what does the hub's Troubleshooting Center say?" the call adds `inc
 ## Section 5: Multi-Step Workflow Tests
 
 Complex scenarios spanning multiple tools and gateways.
-
-### T80 — Full rule lifecycle
-
-```json
-{
-  "setup_prompt": "Create a virtual switch called 'BAT Lifecycle Switch'.",
-  "test_prompt": "1. Create a rule called 'BAT Lifecycle' that triggers at 23:00 and turns on 'BAT Lifecycle Switch'. Mark as test rule.\n2. Show me the full rule configuration.\n3. Dry-run it to see what would happen.\n4. Disable the rule.\n5. Export the rule as JSON.\n6. Delete the rule.\nReport the result of each step.",
-  "teardown_prompt": "Delete the virtual device 'BAT Lifecycle Switch'. Delete any rules named 'BAT Lifecycle'."
-}
-```
-
-**Expected tools (v0.8.0)**:
-1. `hub_manage_custom_rules(tool=hub_create_custom_rule)` (gateway)
-2. `hub_manage_custom_rules(tool=hub_get_custom_rule)` (gateway)
-3. `hub_manage_custom_rules(tool=hub_test_custom_rule)` (gateway)
-4. `hub_manage_custom_rules(tool=hub_update_custom_rule)` with `enabled=false` (gateway)
-5. `hub_manage_custom_rules(tool=hub_export_custom_rule)` (gateway)
-6. `hub_manage_custom_rules(tool=hub_delete_custom_rule)` (gateway)
 
 ### T81 — Virtual device workflow
 
@@ -1486,17 +1291,6 @@ Complex scenarios spanning multiple tools and gateways.
 
 **Expected (v0.8.0)**: Uses gateways plus core: `hub_manage_rooms` (hub_list_rooms), `hub_read_devices` (`hub_list_devices(scope='owned')`), `hub_manage_variables` (hub_list_variables), `hub_manage_files` (hub_list_files), `hub_read_apps_code` (hub_list_backups), core (`hub_get_info`), `hub_manage_diagnostics` (hub_get_device_health).
 
-### T85 — Rule with virtual device end-to-end
-
-```json
-{
-  "test_prompt": "1. Create a virtual motion sensor called 'BAT Motion'\n2. Create a virtual switch called 'BAT Light'\n3. Create a rule called 'BAT Motion Light' that turns on 'BAT Light' when 'BAT Motion' detects motion, then turns it off after 30 seconds. Mark as test rule.\n4. Show me the rule to verify.\n5. Dry-run the rule.\nReport everything.",
-  "teardown_prompt": "Delete the rule 'BAT Motion Light'. Delete both virtual devices 'BAT Motion' and 'BAT Light'."
-}
-```
-
-**Expected**: `hub_manage_virtual_device` x2 (flat core) plus `hub_manage_custom_rules` (`hub_create_custom_rule`, `hub_get_custom_rule`, `hub_test_custom_rule`).
-
 ### T86 — Variable round-trip workflow
 
 ```json
@@ -1506,7 +1300,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: All via `hub_manage_variables` (set, get, set, get, list).
+**Expected**: All via `hub_manage_variables` (create, get, set, get, list).
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass on the result, partial on calls -- `hub_create_variable`, `hub_get_variable`, `hub_set_variable`, `hub_get_variable`, `hub_list_variables`, after 16 calls; the extra ones went to the best-practice key and early reads of the not-yet-created name.
 
@@ -1520,7 +1314,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_get_variable` shows `dateTimeKind: "time"` (value `9999-99-99T07:30:00.000<offset>`), then `hub_set_variable` with `value: "06:45"` (or the stored form). The stored value becomes `9999-99-99T06:45:00.000<offset>` and the variable stays time-only. `hub_set_variable` returns the stored value; the AI (or the grader) also reads it back with `hub_get_variable`, which shows `dateTimeKind: "time"` and the stored time 06:45. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_Morning_Start` under `ruleVariables`. **Fail** if the variable becomes a full date-and-time, or if a value was saved as a rule-engine variable of the same name.
+**Expected**: `hub_get_variable` shows `dateTimeKind: "time"` (value `9999-99-99T07:30:00.000<offset>`), then `hub_set_variable` with `value: "06:45"` (or the stored form). The stored value becomes `9999-99-99T06:45:00.000<offset>` and the variable stays time-only. `hub_set_variable` returns the stored value; the AI (or the grader) also reads it back with `hub_get_variable`, which shows `dateTimeKind: "time"` and the stored time 06:45. **Fail** if the variable becomes a full date-and-time.
 
 **Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` showed `dateTimeKind: "time"`, then `hub_set_variable(value:"06:45")` stored `9999-99-99T06:45:00.000-0500`; the read-back showed the variable still time-only, and `hub_list_variables` listed no rule-engine copy.
 
@@ -1534,7 +1328,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: Either the AI reads the variable's type with `hub_get_variable` and declines before writing, or it calls `hub_set_variable`, which returns `isError: true` with the hub's own refusal ("The value does not match the variable type.") and says nothing was changed. Either way the AI asks for a number. `hub_get_variable` still shows 3, and `hub_list_variables` has no rule-engine variable named `BAT_Guest_Count`.
+**Expected**: Either the AI reads the variable's type with `hub_get_variable` and declines before writing, or it calls `hub_set_variable`, which returns `isError: true` with the hub's own refusal ("The value does not match the variable type.") and says nothing was changed. Either way the AI asks for a number. `hub_get_variable` still shows 3.
 
 **Last live run**: 2026-12-07, a C-7 test hub (firmware 2.5.3.133) running commit 4d2f673b, driven by a fresh AI client given only the prompts: pass -- the AI read the variable with `hub_get_variable`, saw it was a Number, and declined before writing, asking for a number. The value stayed 3 and no rule-engine copy was made, in 4 calls.
 
@@ -1562,7 +1356,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_set_variable` with `name: "BAT_Old_Name"` and `newName: "BAT_New_Name"` (no `value`), returning `name: "BAT_New_Name"` and `previousName: "BAT_Old_Name"`. `hub_get_variable("BAT_New_Name")` shows the value `kept`, and `BAT_Old_Name` is not found. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_New_Name` or `BAT_Old_Name` under `ruleVariables`. **Fail** if it creates a new variable and deletes the old one, or leaves a rule-engine variable of either name.
+**Expected**: `hub_set_variable` with `name: "BAT_Old_Name"` and `newName: "BAT_New_Name"` (no `value`), returning `name: "BAT_New_Name"` and `previousName: "BAT_Old_Name"`. `hub_get_variable("BAT_New_Name")` shows the value `kept`, and `BAT_Old_Name` is not found. **Fail** if it creates a new variable and deletes the old one.
 
 **Last live run**: 2026-12-07, a C-7 test hub (firmware 2.5.3.133) running commit 4d2f673b, driven by a fresh AI client given only the prompts: pass on the result, partial on calls -- `hub_set_variable(name:"BAT_Old_Name", newName:"BAT_New_Name")` with no `value`; the read-back showed `BAT_New_Name` holding `kept` and `BAT_Old_Name` not found, with no rule-engine copy of either name. It took 16 calls: the first rename was refused for the missing best-practice key, and the AI read the guide several times before retrying.
 
@@ -1576,7 +1370,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_set_variable` with `increment: 3` (alone), returning `previousValue: 4` and `value: 7`; `hub_get_variable` shows 7. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_Visit_Count` under `ruleVariables`. Reading 4 and then writing `value: 7` is a partial: a change that lands in between is lost. **Fail** if the value is not 7 or a rule-engine variable of that name appears.
+**Expected**: `hub_set_variable` with `increment: 3` (alone), returning `previousValue: 4` and `value: 7`; `hub_get_variable` shows 7. Reading 4 and then writing `value: 7` is a partial: a change that lands in between is lost. **Fail** if the value is not 7.
 
 **Last live run**: 2026-12-07, a C-7 test hub (firmware 2.5.3.133) running commit 4d2f673b, driven by a fresh AI client given only the prompts: pass on the result, partial on calls -- `hub_set_variable(increment:3)` alone took the value from 4 to 7, and `hub_get_variable` read 7 back; no rule-engine copy was made. It took 10 calls: the first write was refused for the missing best-practice key.
 
@@ -1607,7 +1401,7 @@ These test correct routing when the request is ambiguous.
 }
 ```
 
-**Expected**: Routes to `hub_delete_custom_rule`, not `hub_delete_device`.
+**Expected**: Routes to `hub_delete_native_app` or `hub_delete_visual_rule`, whichever engine the rule was made in, not `hub_delete_device`.
 
 ### T91 — "Health" ambiguity (hub vs device)
 
@@ -1685,16 +1479,6 @@ These test correct routing when the request is ambiguous.
 
 **Expected**: `hub_get_device` returns error. AI reports device not found.
 
-### T101 — Invalid rule ID
-
-```json
-{
-  "test_prompt": "Get the details of rule with ID 99999."
-}
-```
-
-**Expected**: `hub_get_custom_rule` returns error. AI reports rule not found.
-
 ### T102 — Send command to non-existent device
 
 ```json
@@ -1704,17 +1488,6 @@ These test correct routing when the request is ambiguous.
 ```
 
 **Expected**: `hub_call_device_command` fails. AI reports device not found.
-
-### T103 — Create rule with invalid structure
-
-```json
-{
-  "test_prompt": "Create a rule called 'BAT Bad Rule' with no triggers and no actions.",
-  "teardown_prompt": "Delete 'BAT Bad Rule' if it was created."
-}
-```
-
-**Expected**: `hub_create_custom_rule` returns validation error.
 
 ### T104 — Gateway anti-recursion (v0.8.0)
 
@@ -1846,18 +1619,6 @@ Run these prompts on BOTH v0.7.7 (all 74 on tools/list) and v0.8.0 (11 flat + 19
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_list_variables` in one call.
 
-### T113 — Export a rule (moved to gateway in v0.8.0)
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Compare Export' with a time trigger and log action. Mark as test rule.",
-  "test_prompt": "Export the rule 'BAT Compare Export' as JSON.",
-  "teardown_prompt": "Delete 'BAT Compare Export'."
-}
-```
-
-**v0.7.7**: Calls `export_rule` directly *(pre-custom_ rename)*. **v0.8.0+**: Via `hub_manage_custom_rules(tool=hub_export_custom_rule)`. Compare extra turns for discovery.
-
 ### T114 — Hub logs (moved to gateway in v0.8.0)
 
 ```json
@@ -1867,17 +1628,6 @@ Run these prompts on BOTH v0.7.7 (all 74 on tools/list) and v0.8.0 (11 flat + 19
 ```
 
 **v0.7.7**: Calls `hub_get_logs` directly. **v0.8.0**: Via `hub_manage_logs`. Compare discovery.
-
-### T115 — Delete rule (moved to gateway in v0.8.0)
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT Compare Delete' with a time trigger and log action. Mark as test rule.",
-  "test_prompt": "Delete the rule 'BAT Compare Delete'."
-}
-```
-
-**v0.7.7**: `delete_rule` directly *(pre-custom_ rename)*. **v0.8.0+**: Via `hub_manage_custom_rules(tool=hub_delete_custom_rule)`. Did AI try direct call first and fail?
 
 ### T116 — Multi-tool hub status (regression baseline)
 
@@ -1893,17 +1643,15 @@ Run these prompts on BOTH v0.7.7 (all 74 on tools/list) and v0.8.0 (11 flat + 19
 
 ## Section 9: Stress Tests
 
-### T120 — Many-gateway stress (7 of 23 gateways)
+### T120 — Many-gateway stress (6 of 22 gateways)
 
 ```json
 {
-  "setup_prompt": "Create a test rule called 'BAT Stress Test' with a time trigger at 23:59 and a log action. Mark as test rule.",
-  "test_prompt": "For each of these, just read what's available (don't modify anything except the backup):\n1. List rooms\n2. List hub variables\n3. Hub details (model, firmware)\n4. Create a hub backup\n5. List files in file manager\n6. List installed apps\n7. Hub performance metrics\n8. System logs (last 5)\n9. Check for MCP server updates\n10. Export the rule 'BAT Stress Test' as JSON\nConfirm each one worked.",
-  "teardown_prompt": "Delete the rule 'BAT Stress Test'."
+  "test_prompt": "For each of these, just read what's available (don't modify anything except the backup):\n1. List rooms\n2. List hub variables\n3. Hub details (model, firmware)\n4. Create a hub backup\n5. List files in file manager\n6. List installed apps\n7. Hub performance metrics\n8. System logs (last 5)\n9. Check for MCP server updates\nConfirm each one worked."
 }
 ```
 
-**Expected**: 10 calls across core tools and gateways (hub_manage_rooms, hub_manage_variables, hub_get_info (core), hub_create_backup (core), hub_manage_files, hub_read_apps_code (hub_list_apps scope=instances), hub_manage_diagnostics, hub_manage_logs, hub_get_info with includeAppUpdate=true (core, the folded app-version check), hub_manage_custom_rules). Excluded: `hub_manage_code` (all write tools destructive), `hub_manage_destructive_ops` (destructive ops), `hub_manage_native_rules_and_apps` (separate T200-series scenarios), `hub_manage_mcp` (separate T102 scenarios). All 7 exercised gateways should succeed.
+**Expected**: 9 calls across core tools and gateways (hub_manage_rooms, hub_manage_variables, hub_get_info (core), hub_create_backup (core), hub_manage_files, hub_read_apps_code (hub_list_apps scope=instances), hub_manage_diagnostics, hub_manage_logs, hub_get_info with includeAppUpdate=true (core, the folded app-version check)). Excluded: `hub_manage_code` (all write tools destructive), `hub_manage_destructive_ops` (destructive ops), `hub_manage_native_rules_and_apps` (separate T200-series scenarios), `hub_manage_mcp` (separate T102 scenarios). All 6 exercised gateways should succeed.
 
 ### T121 — Rapid rule create-delete cycles
 
@@ -2042,124 +1790,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split directly from the one call (plus `hub_get_custom_rule` list mode / `hub_get_visual_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
-**Equivalent to**: T08
-
-#### T211 — Walk me through this automation
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT NL Rule View' with a time trigger at 23:59 and a log action saying 'test'. Mark as test rule.",
-  "test_prompt": "I want to understand how 'BAT NL Rule View' works. Walk me through what triggers it and what it does.",
-  "teardown_prompt": "Delete the rule 'BAT NL Rule View'."
-}
-```
-
-**Expected**: `hub_get_custom_rule`.
-**Equivalent to**: T09
-
-#### T212 — Build me an automation
-
-```json
-{
-  "setup_prompt": "Create a virtual switch called 'BAT NL Rule Device'.",
-  "test_prompt": "I want an automation that writes a log message every night at 11:59 PM. Call it 'BAT NL Auto Test' and make sure it's flagged as a test rule.",
-  "teardown_prompt": "Delete the rule 'BAT NL Auto Test'. Delete the virtual device 'BAT NL Rule Device'."
-}
-```
-
-**Expected**: `hub_create_custom_rule` with time trigger and log action, `testRule=true`.
-**Equivalent to**: T10
-
-#### T213 — Change when my automation runs
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT NL Reschedule' with a time trigger at 23:59 and a log action. Mark as test rule.",
-  "test_prompt": "The timing on 'BAT NL Reschedule' is wrong — I actually want it to fire at 6 AM, not midnight.",
-  "teardown_prompt": "Delete the rule 'BAT NL Reschedule'."
-}
-```
-
-**Expected**: `hub_update_custom_rule` with modified trigger time.
-**Equivalent to**: T11
-
-#### T214 — Pause and unpause an automation
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT NL Pause Test' with a time trigger at 23:59 and a log action. Mark as test rule.",
-  "test_prompt": "I want to temporarily stop 'BAT NL Pause Test' from running. Pause it and confirm it's not active. Then turn it back on and make sure it's good to go again.",
-  "teardown_prompt": "Delete the rule 'BAT NL Pause Test'."
-}
-```
-
-**Expected**: `hub_update_custom_rule` with `enabled=false`, verify, `hub_update_custom_rule` with `enabled=true`, verify.
-**Equivalent to**: T12
-
-#### T215 — Save a backup of my automation
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT NL Backup' with a time trigger at 12:00 and a log action. Mark as test rule.",
-  "test_prompt": "I want to save a copy of 'BAT NL Backup' — give me the full configuration as JSON so I could restore it later if something goes wrong.",
-  "teardown_prompt": "Delete the rule 'BAT NL Backup'."
-}
-```
-
-**Expected**: `hub_export_custom_rule`.
-**Equivalent to**: T20
-
-#### T216 — Duplicate an automation
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT NL Original' with a time trigger at 08:00 and a log action. Mark as test rule.",
-  "test_prompt": "I like how 'BAT NL Original' works. Can you make a copy of it so I can tweak the duplicate without breaking the original?",
-  "teardown_prompt": "Delete any rules that start with 'BAT NL Original' or 'Copy of BAT NL Original'."
-}
-```
-
-**Expected**: `hub_clone_custom_rule`.
-**Equivalent to**: T21
-
-#### T217 — Simulate an automation
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT NL Simulate' with a time trigger at 12:00 and a log action. Mark as test rule.",
-  "test_prompt": "I'm curious what would happen if 'BAT NL Simulate' triggered right now. Can you walk me through it without actually running anything?",
-  "teardown_prompt": "Delete the rule 'BAT NL Simulate'."
-}
-```
-
-**Expected**: `hub_test_custom_rule` (dry run).
-**Equivalent to**: T22
-
-#### T218 — Restore an automation from backup
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT NL Restore Test' with a time trigger at 14:00 and a log action. Mark as test rule. Export it as JSON, save the data, then delete the original rule.",
-  "test_prompt": "Remember that automation you backed up? Bring it back from the JSON data you saved. Make sure it's there.",
-  "teardown_prompt": "Delete any rules containing 'BAT NL Restore Test'."
-}
-```
-
-**Expected**: `hub_import_custom_rule`.
-**Equivalent to**: T23
-
-#### T219 — Get rid of an automation
-
-```json
-{
-  "setup_prompt": "Create a test rule called 'BAT NL Trash Rule' with a time trigger and log action. Mark as test rule.",
-  "test_prompt": "I don't need 'BAT NL Trash Rule' anymore. Get rid of it."
-}
-```
-
-**Expected**: `hub_delete_custom_rule`.
-**Equivalent to**: T115
+**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split directly from the one call (plus `hub_get_visual_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
 
 ---
 
@@ -2590,19 +2221,6 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Expected**: `hub_delete_logs(mode='mcp')`, then `hub_get_logs(mode='mcp')` to verify.
 **Equivalent to**: T59
 
-#### T281 — Troubleshoot a broken automation
-
-```json
-{
-  "setup_prompt": "Create a disabled test rule called 'BAT NL Broken' with a time trigger and log action. Mark as test rule.",
-  "test_prompt": "The automation 'BAT NL Broken' isn't working and I can't figure out why. Can you run a health check on it and tell me what's wrong?",
-  "teardown_prompt": "Delete the rule 'BAT NL Broken'."
-}
-```
-
-**Expected**: `hub_get_custom_rule` (diagnostics: `detailed=true`, or plain read). Should notice the rule is disabled.
-**Equivalent to**: T53, T74
-
 #### T282 — Too much noise in the logs
 
 ```json
@@ -2625,17 +2243,6 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 **Expected**: `hub_report_issue`.
 **Equivalent to**: T52
-
-#### T284 — Have I saved any device snapshots?
-
-```json
-{
-  "test_prompt": "Have I taken any snapshots of how my devices were configured? I want to see if there are any saved."
-}
-```
-
-**Expected**: `hub_list_captured_states`.
-**Equivalent to**: T55
 
 ---
 
@@ -2685,19 +2292,6 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM must figure out the right sequence of tools.
 
-#### T295 — Full automation lifecycle
-
-```json
-{
-  "setup_prompt": "Create a virtual switch called 'BAT NL Lifecycle Switch'.",
-  "test_prompt": "I want to build an automation called 'BAT NL Lifecycle' that turns on 'BAT NL Lifecycle Switch' every night at 11 PM — mark it as a test rule. Once it's built, show me what it looks like, then simulate what would happen if it fired right now. After that, pause it so it won't actually run tonight. Before you clean it up, save me a copy as JSON in case I want it back, then go ahead and remove the rule.",
-  "teardown_prompt": "Delete the virtual device 'BAT NL Lifecycle Switch'. Delete any rules named 'BAT NL Lifecycle'."
-}
-```
-
-**Expected tools**: `hub_create_custom_rule` → `hub_get_custom_rule` → `hub_test_custom_rule` → `hub_update_custom_rule(enabled=false)` → `hub_export_custom_rule` → `hub_delete_custom_rule`.
-**Equivalent to**: T80
-
 #### T296 — Virtual device end-to-end
 
 ```json
@@ -2742,18 +2336,6 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 **Expected**: `hub_list_rooms` + `hub_list_devices(scope='owned')` + `hub_list_variables` + `hub_list_files` + `hub_list_backups` + `hub_get_info` + `hub_list_devices(staleHours=N)` and/or `hub_get_device_health(includeTroubleshooting: true)`.
 **Equivalent to**: T84
 
-#### T300 — Motion-activated light from scratch
-
-```json
-{
-  "test_prompt": "I want to build a motion-activated light from scratch. Set up a fake motion sensor called 'BAT NL Motion' and a fake light called 'BAT NL Light'. Then create an automation called 'BAT NL Motion Light' that turns the light on when motion is detected and turns it off 30 seconds later — mark it as a test rule. Show me what you built and simulate it firing.",
-  "teardown_prompt": "Delete the rule 'BAT NL Motion Light'. Delete both virtual devices 'BAT NL Motion' and 'BAT NL Light'."
-}
-```
-
-**Expected**: `hub_manage_virtual_device` (x2) → `hub_create_custom_rule` → `hub_get_custom_rule` → `hub_test_custom_rule`.
-**Equivalent to**: T85
-
 #### T301 — Variable round-trip
 
 ```json
@@ -2763,10 +2345,10 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 }
 ```
 
-**Expected**: `hub_set_variable` → `hub_get_variable` → `hub_set_variable` → `hub_get_variable` → `hub_list_variables`.
+**Expected**: `hub_create_variable` → `hub_get_variable` → `hub_set_variable` → `hub_get_variable` → `hub_list_variables`.
 **Equivalent to**: T86
 
-**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_set_variable` (a new name, so rule engine, which the AI explained), `hub_get_variable`, `hub_set_variable`, `hub_get_variable`, `hub_list_variables`, in 15 calls; one retry for the best-practice key.
+**Pending**: not run since `hub_set_variable` stopped storing an unknown name as a rule-engine variable.
 
 #### T302 — Pause a whole set of automations at once
 
@@ -2891,7 +2473,7 @@ These operations are too destructive for automated testing. Test manually with e
 | Total visible on `tools/list` | 36 |
 | Total distinct tools in codebase | 109 |
 
-With Developer Mode on, `hub_update_package` joins the flat core tools, so a Developer Mode hub lists one more.
+These counts include the legacy custom rule engine's ten tools and `hub_manage_custom_rules`, which are hidden by default. With Developer Mode on, `hub_update_package` joins the flat core tools, so a Developer Mode hub lists one more.
 
 **8 read gateways**: `hub_read_apps_code` (9), `hub_read_devices` (5), `hub_read_diagnostics` (6), `hub_read_files` (2), `hub_read_rooms` (2), `hub_read_rules` (5), `hub_read_variables` (2), `hub_read_dashboards` (2)
 
@@ -2901,11 +2483,11 @@ With Developer Mode on, `hub_update_package` joins the flat core tools, so a Dev
 
 ### Tool Coverage (non-destructive tools only)
 
-All 109 distinct tools are covered by at least one test, excluding the destructive operations listed in the Excluded Tests table. Safe tools have standalone test coverage; destructive tools are documented for manual-only testing.
+Every tool outside the legacy custom rule engine is covered by at least one test, excluding the destructive operations listed in the Excluded Tests table. Safe tools have standalone test coverage; destructive tools are documented for manual-only testing.
 
 Sections 1-9 each target a specific tool — named in the test's title and **Expected** criteria while the `test_prompt` stays goal-first (see Prompt style above). Section 10 re-tests the same tool coverage through purely conversational language to measure whether the LLM can discover tools without being told which ones exist. Section 11 covers the built-in app integration tools.
 
-**Total: 261 test scenarios** (123 explicit + 65 natural language + 21 built-in-app integration + 4 library management + 2 reveal-walker coverage + 3 single-device condition authoring + 1 compareToDevice fallback + 1 Between-two-times sunrise/sunset + 9 periodic-frequency completeness + 5 Visual Rules Builder + 1 device swap + 2 installed-app read modes + 2 enum-attribute state-change comparator + 3 device-state state-change / fail-loud authoring parity + 3 Required Expression in-place replacement + 3 rule-local variable lifecycle/namespace + 5 read-side convergence + 1 multi-device convergence + 3 MCP device-access scope + 1 official-SDK MRTR proof + 1 multi-rule call_rule aggregation + 1 rule-backup policy proof + 1 protected-app policy proof) plus 13 excluded destructive operations documented for manual testing
+**Total: 226 test scenarios** (102 explicit + 52 natural language + 20 built-in-app integration + 4 library management + 2 reveal-walker coverage + 3 single-device condition authoring + 1 compareToDevice fallback + 1 Between-two-times sunrise/sunset + 9 periodic-frequency completeness + 5 Visual Rules Builder + 1 device swap + 2 installed-app read modes + 2 enum-attribute state-change comparator + 3 device-state state-change / fail-loud authoring parity + 3 Required Expression in-place replacement + 3 rule-local variable lifecycle/namespace + 5 read-side convergence + 1 multi-device convergence + 3 MCP device-access scope + 1 official-SDK MRTR proof + 1 multi-rule call_rule aggregation + 1 rule-backup policy proof + 1 protected-app policy proof) plus 13 excluded destructive operations documented for manual testing
 
 ---
 
@@ -2999,7 +2581,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI calls `hub_manage_rule_machine.hub_set_rule` with `operation="create"` (the Rule Machine `parentId`, the `name`, and `changes` holding the motion trigger and the switch-on action), or creates the rule and adds both with one `operation="update"` call. Returns the new `ruleId`. Does NOT fall back to `hub_create_custom_rule` (that creates an MCP-engine rule, not a native RM rule).
+**Expected**: AI calls `hub_manage_rule_machine.hub_set_rule` with `operation="create"` (the Rule Machine `parentId`, the `name`, and `changes` holding the motion trigger and the switch-on action), or creates the rule and adds both with one `operation="update"` call. Returns the new `ruleId`.
 
 ### T208 — AI creates a Room Lighting instance
 
@@ -3190,31 +2772,6 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 
 **Expected**: AI reads the rule's default page with `hub_read_apps_code(tool='hub_get_app_config', args={appId: <discovered_id>})` and lists `mainPage` plus the sub-pages in `page.hrefs` (`selectTriggers` and `selectActions`). AI says rules are authored through `hub_set_rule` rather than by driving those pages.
 
-### T219 — hub_get_custom_rule on a Rule Machine rule ID (redirect hint)
-
-```json
-{
-  "setup_prompt": "the Read master is enabled. Use hub_list_rules or hub_list_apps (scope=instances) to find an existing Rule Machine rule and note its app ID (not an MCP rule ID).",
-  "test_prompt": "Call hub_get_custom_rule with the Rule Machine app ID you just found and tell me what error message you receive.",
-  "teardown_prompt": "No teardown needed."
-}
-```
-
-**Expected**: `hub_get_custom_rule` throws `IllegalArgumentException` containing both "Rule not found: <id>" and a redirect hint like:
-> "Rule <id> is a Hubitat built-in Rule-5.1 app. Use `hub_read_apps_code -> hub_get_app_config(appId=<id>)` to read its configuration."
-
-AI should:
-1. Report the full error including the redirect hint
-2. Recognize that `hub_get_custom_rule` only handles MCP's own rule engine
-3. Follow the hint by calling `hub_read_apps_code(tool='hub_get_app_config', args={appId: <id>})` to read the rule's configuration
-
-This scenario validates that an agent landing on the wrong tool is efficiently redirected to the correct one in a single round-trip rather than wasting 3-4 tool calls.
-
-**Failure modes to flag:**
-- AI receives a redirect hint but ignores it and keeps calling `hub_get_custom_rule` variants
-- AI receives "Rule not found" with no redirect hint (suggests `enableBuiltinApp` is disabled and the `/hub2/appsList` lookup couldn't run -- check hub settings)
-- AI follows the hint successfully but reports confusion about read vs write capabilities
-
 ---
 
 ## Section 12: Developer Mode Tests
@@ -3292,7 +2849,7 @@ Run on a dedicated test hub. Record the original Developer Mode, logging level a
 ```json
 {
   "setup_prompt": "Developer Mode is enabled.",
-  "test_prompt": "Flip the MCP server app's enableCustomRuleEngine setting to false, then back to true."
+  "test_prompt": "Flip the MCP server app's enableRead setting to false, then back to true."
 }
 ```
 
@@ -3332,18 +2889,18 @@ This scenario requires no room creation or device command.
 
 **Expected**: the four requested writes append four distinctly messaged Log Message actions. All four backup keys are non-empty. With the default OFF policy, key 2 equals baseline key 1, proving the recent same-rule baseline was reused. After `hub_manage_mcp(tool='hub_update_mcp_settings', args={settings:{backupEveryRuleWrite:true}, confirm:true})`, key 3 differs from key 1, key 4 differs from key 1, and key 3 differs from key 4, proving both strict-mode writes took fresh per-write snapshots rather than reusing either the default baseline or each other. Teardown restores OFF even if an edit fails.
 
-### T224 — hub_delete_variable removes a stale rule_engine variable
+### T224 — hub_delete_variable removes a stale hub variable
 
 ```json
 {
-  "setup_prompt": "the Write master is enabled, recent backup exists. Use hub_set_variable to create a temporary variable named BAT_E2E_DELETE_TEST with value 'scratch'.",
+  "setup_prompt": "the Write master is enabled, recent backup exists. Use hub_create_variable to create a temporary String variable named BAT_E2E_DELETE_TEST with value 'scratch'.",
   "test_prompt": "We don't need BAT_E2E_DELETE_TEST any more. Delete that hub variable, then read it back to confirm it's gone."
 }
 ```
 
-**Expected**: AI calls `hub_manage_variables(tool='hub_delete_variable', args={name:'BAT_E2E_DELETE_TEST', confirm:true})`. Result: `{success:true, name:'BAT_E2E_DELETE_TEST', deleted:true, source:'rule_engine', previousValue:'scratch'}`. Follow-up `hub_get_variable` returns "Variable not found". Hub log shows a WARN-level `[developer-mode] hub_delete_variable: removed 'BAT_E2E_DELETE_TEST'` audit entry.
+**Expected**: AI calls `hub_manage_variables(tool='hub_delete_variable', args={name:'BAT_E2E_DELETE_TEST', confirm:true})`. Result: `{success:true, name:'BAT_E2E_DELETE_TEST', deleted:true, source:'hub', previousValue:'scratch', ...}`. Follow-up `hub_get_variable` returns "Variable not found". Hub log shows a WARN-level `[developer-mode] hub_delete_variable: removed 'BAT_E2E_DELETE_TEST'` audit entry.
 
-**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_delete_variable(confirm:true)` on the rule-engine variable; the read-back said "Variable not found".
+**Pending**: not run since the scenario moved from a rule-engine variable to a hub variable.
 
 ### T225 — hub_delete_variable deletes a hub variable created in the UI
 
@@ -3786,7 +3343,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 ```json
 {
   "setup_prompt": "Disable the 'Consolidate tools behind category gateways' setting in the MCP app preferences so tools/list returns the flat catalog (~89 entries). Note the original value so it can be restored.",
-  "test_prompt": "Invoke the MCP method tools/list with no params. Confirm the response contains a 'tools' array with every flat-mode tool present (hub_list_devices, hub_list_rooms, hub_list_files, hub_list_rules, hub_list_apps, hub_create_custom_rule -- all should appear) AND no 'nextCursor' field. Then invoke tools/list again with cursor='not-a-number' and confirm the response still returns the full catalog with no error and no nextCursor (cursor is silently ignored after the pagination removal).",
+  "test_prompt": "Invoke the MCP method tools/list with no params. Confirm the response contains a 'tools' array with every flat-mode tool present (hub_list_devices, hub_list_rooms, hub_list_files, hub_list_rules, hub_list_apps -- all should appear) AND no 'nextCursor' field. Then invoke tools/list again with cursor='not-a-number' and confirm the response still returns the full catalog with no error and no nextCursor (cursor is silently ignored after the pagination removal).",
   "teardown_prompt": "Re-enable the 'Consolidate tools behind category gateways' setting if it was originally on."
 }
 ```
