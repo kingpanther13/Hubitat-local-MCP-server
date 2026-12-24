@@ -715,7 +715,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 {
   "setup_prompt": "Set a hub variable called 'bat_lookup' to 'found_it'.",
   "test_prompt": "What's the current value of the variable 'bat_lookup'?",
-  "teardown_prompt": "Set 'bat_lookup' to empty string."
+  "teardown_prompt": "hub_delete_variable name 'bat_lookup', confirm true."
 }
 ```
 
@@ -1296,7 +1296,7 @@ Complex scenarios spanning multiple tools and gateways.
 ```json
 {
   "test_prompt": "1. Set a variable called 'bat_workflow' to 'step1'\n2. Read its value to confirm\n3. Update it to 'step2'\n4. Read again to confirm\n5. List all variables to see it in context",
-  "teardown_prompt": "Set variable 'bat_workflow' to empty string."
+  "teardown_prompt": "hub_delete_variable name 'bat_workflow', confirm true."
 }
 ```
 
@@ -1991,7 +1991,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 {
   "setup_prompt": "Set a hub variable called 'bat_nl_lookup' to 'found_it'.",
   "test_prompt": "What did I save under 'bat_nl_lookup'?",
-  "teardown_prompt": "Set 'bat_nl_lookup' to empty string."
+  "teardown_prompt": "hub_delete_variable name 'bat_nl_lookup', confirm true."
 }
 ```
 
@@ -2341,7 +2341,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 ```json
 {
   "test_prompt": "Let me test that variable storage works properly. Save 'step1' in something called 'bat_nl_flow', read it back to confirm, change it to 'step2', read it again, then show me where it sits among all the other stored values.",
-  "teardown_prompt": "Set variable 'bat_nl_flow' to empty string."
+  "teardown_prompt": "hub_delete_variable name 'bat_nl_flow', confirm true."
 }
 ```
 

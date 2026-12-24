@@ -2445,7 +2445,10 @@ class TestRunner:
 
         Track BEFORE the call so a relay 504 mid-create still cleans up. On a 504 the
         write may have committed; verify by reading it back (a genuine non-commit is
-        surfaced, not silently soft-passed)."""
+        surfaced, not silently soft-passed). A name still tracked is what a retried
+        attempt left behind; the create would refuse it."""
+        if name in self.created_variable_names:
+            self._delete_variable_safe(name, inline=True)
         self.created_variable_names.append(name)
         try:
             self.client.call_tool("hub_manage_variables", {

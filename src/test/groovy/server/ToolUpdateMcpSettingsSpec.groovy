@@ -47,8 +47,17 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         atomicStateMap.protectedAppsPolicy = [ids: [sharedAppStub.id.toString()]]
         settingsMap.protectedAppIds = [sharedAppStub.id.toString()]
         // The tool reads each setting's type, range and options from the app's own two settings pages.
-        hubGet.register('/installedapp/configure/json/1') { params -> settingsPage('main-page.json') }
+        hubGet.register('/installedapp/configure/json/1') { params -> mainPage() }
         hubGet.register('/installedapp/configure/json/1/advancedOverridesPage') { params -> settingsPage('advanced-page.json') }
+    }
+
+    // The capture has the legacy engine shown; while it is hidden the hub leaves these three inputs out.
+    private String mainPage() {
+        def page = new groovy.json.JsonSlurper().parseText(settingsPage('main-page.json'))
+        if (!script._legacyEngineShown()) {
+            page.configPage.sections.each { it.input?.removeAll { i -> i.name in ['maxCapturedStates', 'loopGuardMax', 'loopGuardWindowSec'] } }
+        }
+        return groovy.json.JsonOutput.toJson(page)
     }
 
     private static String settingsPage(String name) {
@@ -63,7 +72,6 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
 
     private void enableDeveloperModeAndAdminWrite() {
         settingsMap.enableDeveloperMode = true
-        settingsMap.enableCustomRuleReadOnly = true   // main-page.json was captured with the legacy engine shown
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L  // matches HarnessSpec's fixed now()
     }
@@ -240,8 +248,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         where:
         key                 | value     | message
         'lanBudgetMs'       | 300001    | "'lanBudgetMs' must be from 0 to 300000"
-        'maxCapturedStates' | 0         | "'maxCapturedStates' must be from 1 to 100"
-        'loopGuardMax'      | 4         | "'loopGuardMax' must be from 5 to 200"
+        'backupBudgetMb'    | 0         | "'backupBudgetMb' must be from 1 to 1000000"
         'mcpLogLevel'       | 'verbose' | "'mcpLogLevel' must be one of: debug, info, warn, error"
         'mcpLogLevel'       | ['warn']  | "'mcpLogLevel' must be one of"
     }
@@ -380,8 +387,8 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
 
         where:
         kind      | key                      | bad          || expected               | rendered
-        'number'  | 'maxCapturedStates'      | [:]          || 'a number'             | '(object)'
-        'number'  | 'maxCapturedStates'      | 'lots'       || 'a number'             | '"lots" (string)'
+        'number'  | 'backupBudgetMb'         | [:]          || 'a number'             | '(object)'
+        'number'  | 'backupBudgetMb'         | 'lots'       || 'a number'             | '"lots" (string)'
         'boolean' | 'enableCustomRuleEngine' | [a: 1]       || 'a boolean'            | '(object)'
         'boolean' | 'enableCustomRuleEngine' | ['x']        || 'a boolean'            | '(list)'
     }
@@ -468,6 +475,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     def "writes a number setting with the correct type hint"() {
         given:
         enableDeveloperModeAndAdminWrite()
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         def result = script.toolUpdateMcpSettings([
@@ -603,6 +611,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     def "coerces string-encoded number #stringValue to native int"() {
         given:
         enableDeveloperModeAndAdminWrite()
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         def result = script.toolUpdateMcpSettings([
@@ -624,6 +633,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     def "rejects non-numeric strings for number settings"() {
         given:
         enableDeveloperModeAndAdminWrite()
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         script.toolUpdateMcpSettings([settings: [maxCapturedStates: 'abc'], confirm: true])
@@ -653,6 +663,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     def "native Number is preserved when passed for a number setting"() {
         given:
         enableDeveloperModeAndAdminWrite()
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         def result = script.toolUpdateMcpSettings([

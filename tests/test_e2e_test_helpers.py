@@ -1348,6 +1348,24 @@ def test_variable_fixture_deletes_defer_to_the_purge_only_when_flagged(defer):
     assert runner.deferred_variable_names == (["BAT_E2E_v"] if defer else [])
 
 
+def test_a_retried_create_first_deletes_the_variable_the_last_attempt_left():
+    runner = object.__new__(et.TestRunner)
+    runner.created_variable_names = []
+    runner.deferred_variable_names = []
+    runner.defer_native_deletes = True
+    calls = []
+
+    def call_tool(_gateway, args):
+        calls.append((args["tool"], args["args"]["name"]))
+        return {"success": True}
+
+    runner.client = SimpleNamespace(_last_op=None, call_tool=call_tool)
+    runner._create_variable("BAT_E2E_v")
+    runner._create_variable("BAT_E2E_v")
+    assert calls == [("hub_create_variable", "BAT_E2E_v"), ("hub_delete_variable", "BAT_E2E_v"),
+                     ("hub_create_variable", "BAT_E2E_v")]
+
+
 def test_a_test_rerun_deletes_its_deferred_variables_first(monkeypatch):
     runner, calls = _variable_delete_runner(True)
     runner._delete_variable_safe("BAT_E2E_v")
