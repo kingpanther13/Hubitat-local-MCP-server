@@ -4094,10 +4094,10 @@ class TestRunner:
                     except Exception as restore_error:
                         print(f"    hub_set_zigbee: restoring {current} failed: {restore_error}")
                     raise
-        elif details is None:
-            # The settings read failed, so the values a failed refusal would overwrite are unknown:
-            # skip the legs that could write rather than write without a restore.
-            print("    hub_set_zigbee: settings read failed; skipping the rebuildOnReboot/pingInactive type-check legs")
+        elif not zigbee or any(isinstance(value, bool) for value in current.values()):
+            # The settings read failed (no zigbeeData) or showed only one of them, so a failed refusal
+            # could overwrite a value with no restore: skip the legs that could write.
+            print("    hub_set_zigbee: settings unreadable; skipping the rebuildOnReboot/pingInactive type-check legs")
         else:
             # A hub that does not expose both settings gets single-key legs: the type check fires
             # before any hub read, and such a hub has no settings to change.
