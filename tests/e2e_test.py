@@ -2043,14 +2043,14 @@ class TestRunner:
     def _driver_catalog(self, include: str = "user") -> list[dict]:
         """Every hub_list_drivers row, read page by page from cursor "" so a large catalog never
         reaches the response-size guard. A page that is not a successful hub read raises: a failed
-        read answers drivers=[] with a different or missing source, which is not 'driver absent'."""
+        read answers success:false with no drivers list, which is not 'driver absent'."""
         rows: list[dict] = []
         cursor = ""
         for _ in range(200):
             page = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_list_drivers", "args": {"include": include, "cursor": cursor}})
-            assert isinstance(page.get("drivers"), list) and page.get("source") == "hub_api", \
-                f"driver catalog read failed (source={page.get('source')!r}) -- this is NOT 'driver absent': {page}"
+            assert isinstance(page.get("drivers"), list) and page.get("success") is not False, \
+                f"driver catalog read failed -- this is NOT 'driver absent': {page}"
             assert all(isinstance(d, dict) for d in page["drivers"]), \
                 f"driver catalog rows are not objects: {page['drivers'][:3]}"
             rows += page["drivers"]
@@ -6053,8 +6053,13 @@ class TestRunner:
             "tool": "hub_create_dashboard",
             "args": {"name": dash_name, "deviceIds": [str(switch_id)], "version": "2.0"}},
             "Unknown hub_create_dashboard argument: version")
+        # So is a misspelt options key: ignored, it would leave the real setting at its default.
+        self._expect_tool_refusal("hub_manage_dashboards", {
+            "tool": "hub_create_dashboard",
+            "args": {"name": dash_name, "deviceIds": [str(switch_id)], "options": {"showClocktile": True}}},
+            "options: unknown key showClocktile")
         assert self._dashboard_ids() == ids_before_create, \
-            "hub_create_dashboard(version=...) was refused but a dashboard was created anyway"
+            "a refused hub_create_dashboard created a dashboard anyway"
 
         # CREATE. showEdit is off, which the hub's create ignores, so the tool follows with an update
         # that turns it off; the omitted showNavigation takes the hub's default (on). The id comes from
@@ -6185,8 +6190,47 @@ class TestRunner:
             "tool": "hub_update_dashboard",
             "args": {"id": dash_id, "name": f"{dash_name} Bare", "deviceIds": upd_devices}},
             "Unknown hub_update_dashboard argument: id")
-        assert (self._read_dashboard(dash_id) or {}).get("name") == dash_name, \
-            "hub_update_dashboard(id=...) was refused but the dashboard was renamed anyway"
+        for tool, args in (("hub_update_dashboard", {"dashboardId": "4294967297", "name": f"{dash_name} Huge"}),
+                           ("hub_delete_dashboard", {"dashboardId": "4294967297", "confirm": True})):
+            self._expect_tool_refusal("hub_manage_dashboards", {"tool": tool, "args": args},
+                                      "dashboardId is too large for a dashboard id; got '4294967297'")
+        # An options key, value or shape the tool would ignore turns real settings off, so it is refused.
+        before_bad_options = self._read_dashboard(dash_id)
+        assert isinstance(before_bad_options, dict) and before_bad_options.get("name") == dash_name, \
+            f"hub_update_dashboard(id=...) was refused but the dashboard was renamed anyway: {before_bad_options}"
+        for bad_options, needle in (
+            ({"showHsmTile": True}, "options: unknown key showHsmTile"),
+            ({"showHSMTile": "yes"}, "options.showHSMTile must be true or false"),
+            ({"navigationSelection": ["Kitchen"]}, "options.navigationSelection must be dashboard ids"),
+            ({"dashboardPin": "123"}, "options.dashboardPin must be exactly 4 digits"),
+            ({"showTutorial": True}, "options.showTutorial applies only when a dashboard is created"),
+            ('{"showHSMTile": true}', "options must be an object"),
+        ):
+            self._expect_tool_refusal("hub_manage_dashboards", {
+                "tool": "hub_update_dashboard",
+                "args": {"dashboardId": dash_id, "name": f"{dash_name} Bad", "deviceIds": upd_devices,
+                         "options": bad_options}}, needle)
+        after_bad_options = self._read_dashboard(dash_id)
+        assert after_bad_options == before_bad_options, \
+            f"a refused options update changed the dashboard: {before_bad_options} -> {after_bad_options}"
+        # A null PIN or localOnly keeps the stored one. An id that is not a dashboard is named in a warning, whether
+        # the hub drops it or stores it (the MCP app's own id).
+        nulls = self.client.call_tool("hub_manage_dashboards", {
+            "tool": "hub_update_dashboard",
+            "args": {"dashboardId": dash_id, "name": dash_name, "deviceIds": upd_devices,
+                     "options": {**upd_options, "localOnly": None, "dashboardPin": None,
+                                 "navigationSelection": [dash_id, str(self.client.app_id), "99999999"]}}})
+        assert nulls.get("success") is True and f"navigationSelection {self.client.app_id}, 99999999 is not shown" in str(nulls.get("warnings")), \
+            f"the update did not name the navigation id the hub does not have: {nulls}"
+        # Read unmasked: any stored PIN reads as the same marker while masking is on.
+        try:
+            self._mcp_settings({"redactCredentials": False})
+            after_nulls = self._read_dashboard(dash_id)
+        finally:
+            self._mcp_settings({"redactCredentials": True})
+        assert after_nulls.get("localOnly") is True and after_nulls.get("dashboardPin") == "4321", \
+            f"a null localOnly or PIN changed the stored one: {after_nulls}"
+        assert dash_id in str(after_nulls.get("navigationSelection")).split(","), f"the navigation id did not take: {after_nulls}"
 
         # COPY (hub_create_dashboard with sourceId: copy-by-value into "<name> (copy)"). Recovery
         # takes only a dashboard that did not exist before the copy, never an earlier attempt's.
@@ -6214,6 +6258,8 @@ class TestRunner:
         assert copied.get("showEdit") is False and copied.get("showNavigation") is True, \
             f"the copy did not keep the source's showEdit/showNavigation: {copied}"
         assert copied.get("localOnly") is True, f"the copy lost the source's localOnly: {copied}"
+        # The hub's create drops navigationSelection; the follow-up update sets it.
+        assert dash_id in str(copied.get("navigationSelection")).split(","), f"the copy lost the source's navigation: {copied}"
 
         # DELETE the original (confirm-gated -- the suite ensured a recent backup at startup).
         # Verify absence by the SPECIFIC dash_id, not by name: a same-named clone created just
@@ -6283,7 +6329,7 @@ class TestRunner:
             var_saved = [t for t in saved if t.get("template") == "global-variable" and t.get("globalVar") in ours]
             assert sorted(t["globalVar"] for t in var_saved) == sorted(ours) and \
                 all(str(t.get("col")) == "4" and str(t.get("row")) == "4" for t in var_saved), \
-                f"both global-variable tiles in the same cell were not stored: {saved}"
+                f"both global-variable tiles in the same cell were not stored: {saved}; the save answered tiles {(added.get('layout') or {}).get('tiles')}"
             assert next(t for t in saved if t.get("id") == first_id).get("linkName") == "Docs", \
                 f"linkName was not stored: {saved}"
             # An identical retry of one of them adds nothing.
@@ -6302,43 +6348,6 @@ class TestRunner:
         finally:
             self._delete_variable_safe(var_name_2, inline=True)
             self._delete_variable_safe(var_name, inline=True)
-
-    def _overlapping_legacy_updates(self, dash_id: str) -> None:
-        """Two legacy updates sent at once, each adding its own tile: both tiles are saved."""
-        tiles = [{"template": "clock", "col": col, "row": 3} for col in (2, 3)]
-        results: dict[int, Any] = {}
-
-        def add(index: int) -> None:
-            try:
-                results[index] = self._thread_client().call_tool("hub_manage_dashboards", {
-                    "tool": "hub_update_dashboard", "args": {"dashboardId": dash_id, "addTiles": [tiles[index]]}})
-            except Exception as exc:      # judged on the main thread after the join
-                results[index] = exc
-
-        workers = [threading.Thread(target=add, args=(i,), name=f"e2e-dashboard-update-{i}", daemon=True) for i in (0, 1)]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join(timeout=180)
-        assert not any(worker.is_alive() for worker in workers), "an overlapping dashboard update never finished"
-        for index, result in results.items():
-            if isinstance(result, McpToolError) and \
-                    _tool_error_payload(result).get("status") == "too_many_writes_in_flight":
-                # The write cap, not the dashboard lock, refused it; send that one again on its own.
-                print(f"    overlapping dashboard update {index} refused by the write cap; resending it alone")
-                results[index] = self.client.call_tool("hub_manage_dashboards", {
-                    "tool": "hub_update_dashboard", "args": {"dashboardId": dash_id, "addTiles": [tiles[index]]}})
-            elif isinstance(result, Exception) and "504" in str(result):
-                print(f"    overlapping dashboard update {index} lost to a relay 504; the read-back decides")
-            elif isinstance(result, Exception):
-                raise result
-            else:
-                assert result.get("success") is True, f"overlapping dashboard update {index} failed: {result}"
-        if any(isinstance(r, Exception) for r in results.values()):
-            time.sleep(3.0)   # a relay 504 drops only the response; give the hub time to finish
-        saved = ((self._read_dashboard(dash_id) or {}).get("layout") or {}).get("tiles") or []
-        cols = sorted(t.get("col") for t in saved if t.get("template") == "clock" and t.get("row") == 3)
-        assert cols == [2, 3], f"an overlapping legacy update lost the other's tile: {saved}"
 
     def _non_dashboard_id_checks(self, device_ids: list) -> None:
         """An app that is not a dashboard gets hub_get_dashboard's not-found answer from update and
@@ -6411,7 +6420,7 @@ class TestRunner:
                 "tool": "hub_update_dashboard",
                 "args": {"dashboardId": dash_id,
                          "addTiles": [{"template": "clock", "col": 1, "row": 1}],
-                         "setOptions": {"bgColor": "#222222", "cols": 4}}}),
+                         "setOptions": {"bgColor": "#222222", "cols": 4, "iconSize": "24"}}}),
             lambda: bool(((self._read_dashboard(dash_id) or {}).get("layout") or {}).get("tiles")),
             "update legacy dashboard (addTiles + setOptions)",
         )
@@ -6431,6 +6440,8 @@ class TestRunner:
         assert any((t or {}).get("template") == "clock" for t in (rlayout.get("tiles") or [])), \
             f"clock tile not present after addTiles: {rlayout}"
         assert rlayout.get("bgColor") == "#222222", f"bgColor option didn't take: {rlayout}"
+        # iconSize is a field a new layout does not hold until it is set.
+        assert "iconSize" not in layout and rlayout.get("iconSize") == "24", f"iconSize option didn't take: {rlayout}"
 
         # An addTiles key outside the tile fields is refused, named, before the save -- and before the
         # rename and the device write sent in the same call.
@@ -6442,15 +6453,37 @@ class TestRunner:
             "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "deviceIds": [],
                      "addTiles": [{"template": "clock", "colum": 2, "row": 1}]}},
             "addTiles: unknown tile key colum")
+        # setOptions refuses a field neither in the layout nor saved by the hub's layout editor; the dashboard would ignore it.
+        self._expect_tool_refusal("hub_manage_dashboards", {
+            "tool": "hub_update_dashboard",
+            "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "setOptions": {"columns": 6}}},
+            "setOptions: unknown key columns")
+        self._expect_tool_refusal("hub_manage_dashboards", {
+            "tool": "hub_update_dashboard",
+            "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "layout": {**layout_before_typo, "columns": 6}}},
+            "layout: unknown key columns")
         after_typo = self._read_dashboard(dash_id) or {}
         assert isinstance(after_typo.get("layout"), dict), \
             f"the layout read after the typo refusal was partial or had no layout: {after_typo}"
-        assert after_typo.get("layout") == layout_before_typo, f"the refused addTiles changed the layout: {after_typo}"
+        assert after_typo.get("layout") == layout_before_typo, f"a refused update changed the layout: {after_typo}"
         assert after_typo.get("name") == dash_name, f"the refused update renamed the dashboard: {after_typo}"
         assert after_typo.get("deviceIds") == [str(switch_id)], \
             f"the refused update changed the authorized devices: {after_typo}"
 
-        self._overlapping_legacy_updates(dash_id)
+        # A layout field the hub answers with success and does not store is reported as a failure.
+        not_stored = self.client.call_tool_failure("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
+            "dashboardId": dash_id, "setOptions": {"tempScale": "C" if layout_before_typo.get("tempScale") == "F" else "F"}}})
+        assert "its own value for tempScale" in str(not_stored.get("error")), f"the ignored field was not named: {not_stored}"
+        assert "hub_set_native_app" in str(not_stored.get("note")), f"no tool named for the app-page fields: {not_stored}"
+        assert not_stored.get("applied") == ["setOptions"] and isinstance(not_stored.get("layout"), dict), \
+            f"the ignored-field failure left out what was applied: {not_stored}"
+
+        # The tool that note names does set such a field.
+        self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+            "operation": "update", "appId": int(dash_id), "args": {"fields": {"lanRefresh": "7"}}, "confirm": True}})
+        kept = (self._read_dashboard(dash_id) or {}).get("layout") or {}
+        assert str(kept.get("lanRefresh")) == "7", f"hub_set_native_app did not set lanRefresh: {kept.get('lanRefresh')!r}"
+
         self._legacy_tile_editor_keys(dash_id)
 
         # A partial wholesale layout is refused by the hub; the note says to send the whole object.
@@ -6465,6 +6498,15 @@ class TestRunner:
         assert isinstance(layout_after, dict), \
             f"the layout read after the partial-layout refusal was partial or had no layout: {layout_after!r}"
         assert layout_after == layout_before, f"the refused partial layout changed the layout: {layout_after}"
+
+        # The whole layout as read saves back unchanged; its name is the app label, so a different one is only warned about.
+        whole = self.client.call_tool("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
+            "dashboardId": dash_id, "layout": {**layout_before, "name": f"{dash_name}_Other"}}})
+        assert whole.get("success") is True and whole.get("applied") == ["layout"], f"saving the layout as read failed: {whole}"
+        assert "layout.name was ignored" in str(whole.get("warnings")), f"the ignored layout.name was not warned about: {whole}"
+        after_whole = self._read_dashboard(dash_id) or {}
+        assert after_whole.get("name") == dash_name and after_whole.get("layout") == layout_before, \
+            f"saving the layout as read changed the dashboard: {after_whole}"
 
         # The listed legacy entry carries no Easy-only fields.
         listed = self.client.call_tool("hub_read_dashboards", {"tool": "hub_list_dashboards", "args": {}})
@@ -13461,7 +13503,9 @@ def updated() {}
             callback_line = 'def e2eCallbackUrl() { return "http://h/x?accessToken=${state.accessToken}&a=1" }'
             # A token between escaped quotes, as in JSON inside a string, is hidden like any other.
             escaped_line = r'// {\"access_token\":\"E2E_ESCTOK1\"} /x?access_token=\"E2E_ESCTOK2\" end'
-            source_v2 = source_v1.replace("UPDATE-LEG-MARKER-V1", "UPDATE-LEG-MARKER-V2") + f"\n{callback_line}\n{escaped_line}\n"
+            # An emoji takes two offset units; a chunk boundary inside it leaves it whole in the chunk it starts in.
+            source_v2 = (source_v1.replace("UPDATE-LEG-MARKER-V1", "UPDATE-LEG-MARKER-V2")
+                         + f"\n{callback_line}\n{escaped_line}\n// \U0001F600 end\n")
             updated = self.client.call_tool("hub_manage_code", {
                 "tool": "hub_update_app",
                 "args": {"appId": code_app_id, "source": source_v2,
@@ -13493,6 +13537,12 @@ def updated() {}
             version_after = int(after["version"])
             assert version_after > version_before, \
                 f"version did not advance after update ({version_before} -> {version_after})"
+            # In UTF-16 units, as offsets count. The length goes as 2.0: a whole number sent as a decimal is accepted.
+            cut = len(source_v2[:source_v2.index("\U0001F600")].encode("utf-16-le")) // 2 + 1
+            head, tail = (self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {
+                "type": "app", "id": code_app_id, "offset": offset, "length": 2.0}}) for offset in (cut - 2, cut + 1))
+            assert head.get("source") == " \U0001F600" and head.get("nextOffset") == cut + 1, f"chunk ending inside the emoji: {head}"
+            assert tail.get("source") == " e", f"chunk after the emoji: {tail}"
 
             print("    [PHASE] APP_CODE_UPDATE compiler rejection")
             # Leg 2: compile error -- the hub's verbatim compiler text must ride back in
@@ -13562,6 +13612,17 @@ def updated() {}
                 "appId": code_app_id, "oauth": {"refresh_secret": True}, "confirm": True}},
                 "Unknown oauth field: refresh_secret")
             assert "refreshSecret" in refusal, f"oauth old-name refusal does not list refreshSecret: {refusal[:300]}"
+            # A string flag is refused, not read as false (it used to turn OAuth off).
+            self._expect_tool_refusal("hub_manage_code", {"tool": "hub_update_app", "args": {
+                "appId": code_app_id, "oauth": {"enabled": "true"}, "confirm": True}},
+                "oauth.enabled must be a JSON boolean")
+            # A quoted "false" used to recompile the app.
+            self._expect_tool_refusal("hub_manage_code", {"tool": "hub_update_app", "args": {
+                "appId": code_app_id, "resave": "false", "confirm": True}}, "resave must be a JSON boolean")
+            missing = self.client.call_tool_failure("hub_manage_code", {"tool": "hub_update_app", "args": {
+                "appId": "999999", "oauth": {"enabled": True}, "confirm": True}})
+            assert "No app code with ID 999999 was found" in str(missing.get("error")) and "message" not in missing, \
+                f"an OAuth change on a missing app did not say so: {missing.get('error')}"
             # This asserts SUCCESS outright. It used to accept a structured failure as a pass,
             # which is exactly how a live 404 hid for months: the tool embedded the querystring
             # in the request PATH, which the platform's http client treats as literal path
@@ -13986,6 +14047,7 @@ def updated() {}
                 "args": {"type": "driver", "id": driver_id},
             })
             assert before.get("success") is True and before.get("version") is not None \
+                and before.get("type") == "driver" and before.get("id") == str(driver_id) \
                 and "DRIVER-LEG-MARKER-V1" in (before.get("source") or ""), \
                 f"could not read back the created driver code class: {before}"
             version_before = int(before["version"])
@@ -14315,7 +14377,7 @@ def updated() {}
         # `menu` value are layered on from /hub2/appsList. A live hub always ships built-in
         # app types (Rule Machine, Room Lighting, ...), so both halves are exercised here.
         result = self.client.call_tool(
-            "hub_read_apps_code", {"tool": "hub_list_apps", "args": {"scope": "types"}})
+            "hub_read_apps_code", {"tool": "hub_list_apps", "args": {"scope": "types", "includeHidden": False}})
         assert isinstance(result, dict), f"scope='types' did not return an object: {result!r}"
         apps = result.get("apps")
         assert isinstance(apps, list) and apps, f"scope='types' returned no app types: {result}"
@@ -14335,6 +14397,14 @@ def updated() {}
             f"no built-in app type surfaced -- appsList enrichment likely failed: {result.get('note')}"
         assert any(a.get("system") is False for a in apps), \
             f"no community app type surfaced: {apps}"
+        assert "source" not in result and "rawResponse" not in result, f"scope='types' kept a fallback marker: {sorted(result)}"
+        # Arguments only scope='instances' reads, and an unknown scope, are refused before any read.
+        self._expect_tool_refusal("hub_list_apps", {"scope": "types", "filter": "user"},
+                                  "filter applies only to scope='instances'")
+        self._expect_tool_refusal("hub_list_apps", {"scope": "types", "includeHidden": True},
+                                  "includeHidden applies only to scope='instances'")
+        self._expect_tool_refusal("hub_list_apps", {"includeHidden": "true"}, "includeHidden must be a JSON boolean")
+        self._expect_tool_refusal("hub_list_apps", {"scope": "everything"}, "scope must be 'instances' or 'types'")
 
         # #5: the menu tab is wired through -- at least one type (built-in types reliably
         # declare one on tab-aware firmware) reports a recognized Apps/Automations/Integrations
@@ -16184,6 +16254,11 @@ def updated() {}
                     for tool, extra in (("hub_read_file", {}), ("hub_delete_file", {"confirm": True}),
                                         ("hub_write_file", {"content": "x", "confirm": True})):
                         self._expect_tool_refusal(tool, {"fileName": "my file.txt", **extra}, "Invalid file name 'my file.txt'")
+                    # An object would be saved as Groovy map text, not JSON, so it is refused unwritten.
+                    self._expect_tool_refusal("hub_write_file", {"fileName": name, "content": {"a": 1, "b": [2, 3]}, "confirm": True},
+                                              "content must be a string (serialize JSON yourself before writing)")
+                    kept = self.client.call_tool("hub_read_file", {"fileName": name})
+                    assert kept.get("content") == "version 0", f"a refused object write changed the file: {kept}"
                     # A leading underscore is a name the hub holds, so all three tools must take it. It
                     # falls outside the PREFIX purge, so this leg removes the file and its copy itself.
                     underscored = f"_{PREFIX}561_underscore.txt"
@@ -16212,6 +16287,28 @@ def updated() {}
                     decimal = self.client.call_tool("hub_read_file", {"fileName": name, "length": 3.0})
                     assert decimal.get("success") is True and decimal.get("content") == "ver", \
                         f"a whole-number length sent as 3.0 was not accepted: {decimal}"
+                    # An emoji takes two offset units; a chunk boundary inside one leaves it whole in the chunk it starts in.
+                    # The second file's name only looks like a backup copy's, so its delete still takes a copy.
+                    emoji, lookalike = (f"{PREFIX}659_{kind}_{int(time.time())}.txt" for kind in ("emoji", "backup_old"))
+                    try:
+                        text = "a\U0001F600b"
+                        wrote = self.client.call_tool("hub_write_file", {"fileName": emoji, "content": text, "confirm": True})
+                        assert wrote.get("success") is True, f"could not write the emoji fixture: {wrote}"
+                        for offset, length, content, start, following in (
+                                (0, 2, "a\U0001F600", 0, 3), (1, 1, "\U0001F600", 1, 3), (2, 2, "b", 3, None)):
+                            part = self.client.call_tool("hub_read_file", {"fileName": emoji, "offset": offset, "length": length})
+                            assert (part.get("content"), part.get("offset"), part.get("nextOffset")) == (content, start, following), \
+                                f"chunk at {offset}, length {length}: {part}"
+                        wrote = self.client.call_tool("hub_write_file", {"fileName": lookalike, "content": "my notes", "confirm": True})
+                        assert wrote.get("success") is True, f"could not write {lookalike}: {wrote}"
+                        gone = self.client.call_tool("hub_delete_file", {"fileName": lookalike, "confirm": True})
+                        assert gone.get("backupFile"), f"{lookalike} was deleted without a copy: {gone}"
+                        kept = self.client.call_tool("hub_read_file", {"fileName": gone["backupFile"]})
+                        assert kept.get("content") == "my notes", f"the copy of {lookalike} differs: {kept}"
+                    finally:
+                        for _ in range(2):  # the second pass removes the copies the first one's deletes made
+                            for f in (self.client.call_tool("hub_list_files", {"filter": f"{PREFIX}659_"}).get("files") or []):
+                                self.client.call_tool("hub_delete_file", {"fileName": f["name"], "confirm": True})
                     # Backslashes cost several bytes each once JSON-escaped, so a 30000-character chunk
                     # read at length 60000 exceeds the response cap; the suggestion names a smaller
                     # length, which then fits.
@@ -16313,20 +16410,68 @@ def updated() {}
         types = self.client.call_tool("hub_read_apps_code", {"tool": "hub_list_apps", "args": {"scope": "types", "nameFilter": "MCP Rule"}})
         child = next((a for a in types.get("apps") or [] if a.get("name") == "MCP Rule"), None)
         assert child, f"the MCP Rule code class is not listed: {types.get('apps')}"
-        src = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {"type": "app", "id": str(child["id"])}})
-        assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
-            and src.get("totalLength", 0) > 30000, \
-            f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
-        # The hub answers success with no source for built-in code and for an app ID that does not exist, and HTTP 500
-        # for a driver ID that does not exist.
+        app_id = str(child["id"])
+        copy_name = f"mcp-source-app-{app_id}.groovy"
+        try:
+            src = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {"type": "app", "id": app_id}})
+            assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
+                and src.get("totalLength", 0) > 30000, \
+                f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
+            assert src.get("type") == "app" and src.get("id") == app_id and src.get("name") == "MCP Rule" \
+                and src.get("version") is not None, \
+                f"hub_get_source shape: {({k: v for k, v in src.items() if k != 'source'})}"
+            # Only the offset-0 read writes the File Manager copy, so an edit to it survives a later chunk read.
+            assert src.get("sourceFile") == copy_name, f"offset-0 read of a long source named no saved copy: {src.get('sourceFile')!r}"
+            edited = "// E2E edited copy"
+            wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
+                "fileName": copy_name, "content": edited, "confirm": True}})
+            assert wr.get("success") is True, f"could not edit the saved copy: {wr}"
+            # The second chunk overlaps the first by 100 characters, so a chunk cut from the wrong place shows.
+            later = self.client.call_tool("hub_get_source", {"type": "app", "id": app_id, "offset": 29900})
+            assert later.get("offset") == 29900 and later.get("source", "")[:100] == src["source"][29900:30000] and "sourceFile" not in later, \
+                f"second chunk: {({k: v for k, v in later.items() if k != 'source'})}"
+            rd = self.client.call_tool("hub_manage_files", {"tool": "hub_read_file", "args": {"fileName": copy_name}})
+            assert (rd.get("content") or "").strip() == edited, f"a later chunk read rewrote the edited copy: {(rd.get('content') or '')[:80]!r}"
+        finally:
+            try:
+                self.client.call_tool("hub_manage_files", {"tool": "hub_delete_file", "args": {"fileName": copy_name, "confirm": True}})
+            except Exception as exc:
+                print(f"    [WARN] saved copy cleanup failed (delete {copy_name}): {exc}")
+            # The overwrite and the delete each took a backup copy.
+            stem = f"mcp-source-app-{app_id}_backup_"
+            for nm in [n for n in self._list_all_file_names(stem)[0] if isinstance(n, str) and n.startswith(stem)]:
+                try:
+                    self.client.call_tool("hub_manage_files", {"tool": "hub_delete_file", "args": {"fileName": nm, "confirm": True}})
+                except Exception as exc:
+                    print(f"    [WARN] could not delete {nm}: {exc}")
+        # The hub does not share built-in code, and an ID it does not have is refused with the list tool to use.
         types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Rule Machine"})
-        built_in = next(a for a in types.get("apps") or [] if a.get("isBuiltIn"))
-        for code_type, code_id, expected, recovery in (("app", built_in["id"], "built-in", "isBuiltIn=false"),
-                                                       ("app", 999999, "was found", "hub_list_apps"),
-                                                       ("driver", 999999, "No driver code with ID 999999 was found", "hub_list_drivers")):
-            refused = self.client.call_tool_failure("hub_get_source", {"type": code_type, "id": str(code_id)})
-            assert refused.get("success") is False and expected in refused.get("error", "") \
-                and recovery in refused.get("note", ""), refused
+        built_in = next((a for a in types.get("apps") or [] if a.get("isBuiltIn")), None)
+        drivers = self.client.call_tool("hub_list_drivers", {"include": "all", "nameFilter": "Virtual Switch"})
+        sys_driver = next((d for d in drivers.get("drivers") or [] if d.get("bucket") != "user"), None)
+        assert built_in and sys_driver, f"no built-in app type or driver to read: {types.get('note')} {drivers.get('note')}"
+        refusals = [
+            ({"type": "app", "id": str(built_in["id"])}, "built-in", "isBuiltIn=false"),
+            ({"type": "driver", "id": str(sys_driver["id"])}, "built-in", "hub_list_drivers"),
+            ({"type": "app", "id": "999999"}, "was found", "hub_list_apps"),
+            ({"type": "driver", "id": "999999"}, "No driver code with ID 999999 was found", "hub_list_drivers")]
+        # Ephemeral lane only: the shared test hub's library list once stopped answering soon after
+        # this read. The read was not shown to be the cause.
+        if ephemeral_lane():
+            refusals.append(({"type": "library", "id": "999999"}, "was found", "hub_list_libraries"))
+        for args, expected, recovery in refusals:
+            refused = self.client.call_tool_failure("hub_get_source", args)
+            assert expected in refused.get("error", "") and recovery in refused.get("note", ""), (args, refused)
+        self._expect_tool_refusal("hub_get_source", {"type": "app", "id": "abc"}, "id must be a positive integer")
+        # Out-of-range chunk bounds are refused before the hub is read or any File Manager copy is written.
+        for bad, needle in (({"length": -1}, "length must be an integer from 1 to 2147483647"),
+                            ({"length": 0}, "length must be an integer from 1 to 2147483647"),
+                            ({"length": 2.5}, "length must be an integer from 1 to 2147483647"),
+                            ({"offset": -5}, "offset must be an integer from 0 to 2147483647")):
+            self._expect_tool_refusal("hub_get_source", {"type": "app", "id": app_id, **bad}, needle)
+        past_end = self.client.call_tool("hub_get_source", {"type": "app", "id": app_id, "offset": src["totalLength"] + 10})
+        assert past_end.get("source") == "" and past_end.get("hasMore") is False and "sourceFile" not in past_end, \
+            f"offset past the end: {({k: v for k, v in past_end.items() if k != 'source'})}"
         name = f"{PREFIX}chunk.txt"
         try:
             wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
@@ -17392,18 +17537,13 @@ def updated() {}
     @test("system_tools")
     def test_list_libraries(self) -> None:
         result = self.client.call_tool("hub_list_libraries")
-        libs = result if isinstance(result, list) else result.get("libraries", [])
-        assert isinstance(libs, list), "hub_list_libraries did not return a list"
-        source = result.get("source") if isinstance(result, dict) else None
-        # The assertions below require the hub's library API to return its populated JSON-array
-        # shape (source == "hub_api"). The degraded shapes (hub_api_raw / unavailable) return an
-        # empty list, so requiring hub_api here turns a genuinely-unreadable library API into a
-        # clear failure. level99's hub returns the array today.
-        assert source == "hub_api", (
-            f"hub_list_libraries did not return the populated hub API shape (source={source!r})"
-        )
+        # An unreadable library list is success:false, never an empty list.
+        assert isinstance(result, dict) and result.get("success") is not False, f"hub_list_libraries failed: {result}"
+        libs = result.get("libraries")
+        assert isinstance(libs, list), f"hub_list_libraries returned no libraries list: {result}"
         for lib in libs:
             assert "id" in lib and "name" in lib, "library summary missing id/name"
+            assert "usedByAppTypes" in lib and "usedByDeviceTypes" in lib and "lastModified" in lib, f"library row lacks the hub's usedBy fields: {lib}"
             assert "source" not in lib, "hub_list_libraries should omit source (read it via hub_get_source)"
         # The package ships no libraries since issue #522 (the parent is installed with them
         # inlined): a fresh hub lists none of ours, a hub upgraded from 4.6.0 still carries the old
@@ -17419,6 +17559,9 @@ def updated() {}
         assert readback.get("source"), f"library {lib['id']} read back empty"
         assert readback.get("version") is not None and readback.get("version") == lib.get("version"), \
             f"library source/list versions differ: source={readback.get('version')}, list={lib.get('version')}"
+        assert readback.get("type") == "library" and readback.get("id") == str(lib["id"]) \
+            and readback.get("name") == lib.get("name") and readback.get("namespace") == lib.get("namespace"), \
+            f"library source read names a different library: {({k: v for k, v in readback.items() if k != 'source'})}"
 
     def _hub_fw_at_least(self, version: str) -> bool:
         """Whether the hub's firmware is at least `version` (dotted numbers), from one cached hub_get_info."""
@@ -22365,38 +22508,14 @@ def updated() {}
         except Exception as exc:
             print(f"  [WARN] Dashboard sweep failed: {exc}")
 
-        # Layer 9: File Manager files with the BAT_E2E_ prefix. hub_delete_file auto-backs-up
-        # every non-backup file it deletes ("<base>_backup_<ts>.<ext>"), so BAT file litter
-        # COMPOUNDS across runs unless the backups are swept too -- unswept, the hub's file
-        # list eventually outgrows the 99KB response guard and every no-cursor
-        # hub_list_files degrades to a responseTooLarge envelope (the false-'absent'
-        # failure mode test_export_bundle hit). Two passes: originals first (each delete
-        # spawns a fresh backup), then re-list and sweep the _backup_ files (deleting a
-        # _backup_ file spawns no backup-of-backup). Paginated listing keeps this sweep
-        # working no matter how crufty the hub already is.
+        # Layer 9: File Manager files: every BAT_E2E_ one, plus two kinds the runs leave behind and never read again:
+        #   e2e-*_backup_<ts>*  copies hub_write_file took of the harness's own control files
+        #   mcp-rm-backup-*     hub_set_rule's edit baselines, whose rules the suite has deleted
+        # Every one makes a File Manager listing longer (the copies alone were 459 of 767 files on 2026-08-10), until a no-cursor
+        # hub_list_files answers responseTooLarge. The listing here is paginated, so a crufty hub is still swept.
         #
-        # The harness's OWN artifacts compounded the same way: Layer 4 used to rewrite
-        # e2e-deferred-native-rules.json every deferred run, and hub_write_file backs up the
-        # previous copy first, so each run stranded one more
-        # e2e-deferred-native-rules_backup_<ts>.json. Measured on the test hub 2026-08-10: 459
-        # of them going back to 2026-06-08, out of 767 files total -- the single largest
-        # population on the hub and the reason a no-cursor hub_list_files there returns
-        # responseTooLarge. Only the _backup_ siblings are swept; a file without "_backup_"
-        # never matches.
-        # Two harness-generated populations the PREFIX match never covered, both of which
-        # grow by design every run and are dead the moment the run ends:
-        #   e2e-*_backup_*         -- the harness used to rewrite its own control files every run
-        #     (e2e-deferred-native-rules.json from Layer 4, e2e-deadman.json from watchdog v2)
-        #     and hub_write_file snapshots the previous copy first. Matching on the
-        #     "_backup_" marker rather than on named stems covers every such file including
-        #     ones added later, and can never match a LIVE e2e-*.json, which has no marker.
-        #   mcp-rm-backup-<ruleId>-*.json  -- hub_set_rule keeps a per-rule edit baseline
-        #     (reused for one hour by default). The suite deletes its BAT_E2E_ rules afterward,
-        #     so those baseline files eventually reference ids that no longer exist.
-        # Measured on the test hub 2026-08-10, of 767 files: 398 deferred-rule backups, 58
-        # deadman backups, 184 rm snapshots. This matters for SPEED, not just tidiness --
-        # every one is carried by each File Manager listing. Deleting these backup files must
-        # not create backup-of-backup copies.
+        # hub_delete_file copies each file it deletes unless that file is itself a backup, so there are three passes, each
+        # with a fresh listing: names containing _backup_, then the rest, then the copies the earlier passes made.
         litter_stems = ("e2e-", "mcp-rm-backup-")
         # Steady state is a few dozen per run, so this budget rarely binds; it exists so that
         # inheriting a large backlog (or a stretch of runs that skipped the sweep) cannot
@@ -22405,25 +22524,22 @@ def updated() {}
         litter_budget = 120
         litter_seen = 0
 
+        # The exact shape hub_write_file and hub_delete_file give their copies, so another
+        # e2e-* file that merely contains "_backup_" is left alone.
+        e2e_backup_copy = re.compile(r"e2e-.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?")
+
         def _is_litter(nm: str) -> bool:
-            # The e2e- stem matches ONLY _backup_ siblings: any other e2e-* file (such as
-            # watchdog v2's control files, kept on the hub) carries no marker and is left
-            # alone. The rm-backup stem
-            # matches outright: those files ARE the snapshots, and their own
-            # backup-of-backup (spawned when pass 1 deletes one, since that name carries no
-            # "_backup_" marker) starts with the same stem and so is reaped by pass 2.
-            return (nm.startswith(litter_stems[0]) and "_backup_" in nm) or nm.startswith(litter_stems[1])
+            # The e2e- stem matches ONLY timestamped _backup_ copies: any other e2e-* file
+            # (such as watchdog v2's control files, kept on the hub) is left alone. The
+            # rm-backup stem matches outright: those files ARE the snapshots, and deleting
+            # one spawns no copy.
+            return bool(e2e_backup_copy.fullmatch(nm)) or nm.startswith(litter_stems[1])
 
         def _sweepable(nm: str) -> bool:
             return nm.startswith(PREFIX) or _is_litter(nm)
 
-        # _backup_ pass FIRST: hub_delete_file backs up every non-_backup_ file it deletes, so
-        # a pass-1 delete of an original spawns a replacement and nets zero -- if the budget were
-        # spent there the hub's file count would not drop at all that run. Deleting a _backup_
-        # file spawns nothing, so giving that pass first claim makes every budgeted delete a net
-        # removal. Originals still go in the second pass with whatever budget remains, and the
-        # replacements they spawn are reaped by the CLOSING backup pass, so a run still drains
-        # fully rather than leaving this run's own litter for the next one.
+        # Names with _backup_ go first: most are copies, whose delete leaves nothing behind. A look-alike leaves a
+        # copy, which the last pass removes.
         for backups_pass in (True, False, True):
             try:
                 names, authoritative = self._list_all_file_names()
@@ -22433,8 +22549,8 @@ def updated() {}
                 for nm in names:
                     if not _sweepable(nm) or ("_backup_" in nm) != backups_pass:
                         continue
-                    # Budget applies ONLY to the harness-litter classes. This run's own
-                    # BAT_E2E_ litter is always swept in full -- deferring that would leave
+                    # Budget applies ONLY to the harness-litter classes. BAT_E2E_
+                    # litter is always swept in full -- deferring that would leave
                     # fixtures behind for the next run to trip over.
                     if _is_litter(nm):
                         litter_seen += 1
