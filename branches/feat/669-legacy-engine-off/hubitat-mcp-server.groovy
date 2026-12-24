@@ -2456,7 +2456,7 @@ def toolGetVisualRule(args) {
     return out
 }
 def toolSetVisualRule(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     String name = args?.name?.toString()?.trim()
     Map doc = args?.definition != null ? _vrbDocument(args.definition) : null
     String ruleJson = doc != null ? groovy.json.JsonOutput.toJson(doc) : null
@@ -7361,11 +7361,11 @@ def toolCallZwave(args) {
                             note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE, then save it with action='local_backup_download'.", response: resp]
                 case "local_backup_download":
                     if (!args.jobId) throw new IllegalArgumentException("local_backup_download requires jobId (the jobId from local_backup_create).")
-                    if (!args.confirm) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
+                    if (args.confirm != true) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
                     return _zwaveBackupDownload(args.jobId.toString())
                 case "local_backup_import":
                     if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
-                    if (!args.confirm) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
+                    if (args.confirm != true) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
                     return _zwaveBackupImport(args.backupUrl.toString())
                 case "local_backup_keys":
                     if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")
@@ -12968,9 +12968,9 @@ def toolCallDeviceSwap(args) {
     boolean reviewOnly = args?.review == true
     if (!reviewOnly) {
         try {
-            requireDestructiveConfirm(args?.confirm as Boolean)
+            requireDestructiveConfirm(args?.confirm)
         } catch (IllegalArgumentException e) {
-            if (args?.confirm as Boolean) throw e
+            if (args?.confirm == true) throw e
             throw new IllegalArgumentException("${e.message} Or pass review: true to preview the swap without changing anything.".toString())
         }
     }
@@ -13614,6 +13614,7 @@ def _toolDisplayMeta_partVirtualDevices() {
         hub_manage_virtual_device: [title: "Manage Virtual Device", summary: "Create or delete an MCP-managed virtual device."]
     ]
 }
+private List _hubVarNeedles(name) { ["\"${name}\"".toString(), "%${name}%".toString()] }
 private boolean _refreshHubVarInUseRegistrations() {
     if (!_legacyEngineShown() && getChildApps()) return true
     Set<String> currentVars = [] as Set
@@ -13632,8 +13633,7 @@ private boolean _refreshHubVarInUseRegistrations() {
                 if (ruleData) {
                     def serialized = groovy.json.JsonOutput.toJson(ruleData)
                     hubVarNames.each { varName ->
-                        def needle = "\"${varName}\""
-                        if (serialized?.contains(needle)) currentVars << varName
+                        if (_hubVarNeedles(varName).any { serialized?.contains(it) }) currentVars << varName
                     }
                 }
             }
@@ -14405,7 +14405,7 @@ def toolCreateConnector(args) {
     }.call(null)
 }
 def toolRemoveConnector(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     def name = args?.name?.toString()?.trim()
     if (!name) throw new IllegalArgumentException("Variable name is required")
     boolean force = args?.force == true
@@ -14878,7 +14878,7 @@ private List _meshSharedHubVarNames() {
 }
 def toolDeleteHubVariable(args) {
     return { wrapped ->
-        requireDestructiveConfirm(args?.confirm as Boolean)
+        requireDestructiveConfirm(args?.confirm)
         def varName = args?.name?.toString()?.trim()
         if (!varName) throw new IllegalArgumentException("name is required")
         def force = args?.force == true
@@ -14894,7 +14894,7 @@ def toolDeleteHubVariable(args) {
         }
         def consumers = []
         try {
-            def needles = ["\"${varName}\"".toString(), "%${varName}%".toString()]
+            def needles = _hubVarNeedles(varName)
             if (legacyShown) getChildApps()?.each { child ->
                 def ruleData = null
                 try { ruleData = child.getRuleData() } catch (Exception e) {   }
@@ -15338,7 +15338,7 @@ def toolUpdateRule(ruleId, args, String customEngineMode = "full") {
     ]
 }
 def toolDeleteRule(args) {
-    if (!args.confirm) {
+    if (args.confirm != true) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to delete a rule. This action is IRREVERSIBLE.")
     }
     def childApp = getChildAppById(args.ruleId)
@@ -19810,7 +19810,7 @@ private void _appClonerClickClone(Integer clonerAppId, String referrer, String c
     }
 }
 def toolCloneNativeApp(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     def _srcRaw = (args?.sourceAppId != null) ? args.sourceAppId : args?.appId
     if (_srcRaw == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
     def sourceAppId = normalizeRuleId(_srcRaw)
@@ -19984,7 +19984,7 @@ private String _appClonerExtractJsonFromResponse(String responseBody) {
     return null
 }
 def toolImportNativeApp(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     if (args?.parentHintAppId == null) {
         throw new IllegalArgumentException("parentHintAppId is required (any existing rule's id under the target parent — used to seed the cloner)")
     }
@@ -21098,7 +21098,7 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
     Map args = _mrtrLeafArguments(rec.outerTool?.toString(), rec.leafTool?.toString(), outerArgs) as Map
     Map cp = (rec.checkpoint instanceof Map) ? _mrtrCopyMap(rec.checkpoint as Map) : null
     if (cp == null) {
-        requireDestructiveConfirm(args?.confirm as Boolean)
+        requireDestructiveConfirm(args?.confirm)
         def rawSource = (args?.sourceAppId != null) ? args.sourceAppId : args?.appId
         if (rawSource == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
         Integer sourceAppId = normalizeRuleId(rawSource)
@@ -21181,7 +21181,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
     Map args = _mrtrLeafArguments(rec.outerTool?.toString(), rec.leafTool?.toString(), outerArgs) as Map
     Map cp = (rec.checkpoint instanceof Map) ? _mrtrCopyMap(rec.checkpoint as Map) : null
     if (cp == null) {
-        requireDestructiveConfirm(args?.confirm as Boolean)
+        requireDestructiveConfirm(args?.confirm)
         if (args?.parentHintAppId == null) {
             throw new IllegalArgumentException("parentHintAppId is required (any existing rule's id under the target parent — used to seed the cloner)")
         }
@@ -23621,7 +23621,7 @@ private String _naRowNames(List rows) {
     rows.take(20).collect { "${it.id} '${stripAppConfigHtml(it.label ?: it.name)}'" }.join(', ') + (rows.size() > 20 ? ' and more' : '')
 }
 def toolDeleteNativeApp(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     if (args?.appId == null) throw new IllegalArgumentException("appId is required")
     def appId = normalizeRuleId(args.appId)
     _requireUnprotectedAppDeletion(appId)
@@ -27647,7 +27647,7 @@ def clientAccessPage(params) {
         section("Tools") {
             paragraph _wrappedEnumOptionsStyle() + "Pick every tool this client may call."
             input "clientTools_${id}", "enum", title: "Tools this client can call", multiple: true, required: false,
-                  options: _grantableToolOptions(), submitOnChange: true
+                  options: _clientToolOptions(id), submitOnChange: true
             input "clientToolsAll_${id}", "button", title: "Select all tools"
             input "clientToolsNone_${id}", "button", title: "Deselect all tools"
             paragraph "Every tool that could be granted was on when this token was created; untick what this client should not have. A tool added by a later update stays off for this client until you turn it on here. ${_alwaysGrantedToolNames().sort().join(' and ')} are always included, even with Read off: they only serve documentation and search the tools this client can already see. These tools work only with the main token and cannot be granted: ${_ungrantableToolNames().sort().join(', ')}. A client token also cannot read or change this MCP Rule Server app itself."
@@ -27812,7 +27812,12 @@ Map _clientAccessWrites(String id, Map access) {
     return writes
 }
 private void _selectAllClientTools(String id) {
-    app.updateSetting("clientTools_${id}".toString(), [type: "enum", value: _grantableToolOptions().keySet() as List])
+    app.updateSetting("clientTools_${id}".toString(), [type: "enum", value: _clientToolOptions(id).keySet() as List])
+}
+private Map _clientToolOptions(String id) { _withSavedLegacy(_clientSetting(id, "clientTools"), _grantableToolOptions()) }
+private Map _withSavedLegacy(saved, Map options) {
+    [saved].flatten().each { if (it && _isLegacyEngineTool(it as String) && !options.containsKey(it)) options.put(it as String, it as String) }
+    return options
 }
 private Map _grantableToolOptions() {
     def meta = getToolDisplayMeta()
@@ -28071,10 +28076,7 @@ def buildOverrideOptions() {
     def tools = getAllToolDefinitions()*.name.findAll { !gwConfig.containsKey(it) }.sort().collectEntries { toolName ->
         [(toolName): overrideOptionLabel(toolName, displayMeta[toolName], readOnlyNames.contains(toolName))]
     }
-    [[settings.disabled_gateways, gateways], [settings.disabled_tools, tools]].each { saved, options ->
-        saved?.each { if (_isLegacyEngineTool(it as String) && !options.containsKey(it)) options.put(it as String, it as String) }
-    }
-    return [gateways: gateways, tools: tools]
+    return [gateways: _withSavedLegacy(settings.disabled_gateways, gateways), tools: _withSavedLegacy(settings.disabled_tools, tools)]
 }
 def overrideOptionLabel(String name, Map meta, boolean isReadOnly) {
     def title = meta?.title ?: name
@@ -33779,8 +33781,8 @@ def _postMultipartBackup(String path, String field, String fileName, byte[] file
     }
     return result
 }
-def requireDestructiveConfirm(Boolean confirmParam) {
-    if (!confirmParam) {
+def requireDestructiveConfirm(confirmParam) {
+    if (confirmParam != true) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to use this tool. Did you create a backup with hub_create_backup first? Review the tool description for the mandatory pre-flight checklist, or call hub_get_tool_guide for the tool's full reference.")
     }
     if (state.lastBackupTimestamp && (now() - state.lastBackupTimestamp) <= 86400000) return
