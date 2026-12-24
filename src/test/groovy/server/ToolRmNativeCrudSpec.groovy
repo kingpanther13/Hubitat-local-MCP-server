@@ -577,6 +577,26 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.content.contains('native names')
     }
 
+    def "a native-app delete whose request fails says it may have landed and keeps the backup"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/200') { params -> ruleConfigJson(200, "to-delete") }
+        hubGet.register('/installedapp/statusJson/200') { params -> statusJson(200) }
+        def files = [:]
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> files.put(fn, b) }
+        script.metaClass.downloadHubFile = { String fn -> files.get(fn) }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('Read timed out')
+        result.note.contains('may have landed')
+        result.backup?.backupKey?.startsWith('rm-rule_200_')
+    }
+
     def "delete_rm_rule snapshots, then force-deletes when force=true"() {
         given:
         enableWrite()
@@ -771,6 +791,36 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         force << [false, true]
     }
 
+    @Unroll
+    def "hub_delete_native_app via dispatch refuses an app with only #children and offers force (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        def config = new groovy.json.JsonSlurper().parseText(ruleConfigJson(201, "parent")) + rows
+        hubGet.register('/installedapp/configure/json/201') { params -> JsonOutput.toJson(config) }
+        List deletes = []
+        hubGet.register('/installedapp/delete/201') { params -> deletes << 'soft'; JsonOutput.toJson([success: true]) }
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << fn }
+
+        when:
+        def response = mcpDriver.callTool('hub_delete_native_app', [appId: 201, confirm: true])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        inner.error.contains("App 201 has ${children}. The hub would delete them with it")
+        inner.note.contains('Nothing was deleted')
+        inner.note.contains('force=true')
+        deletes.isEmpty()
+        uploads.isEmpty()
+
+        where:
+        useGateways | children                         | rows
+        true        | "1 child app(s): 251 'Desk'"     | [childApps: [[id: 251, label: 'Desk']], childDevices: []]
+        false       | "1 child device(s): 42 'Switch'" | [childApps: [], childDevices: [[id: 42, name: 'Switch']]]
+    }
+
     def "delete_rm_rule soft-delete surfaces hubMessage on refusal"() {
         given:
         enableWrite()
@@ -787,6 +837,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         result.success == false
         result.hubMessage?.contains("child devices")
+        result.error.contains("The hub refused to delete app") && result.error.contains("child devices")
         result.note?.contains("force=true")
         result.backup != null
     }
@@ -2293,6 +2344,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.note.contains(restores)
         // An in-place restore refuses a disabled rule, so the note names the step.
         result.note.contains('enable it with hub_set_app_disabled') == enableFirst
+        result.note.contains('which disables it again') == (enableFirst && type.startsWith('Visual'))
 
         where:
         namespace | type                  | disabled || restores                            | enableFirst
@@ -2300,30 +2352,25 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'hubitat' | 'Button Rule-5.1'     | false    || 'brings the state back'             | false
         'hubitat' | 'Button Rule-5.1'     | true     || 'brings the state back'             | true
         'hubitat' | 'Visual Rule Builder 2.0' | false || "brings the rule's definition back" | false
+        'hubitat' | 'Visual Rule Builder 2.0' | true  || "brings the rule's definition back" | true
         'hubitat' | 'Notifier'            | true     || 'settings only'                     | false
         'someone' | 'Rule-5.1'            | false    || 'settings only'                     | false
     }
 
-    @spock.lang.Unroll
-    def "stateOnly clears nothing when a Visual Rule could not be brought back: #type, definition missing #missing"() {
+    def "stateOnly clears nothing when the backup says it cannot restore the Visual Rule"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + (missing ? [definitionMissing: true] : [:]) }
-        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: type]] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k', rollbackScope: 'This backup cannot restore rule 100: the rule had no document.'] }
+        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Visual Rule Builder 2.0']] }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 100, stateOnly: true, confirm: true])
 
         then:
         result.success == false
-        result.error.contains(text)
+        result.error.contains('the rule had no document')
         result.note.startsWith('Nothing was cleared')
         !hubGet.calls.any { it.path.contains('deleteState') }
-
-        where:
-        type                      | missing || text
-        'Visual Rule Builder 2.0' | true    || 'has no readable definition'
-        'Visual Rule Builder 1.0' | false   || 'which the hub keeps read-only'
     }
 
     @spock.lang.Unroll
@@ -2378,7 +2425,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             [[inPlaceOnly: true], "backupKey='k'", true],
             [[inPlaceOnly: true, nativeExportSkipped: 'cloner failed'], 'no App Cloner copy (cloner failed)', true],
             [[settingsOnly: true], 'add the app again (a built-in app with Add Built-In App, a user app from its code)', false],
-            [[definitionMissing: true], 'cannot bring it back', false]]].combinations()
+            [[rollbackScope: 'This backup cannot restore rule 100: the rule had no document.'], 'cannot restore rule 100', false]]].combinations()
     }
 
     def "stateOnly says nothing was cleared when its check of the rule fails"() {

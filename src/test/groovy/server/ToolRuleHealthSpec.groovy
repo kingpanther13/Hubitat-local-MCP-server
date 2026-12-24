@@ -903,21 +903,18 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     // ---------- Visual Rules and classic apps ----------
 
     @spock.lang.Unroll
-    def "a Visual Rule reports its own verdict, pause and name without rendering a page (#format, paused=#paused)"() {
+    def "a Visual Rule reports its own verdict, pause and name without rendering a page (paused=#paused)"() {
         given:
         appType('Visual Rule Builder 2.0')
-        def payload = [name: 'Visual (Paused)', rulePaused: paused]
-        hubGet.register('/app/ruleBuilderJson/100') {
-            JsonOutput.toJson(format == 'vrb-classic' ? payload + [whenNodes: [], thenNodes: []] : [:])
-        }
-        hubGet.register('/app/ruleBuilder20Json/100') { JsonOutput.toJson(payload + [ruleJson: [:], validationErrors: []]) }
+        hubGet.register('/app/ruleBuilderJson/100') { '{}' }
+        hubGet.register('/app/ruleBuilder20Json/100') { JsonOutput.toJson([name: 'Visual (Paused)', rulePaused: paused, ruleJson: '{}', validationErrors: []]) }
         hubGet.register('/installedapp/statusJson/100') { statusJson(100, [:]) }
 
         when:
         def h = script._rmCheckRuleHealth(100)
 
         then:
-        h.ruleFormat == format
+        h.ruleFormat == 'vrb-graph'
         h.paused == paused
         h.label == 'Visual (Paused)'
         h.ok == true
@@ -926,11 +923,85 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         h.privateBoolean == null
 
         where:
-        format        | paused
-        'vrb-classic' | false
-        'vrb-classic' | true
-        'vrb-graph'   | false
-        'vrb-graph'   | true
+        paused << [false, true]
+    }
+
+    private void disabledVisualRule(String type, Closure state) {
+        appType(type)
+        hubGet.register('/app/ruleBuilder20Json/100') { '{"success":false,"message":"Internal error occurred"}' }
+        hubGet.register('/app/ruleBuilderJson/100') { state() }
+        hubGet.register('/installedapp/statusJson/100') {
+            JsonOutput.toJson([installedApp: [id: 100, label: "Hall <span class='text-red'>(Paused)</span>", disabled: true], appSettings: [], appState: []])
+        }
+    }
+
+    @spock.lang.Unroll
+    def "a disabled Visual Rule is checked from its stored state (#label)"() {
+        given:
+        disabledVisualRule('Visual Rule Builder 2.0') { JsonOutput.toJson(state) }
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.ruleFormat == 'vrb-graph'
+        h.disabled == true
+        h.unreadable == false
+        h.label == 'Hall'
+        h.broken == broken
+        h.ok == !broken
+        h.validationErrors == errors
+        errors.every { error -> h.issues.any { it.contains(error) } }
+
+        where:
+        label          | broken | errors                             | state
+        'valid'        | false  | []                                 | [ruleJson: '{"version":1}', rulePaused: true, validationErrors: []]
+        'errors'       | true   | ['Trigger device missing']         | [ruleJson: '{"version":1}', rulePaused: true, validationErrors: ['Trigger device missing']]
+        'never saved'  | true   | ['The rule has no saved document'] | [:]
+    }
+
+    def "a disabled Visual Rule Builder 1.0 rule is unreadable, not a healthy 2.0 rule"() {
+        given:
+        disabledVisualRule('Visual Rule Builder 1.0') { '{}' }
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.unreadable == true
+        h.ok == false
+        h.ruleFormat == null
+        h.disabled == true
+        h.issues.any { it.contains('Migrate a 1.0 rule') }
+    }
+
+    def "a disabled Visual Rule whose stored state cannot be read is unreadable, with the read's error"() {
+        given:
+        disabledVisualRule('Visual Rule Builder 2.0') { throw new RuntimeException('Read timed out') }
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.unreadable == true
+        h.ok == false
+        h.checkErrors.any { it.contains('Read timed out') }
+    }
+
+    def "a Visual Rule Builder 1.0 rule is unreadable and says it is not supported"() {
+        given: 'what the hub answers for one'
+        appType('Visual Rule Builder 1.0')
+        hubGet.register('/app/ruleBuilderJson/100') { JsonOutput.toJson([name: 'Old hall', whenNodes: [], thenNodes: [], elseNodes: [], rulePaused: false]) }
+        hubGet.register('/app/ruleBuilder20Json/100') { '{"success":false,"message":"Internal error occurred"}' }
+        hubGet.register('/installedapp/statusJson/100') { statusJson(100, [:]) }
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.unreadable == true
+        h.ok == false
+        h.issues.any { it.contains('Visual Rule Builder 1.0 rules are not supported') && it.contains('Migrate a 1.0 rule page') }
     }
 
     def "a graph Visual Rule with validation errors is broken"() {
