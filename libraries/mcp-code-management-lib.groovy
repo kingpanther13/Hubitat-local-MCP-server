@@ -2069,6 +2069,11 @@ private Map _updateAppOAuth(appId, oauth) {
             isSelf = true
         } else {
             def selfClassId = _resolveSelfAppClassId()
+            // Returned, not thrown, so a source this call already saved is still reported.
+            if (selfClassId == null && !settings.enableDeveloperMode) {
+                return [success: false, error: "The MCP server's own Apps Code ID could not be looked up, so app ${appId} may be the server itself.".toString(),
+                        note: "No OAuth change was made. Retry when hub_list_apps(scope='types') lists the MCP server's app."]
+            }
             if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
         }
         if (isSelf && !settings.enableDeveloperMode) {

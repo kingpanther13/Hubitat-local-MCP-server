@@ -2159,6 +2159,31 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         ex.message.contains("own OAuth")
     }
 
+    @spock.lang.Unroll
+    def "hub_update_app oauth with the server's own class id unknown: Developer Mode #devMode, lookup #label"() {
+        given:
+        enableWrite()
+        settingsMap.enableDeveloperMode = devMode
+        hubGet.register('/hub2/userAppTypes') { params -> lookup() }
+        hubGet.register('/app/updateOAuth') { params -> '{"success":true,"clientId":"c","clientSecret":"s"}' }
+
+        when:
+        def response = mcpDriver.callTool('hub_update_app', [appId: '42', oauth: [enabled: true, clientId: 'c', clientSecret: 's'], confirm: true])
+        def result = mcpDriver.parseInner(response)
+
+        then: 'without Developer Mode the change is refused and nothing is sent'
+        result.success == devMode
+        (response.result.isError == true) == !devMode
+        hubGet.calls.any { it.path == '/app/updateOAuth' } == devMode
+        devMode || (result.error.contains('could not be looked up') && result.note.contains('No OAuth change was made'))
+
+        where:
+        devMode | label                  | lookup
+        false   | 'fails'                | { -> throw new RuntimeException('HTTP 500') }
+        false   | 'lacks the MCP server' | { -> '[{"id":42,"namespace":"other","name":"Other"}]' }
+        true    | 'fails'                | { -> throw new RuntimeException('HTTP 500') }
+    }
+
     def "hub_update_app updates source AND enables OAuth in one call"() {
         given:
         enableWrite()
