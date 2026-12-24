@@ -192,6 +192,13 @@ Supporting files:
   call 1.0 rules read-only and point to a migration tool that moves a rule to
   2.0. Pause has its own endpoint (`/app/ruleBuilderPause/<id>/<bool>`), which
   still pauses and resumes a 1.0 rule there (observed the same day).
+- **A disabled Visual Rule 2.0 still has its document.** `/app/ruleBuilder20Json/<id>`
+  answers `success:false` for it, but `/app/ruleBuilderJson/<id>` returns the
+  rule's stored state: `ruleJson`, `graphDocument`, `validationErrors` and
+  `rulePaused` (`{}` when it was never saved), without the name, which
+  `/installedapp/json/<id>` has. The hub refuses a save ("Enable this app before
+  editing it.") and answers `success:true` to a pause that changes nothing
+  (observed 2026-12-23, platform 2.5.3.158).
 
 ### On the "Rule Machine is a black box" note
 
@@ -302,9 +309,10 @@ The three `ruleBuilder20*` endpoints do not appear in the shell itself.
 user-facing app type ("Visual Rules Builder" parent; children are hidden type
 109, type string "Visual Rule Builder"):
 
-- **`VisualRuleBuilder`** (v1.1) — the when/then/else node-list editor that
-  current firmware ships. Wire format: `{whenNodes, thenNodes, elseNodes}` via
-  `GET/POST /app/ruleBuilderJson/<id>`, including the AI-generate flow
+- **`VisualRuleBuilder`** (v1.1) — the older when/then/else node-list editor (1.0
+  rules). Wire format: `{whenNodes, thenNodes, elseNodes}` via
+  `GET/POST /app/ruleBuilderJson/<id>` (the POST answers 405 on 2.5.3.158, so 1.0
+  rules are read-only there), including the AI-generate flow
   (`/app/ruleBuilderGenerateRule`, Gemini cloud).
 - **`VisualRuleBuilder20`** — a graph editor (`nodes`/`edges`) backed by
   `/app/ruleBuilder20Json/<id>`. **Live and OUT OF BETA on the 2.5.1 stable
@@ -313,7 +321,7 @@ user-facing app type ("Visual Rules Builder" parent; children are hidden type
   **not in the shell**: `vue-hub2-shell-2.5.2.min.js` registers only the route, so grep the
   vendored chunk `vue-hub2-visual-rule-builder-20.min.js` for anything 2.0.
   A graph-format rule answers on `ruleBuilder20Json` and a classic rule does
-  not, which is how the MCP VRB tools detect a rule's serialization; on 2.5.1
+  not (nor does a disabled 2.0 rule); on 2.5.1
   the hub additionally labels each child by version in `/hub2/appsList`
   `data.type` — `"Visual Rule Builder 1.0"` / `"Visual Rule Builder 2.0"`.
 
@@ -344,8 +352,7 @@ document also carries a top-level `version`, which must be `1`.
 - `kind: "merge"`, `type: "branchMerge"` — optional, at most one. The builder emits it
   only when `commonActions` is non-empty, but the hub ACCEPTS one with nothing after
   it (live-verified 2.5.1.181: both branches → `branchMerge`, no tail, validates and
-  activates), which is why the MCP server keeps an explicit `structureIds.branchMerge`
-  across a read → edit → write even when the tail was emptied.
+  activates).
 - `kind: "action"` — `type` is the action variety (e.g. `"turnOff"`).
 
 **Conditions are not nodes.** They nest inside the decision as
@@ -435,11 +442,13 @@ Treat `storedSuccessfully`, `activatedSuccessfully`, `validationIssues`
 `runtimeGraph` as **optional on the wire** — read them when present, never
 require them.
 
-Paused rules: the builder appends the literal constant
-`" <span class='text-red'>(Paused)</span>"` to the rule NAME (39 characters — the
-chunk strips it with `.slice(0, -39)`). Remove that exact runtime suffix only
-when the graph pause Boolean is true; builder JSON names are raw strings, so
-stripping arbitrary HTML or decoding entities corrupts literal user text.
+Paused rules: the hub appends the literal constant
+`" <span class='text-red'>(Paused)</span>"` to the rule's name in the app list
+(`/hub2/appsList`, `/installedapp/json/<id>`). The builder read's `name` is the
+plain name even while paused (observed 2026-12-23, platform 2.5.3.158; earlier
+2.5.3 builds decorated it, and the chunk still strips 39 characters). Names are raw
+strings: remove that exact suffix only from an app-list name of a paused rule,
+because stripping arbitrary HTML or decoding entities corrupts literal user text.
 
 #### AI generate (2.0)
 
@@ -447,7 +456,9 @@ The 2.0 dialog has its own AI path, distinct from the classic 1.0 one:
 `POST /app/ruleBuilder20GenerateRule` with a JSON body `{appId, prompt}` →
 `{success, graphDocument | ruleJson, message}`. The builder prefers
 `graphDocument` and falls back to `JSON.parse(ruleJson)`, then feeds the result
-straight through `W()` into the editor without saving. A failure surfaces as
+straight through `W()` into the editor without saving; Save then makes the ordinary
+`POST /app/ruleBuilder20Json/<id>`. An MCP client writes the document itself, so the server
+calls that save endpoint and not the generator. A failure surfaces as
 `success:false` plus `message`. Prompt suggestions come from
 `GET /app/ruleBuilder20Suggestions`.
 
@@ -455,7 +466,15 @@ straight through `W()` into the editor without saving. A failure surfaces as
 
 Hubitat's built-in **AI Connector Integration** app ships an MCP server at
 `/mcp` that authors VRB 2.0 by handing the LLM the raw graph document plus the
-authoring guide. Its surface (live-read on 2.5.1.181):
+authoring guide. It answers only after the owner adds that app and enables it (`/mcp` is 404
+until then) and only with its own bearer token, so the MCP server cannot rely on it. It also
+adds no other way in: `hubitat_vrb2_get_rule` returns the same JSON as
+`GET /app/ruleBuilder20Json/<id>`, `hubitat_vrb2_create_rule` answers with the same verdict fields
+as the `POST`, and `hubitat_vrb2_validate_rule` (check without storing) is the rule app's own
+`validateRuleJson(json)` method, which has no `/app/ruleBuilder*` route but which an app can call on the
+rule's handle (`getChildAppsByParentId(parentAppId)`), as `hub_set_visual_rule` does before it saves. It
+returns `valid`, `validationErrors` and `validationIssues`, works on a paused or never-saved rule, answers
+null on a disabled one and changes nothing stored (observed 2026-12-23, platform 2.5.3.158). Its surface (live-read on 2.5.1.181, unchanged on 2.5.3.158):
 
 | Tool | Arguments |
 |---|---|
@@ -497,12 +516,14 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 | Endpoint | Notes |
 |---|---|
 | `POST /app/saveOrUpdateJson` | `{id, source, version}` (app); same shape for `/driver/` and `/library/` |
-| `GET/POST /app/ruleBuilderJson/<id>` | Serializes the raw state of ANY installed app (classic RM rules return their compiled state: `broken` flag, `eval`/`parens`/`predCapabs`, and each condition, trigger and action line's text as saved when the line was last edited, so stale after a device rename; see *Rule Machine line text*) and returns `{}` for nonexistent ids. ALSO the **classic Visual Rule read endpoint** (its `POST` was the 1.0 save and answers 405 on platform 2.5.3.158, where 1.0 rules are read-only): for a classic-format VRB rule, `GET` returns `{name, rulePaused, whenNodes, thenNodes, elseNodes, promptHistory}`; the builder's `POST` body is `{name, rulePaused, whenNodes, thenNodes, elseNodes}` (the UI never posts `promptHistory` back — the hub retains it). Only the `whenNodes`+`thenNodes` shape identifies a classic VRB rule. Read by `hub_get_visual_rule` and by `hub_set_visual_rule` (never posted to), and by `hub_get_rule`'s health for a rule's compiled state (shape-check: a non-empty map that is not a VRB node shape and carries `broken`, or carries `capabstrue`/`capabsfalse` maps without it). **`broken` lag (verified fw 2.5.0.143, again on 2.5.3.123):** after a rule's trigger, condition and action devices are deleted, the compiled `broken` boolean stays `false` until the rule's page renders, and rendering the main page runs Rule Machine's page code, which rewrites the rule's state (clears the editor's in-progress keys, resets `capabDone`/`setDisabledActs`/`copyL`, rewrites the label). So `hub_get_rule`, `hub_set_rule`'s read and its update pre-check never render: a Rule Machine 5.1 rule or Button Rule answers `broken` from its own `Boolean broken()` method, called on the child-app handle, which needs no render but stores its answer in `state.broken` (false -> true once a device is gone, so this endpoint then reads `broken:true` too); this endpoint's `broken` is used only for older rule types. Deleting a trigger device does not rename the rule at once: its name in `/hub2/appsList` and on the Automations tab gains `*BROKEN*` only once its page is opened (live, C-7), while `broken()` already answers `true`. A condition whose device was deleted is marked on the page (`IF (**Broken Condition**)`), and by the rule's `triggerLabel()`/`conditionLabel()`/`actionLabel()` methods, which return the page's text without rendering it (they do rebuild `state.inUseConds`; on a C-7 that was the only state they changed), but `broken()` and the name stay unbroken. `state.inUseConds` is Rule Machine's own list of the conditions in use, built by its label code (the condition-delete check reads it). With Required Expression on (`useST`), `eval['0']` is absent at first and `[]` once its page has been opened; Rule Machine then runs the rule as if it had none. A half-built one (`[id, 'AND']`) keeps the rule from running (live). While a saved action's editor is open the state also keeps some of `hasDevice`, `hasCondition`, `editIf`, `hasWhileRule`, `needRuleButtons` and `needWaitButtons`, and Rule Machine draws the next action as part of that one until they are removed (live). The same body carries the rule's whole app state, including `stopped`, `private` (the private boolean: the string `'true'` on a new rule, a Boolean once set), `disabledActions`, `allLocalVars`, `actionList`, `actions`, `eval` and `capabstrue`/`capabsfalse`. |
-| `GET/POST /app/ruleBuilder20Json/<id>` | Visual Rule Builder 2.0 (graph) rule — read+write. `ruleJson` is a **JSON STRING** (double-encoded graph); the builder posts it pretty-printed. `GET` → `{name, rulePaused, ruleJson, validationErrors}` plus, on 2.5.1, `ruleApps` (`[{id,label}]` — the `runRule` action's eligible targets) and `promptHistory` (last 5 AI prompts). `POST {name, ruleJson}` responds `{success?, name, ruleJson, validationErrors, errorMessage}` — treat the save as accepted unless `success === false`. **On 2.5.1 the POST response additionally carries `storedSuccessfully`, `activatedSuccessfully`, `storageError`, `activationError`, `validationIssues` (`[{nodeId, field, message}]`), `referencedDeviceIds`, `deviceTrackingError`, `graphDocument` and `revision`; the GET carries `revision`, `validationIssues`, `referencedDeviceIds`, `ruleApps`, `promptHistory`, `graphDocument` and `runtimeGraph` (null when nothing is active) — but NOT `storedSuccessfully`/`activatedSuccessfully` (live key list, 2.5.1.181). `revision` is the SHA-256 of the stored `ruleJson` (an empty rule reads back `e3b0c442…`, the empty-string digest) — the same optimistic token the hub's own MCP server takes as `expectedRevision`. All OPTIONAL on the wire; read them when present, never require them.** A POST answers `success:true` and STORES the document even when validation fails: that is the **inactive-draft** contract (`storedSuccessfully:true` + `activatedSuccessfully:false`), so a save succeeding does NOT mean the rule is running — see the VRB 2.0 schema section. Answers `{success:false, message:"Rule builder instance not found"}` (HTTP 200) for ANY non-graph id (nonexistent, RM, classic VRB alike). `validationErrors` is also the graph Visual Rule's health signal — `hub_get_rule` reports `health.broken=true` when it is non-empty (the VRB equivalent of RM's `broken` boolean). |
-| `GET  /installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/<parentId>` | Creates a new Visual Rule Builder 2.0 child under the Visual Rules Builder parent and answers 302 to `/installedapp/configure/<newId>`. `hub_set_visual_rule` creates every rule this way. The older `GET /app/createVisualRuleBuilderRule` answers 404 on platform 2.5.3.158 (observed 2026-12-22 on a C-7), so nothing calls it. On a hub without the Visual Rules Builder parent, `GET /installedapp/sysApp/Visual Rules Builder` installs it (observed the same day: the tool's create installed the parent and then the rule). In the hub UI on that platform the parent is added under Automations > Add Automation, not under Apps > Add built-in app. |
+| `GET/POST /app/ruleBuilderJson/<id>` | Serializes the raw state of ANY installed app (classic RM rules return their compiled state: `broken` flag, `eval`/`parens`/`predCapabs`, and each condition, trigger and action line's text as saved when the line was last edited, so stale after a device rename; see *Rule Machine line text*) and returns `{}` for nonexistent ids. ALSO the **classic Visual Rule read endpoint** (its `POST` was the 1.0 save and answers 405 on platform 2.5.3.158, where 1.0 rules are read-only): for a classic-format VRB rule, `GET` returns `{name, rulePaused, whenNodes, thenNodes, elseNodes, promptHistory}`; the builder's `POST` body is `{name, rulePaused, whenNodes, thenNodes, elseNodes}` (the UI never posts `promptHistory` back — the hub retains it). Only the `whenNodes`+`thenNodes` shape identifies a classic VRB rule. The MCP server refuses 1.0 rules (see `migrationPicker` below). Read by the Visual Rule tools for a disabled 2.0 rule, and by `hub_get_rule`'s health for a rule's compiled state (shape-check: a non-empty map that carries `broken`, or carries `capabstrue`/`capabsfalse` maps without it). **`broken` lag (verified fw 2.5.0.143, again on 2.5.3.123):** after a rule's trigger, condition and action devices are deleted, the compiled `broken` boolean stays `false` until the rule's page renders, and rendering the main page runs Rule Machine's page code, which rewrites the rule's state (clears the editor's in-progress keys, resets `capabDone`/`setDisabledActs`/`copyL`, rewrites the label). So `hub_get_rule`, `hub_set_rule`'s read and its update pre-check never render: a Rule Machine 5.1 rule or Button Rule answers `broken` from its own `Boolean broken()` method, called on the child-app handle, which needs no render but stores its answer in `state.broken` (false -> true once a device is gone, so this endpoint then reads `broken:true` too); this endpoint's `broken` is used only for older rule types. Deleting a trigger device does not rename the rule at once: its name in `/hub2/appsList` and on the Automations tab gains `*BROKEN*` only once its page is opened (live, C-7), while `broken()` already answers `true`. A condition whose device was deleted is marked on the page (`IF (**Broken Condition**)`), and by the rule's `triggerLabel()`/`conditionLabel()`/`actionLabel()` methods, which return the page's text without rendering it (they do rebuild `state.inUseConds`; on a C-7 that was the only state they changed), but `broken()` and the name stay unbroken. `state.inUseConds` is Rule Machine's own list of the conditions in use, built by its label code (the condition-delete check reads it). With Required Expression on (`useST`), `eval['0']` is absent at first and `[]` once its page has been opened; Rule Machine then runs the rule as if it had none. A half-built one (`[id, 'AND']`) keeps the rule from running (live). While a saved action's editor is open the state also keeps some of `hasDevice`, `hasCondition`, `editIf`, `hasWhileRule`, `needRuleButtons` and `needWaitButtons`, and Rule Machine draws the next action as part of that one until they are removed (live). The same body carries the rule's whole app state, including `stopped`, `private` (the private boolean: the string `'true'` on a new rule, a Boolean once set), `disabledActions`, `allLocalVars`, `actionList`, `actions`, `eval` and `capabstrue`/`capabsfalse`. |
+| `GET/POST /app/ruleBuilder20Json/<id>` | Visual Rule Builder 2.0 (graph) rule — read+write. `ruleJson` is a **JSON STRING** (double-encoded graph); the builder posts it pretty-printed. `GET` → `{name, rulePaused, ruleJson, validationErrors}` plus, on 2.5.1, `ruleApps` (`[{id,label}]` — the `runRule` action's eligible targets) and `promptHistory` (last 5 AI prompts). `POST {name, ruleJson}` responds `{success?, name, ruleJson, validationErrors, errorMessage}` — treat the save as accepted unless `success === false`. **On 2.5.1 the POST response additionally carries `storedSuccessfully`, `activatedSuccessfully`, `storageError`, `activationError`, `validationIssues` (`[{nodeId, field, message}]`), `referencedDeviceIds`, `deviceTrackingError`, `graphDocument` and `revision`; the GET carries `revision`, `validationIssues`, `referencedDeviceIds`, `ruleApps`, `promptHistory`, `graphDocument` and `runtimeGraph` (null when nothing is active) — but NOT `storedSuccessfully`/`activatedSuccessfully` (live key list, 2.5.1.181). `revision` is the SHA-256 of the stored `ruleJson` (an empty rule reads back `e3b0c442…`, the empty-string digest) — the same optimistic token the hub's own MCP server takes as `expectedRevision`. All OPTIONAL on the wire; read them when present, never require them.** A POST answers `success:true` and STORES the document even when validation fails: that is the **inactive-draft** contract (`storedSuccessfully:true` + `activatedSuccessfully:false`), so a save succeeding does NOT mean the rule is running — see the VRB 2.0 schema section. Answers `{success:false, message:"Internal error occurred"}` (HTTP 200) for ANY id that is not an enabled 2.0 rule (nonexistent, RM, 1.0 or disabled alike; older firmware said "Rule builder instance not found"), so test `success`, never the text. A paused rule keeps its `runtimeGraph`, and its save answers `activatedSuccessfully:true`. The MCP server's `hub_set_visual_rule` checks the document with `validateRuleJson` first, makes this one POST per save, and reads its verdict from the answer, with no read-back: `stored` = `storedSuccessfully` when present, else `success !== false`. `validationErrors` is also the graph Visual Rule's health signal — `hub_get_rule` reports `health.broken=true` when it is non-empty (the VRB equivalent of RM's `broken` boolean). |
+| `GET  /app/createVisualRuleBuilder20Rule` | The builder's 2.0 create since platform 2.5.3.158: 302 to `/app/ruleBuilder20/<id>`. It adds the Visual Rules Builder app first on a hub without it; the new rule is named `New rule`. `hub_set_visual_rule` creates every rule this way (observed 2026-12-23) |
+| `GET  /installedapp/configure/<parentId>/mainPage/migrationPicker` | The 1.0 builder's **Migrate to 2.0** button (platform 2.5.3.158). The parent app's page lists the 1.0 rules by id in the enum input `migrationRule`; after review it makes a paused 2.0 copy and keeps the original. The migration submit was not probed, and no JSON convert route was found |
+| `GET  /installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/<parentId>` | Creates a new Visual Rule Builder 2.0 child under the Visual Rules Builder parent and answers 302 to `/installedapp/configure/<newId>`; the builder's own create above needs no parent id. The older `GET /app/createVisualRuleBuilderRule` answers 404 on platform 2.5.3.158 (observed 2026-12-22 on a C-7), so nothing calls it. On a hub without the Visual Rules Builder parent, `GET /installedapp/sysApp/Visual Rules Builder` installs it (observed the same day). In the hub UI on that platform the parent is added under Automations > Add Automation, not under Apps > Add built-in app. |
 | `GET  /app/ruleBuilderPause/<id>/<true\|false>` | Pause/resume a Visual Rule — boolean rides in the path → `{success}`. Shared by BOTH builders: the 2.0 chunk calls the same path |
-| `GET  /app/ruleBuilderRun/<id>` | Run a Visual Rule 2.0 now → `{success, message?}`. The builder's "run rule" button; conditions still select the action branch. The classic (1.0) builder has no run button: on a 1.0 rule this answers `success:true` while the rule logs `MethodSelectionException … runActions()`, so `hub_call_rule(action:'actions')` refuses 1.0 rules |
-| `GET  /app/ruleBuilderGenerateRule?appId=&prompt=` | VRB AI generate (Gemini cloud) → `{success, whenNodes, thenNodes, elseNodes}`. Query params `appId` + `prompt` (Vue `handleGeminiRule`: `URLSearchParams({appId, prompt})`). Returns `{success:false, message:null}` (HTTP 200) when cloud Gemini is unconfigured. NOT folded into an MCP tool (issue #257): the success body is the SAME classic node structure `hub_set_visual_rule` already accepts, so an MCP LLM authors those nodes directly — folding it would only add a fragile cloud-Gemini dependency for no new capability |
+| `GET  /app/ruleBuilderRun/<id>` | Run a Visual Rule 2.0 now → `{success, message?}`. The builder's "run rule" button; conditions still select the action branch. The classic (1.0) builder has no run button: on a 1.0 rule this answers `success:true` while the rule logs `MethodSelectionException … runActions()` |
+| `GET  /app/ruleBuilderGenerateRule?appId=&prompt=` | VRB AI generate (Gemini cloud) → `{success, whenNodes, thenNodes, elseNodes}`. Query params `appId` + `prompt` (Vue `handleGeminiRule`: `URLSearchParams({appId, prompt})`). Returns `{success:false, message:null}` (HTTP 200) when cloud Gemini is unconfigured. NOT folded into an MCP tool (issue #257): the success body is the 1.0 node structure, which the hub no longer saves |
 | `GET  /app/ruleBuilderSuggestions` | Prompt suggestions for the classic (1.0) VRB AI-generate dialog |
 | `POST /app/ruleBuilder20GenerateRule` | VRB **2.0** AI generate — a JSON body `{appId, prompt}` (NOT the 1.0 query-string form) → `{success, graphDocument\|ruleJson, message}`. The builder prefers `graphDocument` and falls back to `JSON.parse(ruleJson)`, loads it into the editor, and does NOT save it; `success:false` carries `message` |
 | `GET  /app/ruleBuilder20Suggestions` | Prompt suggestions for the VRB **2.0** AI-generate dialog (the dialog's `suggestions-endpoint` prop) — a JSON array; live-probed `[]` on 2.5.1.181, as is the 1.0 endpoint |
@@ -589,7 +610,7 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 | `GET  /installedapp/eventsJson/<id>` | Events history JSON |
 | `POST /installedapp/forcedelete/<id>/quiet` | Force-delete, no prompts |
 | `GET  /installedapp/create/<typeId>` | Installs a built-in (system) app type by the id `/hub2/appsList` `systemAppTypes` lists it under -- what Apps > Add Built-In App does (`installApp` in the Vue bundle); 302 to the new instance's `configure/<id>` page. The MCP server uses it for a parent with no `sysApp` alias (Notifications). |
-| `GET  /installedapp/createchild/<namespace>/<appName>/parent/<parentId>` | Server-creates a child app instance under a parent — a raw GET that 302-redirects to the new child's `configure/<id>` page. Used by the MCP server (`_rmCreateChildApp`) to instantiate classic child apps (Basic Rule, RM child, etc.) AND, on 2.5.1, the two Visual Rules Builder children by version: `appName` = `Visual Rule Builder 1.0` / `Visual Rule Builder 2.0` (the parent's own "Build New Visual Rule 1.0 / 2.0" links; live-verified on 2.5.1.181 — a fresh 2.0 child answers `ruleBuilder20Json` immediately with an empty `ruleJson`, a fresh 1.0 child answers `ruleBuilderJson` with `{}` until its first save). CAVEAT: the platform HTTP client may auto-follow an ABSOLUTE `Location` and hand back 200 with no header — the child then exists but its id was lost, which is why `_vrbCreateChild` reconciles the parent's child list before ever creating again |
+| `GET  /installedapp/createchild/<namespace>/<appName>/parent/<parentId>` | Server-creates a child app instance under a parent — a raw GET that 302-redirects to the new child's `configure/<id>` page. Used by the MCP server (`_rmCreateChildApp`) to instantiate classic child apps (Basic Rule, RM child, etc.). The Visual Rules Builder children are `Visual Rule Builder 1.0` / `Visual Rule Builder 2.0`: a 2.0 rule is created with `/app/createVisualRuleBuilder20Rule` instead, and a 1.0 child can never be saved since 2.5.3.158. CAVEAT: the platform HTTP client may auto-follow an ABSOLUTE `Location` and hand back 200 with no header; the child then exists but its id was lost |
 | `POST /installedapp/disable` | Enable/disable an installed app — body `{id, disable:<bool>}` (`true` disables, `false` enables). Posted by `main.js` `enableApp()`/`disableApp()`. Used by `hub_set_app_disabled` (read-back verified via `/installedapp/json/<id>`) |
 | `GET  /installedapp/direct/<alias>` | NOT a Vue CRUD endpoint — a name-addressed 302 redirect chain: `direct/<alias>` → `create/<typeId>` → `configure/<instanceId>` (type ids vary per hub; the alias is the stable key). Get-or-create, so it doubles as a stable name→id resolver (fw 2.5.0.143) |
 | `GET  /installedapp/direct/hubVariables` | Singleton: the chain lands on the SAME instance every visit. Its classic `hubVar` wizard was the variable-CRUD contract before `/hub2/variables` (next row); this server no longer uses it |
@@ -714,22 +735,9 @@ being correct. These are wire observations, not refreshed UI bundle captures.
 
 Live BAT with PR #408 at `21370b18` additionally confirmed that **both builder JSON
 `name` fields preserve the submitted string without HTML-encoding it**. A literal
-`<span>(Paused)</span>` or `&amp;` survives verbatim in the raw response. Only the graph
-builder appends ` <span class='text-red'>(Paused)</span>` while paused. Remove that
-one appended span using the graph pause state; do not strip tags or decode entities
-from either builder's own name. The classic builder adds no decoration even when
-paused. This differs from HTML/config-page labels and exposed false save-verification
-failures that the earlier encoded-name test fixtures did not represent.
-
-The exact trailing ` <span class='text-red'>(Paused)</span>` is a native graph
-builder collision, not a supported literal-name round trip. Direct HTTP save,
-pause, and resume calls on a device-free scratch rule confirmed that a save while
-unpaused preserves this suffix, pausing leaves only one copy, and resuming removes
-it from the stored name. The paused response cannot distinguish this literal suffix
-from runtime decoration. The regression cases therefore exercise ordinary literal
-markup and entities, with the exact marker inside (rather than at the end of) a
-name in synthetic reader coverage. They do not claim to repair Hubitat's native
-pause/resume naming collision.
+`<span>(Paused)</span>` or `&amp;` survives verbatim in the raw response. Do not strip
+tags or decode entities from either builder's own name. The app list appends the
+pause span to a paused rule of either builder (see "Paused rules" above).
 
 ## App Cloner, code source and trigger wire observations (2026-12-12, platform 2.5.3.149)
 
