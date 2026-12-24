@@ -1,5 +1,8 @@
 library(name: "McpVariablesLib", namespace: "mcp", author: "kingpanther13", description: "Hub variable + connector tool implementations (list/get/set/create/delete variables, connectors) plus the hub-variable in-use registration for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
+// How a legacy rule's JSON names a variable: a whole value or a %name% substitution, so temp cannot match temperature.
+private List _hubVarNeedles(name) { ["\"${name}\"".toString(), "%${name}%".toString()] }
+
 private boolean _refreshHubVarInUseRegistrations() {
     // Hidden legacy rules are not read, so they keep their registrations; with none left, all are released.
     if (!_legacyEngineShown() && getChildApps()) return true
@@ -19,9 +22,7 @@ private boolean _refreshHubVarInUseRegistrations() {
                 if (ruleData) {
                     def serialized = groovy.json.JsonOutput.toJson(ruleData)
                     hubVarNames.each { varName ->
-                        // Match a whole JSON value so temp cannot match temperature.
-                        def needle = "\"${varName}\""
-                        if (serialized?.contains(needle)) currentVars << varName
+                        if (_hubVarNeedles(varName).any { serialized?.contains(it) }) currentVars << varName
                     }
                 }
             }
@@ -996,7 +997,7 @@ def toolCreateConnector(args) {
 }
 
 def toolRemoveConnector(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     def name = args?.name?.toString()?.trim()
     if (!name) throw new IllegalArgumentException("Variable name is required")
     boolean force = args?.force == true
@@ -1573,7 +1574,7 @@ private List _meshSharedHubVarNames() {
 def toolDeleteHubVariable(args) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
-        requireDestructiveConfirm(args?.confirm as Boolean)
+        requireDestructiveConfirm(args?.confirm)
         def varName = args?.name?.toString()?.trim()
         if (!varName) throw new IllegalArgumentException("name is required")
         def force = args?.force == true
@@ -1597,9 +1598,7 @@ def toolDeleteHubVariable(args) {
         // conditions false, %name% stays as literal text), so such a delete needs force=true.
         def consumers = []
         try {
-            // Word-boundary match: the JSON-quoted name or a %name% substitution, so a
-            // var named `temp` doesn't match rules referencing `temperature` etc.
-            def needles = ["\"${varName}\"".toString(), "%${varName}%".toString()]
+            def needles = _hubVarNeedles(varName)
             if (legacyShown) getChildApps()?.each { child ->
                 def ruleData = null
                 try { ruleData = child.getRuleData() } catch (Exception e) { /* not an MCP rule child */ }

@@ -1,6 +1,6 @@
 # Hubitat MCP Server
 
-A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with 108 MCP tools (36 on `tools/list` via category gateways).
+A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with 108 MCP tools (35 on `tools/list` in a default install, via category gateways).
 
 > **BETA SOFTWARE**: This project is ~99% AI-generated ("vibe coded") using Claude. It's a work in progress — contributions and [bug reports](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues) are welcome!
 
@@ -255,11 +255,11 @@ For free remote access without a Hubitat Cloud subscription:
 
 ## Features
 
-### MCP Tools (108 total — 36 on tools/list)
+### MCP Tools (108 total — 35 on tools/list by default)
 
-The server has 108 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). The AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
+The server has 108 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). With the legacy engine shown, the AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
 
-Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_states` and `hub_delete_captured_state`) and the `hub_manage_custom_rules` gateway belong to the [legacy custom rule engine](#legacy-custom-rule-engine) and are hidden by default, so a default install lists one gateway fewer.
+Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_states` and `hub_delete_captured_state`) and the `hub_manage_custom_rules` gateway belong to the [legacy custom rule engine](#legacy-custom-rule-engine) and are hidden by default, so a default install lists 22 gateways and 35 items.
 
 #### Core Tools (13) — Always visible on tools/list
 

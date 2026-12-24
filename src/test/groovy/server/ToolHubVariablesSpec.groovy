@@ -1021,18 +1021,23 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         stateMap.ruleVariables == [keep_me: 42]
     }
 
-    def "hub_delete_variable throws when confirm is not provided"() {
+    @spock.lang.Unroll
+    def "hub_delete_variable throws when confirm is #confirm"() {
         given:
         enableWrite()
         stateMap.ruleVariables = [scratch_var: 'value']
 
         when:
-        script.toolDeleteHubVariable([name: 'scratch_var'])
+        script.toolDeleteHubVariable([name: 'scratch_var', confirm: confirm])
 
         then:
-        thrown(IllegalArgumentException)
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('SAFETY CHECK FAILED')
         // Variable should NOT be deleted when the gate refuses
         stateMap.ruleVariables == [scratch_var: 'value']
+
+        where:
+        confirm << [null, false, 'false', 'true']
     }
 
     def "hub_delete_variable throws when no recent backup exists (requireDestructiveConfirm 24h gate)"() {
@@ -2990,7 +2995,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     // -------- _refreshHubVarInUseRegistrations (issue #96 gap 1) --------
 
-    def "in-use refresh registers vars referenced by child rules"() {
+    @spock.lang.Unroll
+    def "in-use refresh registers a var a child rule uses as #how"() {
         given: 'two hub vars on the hub'
         showLegacyEngine()
         script.metaClass.getAllGlobalVars = { ->
@@ -3001,8 +3007,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         def consumer = new support.TestChildApp(id: 11L, label: 'Uses shared_var')
         consumer.ruleData = [
             triggers: [],
-            conditions: [[type: 'variable', name: 'shared_var']],
-            actions: []
+            conditions: conditions,
+            actions: actions
         ]
         childAppsList << consumer
 
@@ -3019,6 +3025,11 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         added == ['shared_var']
         removed == []
         atomicStateMap.inUseHubVars == ['shared_var']
+
+        where:
+        how                | conditions                                 | actions
+        'a condition name' | [[type: 'variable', name: 'shared_var']]   | []
+        '%name% text'      | [[type: 'variable', name: 'unused_var_2']] | [[type: 'log', message: 'now %shared_var%, not unused_var']]
     }
 
     def "in-use refresh removes registrations for vars no longer referenced"() {

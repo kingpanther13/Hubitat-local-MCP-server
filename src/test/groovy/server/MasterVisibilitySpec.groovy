@@ -186,6 +186,22 @@ class MasterVisibilitySpec extends ToolSpecBase {
         options.gateways.containsKey('hub_manage_custom_rules')
     }
 
+    def "a legacy tool granted to a client stays a picker option while the engine is hidden, and Select all keeps it"() {
+        given:
+        stateMap.clientTokens = ['1': [label: 'Alpha', token: 'client-a']]
+        settingsMap.clientTools_1 = ['hub_get_custom_rule', 'hub_list_rules']
+
+        when:
+        def options = script._clientToolOptions('1')
+        script.appButtonHandler('clientToolsAll_1')
+
+        then:
+        options.containsKey('hub_get_custom_rule')
+        !options.containsKey('hub_test_custom_rule')
+        def saved = (sharedAppStub.settingsStore['clientTools_1'] as Map).value
+        saved.contains('hub_get_custom_rule') && saved.contains('hub_list_modes')
+    }
+
     def "flipping the read-only toggle switches the cached catalog both ways"() {
         given:
         settingsMap.useGateways = true

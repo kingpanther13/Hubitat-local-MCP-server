@@ -2472,7 +2472,7 @@ class TestRunner:
             got = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": name},
             })
-            assert got.get("name") == name or got.get("value") is not None, \
+            assert got.get("name") == name and str(got.get("value")) == str(value), \
                 f"hub_create_variable '{name}' lost to relay 504 and never committed: {got}"
 
     def _hub_variable_absent(self, name: str) -> bool:
@@ -19216,6 +19216,8 @@ def updated() {}
         """T224: create → delete → verify gone."""
         var_name = f"{PREFIX}DELETE_T224"
         self._create_variable(var_name, "String", "scratch-t224")
+        # A quoted "false" is not a confirmation.
+        self._expect_tool_refusal("hub_delete_variable", {"name": var_name, "confirm": "false"}, "SAFETY CHECK FAILED")
         # Delete
         result = self.client.call_tool("hub_manage_variables", {
             "tool": "hub_delete_variable",

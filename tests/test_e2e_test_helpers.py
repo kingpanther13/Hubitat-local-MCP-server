@@ -1368,6 +1368,25 @@ def test_a_retried_create_first_deletes_the_variable_the_last_attempt_left():
                      ("hub_create_variable", "BAT_E2E_v")]
 
 
+@pytest.mark.parametrize("stored", ["new", "left over"])
+def test_a_create_lost_to_a_504_counts_only_when_the_new_value_is_there(monkeypatch, stored):
+    runner = object.__new__(et.TestRunner)
+    runner.created_variable_names = []
+    monkeypatch.setattr(et.time, "sleep", lambda _s: None)
+
+    def call_tool(_gateway, args):
+        if args["tool"] == "hub_create_variable":
+            raise et.McpError("504 Gateway Time-out")
+        return {"name": "BAT_E2E_v", "value": stored}
+
+    runner.client = SimpleNamespace(_last_op=None, call_tool=call_tool)
+    if stored == "new":
+        runner._create_variable("BAT_E2E_v", "String", "new")
+    else:
+        with pytest.raises(AssertionError, match="never committed"):
+            runner._create_variable("BAT_E2E_v", "String", "new")
+
+
 def test_a_test_rerun_deletes_its_deferred_variables_first(monkeypatch):
     runner, calls = _variable_delete_runner(True)
     runner._delete_variable_safe("BAT_E2E_v")

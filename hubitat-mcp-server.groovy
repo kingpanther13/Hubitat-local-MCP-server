@@ -114,17 +114,18 @@ private String _effectiveBackupSetting(String key) {
 // Memo of the tool-search corpus fingerprint, kept OUTSIDE the lock-guarded block above:
 // unlike those, it is deliberately unsynchronized. Computing it walks the whole catalog,
 // which would otherwise happen on EVERY hub_search_tools call just to decide the cache is
-// warm. The tool surface is code, so within one class lifetime the value cannot change --
-// concurrent computers race to the same answer -- and a code deploy recompiles the class,
-// clearing it, which is exactly the event the fingerprint exists to catch. updated() clears
-// it too. It is assigned, not mutated in place; volatile so one handler's result is visible to the next.
+// warm. The tool surface is code plus the two legacy toggles: a code deploy recompiles the class
+// and clears it, and updated() clears it when a toggle changes. Between those the value cannot
+// change, so concurrent computers race to the same answer. It is assigned, not mutated in place;
+// volatile so one handler's result is visible to the next.
 @groovy.transform.Field static volatile String TOOL_SEARCH_CORPUS_FP = null
 // The BM25 search index (corpus + per-doc tokens, keyed by the corpus fingerprint). A class static,
 // NOT atomicState: persisted, the two lists were ~244 KB of app state that Hubitat re-serialised
 // on every execution, so every tool call paid for the search index. Cleared, never reassigned,
 // so the harness can reset it the way it resets the other statics.
 @groovy.transform.Field static final Map TOOL_SEARCH_INDEX = new java.util.HashMap()
-// Code-derived metadata is valid for one compiled class, including same-version deploys:
+// Code-derived metadata is valid for one compiled class, including same-version deploys, and is
+// kept apart for the legacy engine shown and hidden (_toolMetadataKey):
 // recompilation resets statics without needing updated() or a contributor version bump.
 @groovy.transform.Field static final Map TOOL_METADATA_CACHE = new java.util.HashMap()
 // Background-worker handoff: every call pays the start delay plus about half a poll. Measured on a
@@ -638,7 +639,7 @@ def clientAccessPage(params) {
         section("Tools") {
             paragraph _wrappedEnumOptionsStyle() + "Pick every tool this client may call."
             input "clientTools_${id}", "enum", title: "Tools this client can call", multiple: true, required: false,
-                  options: _grantableToolOptions(), submitOnChange: true
+                  options: _clientToolOptions(id), submitOnChange: true
             input "clientToolsAll_${id}", "button", title: "Select all tools"
             input "clientToolsNone_${id}", "button", title: "Deselect all tools"
             paragraph "Every tool that could be granted was on when this token was created; untick what this client should not have. A tool added by a later update stays off for this client until you turn it on here. ${_alwaysGrantedToolNames().sort().join(' and ')} are always included, even with Read off: they only serve documentation and search the tools this client can already see. These tools work only with the main token and cannot be granted: ${_ungrantableToolNames().sort().join(', ')}. A client token also cannot read or change this MCP Rule Server app itself."
@@ -836,7 +837,15 @@ Map _clientAccessWrites(String id, Map access) {
 }
 
 private void _selectAllClientTools(String id) {
-    app.updateSetting("clientTools_${id}".toString(), [type: "enum", value: _grantableToolOptions().keySet() as List])
+    app.updateSetting("clientTools_${id}".toString(), [type: "enum", value: _clientToolOptions(id).keySet() as List])
+}
+
+private Map _clientToolOptions(String id) { _withSavedLegacy(_clientSetting(id, "clientTools"), _grantableToolOptions()) }
+
+// A page saves only the values it offers, so a saved name of the hidden legacy engine stays an option.
+private Map _withSavedLegacy(saved, Map options) {
+    [saved].flatten().each { if (it && _isLegacyEngineTool(it as String) && !options.containsKey(it)) options.put(it as String, it as String) }
+    return options
 }
 
 private Map _grantableToolOptions() {
@@ -1145,11 +1154,7 @@ def buildOverrideOptions() {
     def tools = getAllToolDefinitions()*.name.findAll { !gwConfig.containsKey(it) }.sort().collectEntries { toolName ->
         [(toolName): overrideOptionLabel(toolName, displayMeta[toolName], readOnlyNames.contains(toolName))]
     }
-    // The page saves only values it offers, so a deny already saved on a hidden legacy name stays an option.
-    [[settings.disabled_gateways, gateways], [settings.disabled_tools, tools]].each { saved, options ->
-        saved?.each { if (_isLegacyEngineTool(it as String) && !options.containsKey(it)) options.put(it as String, it as String) }
-    }
-    return [gateways: gateways, tools: tools]
+    return [gateways: _withSavedLegacy(settings.disabled_gateways, gateways), tools: _withSavedLegacy(settings.disabled_tools, tools)]
 }
 
 // One option label for the Advanced per-tool overrides pickers: bare name,
@@ -9030,8 +9035,9 @@ def _postMultipartBackup(String path, String field, String fileName, byte[] file
  * executeTool). Applied only to the destructive/sensitive write tools that required
  * it before the #113 master collapse -- ordinary writes need only the Write master.
  */
-def requireDestructiveConfirm(Boolean confirmParam) {
-    if (!confirmParam) {
+// Untyped: only the JSON boolean true confirms. A text "false" is truthy, so a cast to Boolean would accept it.
+def requireDestructiveConfirm(confirmParam) {
+    if (confirmParam != true) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to use this tool. Did you create a backup with hub_create_backup first? Review the tool description for the mandatory pre-flight checklist, or call hub_get_tool_guide for the tool's full reference.")
     }
     // Recent-backup check (within 24 hours): this app's own stamp first (cheap), then the
