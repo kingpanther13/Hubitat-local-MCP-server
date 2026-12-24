@@ -7,7 +7,7 @@ def toolSearchTools(args) {
     if (!queryTokens) {
         throw new IllegalArgumentException("query must hold at least one word of two or more letters (a-z) or digits, e.g. 'zigbee radio' or 'delete app'.")
     }
-    int maxResults = _intArg(args, "maxResults", 5, 1, 1000)
+    int maxResults = _intArg(args?.maxResults, "maxResults", 5, 1, 1000)
     _cleanupRetiredToolState()
 
     // The index (full corpus + per-doc tokens, index-aligned) is a pure function of the static
