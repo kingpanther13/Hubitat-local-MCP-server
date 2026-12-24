@@ -14098,6 +14098,15 @@ def updated() {}
             assert ob.get("enabled") is True, "OAuth reported success but not enabled"
             assert ob.get("clientId"), "OAuth enabled but no clientId returned"
 
+            # The hub's refusal for an app it does not have comes back with a note about the ID, not the source.
+            no_app = self.client.call_tool_failure("hub_manage_code", {
+                "tool": "hub_update_app",
+                "args": {"appId": "2147483000", "confirm": True,
+                         "oauth": {"enabled": True, "clientId": "bat-e2e", "clientSecret": "bat-e2e"}},
+            })
+            assert "did not find the app" in str(no_app.get("note")), \
+                f"OAuth on an app id that does not exist did not point at the id: {no_app.get('error')!r}"
+
             # Create and delete refuse a misspelled or misplaced argument before any write, and
             # the app delete does not report success for an id that does not exist.
             self._assert_code_call_refused("hub_create_app", {

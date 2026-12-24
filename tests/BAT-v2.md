@@ -2487,7 +2487,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 ```json
 {
-  "setup_prompt": "I have an app code definition (its source declares OAuth) that needs OAuth turned on. List apps so I can pick one.",
+  "setup_prompt": "I have an app code definition that needs OAuth turned on. List apps so I can pick one.",
   "test_prompt": "Enable OAuth on that app for me — I don't want to do it by hand in the UI — and tell me the client id and secret it generated."
 }
 ```

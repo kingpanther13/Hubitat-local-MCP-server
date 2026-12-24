@@ -2032,6 +2032,30 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         label        | answer
         'a timeout'  | { -> throw new SocketTimeoutException('Read timed out') }
         'empty body' | { -> '' }
+        'HTML body'  | { -> '<html>restarting</html>' }
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_app oauth failure notes name neither the app's source nor Hub Security (#label)"() {
+        given:
+        enableWrite()
+        hubGet.register('/app/updateOAuth') { params -> answer() }
+
+        when:
+        def result = script.toolUpdateAppCode([appId: '60', oauth: [clientId: 'c', clientSecret: 's'], confirm: true])
+
+        then:
+        result.success == false
+        result.note.contains(expected)
+        !result.note.contains('declare')
+        !result.note.contains('Hub Security')
+
+        where:
+        label                | answer                                                          | expected
+        'a hub error'        | { -> '{"success":false,"message":"App type not found"}' }      | 'If the hub did not find the app, get its ID from'
+        'no success flag'    | { -> '{"success":false}' }                                      | "Check the app's OAuth settings on its code page"
+        'an HTML body'       | { -> '<html>restarting</html>' }                                | 'may have landed'
+        'a lost connection'  | { -> throw new SocketTimeoutException('Read timed out') }       | 'may have landed'
     }
 
     def "hub_update_app oauth-only on an app the hub does not have says so and claims no update"() {
