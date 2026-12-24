@@ -107,6 +107,7 @@ class ToolBackupSpec extends ToolSpecBase {
         r.hubCloudBackups.size() == 1
         r.hubCloudBackups[0].path == 'cloud/abc.lzf'
         r.hubCloudBackups[0].size == '24 MB'
+        hubGet.calls.find { it.path == '/hub2/cloudBackups' }.params == [reload: false]
         r.schedule.localBackupFrequency == 1
     }
 
@@ -983,6 +984,7 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         r.success == true
         r.scope == 'hub_local'
+        !r.containsKey('note')
         hubGet.calls.find { it.path == '/hub2/deleteLocalBackup' }.params == [fileName: 'local-1.lzf']
     }
 
@@ -1026,6 +1028,7 @@ class ToolBackupSpec extends ToolSpecBase {
         r.success == false
         r.outcome == 'unknown'
         r.note.contains("hub_list_backups(scope='${scope}')")
+        r.note.contains('about five minutes') == (scope == 'hub_cloud')
         !r.note.contains('Nothing was deleted')
 
         where:
@@ -1324,22 +1327,20 @@ class ToolBackupSpec extends ToolSpecBase {
         r.error.toLowerCase().contains('did not confirm')
     }
 
-    def "a create bails as statusUnreadable when statusJson AND the backup list are both unreadable"() {
+    def "a listed new backup is not confirmed while statusJson is unreadable"() {
         given:
         settingsMap.enableWrite = true
         stateMap.remove('lastBackupTimestamp')
         hubGet.register('/hub/backup/statusJson') { params -> '<html>login</html>' }
-        hubGet.register('/hub2/localBackups') { params -> '<html>login</html>' }
 
         when:
         def r = script.toolCreateHubBackup([confirm: true])
 
-        then: 'three consecutive both-signals-unreadable rounds end the loop with the distinct error'
+        then:
         r.success == false
         r.confirmed == false
         stateMap.lastBackupTimestamp == null
-        r.error.contains('both unreadable')
-        hubGet.calls.count { it.path == '/hub/backup/statusJson' } == 3
+        r.error.contains('statusJson was unreadable')
     }
 
     // Virtual clock (mirrors ToolPollComparatorStableSpec): pauseExecution advances the clock by

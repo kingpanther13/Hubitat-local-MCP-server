@@ -1100,33 +1100,58 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.outcome == 'unknown'
-        r.error.contains("did not finish within ${seconds}s")
+        r.error.contains(error)
+        r.note.contains('once its size stops changing')
         stateMap.lastBackupTimestamp == null
 
         cleanup:
         script.@mrtrWorkerSliceStartedAt = null
 
         where:
-        label                                    | status                                | background | seconds
-        'the hub is still writing it'            | '{"fullLocalBackupInProgress":true}'  | false      | 57
-        'the hub is still writing it, in a worker' | '{"fullLocalBackupInProgress":true}' | true       | 150
-        'the status cannot be read'              | '<html>login</html>'                  | false      | 57
+        label                                    | status                                | background | error
+        'the hub is still writing it'            | '{"fullLocalBackupInProgress":true}'  | false      | 'did not finish within 57s'
+        'the hub is still writing it, in a worker' | '{"fullLocalBackupInProgress":true}' | true       | 'did not finish within 150s'
+        'the status cannot be read'              | '<html>login</html>'                  | false      | 'status was unreadable'
     }
 
-    def "full=true names an unreadable status and list"() {
+    @spock.lang.Unroll
+    def "a full backup that takes 25 status reads is #label"() {
+        given: 'a hub making its first full backup, whose first three status reads fail'
+        backupStubs()
+        int statusReads = 0
+        hubGet.register('/hub/backup/statusJson') { p -> ++statusReads <= 3 ? '<html>login</html>' : """{"fullLocalBackupInProgress":${statusReads < 25}}""".toString() }
+        hubGet.register('/hub2/localBackups') { p -> statusReads < 24 ? '[]' : '[{"name":"full_new.tar.gz","fullBackup":true,"createTimeOrig":"2026-10-08T07:00:00+0000"}]' }
+        if (background) script.@mrtrWorkerSliceStartedAt = 1L
+
+        when:
+        def r = script.toolCreateHubBackup([full: true, confirm: true])
+
+        then:
+        r.success == background
+        r.outcome == (background ? null : 'unknown')
+        statusReads == reads
+
+        cleanup:
+        script.@mrtrWorkerSliceStartedAt = null
+
+        where:
+        label                                 | background | reads
+        'waited for in a worker'              | true       | 25
+        'unknown to a 2025-11-25 client'      | false      | 20
+    }
+
+    def "a full backup request that cannot be sent keeps the settings result"() {
         given:
         backupStubs()
-        hubGet.register('/hub/backup/statusJson') { p -> '<html>login</html>' }
-        hubGet.register('/hub2/localBackups') { p -> '<html>login</html>' }
+        script.metaClass.getHubSecurityCookie = { -> throw new RuntimeException('no cookie') }
 
         when:
         def r = script.toolCreateHubBackup([full: true, confirm: true])
 
         then:
         r.success == false
-        r.outcome == 'unknown'
-        r.error.contains('both unreadable')
-        stateMap.lastBackupTimestamp == null
+        r.scheduleUpdated == false
+        r.error.contains('no cookie')
     }
 
     def "mock=true with full=true stamps the gate without a real backup"() {
@@ -1478,7 +1503,8 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def "a 24 MB cloud backup's database part is judged by the local database backups (#label)"() {
         given: 'a cloud backup that is mostly File Manager files, as on a C-7 whose database part was 1.8 MB'
         backupStubs()
-        hubGet.register('/hub2/cloudBackups') { p -> '{"backups":[{"path":"cloud/abc","fileSize":"24 MB"}]}' }
+        hubGet.register('/hub2/cloudBackups') { p -> '{"backups":[{"path":"cloud/abc","fileSize":"24 MB","hubUID":"hub-1"}]}' }
+        hubGet.register('/hub2/hubData') { p -> """{"hubId":"${hubId}"}""".toString() }
         hubGet.register('/hub2/localBackups') { p -> local }
         script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map form = null, int t = 300 -> [status: 200, bytes: '-- H2 0.5/B -- \nDATA'.getBytes('UTF-8')] }
         script.metaClass.uploadHubFile = { String name, byte[] bytes -> null }
@@ -1488,25 +1514,28 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
         then:
         r.success == saved
-        saved || r.error.contains("database part is up to ${limit}")
+        saved || r.error.contains("database part is estimated at up to ${limit}")
 
         where:
-        label                      | local                                                                                            || saved | limit
-        'small'                    | '[{"name":"a.lzf","size":"2 MB"},{"name":"b.tar.gz","fullBackup":true,"size":"24 MB"}]'          || true  | null
-        'the largest is too big'   | '[{"name":"a.lzf","size":"2 MB"},{"name":"b.lzf","size":"20 MB"}]'                               || false | '20 MB'
-        'none listed'              | '[]'                                                                                             || false | '24 MB'
-        'the list is unreadable'   | '<html>login</html>'                                                                             || false | '24 MB'
+        label                     | hubId   | local                                                                                             || saved | limit
+        'small'                   | 'hub-1' | '[{"name":"a.lzf","fileSize":"2 MB"},{"name":"b.tar.gz","fullBackup":true,"fileSize":"24 MB"}]'   || true  | null
+        "another hub's backup"    | 'hub-2' | '[{"name":"a.lzf","fileSize":"2 MB"}]'                                                             || false | '24 MB'
+        'the largest is too big'  | 'hub-1' | '[{"name":"a.lzf","fileSize":"2 MB"},{"name":"b.lzf","fileSize":"20 MB"}]'                        || false | '20 MB'
+        'none listed'             | 'hub-1' | '[]'                                                                                              || false | '24 MB'
+        'the list is unreadable'  | 'hub-1' | '<html>login</html>'                                                                              || false | '24 MB'
     }
 
     @Unroll
     def "cloudDownload is refused before downloading when the cloud list gives #label"() {
         given:
         hubGet.register('/hub2/cloudBackups') { p -> listBody }
+        hubGet.register('/hub2/localBackups') { p -> '[{"name":"a.lzf","fileSize":"2 MB"}]' }
+        hubGet.register('/hub2/hubData') { p -> '{"hubId":"hub-1"}' }
         def downloads = []
         script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map form = null, int t = 300 -> downloads << path; [status: 200, bytes: ([0x1f, 0x8b, 8, 0] as byte[])] }
 
         when:
-        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc', cloudBackupPassword: 'pw', part: 'files'], confirm: true])
+        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc', cloudBackupPassword: 'pw', part: part], confirm: true])
 
         then:
         r.success == false
@@ -1514,9 +1543,10 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         downloads.isEmpty()
 
         where:
-        label            | listBody                                                 | expected
-        'a large backup' | '{"backups":[{"path":"cloud/abc","fileSize":"40 MB"}]}'  | '16 MB'
-        'no size'        | '{"backups":[{"path":"cloud/abc"}]}'                     | 'no size'
+        label                                | part       | listBody                                                                  | expected
+        'a large backup, for the files part' | 'files'    | '{"backups":[{"path":"cloud/abc","fileSize":"40 MB","hubUID":"hub-1"}]}'  | '16 MB'
+        'no size, for the files part'        | 'files'    | '{"backups":[{"path":"cloud/abc","hubUID":"hub-1"}]}'                     | 'no size'
+        'no size, for the database part'     | 'database' | '{"backups":[{"path":"cloud/abc","hubUID":"hub-1"}]}'                     | 'no size'
     }
 
     def "cloudDownload refuses to combine with other backup settings"() {

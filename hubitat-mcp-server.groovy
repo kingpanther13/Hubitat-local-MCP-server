@@ -9013,8 +9013,8 @@ def _latestLocalHubBackupEpoch(String kind = "any") {
             return null
         }
         Long newest = null
-        parsed.each { entry ->
-            if (kind != "any" && entry instanceof Map && ((entry.fullBackup == true) != (kind == "full"))) return
+        def ofKind = parsed.findAll { !(kind != "any" && it instanceof Map && ((it.fullBackup == true) != (kind == "full"))) }
+        ofKind.each { entry ->
             def ts = (entry instanceof Map) ? entry.createTimeOrig?.toString() : null
             if (!ts) return
             Long epoch = null
@@ -9022,11 +9022,11 @@ def _latestLocalHubBackupEpoch(String kind = "any") {
             try { epoch = Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", ts).time } catch (Exception ignored) { }
             if (epoch != null && (newest == null || epoch > newest)) newest = epoch
         }
-        if (newest == null && !parsed.isEmpty()) {
+        if (newest == null && !ofKind.isEmpty()) {
             // Backups exist but no createTimeOrig parsed -- a firmware format drift would
             // silently re-break issue #361 (fallback dead, gate refusing beside real backups),
             // so this one is loud.
-            mcpLog("warn", "hub-admin", "local backup list has ${parsed.size()} entries but no parseable createTimeOrig -- backup-gate fallback is blind (timestamp format drift?)")
+            mcpLog("warn", "hub-admin", "local backup list has ${ofKind.size()} entries but no parseable createTimeOrig -- backup-gate fallback is blind (timestamp format drift?)")
         }
         return newest
     } catch (Exception e) {
@@ -12711,10 +12711,12 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 
 Also sets the hub's automatic-backup schedule. Pass a `schedule` object {hour 0-23, minute 0-59, localBackupFrequency, cloudBackupFrequency (days; enum 0,1,2,3,5,7,14,21,28; 0=off), cloudBackupPassword}. An empty object, an unknown field or a bad value is refused before anything is sent. `scheduleOnly=true` (with a schedule) sets the schedule only and creates no backup. Omitted schedule fields are read-merged (keep their current value). `cloudBackupPassword` is optional: without it the stored password is kept, and a hub with none set stays without one; a blank one is refused. Remove a stored password in Settings > Backup and Restore. A schedule save the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: read the schedule with hub_list_backups(scope='hub_local') before retrying.
 
+A local backup, database or full, is waited for up to 150 seconds (57 for a 2025-11-25 client); after that the call returns `outcome: "unknown"` and the backup may still finish.
+
 - **`cloud=true`** runs "Back up to the cloud now" (the cloud backup subscription): the hub makes a backup and uploads it, and answers when the upload ends. Send it alone, with confirm=true (other options only as an explicit false). A hub whose schedule block says `hasCloudBackupEntitlements:false` is refused before anything is sent. A completed backup returns `success:true` with `parts` (database, zigbee, zwave, fileManager, upload: which parts the hub reports done); `degraded:true` with a `warning` means the hub finished with a problem it reported. A failed one returns the same `parts`. This call does not update this app's own 24h backup record. The upload can take several minutes. If the call's answer is lost, or it returns `outcome: "unknown"` (the hub never answered, or answered with a server error (HTTP 5xx) or something unreadable), check hub_list_backups(scope='hub_cloud') for the new entry before retrying.
-- **`full=true`** creates a full local backup (Full Local Backup subscription): a `.tar.gz` with the database, File Manager files up to 100 MiB, and the Zigbee and Z-Wave radio data. It succeeds once the hub has finished writing a new `fullBackup:true` entry in the local list, and stamps the 24h gate like a database backup. The hub keeps only the newest full backup made this way: a new one replaces the last (scheduled ones stay). A hub without the feature (`hasFullLocalBackup:false` in the schedule block) is refused before anything is sent. The call waits up to 150 seconds (57 for a 2025-11-25 client); after that it returns `outcome: "unknown"` and the backup may still finish (a hub refusal is logged in the MCP log). `mock=true` with `full=true` stamps the gate without any backup, like a database mock.
+- **`full=true`** creates a full local backup (Full Local Backup subscription): a `.tar.gz` with the database, File Manager files up to 100 MiB, and the Zigbee and Z-Wave data of radios that are on. It succeeds once the hub has finished writing a new `fullBackup:true` entry in the local list, and stamps the 24h gate like a database backup. The hub keeps only the newest full backup made this way: a new one replaces the last (scheduled ones stay). A hub without the feature (`hasFullLocalBackup:false` in the schedule block) is refused before anything is sent. The hub lists the archive before it is complete, so after an `outcome: "unknown"` rely on the new entry only once its `size` stops changing (a hub refusal is logged in the MCP log). `mock=true` with `full=true` stamps the gate without any backup, like a database mock.
 - **`networkBackup={enabled, networkPath, username, password}`** sets the network-share (SMB) copy the hub makes of each full backup. Omitted fields keep their value, the password included; the password is never returned. A share save the hub does not confirm returns `outcome: "unknown"`, like a schedule save. `enabled=true` with no share path (given or stored) is refused before anything, the schedule included, is changed. **`testNetworkBackup=true`** tests the share connection (after applying `networkBackup` when both are given). With `scheduleOnly=true` the call changes these settings without creating a backup.
-- **`cloudDownload={path, cloudBackupPassword?, part?}`** (`path` from hub_list_backups(scope='hub_cloud'), the password only if the backup has one) copies a cloud backup into File Manager without creating a backup: `part='database'` (default) is the `.lzf` database, `part='files'` the File Manager archive. Send it alone, with confirm=true (it writes a file). The copy lands at `http://<HUB_IP>/local/cloud-backup-<part>-<time>.lzf` (`.tar.gz` for files); a reply that is not a backup (an error page or message) is refused, not saved. The copy is held in memory, so a part over 16 MB is refused before the download, as is a backup the cloud list gives no size for. The list gives only the total `size`, so `files` is judged by the total and `database` by the smaller of the total and the largest local database backup.
+- **`cloudDownload={path, cloudBackupPassword?, part?}`** (`path` from hub_list_backups(scope='hub_cloud'), the password only if the backup has one) copies a cloud backup into File Manager without creating a backup: `part='database'` (default) is the `.lzf` database, `part='files'` the File Manager archive. Send it alone, with confirm=true (it writes a file). The copy lands at `http://<HUB_IP>/local/cloud-backup-<part>-<time>.lzf` (`.tar.gz` for files); a reply that is not a backup (an error page or message) is refused, not saved. The copy is held in memory, so a part estimated at over 16 MB is refused before the download, as is a backup the cloud list gives no size for. The list gives only the total `size`, so the estimate is that total; for the `database` of this hub's own backup it is the largest local database backup when that is smaller. A hub with no local database backup listed can make one with hub_create_backup and retry.
 
 ### hub_list_backups
 
@@ -12728,7 +12730,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 
 ### hub_delete_backup
 
-`scope=hub_local` deletes a local whole-hub backup by `fileName` (its `name` in hub_list_backups); `scope=hub_cloud` deletes a cloud backup by `path`. The hub's cloud list can still show a deleted backup for about five minutes. A name the hub's list does not have is refused with that reason. A delete the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: check hub_list_backups with the same `scope` before retrying. Destructive: Write master, confirm=true and a backup within 24 hours.
+`scope=hub_local` deletes a local whole-hub backup by `fileName` (its `name` in hub_list_backups); `scope=hub_cloud` deletes a cloud backup by `path`. The hub's cloud list can still show a deleted backup for about five minutes. A name the hub's list does not have is refused with that reason. A delete the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: check hub_list_backups with the same `scope` before retrying, after those five minutes for a cloud backup. Destructive: Write master, confirm=true and a backup within 24 hours.
 
 ### hub_restore_backup
 

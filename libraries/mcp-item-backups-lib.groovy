@@ -566,7 +566,7 @@ private Map _restoreRuleSnapshotFile(Map args) {
 // ==================== Hub-DB (whole-hub database) backup tools — issue #259 item #1 ====================
 // These manage the WHOLE-HUB database backup (settings/devices/automations/state), a DIFFERENT domain
 // from the source-code item backups above. Wire format reverse-engineered from resources/hub2-source
-// (vue-hub2.min.js): list = GET /hub2/localBackups (array) and GET /hub2/cloudBackups?reload= ({backups:[]});
+// (vue-hub2-backup-restore.min.js): list = GET /hub2/localBackups (array) and GET /hub2/cloudBackups?reload= ({backups:[]});
 // restore = GET /hub2/restoreLocalBackup?fileName= and GET /hub2/restoreCloudBackup?fileName=<path>&restorePassword=<pwd>&t=<ms>
 // (BOTH reboot the hub); delete = GET /hub2/deleteLocalBackup?fileName= and GET /hub2/deleteCloudBackup?path=;
 // schedule = POST /hub2/updateBackupSchedule; cloud backup now = GET /hub/cloud/triggerBackupWithStatus?migration=false
@@ -678,8 +678,6 @@ def toolCreateHubBackup(args) {
             if (networkResult) out.networkBackup = networkResult.networkBackup
             return out
         }
-        if (args.full == true && args.mock != true) return _createFullLocalBackup(scheduleUpdated, networkResult?.networkBackup)
-
         // The Write master is enforced centrally in executeTool; this tool creates the backup itself, so
         // it cannot require a pre-existing recent one (no requireDestructiveConfirm). Confirm for the
         // create path was already validated above (before any schedule write).
@@ -707,6 +705,7 @@ def toolCreateHubBackup(args) {
         mcpLog("info", "hub-admin", "Creating hub backup (async trigger; the backup file is never downloaded through this app)...")
 
         try {
+            if (args.full == true) return _createFullLocalBackup(settingsDone)
             // GET /hub/backupDB?fileName=latest makes the hub create a backup and stream the .lzf back.
             def waited = _awaitLocalBackup("database", [path: "/hub/backupDB", query: [fileName: "latest"], timeout: 300])
             boolean statusUnreadable = waited.unreadable == true
@@ -716,13 +715,13 @@ def toolCreateHubBackup(args) {
                 // state.lastBackupTimestamp here would let destructive ops proceed believing a recovery
                 // point exists when it may not (a rejected/in-progress/failed backup) -- a silent failure.
                 // Leave the gate unstamped and report failure so the caller blocks until a backup is real.
-                mcpLog("warn", "hub-admin", "Hub backup triggered but completion was NOT confirmed (${statusUnreadable ? 'statusJson and the backup list were both unreadable' : 'no completion signal within ' + waited.seconds + 's'}); destructive-confirm gate left unsatisfied")
+                mcpLog("warn", "hub-admin", "Hub backup triggered but completion was NOT confirmed (${statusUnreadable ? 'statusJson was unreadable' : 'no completion signal within ' + waited.seconds + 's'}); destructive-confirm gate left unsatisfied")
                 return settingsDone + [
                     success: false,
                     confirmed: false,
                     outcome: "unknown",
                     error: statusUnreadable
-                        ? "Hub backup was triggered but completion could not be confirmed (/hub/backup/statusJson and the hub's backup list were both unreadable)."
+                        ? "Hub backup was triggered but completion could not be confirmed (/hub/backup/statusJson was unreadable)."
                         : "Hub backup was triggered but did not confirm complete within ${waited.seconds}s (no finished new entry in the hub's local backup list; it may still be running or have failed).",
                     note: "The 24h destructive-confirm gate was NOT satisfied -- do NOT run destructive ops yet. " +
                           "A large backup can still be completing; verify with hub_list_backups (scope=hub_local) or in the Hubitat UI (Settings -> Backup and Restore). " +
@@ -1052,7 +1051,8 @@ private Map _applyNetworkBackup(Map spec, boolean test, Map cur) {
     return out
 }
 
-// Starts a local backup and waits for it to finish: [confirmed, unreadable, seconds].
+// Starts a local backup and waits for it to finish: [confirmed, unreadable, seconds]. unreadable: the last
+// status read failed, and without the status a listed backup may still be being written.
 // Never read the reply here: the load makes the platform block this app's device calls about 13
 // minutes later. So the request is asynchronous and the backup is confirmed from the hub's list.
 // Only a NEWER entry proves a backup. An idle statusJson does not: it reads the same before the
@@ -1068,36 +1068,34 @@ private Map _awaitLocalBackup(String kind, Map request) {
         // A background worker has no request waiting on it, only its 3-minute lease. Slow reads count
         // against the limit too.
         long waitMs = mrtrWorkerSliceStartedAt != null ? 150000L : 57000L
-        int unreadable = 0
+        def status = null
         for (int i = 0; i <= waitMs.intdiv(3000L); i++) {
             pauseExecution(3000)
-            def status = null
+            status = null
             try { status = _parseJsonOrNull(hubInternalGet("/hub/backup/statusJson", null, 10)) } catch (Exception ignored) { }
             boolean writing = status instanceof Map &&
                 (kind == "full" ? status.fullLocalBackupInProgress == true : status.backupInProgress == true && status.cloudBackupInProgress != true)
             // Without a pre-trigger read, only an entry stamped since just before the trigger counts.
             Long newest = _latestLocalHubBackupEpoch(kind)
-            // An unreadable status cannot rule out a full backup still being written.
-            if (!writing && (kind != "full" || status instanceof Map) && newest != null && newest > (pre != null ? pre : t0 - 60000L)) return [confirmed: true]
-            if (status == null && newest == null && ++unreadable >= 3) return [confirmed: false, unreadable: true]   // stop burning time
+            if (status instanceof Map && !writing && newest != null && newest > (pre != null ? pre : t0 - 60000L)) return [confirmed: true]
             if (now() - t0 >= waitMs) break
         }
-        return [confirmed: false, unreadable: false, seconds: waitMs.intdiv(1000L)]
+        return [confirmed: false, unreadable: !(status instanceof Map), seconds: waitMs.intdiv(1000L)]
     }.call(null) as Map
 }
 
-// Full local backup (.tar.gz: database, File Manager files up to 100 MiB, Zigbee and Z-Wave data):
+// Full local backup (.tar.gz: database, File Manager files up to 100 MiB, and the data of radios that are on):
 // GET /hub2/createFullLocalBackup, the create-and-download request the 2.5.2 UI sends on the LAN
 // (/hub2/createLocalBackup?full=true is the Remote Admin form and 404s locally).
-private Map _createFullLocalBackup(boolean scheduleUpdated, networkBackup) {
+private Map _createFullLocalBackup(Map settingsDone) {
     def waited = _awaitLocalBackup("full", [path: "/hub2/createFullLocalBackup", timeout: 600])
-    def out = [full: true, scheduleUpdated: scheduleUpdated]
-    if (networkBackup) out.networkBackup = networkBackup
+    def out = [full: true] + settingsDone
     if (!waited.confirmed) {
+        mcpLog("warn", "hub-admin", "Full backup triggered but completion was NOT confirmed within ${waited.seconds}s${waited.unreadable ? ' (statusJson was unreadable)' : ''}; destructive-confirm gate left unsatisfied")
         return out + [success: false, confirmed: false, outcome: "unknown",
-                error: waited.unreadable ? "The full backup was requested, but the hub's backup status and list were both unreadable." :
+                error: waited.unreadable ? "The full backup was requested, but the hub's backup status was unreadable, so it could not be confirmed as finished." :
                                            "The full backup was requested but did not finish within ${waited.seconds}s.",
-                note: "A full backup with many File Manager files can take minutes. Check hub_list_backups(scope='hub_local') for a fullBackup:true entry before relying on it; a hub refusal shows in hub_get_logs(mode='mcp'). The 24h destructive-confirm gate was not stamped."]
+                note: "A full backup with many File Manager files can take minutes. The hub lists it before the file is complete: rely on a new fullBackup:true entry in hub_list_backups(scope='hub_local') only once its size stops changing. A hub refusal shows in hub_get_logs(mode='mcp'). The 24h destructive-confirm gate was not stamped."]
     }
     def stamp = now()
     state.lastBackupTimestamp = stamp
@@ -1113,17 +1111,18 @@ private Map _downloadCloudBackup(Map spec) {
         def part = (spec.part ?: "database").toString()
         String ext = (part == "files") ? ".tar.gz" : ".lzf"
         String name = "cloud-backup-${part}-${new Date(now()).format('yyyyMMdd-HHmmss')}${ext}"
-        // The whole copy is held in memory, so it is sized first. The cloud list gives only the total, which
-        // is mostly File Manager files; the largest local database backup is the closer size for the database.
+        // The whole copy is held in memory, so it is sized first. The cloud list gives only the total (database
+        // and files), so for this hub's own backup the largest local database backup stands in for the database.
+        // The list also holds the account's other hubs.
         def total = _cloudBackupSize(spec.path.toString())
-        if (part == "database" && total.size != null) {
+        if (part == "database" && total.size != null && total.hubUID && total.hubUID.toString() == _getHub2HubData()?.hubId?.toString()) {
             Long db = _largestDatabaseBackupSize()
             if (db != null) total.size = Math.min(total.size as long, db)
         }
         if (total.size == null || total.size > 16L * 1024 * 1024) {
             return [success: false, cloudDownload: true,
                     error: (total.size == null) ? _sizeLookupError(total.reason, spec.path.toString(), "cloud") :
-                                                  "That cloud backup's ${part} part is up to ${_mbText(total.size as long)}, over the 16 MB in-app limit.",
+                                                  "That cloud backup's ${part} part is estimated at up to ${_mbText(total.size as long)}, over the 16 MB in-app limit.",
                     note: "Check the path with hub_list_backups(scope='hub_cloud'), or download it from Settings > Backup and Restore in the Hubitat web UI. Nothing was saved."]
         }
         try {
@@ -1218,7 +1217,7 @@ private Map _cloudBackupSize(String path) {
     def entry = parsed.backups.find { it instanceof Map && it.path?.toString() == path }
     if (entry == null) return [reason: "notListed"]
     Long size = _parseSizeBytes(entry.fileSize)
-    return (size != null) ? [size: size] : [reason: "sizeUnknown"]
+    return (size != null) ? [size: size, hubUID: entry.hubUID] : [reason: "sizeUnknown"]
 }
 
 private String _sizeLookupError(String reason, String name, String where) {
@@ -1443,7 +1442,7 @@ def toolDeleteHubBackup(args) {
         Integer status = _httpStatusOf(e)
         if (status == null || status >= 500) {
             return [success: false, scope: scope, outcome: "unknown", error: "The backup delete was not confirmed: ${_hubErrorMessage(e)}",
-                    note: "The backup may already be deleted. Check hub_list_backups(scope='${scope}') before retrying."]
+                    note: "The backup may already be deleted. ${local ? 'Check' : 'The cloud list can still show a deleted backup for about five minutes: wait, then check'} hub_list_backups(scope='${scope}') before retrying."]
         }
         return [success: false, scope: scope, error: _hubErrorMessage(e), note: "Nothing was deleted."]
     }
@@ -1550,7 +1549,7 @@ A transport drop can lose the response while the hub still commits this write; v
                         cloudBackupPassword: [type: "string", description: "[[FLAT_TRIM]]Cloud-backup encryption password[[/FLAT_TRIM]]"]
                     ]],
                     scheduleOnly: [type: "boolean", description: "With schedule/networkBackup: settings only, no backup now."],
-                    full: [type: "boolean", description: "[[FLAT_TRIM]]Full local backup (Full Local Backup subscription).[[/FLAT_TRIM]]"],
+                    full: [type: "boolean", description: "[[FLAT_TRIM]]Full local backup (Full Local Backup subscription); replaces the last one made this way.[[/FLAT_TRIM]]"],
                     networkBackup: [type: "object", description: "[[FLAT_TRIM]]Network-share backup: {enabled?, networkPath?, username?, password?}.[[/FLAT_TRIM]]"],
                     testNetworkBackup: [type: "boolean", description: "[[FLAT_TRIM]]Test the network share.[[/FLAT_TRIM]]"],
                     cloudDownload: [type: "object", description: "[[FLAT_TRIM]]{path, cloudBackupPassword?, part? (database|files)}; send alone.[[/FLAT_TRIM]]"],
