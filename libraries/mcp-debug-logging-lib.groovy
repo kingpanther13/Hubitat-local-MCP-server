@@ -382,7 +382,7 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         // consolidation, the default) vs flat (every tool advertised individually). A client's
         // failure mode can differ by mode, so a bug report must carry it.
         toolMode: (settings.useGateways == false) ? "flat" : "gateway",
-        customMcpRuleCount: getChildApps()?.size() ?: 0,
+        customMcpRuleCount: _legacyEngineShown() ? (getChildApps()?.size() ?: 0) : null,
         nativeRm: _bugReportNativeRmStatus(),
         deviceCount: _bugReportDeviceCount(),
         hubState: _bugReportHubState(),
@@ -447,9 +447,11 @@ private List _bugReportSettingsLines(String privacyMode) {
                 return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
             }
             def nameList = { raw -> (raw ?: []).collect { it.toString() } }
-            def disabledGateways = nameList(settings.disabled_gateways)
-            def disabledTools = nameList(settings.disabled_tools)
-            def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
+            boolean legacyShown = _legacyEngineShown()
+            def namedTools = { raw -> nameList(raw).findAll { legacyShown || !_isLegacyEngineTool(it) } }
+            def disabledTools = namedTools(settings.disabled_tools)
+            def hiddenTools = namedTools(getHiddenToolNames()).sort()
+            def disabledGateways = namedTools(settings.disabled_gateways)
             def extraOrigins = _configuredExtraOriginHosts()
             def onOff = { value -> value ? "on" : "off" }
             // A per-client token has its own switches on top of the main ones.
@@ -470,7 +472,6 @@ private List _bugReportSettingsLines(String privacyMode) {
                 "- **Protected apps:** ${_protectedAppIds().size()}",
                 "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
                 "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
-                "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
                 "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
                 "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
                 "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
@@ -490,11 +491,13 @@ private List _bugReportSettingsLines(String privacyMode) {
                 "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
                 "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
                 "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
-                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
+                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}"
+            ] + (!legacyShown ? [] : [
+                "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
                 "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
                 "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
                 "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
-            ]
+            ])
         } catch (Throwable e) {
             return ["- **Settings:** unavailable (${_bugReportField("${e.class.simpleName}: ${e.message}")})".toString()]
         }
@@ -834,8 +837,7 @@ private String _bugReportBuildMarkdown(Map params) {
 - **Protocol version:** ${env.protocolVersion}
 - **MCP log level:** ${env.logLevel}
 - **Tool mode:** ${env.toolMode}
-- **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}
-- ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
+${env.customMcpRuleCount == null ? '' : "- **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}\n"}- ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
 - **Devices exposed to MCP:** ${env.deviceCount}
 - **Hub state:** ${env.hubState}
 - **LLM / client:** ${env.llmClient}
@@ -1076,14 +1078,14 @@ def _getAllToolDefinitions_partDebugLogging() {
                     issueType: [type: "string", enum: ["bug", "enhancement", "agent_behavior"], description: "Default bug."],
                     failingTool: [type: "string", description: "Failed MCP tool; scopes logs and title."],
                     ruleId: [type: "string", description: "Legacy custom MCP rule-engine rule id; scopes logs to it.[[FLAT_TRIM]] A native Rule Machine rule goes in nativeAppId, not here.[[/FLAT_TRIM]]"],
-                    nativeAppId: [type: "string", description: "Native Rule Machine app id; scopes logs to that app.[[FLAT_TRIM]] A legacy custom MCP rule goes in ruleId.[[/FLAT_TRIM]]"],
+                    nativeAppId: [type: "string", description: "Native Rule Machine app id; scopes logs to that app.[[FLAT_TRIM]][[LEGACY]] A legacy custom MCP rule goes in ruleId.[[/LEGACY]][[/FLAT_TRIM]]"],
                     llmClient: [type: "string", description: "Host app + version, e.g. Claude Code 2.1 or Claude Desktop; ask the user, never guess."],
                     llmModel: [type: "string", description: "Model in use, e.g. Opus 5; ask if unknown."],
                     verbatimToolCalls: [type: "string", description: "EXACT failing call (tool + args JSON) and raw response text, not paraphrased.[[FLAT_TRIM]] Copy from the transcript: the wording of the real error is usually the whole diagnosis.[[/FLAT_TRIM]]"],
                     clientLogs: [type: "string", description: "Raw MCP client-host log lines for the failure window.[[FLAT_TRIM]] Claude Desktop writes mcp-server-*.log; Claude Code has its own debug log. Paste the lines, not a summary. Also takes pasted hub_get_logs output.[[/FLAT_TRIM]]"],
                     privacyMode: [type: "string", enum: ["private", "public"], description: "'public' placeholders hub name; withholds raw logs and the pasted verbatim/client-log sections.[[FLAT_TRIM]] Default private; any other value is refused.[[/FLAT_TRIM]]"],
                     includeRawLogs: [type: "boolean", description: "Private only (default true). false also hides pasted sections. Public always withholds."],
-                    includeUnrelatedRecentLogs: [type: "boolean", description: "When scoped (failingTool/ruleId/nativeAppId set), also attach recent logs outside that scope.[[FLAT_TRIM]] Default false, no-op when unscoped.[[/FLAT_TRIM]]"],
+                    includeUnrelatedRecentLogs: [type: "boolean", description: "When scoped (failingTool/[[LEGACY]]ruleId/[[/LEGACY]]nativeAppId set), also attach recent logs outside that scope.[[FLAT_TRIM]] Default false, no-op when unscoped.[[/FLAT_TRIM]]"],
                     logWindowSeconds: [type: "integer", description: "Default 120."]
                 ],
                 required: ["title", "expected", "actual"]

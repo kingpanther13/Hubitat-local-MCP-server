@@ -1,6 +1,8 @@
 library(name: "McpVariablesLib", namespace: "mcp", author: "kingpanther13", description: "Hub variable + connector tool implementations (list/get/set/create/delete variables, connectors) plus the hub-variable in-use registration for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
 private boolean _refreshHubVarInUseRegistrations() {
+    // The registrations are for the legacy engine's rules; while it is hidden they stay as they are.
+    if (!_legacyEngineShown()) return true
     Set<String> currentVars = [] as Set
     Set<String> hubVarNames
     try {
@@ -87,7 +89,8 @@ def toolListVariables(args = null) {
         mcpLog("warn", "hub-vars", "hub_list_variables: getAllGlobalVars() failed: ${hubVarsError} -- returning empty hubVariables", null, [details: [error: hubVarsError]])
     }
 
-    def ruleVariables = state.ruleVariables?.collect { name, value ->
+    boolean legacyShown = _legacyEngineShown()
+    def ruleVariables = (legacyShown ? state.ruleVariables : null)?.collect { name, value ->
         [name: name, value: value, source: "rule_engine"]
     } ?: []
 
@@ -104,7 +107,7 @@ def toolListVariables(args = null) {
     def cursor = args?.cursor
     def paged = _paginateList(hubVariables, cursor, 100, "hub_list_variables")
     String detailsError = paged.page ? _mergeHubVarDetails(paged.page) : null
-    // Both per-list totals are always emitted so a caller can distinguish "1000 hub
+    // While the legacy engine is shown both per-list totals are emitted so a caller can distinguish "1000 hub
     // vars + 0 rule vars" from "0 hub vars + 1000 rule vars" without needing cursor
     // context. `total` is the legacy summed field; the per-list fields are the
     // primary contract going forward.
@@ -115,6 +118,7 @@ def toolListVariables(args = null) {
         totalRuleVariables: ruleVariables.size(),
         total: hubVariables.size() + ruleVariables.size()
     ]
+    if (!legacyShown) result.keySet().removeAll(["ruleVariables", "totalRuleVariables"])
     if (hubVarsError) result.hubVariablesError = hubVarsError
     if (detailsError) result.detailsError = detailsError
     if (cursor != null && paged.nextCursor != null) result.nextCursor = paged.nextCursor
@@ -136,7 +140,7 @@ def toolGetVariable(args) {
         mcpLog("debug", "hub-vars", "Hub variable '${name}' lookup threw ${e.class.simpleName}: ${e.message}")
     }
 
-    if (found == null) {
+    if (found == null && _legacyEngineShown()) {
         def ruleVar = state.ruleVariables?.get(name)
         if (ruleVar != null) found = [name: name, value: ruleVar, source: "rule_engine"]
     }
@@ -1423,8 +1427,8 @@ def toolSetVariable(Map args) {
 }
 
 // Value-write leg. An existing hub variable is written only as a hub variable: a write the hub refuses
-// is a failure, never a silent rule_engine copy. Any other name keeps the legacy rule_engine fallback the
-// custom rule engine reads.
+// is a failure, never a silent rule_engine copy. Any other name is refused, or, while the legacy engine is
+// shown, keeps the rule_engine fallback that engine reads.
 private Map _setVariableValueLeg(name, value) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
@@ -1434,6 +1438,7 @@ private Map _setVariableValueLeg(name, value) {
                 note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
     }
     if (hubVar != null) return _setHubVariableValue(name.toString(), hubVar, value)
+    if (!_legacyEngineShown()) throw new IllegalArgumentException("Hub variable not found: ${name}. Create it with hub_create_variable.")
     try {
         if (setGlobalVar(name, value)) {
             return [success: true, name: name, value: value, source: "hub"]
@@ -1578,11 +1583,12 @@ def toolDeleteHubVariable(args) {
     try { hubVar = getGlobalVar(varName) }
     catch (Exception e) { return _hubVarsLookupFailure("hub_delete_variable", varName, e) }
     def isHubVar = (hubVar != null)
-    def isRuleVar = state.ruleVariables?.containsKey(varName) ?: false
+    boolean legacyShown = _legacyEngineShown()
+    def isRuleVar = legacyShown && state.ruleVariables?.containsKey(varName)
 
     if (!isHubVar && !isRuleVar) {
         throw new IllegalArgumentException(
-            "Variable '${varName}' not found in either the hub-variables namespace or the rule_engine namespace.")
+            "Variable '${varName}' not found${legacyShown ? ' in either the hub-variables namespace or the rule_engine namespace' : ''}.")
     }
 
     // A child rule that references the variable silently breaks once it is gone (null lookups make
@@ -1592,7 +1598,7 @@ def toolDeleteHubVariable(args) {
         // Word-boundary match: the JSON-quoted name or a %name% substitution, so a
         // var named `temp` doesn't match rules referencing `temperature` etc.
         def needles = ["\"${varName}\"".toString(), "%${varName}%".toString()]
-        getChildApps()?.each { child ->
+        if (legacyShown) getChildApps()?.each { child ->
             def ruleData = null
             try { ruleData = child.getRuleData() } catch (Exception e) { /* not an MCP rule child */ }
             if (ruleData) {
@@ -1723,7 +1729,7 @@ def toolDeleteHubVariable(args) {
             _hubVarsConsumerText(registryApps)
         def registryNote = (platformInUse != false && !unlinked) ? " (forced; hub in-use registry: ${registryState})" : ""
         mcpLog("warn", "developer-mode", "hub_delete_variable: removed hub var '${varName}' (type=${previousType}, previous value: ${auditValue})${connectorNote}${registryNote}${consumerNote}${meshNote}${ruleEngineCopyDeleted ? ' (same-name rule-engine variable also deleted)' : ''}")
-        return [
+        def result = [
             success: true,
             name: varName,
             deleted: true,
@@ -1739,6 +1745,8 @@ def toolDeleteHubVariable(args) {
             coverageNote: _hubVarDeleteCoverageNote(),
             note: unlinkNote ?: ((hadConnector && _hubVarsNoConnectorLeft()) ? _hubVarsLastConnectorNote() : null)
         ]
+        if (!legacyShown) result.keySet().removeAll(["ruleEngineCopyDeleted", "brokenConsumers"])
+        return result
     }
 
     // rule_engine fallback (legacy MCP-managed rule variables): replace the map
@@ -1759,7 +1767,7 @@ def toolDeleteHubVariable(args) {
 }
 
 String _hubVarDeleteCoverageNote() {
-    return "Checked the hub's in-use registry and this server's own rules. Apps that do not register Hub Variable use with the hub, such as webCoRE pistons, are not covered."
+    return "Checked the hub's in-use registry${_legacyEngineShown() ? " and this server's own rules" : ''}. Apps that do not register Hub Variable use with the hub, such as webCoRE pistons, are not covered."
 }
 
 String _hubVarDependentsCoverageNote() {
@@ -1772,7 +1780,7 @@ def _getAllToolDefinitions_partVariables() {
     def defs = { [
         [
             name: "hub_list_variables",
-            description: "List all hub variables and rule-engine variables.[[FLAT_TRIM]] Includes every type, even ones without connectors. A hub variable also carries connectorType/connectorLabel when it has a connector, meshShared, and linked (with sourceHubName) for a variable linked to another hub's over Hub Mesh.[[/FLAT_TRIM]]",
+            description: "List all hub variables[[LEGACY]] and rule-engine variables[[/LEGACY]].[[FLAT_TRIM]] Includes every type, even ones without connectors. A hub variable also carries connectorType/connectorLabel when it has a connector, meshShared, and linked (with sourceHubName) for a variable linked to another hub's over Hub Mesh.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1783,7 +1791,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_get_variable",
-            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] [[LEGACY]]Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. [[/LEGACY]] includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1796,7 +1804,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_set_variable",
-            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]].[[FLAT_TRIM]] For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit. A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment, newName and a new mesh source each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]].[[FLAT_TRIM]] For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit. A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work).[[LEGACY]] A name that is not a hub variable falls back to the rule_engine namespace.[[/LEGACY]] Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh[[LEGACY]] (rule-only vars rejected)[[/LEGACY]]; provide value, meshShared, or both; increment, newName and a new mesh source each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1839,13 +1847,13 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_delete_variable",
-            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable.[[FLAT_TRIM]] Gated on the Write master + confirm=true + a recent backup.\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
+            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Also deletes a hub variable's connector device when one exists.[[LEGACY]] Auto-detects whether the target is a hub variable (a rule_engine variable of the same name goes with it) or a rule_engine variable.[[/LEGACY]][[FLAT_TRIM]] Gated on the Write master + confirm=true + a recent backup.\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read.[[LEGACY]] It also scans this server's child rules for the name, quoted or as a %name% substitution.[[/LEGACY]] Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage[[LEGACY]]; `brokenConsumers` then lists the affected child rules[[/LEGACY]].\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Variable name to delete"],
                     confirm: [type: "boolean", description: "REQUIRED: true, with a backup <24h"],
-                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]], or when its use cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]], or when its use cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, or the in-use registry cannot be read[[LEGACY]], or a child rule references it[[/LEGACY]].[[/FLAT_TRIM]]"],
                 ],
                 required: ["name", "confirm"]
             ]
@@ -1904,7 +1912,7 @@ def _toolDisplayMeta_partVariables() {
     // overrides menu) -- merged into the app's getToolDisplayMeta() aggregator (issue #209).
     return [
         // Variables
-        hub_list_variables: [title: "List Variables", summary: "List hub and rule-engine variables, optionally only hub variables of one type."],
+        hub_list_variables: [title: "List Variables", summary: "List hub [[LEGACY]]and rule-engine [[/LEGACY]]variables, optionally only hub variables of one type."],
         hub_get_variable: [title: "Get Variable", summary: "Get a variable's value and metadata (optionally the apps that reference it and its recent changes)."],
         hub_set_variable: [title: "Set Variable", summary: "Set an existing variable's value, add to a numeric hub variable, or rename a hub variable."],
         hub_create_variable: [title: "Create Variable", summary: "Create a new hub variable."],
