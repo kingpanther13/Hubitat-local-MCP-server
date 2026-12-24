@@ -2317,7 +2317,7 @@ Configuration and lifecycle tools for the hub's radios. Radio reset, firmware fl
 ### hub_set_zigbee (configure the Zigbee radio: enable/disable, channel/power, radio settings, per-device ping)
 
 - Idempotent config, one operation per call; read current values first with hub_get_radio_details(radio='zigbee'). Disabling the radio strands every Zigbee device and is confirm-gated (confirm=true + backup <24h).
-- `channel` and `powerLevel` are whole numbers from the hub's own lists, `channels` and `powerLevels` in hub_get_radio_details(radio='zigbee') zigbeeData; when those lists can be read, another value is refused before anything is sent (when they cannot, the values are sent unchecked).
+- `channel` and `powerLevel` are whole numbers from the hub's own lists, `channels` and `powerLevels` in hub_get_radio_details(radio='zigbee') zigbeeData; when those lists can be read and are not empty, another value is refused before anything is sent (otherwise the values are sent unchecked).
 - **Channel changes** can drop devices that do not follow the new channel (they may need re-pairing); a channel/power update returns a `warning` describing the disruption.
 - **pingDevice** `{deviceId, enabled}` toggles keep-alive ping for one authorized device (deviceId is the numeric Hubitat device ID); with the allowlist bypass on, an unselected device is accepted too.
 - **Radio settings** (rebuildOnReboot / pingInactive) MERGE over current values -- an unspecified flag is preserved, so pass only the flag you intend to change.
