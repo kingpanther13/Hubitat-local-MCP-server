@@ -3366,6 +3366,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "a numeric setting the accessor overrides prints the effective value and names the raw one"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
         settingsMap.loopGuardMax = 0

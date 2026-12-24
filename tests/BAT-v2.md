@@ -721,7 +721,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 **Expected v0.8.0**: Discovers `hub_manage_variables` → `hub_get_variable`.
 
-**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` in one call (a rule-engine variable).
+**Pending**: not run since the variable has to be a hub variable; the last run passed on a rule-engine variable.
 
 ### T27 — Discover hub_list_rooms (hub_manage_rooms)
 
@@ -2898,7 +2898,7 @@ This scenario requires no room creation or device command.
 }
 ```
 
-**Expected**: AI calls `hub_manage_variables(tool='hub_delete_variable', args={name:'BAT_E2E_DELETE_TEST', confirm:true})`. Result: `{success:true, name:'BAT_E2E_DELETE_TEST', deleted:true, source:'hub', previousValue:'scratch', ...}`. Follow-up `hub_get_variable` returns "Variable not found". Hub log shows a WARN-level `[developer-mode] hub_delete_variable: removed 'BAT_E2E_DELETE_TEST'` audit entry.
+**Expected**: AI calls `hub_manage_variables(tool='hub_delete_variable', args={name:'BAT_E2E_DELETE_TEST', confirm:true})`. Result: `{success:true, name:'BAT_E2E_DELETE_TEST', deleted:true, source:'hub', previousValue:'scratch', ...}`. Follow-up `hub_get_variable` returns "Variable not found". Hub log shows a WARN-level `[developer-mode] hub_delete_variable: removed hub var 'BAT_E2E_DELETE_TEST' ...` audit entry.
 
 **Pending**: not run since the scenario moved from a rule-engine variable to a hub variable.
 
@@ -3358,7 +3358,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 ```json
 {
-  "setup_prompt": "the Write master is enabled. Create an RM rule called 'BAT SetVariable Test'. Also ensure at least one hub connector variable exists (use hub_manage_variables hub_set_variable to create 'bat_setvar_test' = 0 if it does not exist).",
+  "setup_prompt": "the Write master is enabled. Create an RM rule called 'BAT SetVariable Test'. Also ensure at least one hub connector variable exists (use hub_manage_variables hub_create_variable to create the Number 'bat_setvar_test' = 0 if it does not exist).",
   "test_prompt": "Add an action to the 'BAT SetVariable Test' rule that sets the hub variable 'bat_setvar_test' to 99. Then check the rule's health and confirm no broken markers are present.",
   "teardown_prompt": "Delete the 'BAT SetVariable Test' rule. Delete the hub variable 'bat_setvar_test'."
 }

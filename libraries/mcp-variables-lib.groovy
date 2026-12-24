@@ -1,8 +1,8 @@
 library(name: "McpVariablesLib", namespace: "mcp", author: "kingpanther13", description: "Hub variable + connector tool implementations (list/get/set/create/delete variables, connectors) plus the hub-variable in-use registration for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
 private boolean _refreshHubVarInUseRegistrations() {
-    // The registrations are for the legacy engine's rules; while it is hidden they stay as they are.
-    if (!_legacyEngineShown()) return true
+    // Hidden legacy rules are not read, so they keep their registrations; with none left, all are released.
+    if (!_legacyEngineShown() && getChildApps()) return true
     Set<String> currentVars = [] as Set
     Set<String> hubVarNames
     try {
@@ -1794,7 +1794,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_get_variable",
-            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] [[LEGACY]]Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. [[/LEGACY]] includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]][[LEGACY]] Searches the hub-variable namespace first, then falls back to rule-engine variables.[[/LEGACY]] Use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

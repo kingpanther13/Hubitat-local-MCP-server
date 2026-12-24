@@ -404,7 +404,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_get_variable reports a throwing hub read as a read failure, not as not found"() {
         given:
-        showLegacyEngine()
         script.metaClass.getGlobalVar = { String name -> throw new RuntimeException('excessive hub load') }
         stateMap.ruleVariables = [:]
 
@@ -435,7 +434,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_get_variable throws when variable exists in neither source"() {
         given:
-        showLegacyEngine()
         script.metaClass.getGlobalVar = { String name -> null }
         stateMap.ruleVariables = [:]
 
@@ -1025,7 +1023,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_delete_variable throws when confirm is not provided"() {
         given:
-        showLegacyEngine()
         enableWrite()
         stateMap.ruleVariables = [scratch_var: 'value']
 
@@ -1040,7 +1037,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_delete_variable throws when no recent backup exists (requireDestructiveConfirm 24h gate)"() {
         given: 'the Write master is on but no lastBackupTimestamp seeded'
-        showLegacyEngine()
         settingsMap.enableWrite = true
         stateMap.ruleVariables = [scratch_var: 'value']
 
@@ -1055,7 +1051,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_delete_variable throws when Write tools are disabled"() {
         given:
-        showLegacyEngine()
         settingsMap.enableWrite = false  // central Write master gate refuses on dispatch
         stateMap.ruleVariables = [scratch_var: 'value']
 
@@ -1409,7 +1404,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "#tool says a failed variable lookup is a failed lookup, not a missing variable"() {
         given:
-        showLegacyEngine()
         enableWrite()
         stateMap.ruleVariables = [counter: 5]
         script.metaClass.getGlobalVar = { String n -> throw new IllegalStateException('SDK read unavailable') }
@@ -2759,7 +2753,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_get_variable includeDependents still throws for an unknown variable, before any page read"() {
         given:
-        showLegacyEngine()
         script.metaClass.getGlobalVar = { String n -> null }
         stateMap.ruleVariables = [:]
 
@@ -3056,6 +3049,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "in-use refresh clears all registrations when there are no hub vars at all"() {
         given:
+        showLegacyEngine()
         atomicStateMap.inUseHubVars = ['stale']
         script.metaClass.getAllGlobalVars = { -> [:] }
 

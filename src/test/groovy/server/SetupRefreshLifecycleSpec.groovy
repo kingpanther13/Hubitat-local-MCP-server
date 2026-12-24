@@ -53,6 +53,9 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
     }
 
     def "real initialization records completion on the first request and does not repeat"() {
+        given:
+        settingsMap.enableCustomRuleReadOnly = true
+
         when:
         def first = mcpDriver.callTool('hub_get_tool_guide', [section: 'rooms'])
 
@@ -74,6 +77,7 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
 
     def "failed variable inventory remains retryable without rebuilding setup on every request"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         script.metaClass.getAllGlobalVars = { ->
             inventoryReads++
             if (inventoryReads == 1) throw new RuntimeException('temporary inventory failure')
@@ -147,6 +151,20 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
         !stateMap.containsKey('ruleVariables')
         atomicStateMap.inUseHubVars == ['old']
         atomicStateMap.capturedDeviceStates == [saved: [devices: [[id: '1']]]]
+    }
+
+    def "with the legacy engine hidden and no rule left, setup releases the registrations"() {
+        given:
+        atomicStateMap.inUseHubVars = ['old']
+        def removed = []
+        script.metaClass.removeInUseGlobalVar = { String name -> removed << name; true }
+
+        when:
+        script.initialize()
+
+        then:
+        removed == ['old']
+        atomicStateMap.inUseHubVars == []
     }
 
     def "in-use refresh retains only successful operations so failed work is retried"() {

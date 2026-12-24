@@ -63,6 +63,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
 
     private void enableDeveloperModeAndAdminWrite() {
         settingsMap.enableDeveloperMode = true
+        settingsMap.enableCustomRuleReadOnly = true   // main-page.json was captured with the legacy engine shown
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L  // matches HarnessSpec's fixed now()
     }
@@ -386,6 +387,18 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     }
 
     // -------- Golden path: boolean settings --------
+
+    def "writing the legacy engine's read-only toggle warns about reconnecting"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        def result = script.toolUpdateMcpSettings([settings: [enableCustomRuleReadOnly: true], confirm: true])
+
+        then:
+        result.updated == [enableCustomRuleReadOnly: true]
+        result.message.contains('may need to reconnect')
+    }
 
     def "writes a single boolean setting via app.updateSetting and returns success"() {
         given:

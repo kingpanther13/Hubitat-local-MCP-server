@@ -147,6 +147,9 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
     }
 
     def "every tool result key the server or its libraries write is camelCase"() {
+        given:
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         Set<String> ok = allowed()
         List<String> offenders = sources().collectMany { nonCamelKeys(it.name, parseable(it)) }

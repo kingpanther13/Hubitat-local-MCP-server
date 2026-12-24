@@ -255,6 +255,9 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
     // ---- _guideSectionForTool: the tool -> section map -------------------------
 
     def "_guideSectionForTool maps each write-tool family to its own section"() {
+        given:
+        settingsMap.enableCustomRuleReadOnly = true
+
         expect:
         script._guideSectionForTool('hub_set_rule') == 'set_rule_reference'
         script._guideSectionForTool('hub_set_visual_rule') == 'visual_rule_reference'

@@ -1,6 +1,6 @@
 # Hubitat MCP Server
 
-A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with a built-in rule engine and 109 MCP tools (36 on `tools/list` via category gateways).
+A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with 109 MCP tools (36 on `tools/list` via category gateways).
 
 > **BETA SOFTWARE**: This project is ~99% AI-generated ("vibe coded") using Claude. It's a work in progress — contributions and [bug reports](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues) are welcome!
 
@@ -658,10 +658,10 @@ The server's own rule engine is frozen and **off by default**. New automations g
 | State | Toggles | What your AI sees |
 |---|---|---|
 | Off (default) | both off | Nothing: no legacy tools, rules, variables, captured states or guide text |
-| Read-only | **Legacy rule engine: read-only access** on | List, inspect and dry-run existing rules, and switch them on or off |
+| Read-only | **Legacy rule engine: read-only access** on | List, inspect and dry-run existing rules, and switch them on or off. Also shows the engine's variables and captured states, which your AI can change or delete |
 | Full | **Enable Custom Rule Engine (legacy)** on | Every `hub_*_custom_rule` tool |
 
-Legacy rules already installed keep running in every state. The tables below describe what those rules support.
+Legacy rules already installed keep running in every state. If your AI sets variables that those rules read, use the read-only or full state: while the engine is off, your AI can only set hub variables. The tables below describe what those rules support.
 
 <details>
 <summary><b>Supported Triggers</b> (6 types)</summary>

@@ -2687,7 +2687,8 @@ class TestRunner:
     @test("infrastructure")
     def test_legacy_rule_engine_is_hidden(self) -> None:
         """With both legacy toggles off, the default, no surface shows or reaches the custom rule engine."""
-        words = ("custom_rule", "captured_state", "rule-engine", "rule_engine", "legacy custom", "LEGACY]]")
+        words = ("custom_rule", "captured_state", "rule-engine", "rule_engine", "legacy custom", "CustomRule",
+                 "LEGACY]]")
         catalog = json.dumps(self.client.list_tools())
         for gateway in ("hub_read_rules", "hub_read_diagnostics", "hub_manage_diagnostics", "hub_manage_variables",
                         "hub_manage_logs", "hub_manage_mcp"):
@@ -2709,6 +2710,17 @@ class TestRunner:
         guide = self.client.call_tool("hub_get_tool_guide", {"section": "variables"}).get("content") or ""
         assert guide and not [w for w in words if w in guide], "the variables guide mentions the legacy engine"
         self._expect_tool_refusal("hub_set_variable", {"name": f"{PREFIX}NoSuchVar", "value": "x"}, "Hub variable not found")
+        # The refusal lists the settings read from the live page: its legacy inputs are gone, the others are not.
+        try:
+            self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings", "args": {
+                "settings": {"maxCapturedStates": 20}, "confirm": True}})
+        except McpError as exc:
+            settings_page = str(exc)
+        else:
+            raise AssertionError("maxCapturedStates was accepted while the legacy engine is off")
+        assert "is not a setting on" in settings_page and "debugLogging" in settings_page \
+            and "enableCustomRuleReadOnly" in settings_page and "loopGuardMax" not in settings_page, \
+            f"the settings page shows the wrong inputs: {settings_page}"
 
     @test("infrastructure")
     def test_tools_list_titles(self) -> None:
@@ -17021,8 +17033,6 @@ def updated() {}
             "failingTool": "hub_set_rule token=`fakeField3`",
             # A value on the line after its key is joined to it by flattening, so it is caught after.
             "nativeAppId": "12 password:\nfakeField4x",
-            # An id that names no custom rule is printed with the failed lookup.
-            "ruleId": "0\n## Forged password=fakeField5",
             "verbatimToolCalls": "hub_get_logs({}) -> long output",
             "clientLogs": long_paste,
         })
@@ -17034,10 +17044,8 @@ def updated() {}
             f"a credential after a long dotted run survived: {long_report[-600:]!r}")
         from urllib.parse import unquote_plus
         field_blob = json.dumps(long_result) + unquote_plus(long_result.get("submitUrl") or "")
-        leaked_fields = [f"fakeField{i}" for i in range(1, 6) if f"fakeField{i}" in field_blob]
+        leaked_fields = [f"fakeField{i}" for i in range(1, 5) if f"fakeField{i}" in field_blob]
         assert not leaked_fields, f"agent-supplied fields leaked {leaked_fields}: {field_blob[:800]!r}"
-        assert "- **Rule ID:** 0 ## Forged password=<redacted>\n" in long_report, (
-            f"an unknown ruleId was not flattened and scrubbed: {long_report[-1500:]!r}")
         assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
             f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
 
@@ -22027,9 +22035,8 @@ def updated() {}
 
     def cleanup(self) -> None:
         """Multi-layer cleanup of BAT_E2E_ artifacts:
-        1. Tracked artifacts (device DNIs, rule IDs, variables)
+        1. Tracked artifacts (device DNIs, variables)
         2. Virtual devices (prefix sweep)
-        3. Custom rules (prefix sweep)
         4. Native RM apps + Visual Rules (tracked + prefix sweeps)
         5. mcptest throwaway app + driver code classes (namespace+name)
         6. Rooms (prefix sweep)
@@ -22108,7 +22115,7 @@ def updated() {}
         except Exception as exc:
             print(f"  [WARN] Virtual device sweep failed: {exc}")
 
-        # Layer 3: native RM rules / classic apps (issue #137). Tracked ids first,
+        # Layer 4: native RM rules / classic apps (issue #137). Tracked ids first,
         # then a list-based sweep for anything a failed native_apps test left behind.
         # When deferral is on, the teardown's watchdog purge owns these deletes: one hub-local sweep
         # of every BAT_E2E_-prefixed app instance, tracked or not, off the test critical path.

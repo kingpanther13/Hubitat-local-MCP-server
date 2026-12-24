@@ -314,6 +314,9 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         // the per-tool retry-safety decision into code review. set/update/delete
         // writes converge on retry (idempotent); create/clone/import make another
         // one and invoke-style writes re-fire the action (non-idempotent).
+        given:
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def allWrites = (script.getAllToolDefinitions()*.name as Set) - script.getReadOnlyToolNames()
         def idempotent = script.getIdempotentWriteToolNames()

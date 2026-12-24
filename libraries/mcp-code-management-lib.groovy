@@ -56,10 +56,11 @@ def toolListHubApps(args) {
             result.note = "Empty response from hub API"
         }
     } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
         if (!_legacyEngineShown()) {
-            return [success: false, error: "Could not read the hub's app list (${e.message}).", note: "Retry; if it persists, check the Hub Security credentials in the MCP Rule Server app settings."]
+            mcpLogError("hub-admin", "hub_list_apps: app list read failed", e)
+            return [success: false, error: "Could not read the hub's app list (${e.message}).", note: "Nothing was changed. Retry; if it persists, check that the hub's Apps Code page loads."]
         }
+        mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
         // Fallback: return MCP child apps as the only apps we can enumerate
         def childApps = getChildApps()
         result.apps = childApps?.collect { ca ->

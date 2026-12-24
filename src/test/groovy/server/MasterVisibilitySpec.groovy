@@ -66,7 +66,7 @@ class MasterVisibilitySpec extends ToolSpecBase {
 
     // Any of these words on a served surface means the legacy engine leaked into its hidden state.
     private static final List LEGACY_WORDS = ['custom_rule', 'custom rule', 'custom-rule', 'custom-engine', 'captured_state',
-                                              'rule-engine', 'rule_engine', 'ruleVariables', 'maxCapturedStates', 'LEGACY]]']
+                                              'rule-engine', 'rule_engine', 'ruleVariables', 'maxCapturedStates', 'CustomRule', 'LEGACY]]']
 
     private static List legacyWordsIn(String text) { LEGACY_WORDS.findAll { text.toLowerCase().contains(it.toLowerCase()) } }
 
@@ -144,6 +144,46 @@ class MasterVisibilitySpec extends ToolSpecBase {
              ['hub_create_custom_rule', [name: 'x']], ['hub_list_captured_states', [:]], ['hub_delete_captured_state', [:]],
              ['hub_manage_custom_rules', [tool: 'hub_get_custom_rule', args: [:]]]], [true, false]
         ].combinations().collect { it[0] + [it[1]] }
+    }
+
+    @spock.lang.Unroll
+    def "a 2026-07-28 client gets the unknown-tool answer for #tool before any gate (write=#write)"() {
+        given: 'the best-practice gate as an install has it'
+        settingsMap.enableMandatoryBPS = true
+        settingsMap.enableWrite = write
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': tool])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 7, method: 'tools/call', params: [name: tool, arguments: [:]]])
+
+        when:
+        script.handleMcpRequest()
+        def response = mcpDriver.parseResponseJson()
+
+        then:
+        response.error.code == -32602
+        response.error.message.contains("Unknown tool: ${tool}")
+
+        where:
+        tool                       | write
+        'hub_get_custom_rule'      | true
+        'hub_get_custom_rule'      | false
+        'hub_update_custom_rule'   | true
+        'hub_manage_custom_rules'  | true
+        'hub_list_captured_states' | true
+        'hub_no_such_tool'         | true
+    }
+
+    def "a deny saved on a legacy name stays a picker option while the engine is hidden"() {
+        given: 'the page saves only values it offers'
+        settingsMap.disabled_tools = ['hub_delete_custom_rule', 'hub_call_gc']
+        settingsMap.disabled_gateways = ['hub_manage_custom_rules']
+
+        when:
+        def options = script.buildOverrideOptions()
+
+        then:
+        options.tools.containsKey('hub_delete_custom_rule')
+        !options.tools.containsKey('hub_create_custom_rule')
+        options.gateways.containsKey('hub_manage_custom_rules')
     }
 
     def "flipping the read-only toggle switches the cached catalog both ways"() {

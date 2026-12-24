@@ -21,11 +21,10 @@ def toolSearchTools(args) {
     // computed, the catalog is walked ONCE and handed to both the fingerprint and the rebuild.
     def allDefs = null
     // The catalog differs with the legacy engine's visibility, so the memo names the one it describes.
-    String visibility = _toolMetadataKey("corpus")
     String corpusFp = TOOL_SEARCH_CORPUS_FP
-    if (!corpusFp?.startsWith("${visibility}=")) {
+    if (!corpusFp?.startsWith(_toolMetadataKey("corpus") + "=")) {
         allDefs = getAllToolDefinitions()
-        corpusFp = "${visibility}=${toolSearchCorpusFingerprint(allDefs)}"
+        corpusFp = toolSearchCorpusFingerprint(allDefs)
         TOOL_SEARCH_CORPUS_FP = corpusFp
     }
     def corpus = null
@@ -133,7 +132,8 @@ def toolSearchTools(args) {
 // param keys, friendly titles, gateway summaries and search hints. Walks the same three
 // sources buildToolSearchCorpus does, folding each field into a 64-bit rolling hash rather
 // than materializing the ~98 KB concatenation of this catalog, and skipping the per-entry
-// regex tokenize and corpus map allocation. Returns the hash as a decimal String.
+// regex tokenize and corpus map allocation. Returns the catalog's
+// legacy-engine visibility and the hash.
 //
 // A hash admits collisions that exact string equality would not: two different catalogs can
 // in principle fold to the same value, and no field framing changes that. Accepted here --
@@ -171,7 +171,7 @@ def toolSearchCorpusFingerprint(List defs = null) {
     h = _fpField(h, bm25Tokenize(_bm25DocText(
         [name: 'hub_x-1', title: 'A_b', description: 'cd', params: 'ef', hints: 'gh',
          gateway: 'ij'])).join(','))
-    return Long.toString(h)
+    return "${_toolMetadataKey('corpus')}=${h}".toString()
 }
 
 // The exact text a corpus entry contributes to its tokens. Shared by the tokenize line and

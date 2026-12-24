@@ -206,7 +206,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         !result.containsKey('lastSelfDeploy')
     }
 
-    def "getHubInfo includes both fields as false when toggles are off"() {
+    def "getHubInfo includes both fields as false in read-only mode with Developer Mode off"() {
         given:
         settingsMap.enableCustomRuleEngine = false
         settingsMap.enableCustomRuleReadOnly = true
@@ -389,7 +389,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.developerModeEnabled == true
     }
 
-    def "getHubInfo (merged from getHubDetails) includes both fields as false when toggles are off"() {
+    def "getHubInfo (merged from getHubDetails) includes both fields as false in read-only mode with Developer Mode off"() {
         given:
         settingsMap.enableCustomRuleEngine = false
         settingsMap.enableCustomRuleReadOnly = true

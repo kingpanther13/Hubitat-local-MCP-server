@@ -98,9 +98,9 @@ The server uses a **category gateway proxy** pattern to reduce the MCP `tools/li
 The ten legacy rule-engine tools and the `hub_manage_custom_rules` gateway count in these numbers but are hidden by default. `_legacyEngineShown()` decides: while both legacy toggles are off, `getAllToolDefinitions()`, `getGatewayConfig()`, the display metadata and the guide leave them out, `executeTool()` answers their names as unknown tools, and text between `[[LEGACY]]` and `[[/LEGACY]]` is dropped.
 
 **Architecture:**
-- `getGatewayConfig()` — defines 23 gateways, each with a description, tools list, and summaries map
+- `getGatewayConfig()` — defines 23 gateways (the legacy one only while its engine is shown), each with a description, tools list, and summaries map
 - `getToolDefinitions()` — returns 13 core tools + 23 gateway tool definitions (client-visible)
-- `getAllToolDefinitions()` — returns all 109 tool definitions (used internally by gateway catalog and `executeTool()` dispatch)
+- `getAllToolDefinitions()` — returns all 109 tool definitions, without the legacy ten while their engine is hidden (used internally by gateway catalog and `executeTool()` dispatch)
 - `handleGateway(gatewayName, toolName, toolArgs)` — catalog mode (no args → full schemas) or execute mode (tool + args → dispatch)
 
 **Gateway calling convention:**
