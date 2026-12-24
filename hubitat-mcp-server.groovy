@@ -5798,18 +5798,19 @@ private def _toolMetadataGet(String key) {
     synchronized (TOOL_METADATA_CACHE) { return TOOL_METADATA_CACHE.get(_toolMetadataKey(key)) }
 }
 
-// Copies the metadata, leaving out the legacy engine's tools and text while it is hidden.
-private def _immutableToolMetadata(value) {
-    def kept = { _legacyEngineShown() || !_isLegacyEngineTool(it.toString()) }
-    if (value instanceof Map) return value.findAll { k, v -> kept(k) }.collectEntries { k, v -> [(k): _immutableToolMetadata(v)] }.asImmutable()
-    if (value instanceof Set) return (value.findAll(kept).collect { _immutableToolMetadata(it) } as Set).asImmutable()
-    if (value instanceof List) return value.findAll(kept).collect { _immutableToolMetadata(it) }.asImmutable()
+// Copies the metadata, leaving out the legacy engine's tools and text while it is hidden. shown is
+// passed down because this walks thousands of nodes and a settings read each is slow.
+private def _immutableToolMetadata(value, boolean shown) {
+    def kept = { shown || !_isLegacyEngineTool(it.toString()) }
+    if (value instanceof Map) return value.findAll { k, v -> kept(k) }.collectEntries { k, v -> [(k): _immutableToolMetadata(v, shown)] }.asImmutable()
+    if (value instanceof Set) return (value.findAll(kept).collect { _immutableToolMetadata(it, shown) } as Set).asImmutable()
+    if (value instanceof List) return value.findAll(kept).collect { _immutableToolMetadata(it, shown) }.asImmutable()
     return value instanceof CharSequence ? _legacyText(value.toString()) : value
 }
 
 private def _toolMetadataPut(String cacheKey, value) {
     String key = _toolMetadataKey(cacheKey)
-    def immutable = _immutableToolMetadata(value)
+    def immutable = _immutableToolMetadata(value, _legacyEngineShown())
     synchronized (TOOL_METADATA_CACHE) {
         if (!TOOL_METADATA_CACHE.containsKey(key)) TOOL_METADATA_CACHE.put(key, immutable)
         return TOOL_METADATA_CACHE.get(key)
