@@ -15804,161 +15804,163 @@ private List _meshSharedHubVarNames() {
     return j.sharedHubVariables.collect { it?.name?.toString() }
 }
 def toolDeleteHubVariable(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
-    def varName = args?.name?.toString()?.trim()
-    if (!varName) throw new IllegalArgumentException("name is required")
-    def force = args?.force == true
-    def hubVar = null
-    try { hubVar = getGlobalVar(varName) }
-    catch (Exception e) { return _hubVarsLookupFailure("hub_delete_variable", varName, e) }
-    def isHubVar = (hubVar != null)
-    boolean legacyShown = _legacyEngineShown()
-    def isRuleVar = legacyShown && state.ruleVariables?.containsKey(varName)
-    if (!isHubVar && !isRuleVar) {
-        throw new IllegalArgumentException(
-            "Variable '${varName}' not found${legacyShown ? ' in either the hub-variables namespace or the rule_engine namespace' : ''}.")
-    }
-    def consumers = []
-    try {
-        def needles = ["\"${varName}\"".toString(), "%${varName}%".toString()]
-        if (legacyShown) getChildApps()?.each { child ->
-            def ruleData = null
-            try { ruleData = child.getRuleData() } catch (Exception e) {   }
-            if (ruleData) {
-                def serialized = groovy.json.JsonOutput.toJson(ruleData)
-                if (needles.any { serialized?.contains(it) }) {
-                    consumers << [id: child.id, label: child.label]
+    return { wrapped ->
+        requireDestructiveConfirm(args?.confirm as Boolean)
+        def varName = args?.name?.toString()?.trim()
+        if (!varName) throw new IllegalArgumentException("name is required")
+        def force = args?.force == true
+        def hubVar = null
+        try { hubVar = getGlobalVar(varName) }
+        catch (Exception e) { return _hubVarsLookupFailure("hub_delete_variable", varName, e) }
+        def isHubVar = (hubVar != null)
+        boolean legacyShown = _legacyEngineShown()
+        def isRuleVar = legacyShown && state.ruleVariables?.containsKey(varName)
+        if (!isHubVar && !isRuleVar) {
+            throw new IllegalArgumentException(
+                "Variable '${varName}' not found${legacyShown ? ' in either the hub-variables namespace or the rule_engine namespace' : ''}.")
+        }
+        def consumers = []
+        try {
+            def needles = ["\"${varName}\"".toString(), "%${varName}%".toString()]
+            if (legacyShown) getChildApps()?.each { child ->
+                def ruleData = null
+                try { ruleData = child.getRuleData() } catch (Exception e) {   }
+                if (ruleData) {
+                    def serialized = groovy.json.JsonOutput.toJson(ruleData)
+                    if (needles.any { serialized?.contains(it) }) {
+                        consumers << [id: child.id, label: child.label]
+                    }
                 }
             }
-        }
-    } catch (Exception e) {
-        mcpLog("debug", "hub-vars", "hub_delete_variable: getChildApps() scan failed: ${e.class.simpleName}: ${e.message}")
-    }
-    Boolean platformInUse = null
-    List registryApps = null, connectorApps = null
-    String registryError = null
-    def linkedRow = null
-    if (isHubVar) {
-        Map meshJson = _meshJson()
-        def meshRows = (meshJson?.localLinkedHubVariables instanceof List) ? meshJson.localLinkedHubVariables : null
-        if (meshRows != null) {
-            linkedRow = meshRows.find { it instanceof Map && it.name?.toString() == varName }
-        }
-        try {
-            Map using = _hubVarsNativeAppsUsing(_hubVarsNativeRow(_hubVarsNativeModel(), varName))
-            registryApps = using.all
-            connectorApps = using.connector
-            platformInUse = !registryApps.isEmpty()
         } catch (Exception e) {
-            registryError = e.message ?: e.class.simpleName
-            mcpLog("warn", "hub-vars", "hub_delete_variable: platform in-use check failed: ${e.class.simpleName}: ${e.message}")
+            mcpLog("debug", "hub-vars", "hub_delete_variable: getChildApps() scan failed: ${e.class.simpleName}: ${e.message}")
         }
-        if (linkedRow != null) {
-            def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
-            if (linkedRow.inUseByApps != false && !force) {
-                String why = (linkedRow.inUseByApps == true) ?
-                    "But at least one real app on this hub uses it and will break when it is removed." :
-                    "This hub could not confirm whether a real app uses it, so it is treated as in use."
-                throw new IllegalArgumentException(
-                    "Hub Variable '${varName}' is a Hub Mesh variable linked to '${linkedRow.sourceVarName}' on ${srcHub}: " +
-                    "deleting it UNLINKS it -- only this hub's local copy is removed, the source variable on ${srcHub} is untouched. " +
-                    "${why} Update or remove the consuming apps first, or pass force=true to unlink anyway.")
+        Boolean platformInUse = null
+        List registryApps = null, connectorApps = null
+        String registryError = null
+        def linkedRow = null
+        if (isHubVar) {
+            Map meshJson = _meshJson()
+            def meshRows = (meshJson?.localLinkedHubVariables instanceof List) ? meshJson.localLinkedHubVariables : null
+            if (meshRows != null) {
+                linkedRow = meshRows.find { it instanceof Map && it.name?.toString() == varName }
             }
-            if (!force && hubVar.deviceId != null && (connectorApps == null || connectorApps)) {
-                throw new IllegalArgumentException("Unlinking '${varName}' also deletes its connector device, " + (connectorApps ?
-                    "which is in use by ${_hubVarsConsumerText(connectorApps)}. Update or remove those apps first, or pass force=true to unlink anyway." :
-                    "and which apps use that device could not be read (${registryError}). Retry, or pass force=true to unlink anyway."))
+            try {
+                Map using = _hubVarsNativeAppsUsing(_hubVarsNativeRow(_hubVarsNativeModel(), varName))
+                registryApps = using.all
+                connectorApps = using.connector
+                platformInUse = !registryApps.isEmpty()
+            } catch (Exception e) {
+                registryError = e.message ?: e.class.simpleName
+                mcpLog("warn", "hub-vars", "hub_delete_variable: platform in-use check failed: ${e.class.simpleName}: ${e.message}")
             }
-        } else if (platformInUse != false && !force) {
-            throw new IllegalArgumentException(platformInUse ?
-                "Hub Variable '${varName}' is in use by ${_hubVarsConsumerText(registryApps)}. Deleting it breaks those apps, which is why the hub's own delete prompt warns. Update or remove the consuming apps first, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables')." :
-                "Could not read the hub's in-use registry for Hub Variable '${varName}'${registryError ? " (${registryError})" : ''}, so whether an app uses it is unknown. Check Settings > Hub Variables (an in-use variable is shown in orange), then retry, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
+            if (linkedRow != null) {
+                def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
+                if (linkedRow.inUseByApps != false && !force) {
+                    String why = (linkedRow.inUseByApps == true) ?
+                        "But at least one real app on this hub uses it and will break when it is removed." :
+                        "This hub could not confirm whether a real app uses it, so it is treated as in use."
+                    throw new IllegalArgumentException(
+                        "Hub Variable '${varName}' is a Hub Mesh variable linked to '${linkedRow.sourceVarName}' on ${srcHub}: " +
+                        "deleting it UNLINKS it -- only this hub's local copy is removed, the source variable on ${srcHub} is untouched. " +
+                        "${why} Update or remove the consuming apps first, or pass force=true to unlink anyway.")
+                }
+                if (!force && hubVar.deviceId != null && (connectorApps == null || connectorApps)) {
+                    throw new IllegalArgumentException("Unlinking '${varName}' also deletes its connector device, " + (connectorApps ?
+                        "which is in use by ${_hubVarsConsumerText(connectorApps)}. Update or remove those apps first, or pass force=true to unlink anyway." :
+                        "and which apps use that device could not be read (${registryError}). Retry, or pass force=true to unlink anyway."))
+                }
+            } else if (platformInUse != false && !force) {
+                throw new IllegalArgumentException(platformInUse ?
+                    "Hub Variable '${varName}' is in use by ${_hubVarsConsumerText(registryApps)}. Deleting it breaks those apps, which is why the hub's own delete prompt warns. Update or remove the consuming apps first, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables')." :
+                    "Could not read the hub's in-use registry for Hub Variable '${varName}'${registryError ? " (${registryError})" : ''}, so whether an app uses it is unknown. Check Settings > Hub Variables (an in-use variable is shown in orange), then retry, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
+            }
         }
-    }
-    if (consumers && !force) {
-        def consumerCount = consumers.size()
-        def consumerWord = consumerCount == 1 ? "rule" : "rules"
-        throw new IllegalArgumentException(
-            "Variable '${varName}' is referenced by ${consumerCount} ${consumerWord}: " +
-            "${consumers.collect { "${it.label} (id=${it.id})" }.join(', ')}. " +
-            "Deleting will silently break ${consumerCount == 1 ? 'that rule' : 'those rules'} (null lookups, false conditions, " +
-            "literal %${varName}% in substitutions). Pass force=true to proceed anyway, " +
-            "or update/remove the consuming ${consumerWord} first."
-        )
-    }
-    if (isHubVar) {
-        def previousValue = hubVar.value
-        def previousType  = hubVar.type
-        def hadConnector  = hubVar.deviceId != null
-        try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedRow != null]) }
-        catch (Exception e) {
-            if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
-            return _hubVarsPostFailure("hub_delete_variable", e)
+        if (consumers && !force) {
+            def consumerCount = consumers.size()
+            def consumerWord = consumerCount == 1 ? "rule" : "rules"
+            throw new IllegalArgumentException(
+                "Variable '${varName}' is referenced by ${consumerCount} ${consumerWord}: " +
+                "${consumers.collect { "${it.label} (id=${it.id})" }.join(', ')}. " +
+                "Deleting will silently break ${consumerCount == 1 ? 'that rule' : 'those rules'} (null lookups, false conditions, " +
+                "literal %${varName}% in substitutions). Pass force=true to proceed anyway, " +
+                "or update/remove the consuming ${consumerWord} first."
+            )
         }
-        def stillThere
-        try { stillThere = getGlobalVar(varName) }
-        catch (Exception e) {
+        if (isHubVar) {
+            def previousValue = hubVar.value
+            def previousType  = hubVar.type
+            def hadConnector  = hubVar.deviceId != null
+            try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedRow != null]) }
+            catch (Exception e) {
+                if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
+                return _hubVarsPostFailure("hub_delete_variable", e)
+            }
+            def stillThere
+            try { stillThere = getGlobalVar(varName) }
+            catch (Exception e) {
+                _nfForgetAllApps(varName)
+                return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}")
+            }
+            if (stillThere != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
             _nfForgetAllApps(varName)
-            return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}")
+            boolean ruleEngineCopyDeleted = false
+            if (isRuleVar) {
+                state.ruleVariables = state.ruleVariables.findAll { k, v -> k != varName }
+                ruleEngineCopyDeleted = true
+            }
+            def prevStr = previousValue?.toString()
+            def auditValue = prevStr == null ? "null" : (prevStr.length() > 80 ? "${prevStr.take(80)} [truncated, original length: ${prevStr.length()}]" : prevStr)
+            def connectorNote = hadConnector ? " (connector deviceId=${hubVar.deviceId} also deleted)" : ""
+            def consumerNote = ""
+            if (consumers) {
+                def cc = consumers.size()
+                consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
+            }
+            boolean unlinked = (linkedRow != null)
+            String unlinkNote = null
+            String meshNote = ""
+            if (unlinked) {
+                def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
+                unlinkNote = "Unlinked the Hub Mesh variable '${varName}' — removed this hub's local copy; the source variable on ${srcHub} is untouched.".toString()
+                meshNote = " (mesh unlink; source '${linkedRow.sourceVarName}' on ${srcHub} untouched)"
+            }
+            String registryState = platformInUse == null ? "unreadable${registryError ? ": ${registryError}" : ''}" :
+                _hubVarsConsumerText(registryApps)
+            def registryNote = (platformInUse != false && !unlinked) ? " (forced; hub in-use registry: ${registryState})" : ""
+            mcpLog("warn", "developer-mode", "hub_delete_variable: removed hub var '${varName}' (type=${previousType}, previous value: ${auditValue})${connectorNote}${registryNote}${consumerNote}${meshNote}${ruleEngineCopyDeleted ? ' (same-name rule-engine variable also deleted)' : ''}")
+            def result = [
+                success: true,
+                name: varName,
+                deleted: true,
+                unlinked: unlinked ?: null,
+                source: "hub",
+                type: previousType,
+                previousValue: previousValue,
+                connectorDeleted: hadConnector,
+                ruleEngineCopyDeleted: ruleEngineCopyDeleted,
+                brokenConsumers: consumers ?: null,
+                platformInUse: platformInUse,
+                platformInUseError: registryError,
+                coverageNote: _hubVarDeleteCoverageNote(),
+                note: unlinkNote ?: ((hadConnector && _hubVarsNoConnectorLeft()) ? _hubVarsLastConnectorNote() : null)
+            ]
+            if (!legacyShown) result.keySet().removeAll(["ruleEngineCopyDeleted", "brokenConsumers"])
+            return result
         }
-        if (stillThere != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
-        _nfForgetAllApps(varName)
-        boolean ruleEngineCopyDeleted = false
-        if (isRuleVar) {
-            state.ruleVariables = state.ruleVariables.findAll { k, v -> k != varName }
-            ruleEngineCopyDeleted = true
-        }
+        def previousValue = state.ruleVariables.get(varName)
+        def updated = state.ruleVariables.findAll { k, v -> k != varName }
+        state.ruleVariables = updated
         def prevStr = previousValue?.toString()
         def auditValue = prevStr == null ? "null" : (prevStr.length() > 80 ? "${prevStr.take(80)} [truncated, original length: ${prevStr.length()}]" : prevStr)
-        def connectorNote = hadConnector ? " (connector deviceId=${hubVar.deviceId} also deleted)" : ""
         def consumerNote = ""
         if (consumers) {
             def cc = consumers.size()
             consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
         }
-        boolean unlinked = (linkedRow != null)
-        String unlinkNote = null
-        String meshNote = ""
-        if (unlinked) {
-            def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
-            unlinkNote = "Unlinked the Hub Mesh variable '${varName}' — removed this hub's local copy; the source variable on ${srcHub} is untouched.".toString()
-            meshNote = " (mesh unlink; source '${linkedRow.sourceVarName}' on ${srcHub} untouched)"
-        }
-        String registryState = platformInUse == null ? "unreadable${registryError ? ": ${registryError}" : ''}" :
-            _hubVarsConsumerText(registryApps)
-        def registryNote = (platformInUse != false && !unlinked) ? " (forced; hub in-use registry: ${registryState})" : ""
-        mcpLog("warn", "developer-mode", "hub_delete_variable: removed hub var '${varName}' (type=${previousType}, previous value: ${auditValue})${connectorNote}${registryNote}${consumerNote}${meshNote}${ruleEngineCopyDeleted ? ' (same-name rule-engine variable also deleted)' : ''}")
-        def result = [
-            success: true,
-            name: varName,
-            deleted: true,
-            unlinked: unlinked ?: null,
-            source: "hub",
-            type: previousType,
-            previousValue: previousValue,
-            connectorDeleted: hadConnector,
-            ruleEngineCopyDeleted: ruleEngineCopyDeleted,
-            brokenConsumers: consumers ?: null,
-            platformInUse: platformInUse,
-            platformInUseError: registryError,
-            coverageNote: _hubVarDeleteCoverageNote(),
-            note: unlinkNote ?: ((hadConnector && _hubVarsNoConnectorLeft()) ? _hubVarsLastConnectorNote() : null)
-        ]
-        if (!legacyShown) result.keySet().removeAll(["ruleEngineCopyDeleted", "brokenConsumers"])
-        return result
-    }
-    def previousValue = state.ruleVariables.get(varName)
-    def updated = state.ruleVariables.findAll { k, v -> k != varName }
-    state.ruleVariables = updated
-    def prevStr = previousValue?.toString()
-    def auditValue = prevStr == null ? "null" : (prevStr.length() > 80 ? "${prevStr.take(80)} [truncated, original length: ${prevStr.length()}]" : prevStr)
-    def consumerNote = ""
-    if (consumers) {
-        def cc = consumers.size()
-        consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
-    }
-    mcpLog("warn", "developer-mode", "hub_delete_variable: removed '${varName}' (previous value: ${auditValue})${consumerNote}")
-    return [success: true, name: varName, deleted: true, source: "rule_engine", previousValue: previousValue, brokenConsumers: consumers ?: null]
+        mcpLog("warn", "developer-mode", "hub_delete_variable: removed '${varName}' (previous value: ${auditValue})${consumerNote}")
+        return [success: true, name: varName, deleted: true, source: "rule_engine", previousValue: previousValue, brokenConsumers: consumers ?: null]
+    }.call(null)
 }
 String _hubVarDeleteCoverageNote() {
     return "Checked the hub's in-use registry${_legacyEngineShown() ? " and this server's own rules" : ''}. Apps that do not register Hub Variable use with the hub, such as webCoRE pistons, are not covered."
@@ -37293,7 +37295,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 ### hub_update_mcp_settings — bypassDeviceAllowlist (DANGEROUS escape hatch)
 
-`bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. On firmware older than 2.5.0, native device operations use the MCP app's Hub Security credentials when Hub Security is enabled. On 2.5.0 and later no credentials are involved -- an app's loopback requests are exempt from the hub login. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Swap and replace both verify a bypass-only id against native metadata before any native request. The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.
+`bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. On firmware older than 2.5.0, native device operations use the MCP app's Hub Security credentials when Hub Security is enabled. On 2.5.0 and later no credentials are involved -- an app's loopback requests are exempt from the hub login. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Swap and replace both verify a bypass-only id against native metadata before any native request.[[LEGACY]] The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.[[/LEGACY]]
 
 **selectedDevices** is the MCP device-access scope. Pass {"mode":"replace"|"add"|"remove", "ids":[<device id strings>], "allowEmpty":<bool>} -- or a bare array as shorthand for replace ({"selectedDevices":["42","108"]} == {mode:"replace", ids:["42","108"]}). 'replace' sets the authorized set to exactly ids; 'add' unions ids with the current set (safest for "grant one device" -- no need to re-enumerate the whole list); 'remove' subtracts ids. For replace/add every id is validated against the full hub device list (discover ids via hub_list_devices(scope='all'), each carries an mcpAuthorized flag) -- one unknown id rejects the whole batch and nothing is written; 'remove' does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty the scope unless allowEmpty:true.
 
