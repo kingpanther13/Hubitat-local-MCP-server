@@ -36883,9 +36883,9 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
 ### Write-tool best practices
 
-[[LEGACY]]- Rules: prefer native Rule Machine (hub_set_rule(operation='create') / hub_set_rule(operation='update')) over the
-  legacy custom_* MCP rule engine for new automation work -- the custom engine is legacy and
-  closed to new feature work.
+- Rules: make new automations in native Rule Machine (hub_set_rule(operation='create') /
+  hub_set_rule(operation='update')) or Visual Rules (hub_set_visual_rule).
+[[LEGACY]]  The custom_* MCP rule engine is legacy and closed to new feature work.
 [[/LEGACY]]- Devices: resolve the exact target with hub_list_devices before acting; device IDs compare as
   strings, and a wrong device could control a critical system (HVAC, locks, security).
 - Destructive writes: create a backup with hub_create_backup within 24h and pass confirm=true;
