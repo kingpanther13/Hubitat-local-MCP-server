@@ -3433,6 +3433,10 @@ class TestRunner:
         assert held < 9, f"one request was held {held:.0f}s: a slow read should continue instead"
         if self.client._last_continuation_rounds >= 1:
             assert (result.get("mrtr") or {}).get("continued") is True, f"a continued read should say so: {result.get('mrtr')}"
+        # The Hub object has no zwaveVersion on current firmware; the details JSON's firmware fills it.
+        zw_fw = (result.get("zwaveData") or {}).get("firmwareVersion") if isinstance(result.get("zwaveData"), dict) else None
+        if zw_fw:
+            assert result.get("zwaveVersion") not in (None, "unavailable"), f"zwaveVersion must be filled when the details carry firmware {zw_fw}: {result}"
         topo = result.get("topology")
         assert topo is not None, "includeTopology=true did not return a topology object"
         assert "getChildAndRouteInfoJson" in str(topo.get("endpoint", "")), \
@@ -3600,7 +3604,8 @@ class TestRunner:
         # Each Troubleshooting Center read runs a scan of several seconds, so it goes
         # through the health-probe transport checks. The e2e hub may have no findings
         # and may have resolved nothing in the window, so only shape is pinned.
-        result = self._call_health_probe({"includeTroubleshooting": True})
+        # One read takes both options: each read is its own scan of several seconds.
+        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24, "troubleshootingCursor": ""})
         self._assert_health_probe_transport()
         tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
         assert isinstance(tc, dict) and "error" not in tc, \
@@ -3613,25 +3618,17 @@ class TestRunner:
         # Key order is not part of the contract: a read that resumes from a continuation comes back reordered.
         assert isinstance(tc.get("findingsWithheld"), int), \
             f"troubleshootingCenter must carry an integer findingsWithheld: {list(tc)}"
-        assert "recentlyResolved" not in tc, "recentlyResolved must appear only when resolvedSinceHours is set"
-
-        # One read takes both options: each read is its own scan of several seconds.
-        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24, "troubleshootingCursor": ""})
-        self._assert_health_probe_transport()
-        tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
-        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
         recent = tc.get("recentlyResolved")
         assert isinstance(recent, list), f"recentlyResolved is not a list: {tc}"
         for entry in recent:
             assert set(entry) <= {"findingId", "findingType", "title", "firstSeenAt", "resolvedAt"}, \
                 f"recentlyResolved entry carries unexpected keys: {entry}"
             assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
-        assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
         rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings", "recentlyResolved"))
         assert isinstance(tc.get("total"), int) and rows == min(50, tc["total"]), \
             f"troubleshootingCursor must page the rows 50 at a time: total={tc.get('total')}, rows={rows}"
         assert ("nextCursor" in tc) == (tc["total"] > 50), f"nextCursor must appear only when a page is left: {tc}"
-        # Each refusal is a validation error; none runs a probe.
+        # Each refusal is a validation error; only the out-of-range cursor needs a scan first.
         for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
                              ({"includeTroubleshooting": True, "resolvedSinceHours": 0}, "at most 168"),
                              ({"includeTroubleshooting": True, "resolvedSinceHours": 200}, "at most 168"),
@@ -3709,16 +3706,10 @@ class TestRunner:
     def test_set_zwave_enabled_idempotent(self) -> None:
         # hub_set_zwave(enabled=true) is a safe, idempotent state assignment: every Hubitat has a
         # Z-Wave radio and enabling an already-enabled radio is a no-op (no confirm needed -- confirm
-        # is only required to DISABLE). After the write, read the config back via hub_get_radio_details.
+        # is only required to DISABLE). No read-back: on a hub with no radio it waits 30 s to time out, and
+        # test_radio_details_include_topology reads the same details.
         assert self._resilient_radio_write(
             "hub_set_zwave", {"enabled": True}, "hub_set_zwave(enabled=true)")
-        # Config read-back: the read-only details surface still answers after the write.
-        details = self.client.call_tool("hub_get_radio_details", {"radio": "zwave"})
-        assert isinstance(details, dict), f"hub_get_radio_details read-back did not return an object: {details}"
-        # The Hub object has no zwaveVersion on current firmware; the details JSON's firmware fills it.
-        zw_fw = (details.get("zwaveData") or {}).get("firmwareVersion") if isinstance(details.get("zwaveData"), dict) else None
-        if zw_fw:
-            assert details.get("zwaveVersion") not in (None, "unavailable"), f"zwaveVersion must be filled when the details carry firmware {zw_fw}: {details}"
         # The 2.5.2 Z-Wave writes refuse bad shapes before anything reaches the radio.
         # No confirm on the stack switch and cc_command: if their shape check regressed, the confirm
         # gate still refuses. local_backup_keys has no confirm gate; its key check alone refuses it.
@@ -12554,15 +12545,15 @@ def updated() {}
     def _mrtr_device_batch_continues(self) -> None:
         """A device-command batch slower than one request continues by itself and sends each entry once.
 
-        A throwaway driver pauses 2.5 s per command, so four commands outrun one cloud request: the
+        A throwaway driver pauses 1.5 s per command, so four commands outrun one cloud request: the
         batch pauses with its untried tail and continues through requestState. On a transport with
         no request budget it runs in one request; the outcome is the same either way.
         """
         name = "Deadman Test Target Slow Switch"  # the prefix every purge sweeps, should cleanup not run
         driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
             f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") {{ capability "Switch" }} }}\n'
-            'def on() { pauseExecution(2500); sendEvent(name: "switch", value: "on") }\n'
-            'def off() { pauseExecution(2500); sendEvent(name: "switch", value: "off") }\n'}})
+            'def on() { pauseExecution(1500); sendEvent(name: "switch", value: "on") }\n'
+            'def off() { pauseExecution(1500); sendEvent(name: "switch", value: "off") }\n'}})
         assert driver.get("driverId"), f"creating the slow driver failed: {driver}"
         dni = ""
         try:
@@ -12581,7 +12572,7 @@ def updated() {}
                 f"a modern batch must never hand its remainder back: {result}"
             if self.client.is_cloud:
                 assert rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
-                    f"a 10 s batch over the relay should have continued: rounds={rounds} {result}"
+                    f"a 6 s batch over the relay should have continued: rounds={rounds} {result}"
         finally:
             # Best effort: a failed delete is reported, not raised, so it never replaces the result.
             cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
