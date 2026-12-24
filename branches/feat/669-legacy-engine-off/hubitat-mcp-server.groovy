@@ -4604,7 +4604,7 @@ private List _reportErrorSnapshot() {
     if (settings?.retainReportErrors != true) return []
     def entries = atomicState.reportErrors instanceof List ? atomicState.reportErrors : []
     def generation = atomicState.debugLogGeneration
-    def current = entries.findAll { it instanceof Map && it.generation == generation }
+    def current = _withoutHiddenRuleRows(entries.findAll { it instanceof Map && it.generation == generation })
     return new groovy.json.JsonSlurper().parseText(groovy.json.JsonOutput.toJson(current.takeRight(10)))
 }
 private List _reportErrorsForScope(args, List entries) {
@@ -27783,16 +27783,17 @@ Map _clientAccessWrites(String id, Map access) {
     if (unknown) throw new IllegalArgumentException("Unknown clientToken.access keys: ${unknown.sort()}. Allowed: tools, read, write, local, cloud, toolNumber.")
     if (access.containsKey("tools")) {
         def grantable = _grantableToolOptions().keySet()
+        def hiddenGrants = _legacyEngineShown() ? [] : (_withSavedLegacy(_clientSetting(id, "clientTools"), [:]).keySet() as List)
         def tools = access.tools
         if (tools == "all") {
-            writes["clientTools_${id}".toString()] = [type: "enum", value: grantable as List]
+            writes["clientTools_${id}".toString()] = [type: "enum", value: (grantable as List) + hiddenGrants]
         } else if (tools instanceof Collection) {
             def names = tools.collect { it.toString() }.findAll { !_alwaysGrantedToolNames().contains(it) }
             def mainOnly = names.findAll { _ungrantableToolNames().contains(it) }
             if (mainOnly) throw new IllegalArgumentException("These tools work only with the main token and cannot be granted: ${mainOnly.sort()}.")
-            def bad = names.findAll { !grantable.contains(it) }
+            def bad = names.findAll { !grantable.contains(it) && !hiddenGrants.contains(it) }
             if (bad) throw new IllegalArgumentException("Unknown tool names in clientToken.access.tools: ${bad.sort()}.")
-            writes["clientTools_${id}".toString()] = [type: "enum", value: names.unique()]
+            writes["clientTools_${id}".toString()] = [type: "enum", value: names ? (names + hiddenGrants).unique() : []]
         } else {
             throw new IllegalArgumentException("clientToken.access.tools must be a list of tool names or \"all\".")
         }
@@ -34445,11 +34446,13 @@ private List _debugLogSnapshot(Map buffer) {
 }
 def getDebugLogReadResult(Map args = [:]) {
     try {
-        return _getDebugLogHistoryResult(args)
+        def result = _getDebugLogHistoryResult(args)
+        return result.entries ? result + [entries: _withoutHiddenRuleRows(result.entries)] : result
     } catch (Exception e) {
         return [entries: null, retryable: true, error: "MCP log history unavailable: ${e.message ?: e.class.simpleName}".toString()]
     }
 }
+List _withoutHiddenRuleRows(List rows) { _legacyEngineShown() ? rows : rows.findAll { it.component != "rule" } }
 def clearDebugLogEntries() {
     def buffer = initDebugLogs()
     synchronized (buffer) {
