@@ -396,6 +396,74 @@ class ToolManageFilesSpec extends ToolSpecBase {
         result.nextOffset == 6
     }
 
+    def "hub_read_file never splits a surrogate pair between chunks (offset #offset, length #length)"() {
+        given: 'the emoji is one character held as two UTF-16 units, at 3 and 4'
+        script.metaClass.downloadHubFile = { String name -> 'abc\uD83D\uDE00de'.getBytes('UTF-8') }
+
+        when:
+        def result = script.toolReadFile([fileName: 'emoji.txt', offset: offset, length: length])
+
+        then:
+        result.success == true
+        result.content == content
+        result.offset == start
+        result.chunkLength == content.length()
+        result.nextOffset == next
+        result.hasMore == (next != null)
+        result.remainingChars == (next == null ? null : 7 - next)
+        next == null || result.hint.contains("offset: ${next} ")
+        result.totalLength == 7
+
+        where:
+        offset | length || start | content               | next
+        0      | 3      || 0     | 'abc'                 | 3
+        0      | 4      || 0     | 'abc\uD83D\uDE00'     | 5
+        3      | 1      || 3     | '\uD83D\uDE00'        | 5
+        4      | 1      || 5     | ''                    | 5
+        4      | 2      || 5     | 'd'                   | 6
+        50     | 1      || 50    | ''                    | null
+        5      | 10     || 5     | 'de'                  | null
+    }
+
+    def "hub_read_file has no further chunk once an emoji that ends the file is returned whole"() {
+        given:
+        script.metaClass.downloadHubFile = { String name -> 'ab\uD83D\uDE00'.getBytes('UTF-8') }
+
+        when:
+        def result = script.toolReadFile([fileName: 'emoji.txt', offset: 0, length: 3])
+
+        then:
+        result.content == 'ab\uD83D\uDE00'
+        result.hasMore == false
+        !result.containsKey('nextOffset')
+    }
+
+    def "stepping #step through a file of emoji by a fixed length of #length reads it back exactly"() {
+        given:
+        String text = 'a' + '\uD83D\uDE00' * 20 + 'b'
+        script.metaClass.downloadHubFile = { String name -> text.getBytes('UTF-8') }
+
+        when:
+        String joined = ''
+        Integer at = 0
+        while (at != null) {
+            def chunk = script.toolReadFile([fileName: 'emoji.txt', offset: at, length: length])
+            assert new String(chunk.content.getBytes('UTF-8'), 'UTF-8') == chunk.content
+            joined += chunk.content
+            at = step == 'by nextOffset' ? chunk.nextOffset : (chunk.hasMore ? at + length : null)
+        }
+
+        then:
+        joined == text
+
+        where:
+        step             | length
+        'by nextOffset'  | 3
+        'by nextOffset'  | 1
+        'by length'      | 3
+        'by length'      | 4
+    }
+
     def "hub_read_file says a missing file does not exist, with no listing"() {
         given: 'the hub throws NoSuchFileException for a missing file; a listing would fail'
         script.metaClass.downloadHubFile = { String name -> throw noSuchFile(name) }
@@ -587,6 +655,30 @@ class ToolManageFilesSpec extends ToolSpecBase {
         ex.message.contains('content is required')
     }
 
+    @spock.lang.Unroll
+    def "hub_write_file refuses non-string content #label before any read or write"() {
+        given:
+        enableWrite()
+        def touched = []
+        script.metaClass.downloadHubFile = { String name -> touched << "download:${name}"; null }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> touched << "upload:${name}" }
+
+        when:
+        script.toolWriteFile([fileName: 't.json', content: value, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "content must be a string (serialize JSON yourself before writing); got: ${rendered}".toString()
+        touched.isEmpty()
+
+        where:
+        label    | value              || rendered
+        'object' | [a: 1, b: [2, 3]]  || '[a:1, b:[2, 3]] (object)'
+        'list'   | [1, 2]             || '[1, 2] (list)'
+        'number' | 42                 || '42 (number)'
+        'bool'   | true               || 'true (boolean)'
+    }
+
     def "hub_write_file rejects invalid file names"() {
         given:
         enableWrite()
@@ -711,7 +803,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         'hub_read_file'   | 'toolReadFile'   | 'webcore'
         'hub_write_file'  | 'toolWriteFile'  | 'webcore'
         'hub_delete_file' | 'toolDeleteFile' | 'webcore'
-        'hub_delete_file' | 'toolDeleteFile' | 'old_backup_dir'
+        'hub_delete_file' | 'toolDeleteFile' | 'old_backup_20260419-100000'   // named as a backup, so found to be a folder from the listing, not a failed download
     }
 
     def "hub_write_file creates a new file when none exists"() {
@@ -784,6 +876,28 @@ class ToolManageFilesSpec extends ToolSpecBase {
         response.result.isError == true
         mcpDriver.parseInner(response).error.contains('SAFETY CHECK FAILED')
         mcpDriver.parseInner(response).error.contains('confirm=true')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_write_file via dispatch refuses object content as a validation error (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        def uploads = []
+        script.metaClass.downloadHubFile = { String name -> null }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name }
+
+        when:
+        def response = mcpDriver.callTool('hub_write_file', [fileName: 't.json', content: [a: 1, b: [2, 3]], confirm: true])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('content must be a string (serialize JSON yourself before writing); got: ')
+        uploads.isEmpty()
 
         where:
         useGateways << [true, false]
@@ -1324,7 +1438,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
     }
 
     def "hub_delete_file skips auto-backup on files that are already backups (#fileName)"() {
-        given: 'isBackupFile trips on any of four markers: the _backup_ substring and the mcp-backup-, mcp-rm-backup- and mcp-prerestore- prefixes'
+        given: 'each name is one the server gives its own backups'
         enableWrite()
         def uploads = []
         def deleted = []
@@ -1336,7 +1450,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         when:
         def result = script.toolDeleteFile([fileName: fileName, confirm: true])
 
-        then: 'no backup-of-a-backup is written — each trigger wired independently'
+        then: 'no backup-of-a-backup is written'
         uploads == []
         deleted == [fileName]
         result.success == true
@@ -1345,34 +1459,90 @@ class ToolManageFilesSpec extends ToolSpecBase {
 
         where:
         fileName                              | _
-        'notes_backup_20260419-100000.txt'    | _   // substring _backup_
-        'mcp-backup-app-42.groovy'            | _   // prefix mcp-backup-
-        'mcp-rm-backup-42-20260419.json'       | _   // native-rule backup prefix
-        'mcp-prerestore-driver-9.groovy'      | _   // prefix mcp-prerestore-
+        'notes_backup_20260419-100000.txt'    | _   // a copy, as older versions named it
+        'notes_backup_20260419-100000-123.txt' | _  // a copy
+        'notes_backup_20260419-100000-123'    | _   // a copy of a file with no extension
+        'site.tar_backup_20260419-100000-123.gz' | _ // a copy of a file with two dots
+        'mcp_rule_backup_Porch_Light_20260419-100000.json' | _ // a deleted custom rule
+        'mcp-backup-app-42.groovy'            | _   // app, driver or library source
+        'mcp-backup-library-7-0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f.groovy' | _ // a second one of the same item
+        'mcp-prerestore-driver-9.groovy'      | _   // the source a restore replaced
+        'mcp-rm-backup-42-20260419-100000-123.json' | _ // a native rule
+        'mcp-rm-backup-42-20260419-100000-123-0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f.json' | _
+        'mcp-backup-index.json'               | _   // the backup index
+        'mcp-backup-index.corrupt-20260419-100000.json' | _ // an unreadable index, set aside
+    }
+
+    def "hub_delete_file knows the name a rule snapshot is really saved under"() {
+        given:
+        enableWrite()
+        def uploads = []
+        def deleted = []
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name }
+        script.metaClass.downloadHubFile = { String name -> 'snapshot'.getBytes('UTF-8') }
+        script.metaClass.deleteHubFile = { String name -> deleted << name }
+        String saved = script._rmWriteRuleSnapshotLocked(42, 'spec', [ruleId: 42, timestamp: 1L]).fileName
+        listing([fileEntry(saved)])
+
+        when:
+        def result = script.toolDeleteFile([fileName: saved, confirm: true])
+
+        then: 'no copy of a copy'
+        saved in uploads
+        result.success == true
+        !uploads.any { it.contains('_backup_') }
+        deleted == [saved]
+    }
+
+    def "hub_delete_file takes a copy of a user's file whose name only looks like a backup (#fileName)"() {
+        given:
+        enableWrite()
+        def uploads = []
+        def deleted = []
+        listing([fileEntry(fileName)])
+        script.metaClass.downloadHubFile = { String name -> 'my notes'.getBytes('UTF-8') }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << [name: name, text: new String(content, 'UTF-8')] }
+        script.metaClass.deleteHubFile = { String name -> deleted << name }
+
+        when:
+        def result = script.toolDeleteFile([fileName: fileName, confirm: true])
+
+        then:
+        result.success == true
+        uploads.size() == 1
+        uploads[0].name == result.backupFile
+        uploads[0].text == 'my notes'
+        deleted == [fileName]
+
+        where:
+        fileName << ['notes_backup_old.txt', 'my_backup_plan.txt', 'notes_backup_20260419.txt',
+                     'notes_backup_20260419-100000-final.txt', 'notes_backup_20260419-100000.old.txt',
+                     'mcp_rule_backup_notes.json', 'mcp-backup-notes.txt', 'mcp-backup-app-notes.groovy',
+                     'mcp-rm-backup-notes.json', 'mcp-prerestore-notes.groovy']
     }
 
     def "hub_delete_file unlinks every manifest entry for the deleted backup file"() {
         given:
         enableWrite()
         backupIndex = [
-            "rm-rule_42_old": [type: "rm-rule", ruleId: 42, fileName: "mcp-rm-backup-42-old.json", timestamp: 1L],
-            "rm-rule_42_alias": [type: "rm-rule", ruleId: 42, fileName: "mcp-rm-backup-42-old.json", timestamp: 2L],
-            "rm-rule_43_keep": [type: "rm-rule", ruleId: 43, fileName: "mcp-rm-backup-43-keep.json", timestamp: 3L]
+            "rm-rule_42_old": [type: "rm-rule", ruleId: 42, fileName: "mcp-rm-backup-42-20260419-100000-123.json", timestamp: 1L],
+            "rm-rule_42_alias": [type: "rm-rule", ruleId: 42, fileName: "mcp-rm-backup-42-20260419-100000-123.json", timestamp: 2L],
+            "rm-rule_43_keep": [type: "rm-rule", ruleId: 43, fileName: "mcp-rm-backup-43-20260419-100000-123.json", timestamp: 3L]
         ]
         def deleted = []
-        listing([fileEntry('mcp-rm-backup-42-old.json')])
+        listing([fileEntry('mcp-rm-backup-42-20260419-100000-123.json')])
         script.metaClass.downloadHubFile = { String name -> throw new AssertionError("backup files must not be backed up again") }
         script.metaClass.uploadHubFile = { String name, byte[] content -> throw new AssertionError("backup files must not be uploaded again") }
         script.metaClass.deleteHubFile = { String name -> deleted << name }
 
         when:
-        def result = script.toolDeleteFile([fileName: "mcp-rm-backup-42-old.json", confirm: true])
+        def result = script.toolDeleteFile([fileName: "mcp-rm-backup-42-20260419-100000-123.json", confirm: true])
 
         then:
         result.success == true
         result.message.contains("deleted permanently")
         !result.containsKey('warning')
-        deleted == ["mcp-rm-backup-42-old.json"]
+        deleted == ["mcp-rm-backup-42-20260419-100000-123.json"]
         backupIndex.keySet() == ["rm-rule_43_keep"] as Set
     }
 
@@ -1450,7 +1620,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         fileName                           | retryHint | listings
         'missing.txt'                      | true      | 0
         'notes_backup_20260419-100000.txt' | false     | 1
-        'mcp-rm-backup-42-old.json'        | false     | 1
+        'mcp-rm-backup-42-20260419-100000-123.json' | false     | 1
     }
 
     def "hub_delete_file still reports an unlisted name as missing when its download fails another way"() {

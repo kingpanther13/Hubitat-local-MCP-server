@@ -67,26 +67,6 @@ private Map _filesMissing(String fileName, String error, String extraNote = null
             note: "Use hub_list_files (filter narrows it) to find the exact file name.${extraNote ? ' ' + extraNote : ''} ${FILES_GUIDE_POINTER}".toString()]
 }
 
-private int _filesIntArg(Map args, String key, int defaultValue, int min, int max) {
-    def v = args?.get(key)
-    if (v == null) return defaultValue
-    String t = (v instanceof Number || v instanceof CharSequence) ? v.toString().trim() : ""
-    String outOfRange = "${key} must be an integer from ${min} to ${max}; got ${v}."
-    // JSON clients may send 3 as 3.0; a number with no fractional part is still that integer.
-    if (v instanceof Number && !t.isLong() && t.isBigDecimal()) {
-        BigDecimal d = new BigDecimal(t)
-        // Range first: toBigInteger() on an exponent such as 1E+1000000000 builds the whole number.
-        if (d.compareTo(new BigDecimal(min)) < 0 || d.compareTo(new BigDecimal(max)) > 0) {
-            throw new IllegalArgumentException(outOfRange)
-        }
-        if (d.signum() == 0 || d.stripTrailingZeros().scale() <= 0) t = d.toBigInteger().toString()
-    }
-    if (!t.isLong() || t.toLong() < min || t.toLong() > max) {
-        throw new IllegalArgumentException(outOfRange)
-    }
-    return t.toInteger()
-}
-
 private List _filesBackupNameParts(String fileName) {
     int dotIndex = fileName.lastIndexOf('.')
     return dotIndex > 0 ? [fileName.substring(0, dotIndex), fileName.substring(dotIndex)] : [fileName, ""]
@@ -193,8 +173,8 @@ def toolReadFile(args) {
     if (!args.fileName) throw new IllegalArgumentException("fileName is required.")
     String fileName = args.fileName.toString()
     _filesRequireRootName(fileName, "hub_read_file")
-    int requestedOffset = _filesIntArg(args, "offset", 0, 0, Integer.MAX_VALUE)
-    int requestedLength = _filesIntArg(args, "length", defaultReadChunkChars() as int, 1, 60000)
+    int requestedOffset = _intArg(args?.offset, "offset", 0, 0, Integer.MAX_VALUE)
+    int requestedLength = _intArg(args?.length, "length", defaultReadChunkChars() as int, 1, 60000)
 
     mcpLog("debug", "file-manager", "Reading file: ${fileName} (offset: ${requestedOffset}, length: ${requestedLength})")
     def content
@@ -219,39 +199,20 @@ def toolReadFile(args) {
         ]
     }
 
-    def totalLength = content.length()
-    long requestedEnd = (long) requestedOffset + requestedLength
-    int endIndex = (int) Math.min(requestedEnd, (long) totalLength)
-    def chunk = (requestedOffset < totalLength) ? content.substring(requestedOffset, endIndex) : ""
-    def hasMore = endIndex < totalLength
-
-    def result = [
-        success: true,
-        fileName: fileName,
-        totalLength: totalLength,
-        offset: requestedOffset,
-        chunkLength: chunk.length(),
-        hasMore: hasMore,
-        content: chunk,
-        directDownload: _filesDownloadUrl(fileName)
-    ]
-    if (hasMore) {
-        result.nextOffset = endIndex
-        result.remainingChars = totalLength - endIndex
-        result.hint = "Call again with offset: ${endIndex} to get the next chunk."
-    }
-
-    mcpLog("info", "file-manager", "Read file '${fileName}' (${totalLength} chars total, returned offset ${requestedOffset}..${endIndex}${hasMore ? ', more available' : ''})")
-    return result
+    Map chunk = _textChunk(content, "content", requestedOffset, requestedLength)
+    mcpLog("info", "file-manager", "Read file '${fileName}' (${chunk.totalLength} chars total, returned ${chunk.chunkLength} from offset ${chunk.offset}${chunk.hasMore ? ', more available' : ''})")
+    return [success: true, fileName: fileName, directDownload: _filesDownloadUrl(fileName)] + chunk
 }
 
 def toolWriteFile(args) {
     requireDestructiveConfirm(args.confirm)
     if (!args.fileName) throw new IllegalArgumentException("fileName is required.")
     if (args.content == null) throw new IllegalArgumentException("content is required.")
+    // toString() on an object or list would save Groovy's map syntax, not JSON.
+    if (!(args.content instanceof String)) throw new IllegalArgumentException("content must be a string (serialize JSON yourself before writing); got: ${_describeValueForError(args.content)}")
     String fileName = args.fileName.toString()
     _filesRequireRootName(fileName, "hub_write_file")
-    String content = args.content.toString()
+    String content = args.content
 
     byte[] existingBytes = null
     String downloadError = "the hub returned no content"
@@ -352,9 +313,10 @@ def toolDeleteFile(args) {
     _filesRequireRootName(fileName, "hub_delete_file")
     String missingError = "File '${fileName}' does not exist in File Manager; nothing was deleted."
 
-    // Skip auto-backup for files that are already backups (prevent infinite backup chains)
-    def isBackupFile = fileName.contains("_backup_") || fileName.startsWith("mcp-backup-") ||
-        fileName.startsWith("mcp-rm-backup-") || fileName.startsWith("mcp-prerestore-")
+    // No copy of a file the server named as a backup, which would chain copies of copies. Each kind is known by its
+    // full name, so a user's own notes_backup_old.txt or mcp-backup-notes.txt still gets one.
+    String uuid = "(-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?"
+    boolean isBackupFile = fileName ==~ /mcp-(backup|prerestore)-(app|driver|library)-\d+${uuid}\.groovy|mcp-backup-index(\.corrupt-\d{8}-\d{6})?\.json|mcp-rm-backup-\d+-\d{8}-\d{6}(-\d{3})?${uuid}\.json|mcp_rule_backup_\w+_\d{8}-\d{6}\.json|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
 
     // deleteHubFile does not fail for a missing name, so existence is checked first: through the
     // backup download for a normal file, and through the listing when that download fails for

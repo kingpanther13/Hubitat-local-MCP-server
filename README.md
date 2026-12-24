@@ -320,7 +320,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_list_apps` | List apps on the hub. `scope='types'` lists installed app types (code); `scope='instances'` enumerates all app instances (built-in + user) with parent/child tree, filterable by builtin/user/disabled/parents/children. |
 | `hub_list_drivers` | List all installed drivers on the hub |
 | `hub_get_source` | Get Groovy source code for an app, driver, or library (`type`: "app", "driver", "library"; `id`). Supports chunked reading via `offset`/`length`. |
-| `hub_list_libraries` | List all installed Groovy libraries (id, name, namespace) |
+| `hub_list_libraries` | List all installed Groovy libraries (id, name, namespace, version, last save time, and the apps and drivers that use each) |
 | `hub_list_bundles` | List installed code bundles — the Bundles page, distinct from Libraries Code (id, name, namespace, contents) |
 | `hub_list_backups` | List auto-created source code backups |
 | `hub_get_backup` | Get source from a backup |
@@ -1027,6 +1027,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.1.5** - fix: one source reader for apps, drivers and libraries, and file and dashboard tools that no longer lose data or settings (#561). PRs: [#670](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/670)
 - **v6.1.4** - docs: a secret an app prints itself is the app's to fix, not a masking finding; feat: Visual Rules tools use the hub's own rule document. PRs: [#680](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/680), [#673](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/673)
 - **v6.1.3** - fix: hub_set_rule custom action parameters, unfinished expressions and kept trigger conditions; app backups name their app. PRs: [#646](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/646)
 - **v6.1.2** - feat: the rest of the Hub Mesh page's actions, plus fixes for variable names over the mesh, stale forms and connector types. PRs: [#663](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/663)
