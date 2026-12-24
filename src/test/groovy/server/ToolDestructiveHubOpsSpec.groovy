@@ -848,8 +848,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
             ['hub_delete_connector', 'hub_manage_variables', [name: 'zz_nope']],
             ['hub_clone_native_app', 'hub_manage_native_rules_and_apps', [sourceAppId: '999999', newName: 'zz']],
             ['hub_import_native_app', 'hub_manage_native_rules_and_apps', [parentHintAppId: '999999']],
-            ['hub_set_visual_rule', 'hub_manage_rule_machine', [appId: '999999']],
-            ['hub_delete_visual_rule', 'hub_manage_rule_machine', [appId: '999999']]
+            ['hub_set_visual_rule', 'hub_manage_rule_machine', [ruleId: '999999']]
         ].collectMany { t -> ['false', 'true', 'yes', 1].collectMany { c -> [true, false].collect { g -> t + [c, g] } } }
     }
 
