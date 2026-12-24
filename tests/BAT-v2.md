@@ -1643,7 +1643,7 @@ Run these prompts on BOTH v0.7.7 (all 74 on tools/list) and v0.8.0 (11 flat + 19
 
 ## Section 9: Stress Tests
 
-### T120 — Many-gateway stress (6 gateways)
+### T120 — Many-gateway stress
 
 ```json
 {
