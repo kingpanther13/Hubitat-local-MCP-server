@@ -101,7 +101,14 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         def set = thrown(IllegalArgumentException)
-        set.message == 'Hub variable not found: onlyRule. Create it with hub_create_variable.'
+        set.message == 'Hub variable not found: onlyRule. Nothing was changed.'
+
+        when: 'no legacy rule uses the name'
+        script.toolSetVariable([name: 'unknown', value: 'y'])
+
+        then:
+        def unknown = thrown(IllegalArgumentException)
+        unknown.message == 'Hub variable not found: unknown. Create it with hub_create_variable.'
 
         when:
         script.toolDeleteHubVariable([name: 'onlyRule', confirm: true])

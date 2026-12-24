@@ -1439,7 +1439,11 @@ private Map _setVariableValueLeg(name, value) {
                 note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
     }
     if (hubVar != null) return _setHubVariableValue(name.toString(), hubVar, value)
-    if (!_legacyEngineShown()) throw new IllegalArgumentException("Hub variable not found: ${name}. Create it with hub_create_variable.")
+    if (!_legacyEngineShown()) {
+        // A running legacy rule reads a hub variable before its own of the same name, so creating one would freeze what it reads.
+        boolean usedByRule = state.ruleVariables?.containsKey(name.toString())
+        throw new IllegalArgumentException("Hub variable not found: ${name}. ${usedByRule ? 'Nothing was changed.' : 'Create it with hub_create_variable.'}")
+    }
     try {
         if (setGlobalVar(name, value)) {
             return [success: true, name: name, value: value, source: "hub"]
