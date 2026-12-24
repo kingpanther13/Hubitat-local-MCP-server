@@ -1143,14 +1143,14 @@ private _modeActivate(target) {
         String sent = sendError ? " (the request reported: ${sendError})" : ""
         if (!(after instanceof Map)) {
             return failed + [outcomeUnknown: true, error: "The change to '${name}' was attempted${sent} but the active mode could not be read back: ${after}".toString(),
-                             note: "Check the active mode with hub_list_modes; activating the same mode again is safe."]
+                             note: "Check the active mode with hub_list_modes; activating the same mode again is safe. See hub_get_tool_guide(section='hub_admin_write_system')."]
         }
         def nowId = after.currentModeId?.toString()
         if (nowId == modeId.toString()) return result
         def nowName = after.modes.find { it?.id?.toString() == nowId }?.name
         return failed + (unanswered ? [outcomeUnknown: true] : [:]) + [activeMode: nowName, activeModeId: nowId,
                          error: "The hub did not switch to '${name}'${sent}; '${nowName}' is active.".toString(),
-                         note: (sendError ? "" : "A Mode Manager or rule may have changed the mode straight back. ") + "Check with hub_list_modes before retrying."]
+                         note: (sendError ? "" : "A Mode Manager or rule may have changed the mode straight back. ") + "Check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."]
     }.call(null)
 }
 
@@ -1216,13 +1216,13 @@ def toolSetModeManager(args) {
             } catch (Exception e) {
                 mcpLogError("modes", "setModeManager ${wire} failed", e)
                 return [success: false, outcomeUnknown: true, error: "Set mode manager failed: ${e.message}",
-                        note: "The switch may or may not have landed${conditions != null ? '; the conditions were not applied' : ''}. Check hub_list_modes before retrying."]
+                        note: "The switch may or may not have landed${conditions != null ? '; the conditions were not applied' : ''}. Check hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."]
             }
         }
         // If a manager switch was requested and failed, don't apply conditions into whatever manager is
         // still active -- that would be a confusing partial apply.
         if (manager && result.success != true) {
-            result.note = "The hub did not confirm the manager selection${conditions != null ? '; the conditions were not applied' : ''}. Read the state with hub_list_modes before retrying."
+            result.note = "The hub did not confirm the manager selection${conditions != null ? '; the conditions were not applied' : ''}. Read the state with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."
             return result
         }
         if (conditions != null) {
@@ -1245,7 +1245,7 @@ def toolSetModeManager(args) {
         if (result.success == false) {
             result.error = result.conditionsError
             if (manager) result.partial = true
-            result.note = (manager ? "The Mode Manager was set to ${result.manager}, but its conditions update was not confirmed. " : "") + "Read the state with hub_list_modes, then retry with conditions only."
+            result.note = (manager ? "The Mode Manager was set to ${result.manager}, but its conditions update was not confirmed. " : "") + "Read the state with hub_list_modes, then retry with conditions only. See hub_get_tool_guide(section='hub_admin_write_system')."
             return result
         }
         result.note = "Read current manager state + conditions with hub_list_modes (modeManager block)."
@@ -1274,7 +1274,7 @@ def toolGetHsmStatus() {
 }
 
 private String _hsmMissingNote() {
-    return "HSM is not installed or not set up. In the hub UI add it (Apps > Add Built-In App > Hubitat Safety Monitor), choose what it monitors and click Done."
+    return "HSM is not installed or not set up. In the hub UI add it (Apps > Add Built-In App > Hubitat Safety Monitor), choose what it monitors and click Done. See hub_get_tool_guide(section='hub_admin_write_system')."
 }
 
 // READ the hub's current network configuration -- the `network` block hub_get_info(includeNetwork=true)
@@ -1412,7 +1412,7 @@ def toolSetHsm(args) {
             if (ids == null) {
                 mcpLog("warn", "modes", "hub_set_hsm ${cmd}: Protected apps check failed: ${why}")
                 return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps: ${why}. Nothing was sent.".toString(),
-                        note: "Retry after a few seconds; if it keeps failing, use the HSM app in the hub UI."]
+                        note: "Retry after a few seconds; if it keeps failing, use the HSM app in the hub UI. See hub_get_tool_guide(section='hub_admin_write_system')."]
             }
             ids.eachWithIndex { id, i ->
                 _requireUnprotectedAppMutation(id, "send ${cmd} to HSM${i ? ", which acts on this HSM rule (hub_get_tool_guide section 'hub_admin_write_system')" : ""}", protectedIds)
@@ -1432,7 +1432,7 @@ def toolSetHsm(args) {
             result.success = false
             result.outcomeUnknown = true
             result.error = "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}.".toString()
-            result.note = "HSM may have refused the command or still be working on it. Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying."
+            result.note = "HSM may have refused the command or still be working on it. Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."
         }
         return result
     }.call(null)
@@ -1900,7 +1900,8 @@ def _idempotentWriteToolNames_partSystem() {
     // app's getIdempotentWriteToolNames() aggregator; see the classification rules there.
     return [
         // Hub state
-        "hub_set_hsm", "hub_set_mode_manager"
+        "hub_set_mode_manager"
+        // hub_set_hsm is OMITTED (non-idempotent): a retry of cancelAlerts can cancel a newer alert.
         // hub_update_hub_mesh is OMITTED (non-idempotent): a retry of regenerateToken mints another
         // token, and refreshNow / reconnect re-fire.
         // hub_set_system_settings is deliberately OMITTED here (non-idempotent): its timeZone leg

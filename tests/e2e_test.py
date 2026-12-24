@@ -15994,9 +15994,9 @@ def updated() {}
             if hsm["lastAlert"] is not None:
                 assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
                 assert "<" not in (hsm["lastAlert"]["description"] or ""), f"lastAlert description still has markup: {hsm}"
-            same = {"disarmed": "disarm", "allDisarmed": "disarm", "armedAway": "armAway", "armingAway": "armAway",
-                    "armedHome": "armHome", "armingHome": "armHome",
-                    "armedNight": "armNight", "armingNight": "armNight"}.get(hsm.get("status"))
+            # An arming... status is skipped: its exit delay can end before the command.
+            same = {"disarmed": "disarm", "allDisarmed": "disarm", "armedAway": "armAway",
+                    "armedHome": "armHome", "armedNight": "armNight"}.get(hsm.get("status"))
             if same is None:
                 print(f"    [SKIP] HSM status {hsm.get('status')!r} has no no-change command; set_hsm round-trip skipped")
             else:
