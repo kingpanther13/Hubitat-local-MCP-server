@@ -1065,6 +1065,70 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         asyncPaths == ['/hub2/createFullLocalBackup']
     }
 
+    // A C-7 lists the archive about 8 s before it is complete; fullLocalBackupInProgress stays true until then.
+    def "full=true waits until the hub has finished writing the listed archive"() {
+        given:
+        backupStubs()
+        int statusReads = 0, listReads = 0
+        hubGet.register('/hub/backup/statusJson') { p -> """{"backupInProgress":false,"cloudBackupInProgress":false,"fullLocalBackupInProgress":${++statusReads < 5}}""".toString() }
+        hubGet.register('/hub2/localBackups') { p ->
+            ++listReads == 1 ? '[]' : '[{"name":"full_new.tar.gz","fullBackup":true,"createTimeOrig":"2026-10-08T07:00:00+0000"}]'
+        }
+
+        when:
+        def r = script.toolCreateHubBackup([full: true, confirm: true])
+
+        then:
+        r.success == true
+        statusReads == 5
+    }
+
+    @spock.lang.Unroll
+    def "a listed full backup is not reported done while #label"() {
+        given:
+        backupStubs()
+        int listReads = 0
+        hubGet.register('/hub/backup/statusJson') { p -> status }
+        hubGet.register('/hub2/localBackups') { p ->
+            ++listReads == 1 ? '[]' : '[{"name":"full_new.tar.gz","fullBackup":true,"createTimeOrig":"2026-10-08T07:00:00+0000"}]'
+        }
+        if (background) script.@mrtrWorkerSliceStartedAt = 1L
+
+        when:
+        def r = script.toolCreateHubBackup([full: true, confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == 'unknown'
+        r.error.contains("did not finish within ${seconds}s")
+        stateMap.lastBackupTimestamp == null
+
+        cleanup:
+        script.@mrtrWorkerSliceStartedAt = null
+
+        where:
+        label                                    | status                                | background | seconds
+        'the hub is still writing it'            | '{"fullLocalBackupInProgress":true}'  | false      | 57
+        'the hub is still writing it, in a worker' | '{"fullLocalBackupInProgress":true}' | true       | 150
+        'the status cannot be read'              | '<html>login</html>'                  | false      | 57
+    }
+
+    def "full=true names an unreadable status and list"() {
+        given:
+        backupStubs()
+        hubGet.register('/hub/backup/statusJson') { p -> '<html>login</html>' }
+        hubGet.register('/hub2/localBackups') { p -> '<html>login</html>' }
+
+        when:
+        def r = script.toolCreateHubBackup([full: true, confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == 'unknown'
+        r.error.contains('both unreadable')
+        stateMap.lastBackupTimestamp == null
+    }
+
     def "mock=true with full=true stamps the gate without a real backup"() {
         given:
         backupStubs()
@@ -1329,7 +1393,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.success == true
         seen.req == [m: 'POST', path: '/hub2/downloadCloudDatabaseBackup', form: [fileName: 'cloud/abc.lzf', password: sent]]
         seen.name ==~ /cloud-backup-database-\d{8}-\d{6}\.lzf/
-        !hubGet.calls.any { it.path == '/hub2/localBackups' }
+        asyncPaths.isEmpty()
 
         where:
         label         | password                     || sent
@@ -1408,6 +1472,30 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.error.contains('No backup')
+    }
+
+    @Unroll
+    def "a 24 MB cloud backup's database part is judged by the local database backups (#label)"() {
+        given: 'a cloud backup that is mostly File Manager files, as on a C-7 whose database part was 1.8 MB'
+        backupStubs()
+        hubGet.register('/hub2/cloudBackups') { p -> '{"backups":[{"path":"cloud/abc","fileSize":"24 MB"}]}' }
+        hubGet.register('/hub2/localBackups') { p -> local }
+        script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map form = null, int t = 300 -> [status: 200, bytes: '-- H2 0.5/B -- \nDATA'.getBytes('UTF-8')] }
+        script.metaClass.uploadHubFile = { String name, byte[] bytes -> null }
+
+        when:
+        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc'], confirm: true])
+
+        then:
+        r.success == saved
+        saved || r.error.contains("database part is up to ${limit}")
+
+        where:
+        label                      | local                                                                                            || saved | limit
+        'small'                    | '[{"name":"a.lzf","size":"2 MB"},{"name":"b.tar.gz","fullBackup":true,"size":"24 MB"}]'          || true  | null
+        'the largest is too big'   | '[{"name":"a.lzf","size":"2 MB"},{"name":"b.lzf","size":"20 MB"}]'                               || false | '20 MB'
+        'none listed'              | '[]'                                                                                             || false | '24 MB'
+        'the list is unreadable'   | '<html>login</html>'                                                                             || false | '24 MB'
     }
 
     @Unroll

@@ -708,56 +708,22 @@ def toolCreateHubBackup(args) {
 
         try {
             // GET /hub/backupDB?fileName=latest makes the hub create a backup and stream the .lzf back.
-            // Never read that body here: the load makes the platform block this app's device calls
-            // about 13 minutes later. So it is fired asynchronously and confirmed from the hub's list.
-            // Only a NEWER entry in the hub's own list proves a backup. An idle statusJson does not:
-            // it reads the same before the backup starts and after one that failed (on a hub that
-            // could not write the file it went idle with nothing listed). The entry is listed while
-            // the hub is still writing it, so a local backup in progress is waited for; a cloud upload
-            // is not, because Hub Protect holds it for minutes after the .lzf is written (issue #361).
-            Long preEpoch = _latestLocalHubBackupEpoch("database")
-            long confirmT0 = now()
-            def asyncParams = [uri: hubBaseUri(), path: "/hub/backupDB", query: [fileName: "latest"], timeout: 300]
-            def cookie = getHubSecurityCookie()
-            if (cookie) asyncParams.headers = [Cookie: cookie]
-            asynchttpGet("backupResponseSink", asyncParams)
+            def waited = _awaitLocalBackup("database", [path: "/hub/backupDB", query: [fileName: "latest"], timeout: 300])
+            boolean statusUnreadable = waited.unreadable == true
 
-            // The loop is ALSO wall-clock-capped: with slow reads the 20 iterations could otherwise
-            // stretch to minutes of blocking (far past any transport ceiling) while pollers see "running".
-            def confirmed = false
-            def statusUnreadable = false
-            int unreadableRounds = 0
-            for (int i = 0; i < 20; i++) {
-                pauseExecution(3000)
-                def statusText = null
-                try { statusText = hubInternalGet("/hub/backup/statusJson", null, 10) } catch (Exception ignored) { }
-                def parsed = null
-                try { parsed = statusText ? new groovy.json.JsonSlurper().parseText(statusText) : null } catch (Exception ignored) { }
-                boolean writing = parsed instanceof Map && parsed.backupInProgress == true && parsed.cloudBackupInProgress != true
-                // When the pre-trigger read failed, only an entry stamped since just before the
-                // trigger counts -- a stale list must not confirm.
-                Long newest = _latestLocalHubBackupEpoch("database")
-                if (!writing && newest != null && newest > (preEpoch != null ? preEpoch : confirmT0 - 60000L)) {
-                    confirmed = true
-                    break
-                }
-                if (parsed == null && newest == null && ++unreadableRounds >= 3) { statusUnreadable = true; break }   // both signals unreadable; stop burning time
-                if (now() - confirmT0 >= 57000L) break
-            }
-
-            if (!confirmed) {
+            if (!waited.confirmed) {
                 // Do NOT satisfy the 24h destructive-confirm gate on an UNVERIFIED backup. Stamping
                 // state.lastBackupTimestamp here would let destructive ops proceed believing a recovery
                 // point exists when it may not (a rejected/in-progress/failed backup) -- a silent failure.
                 // Leave the gate unstamped and report failure so the caller blocks until a backup is real.
-                mcpLog("warn", "hub-admin", "Hub backup triggered but completion was NOT confirmed (${statusUnreadable ? 'statusJson and the backup list were both unreadable' : 'no completion signal within ~60s'}); destructive-confirm gate left unsatisfied")
+                mcpLog("warn", "hub-admin", "Hub backup triggered but completion was NOT confirmed (${statusUnreadable ? 'statusJson and the backup list were both unreadable' : 'no completion signal within ' + waited.seconds + 's'}); destructive-confirm gate left unsatisfied")
                 return settingsDone + [
                     success: false,
                     confirmed: false,
                     outcome: "unknown",
                     error: statusUnreadable
                         ? "Hub backup was triggered but completion could not be confirmed (/hub/backup/statusJson and the hub's backup list were both unreadable)."
-                        : "Hub backup was triggered but did not confirm complete within ~60s (no finished new entry in the hub's local backup list; it may still be running or have failed).",
+                        : "Hub backup was triggered but did not confirm complete within ${waited.seconds}s (no finished new entry in the hub's local backup list; it may still be running or have failed).",
                     note: "The 24h destructive-confirm gate was NOT satisfied -- do NOT run destructive ops yet. " +
                           "A large backup can still be completing; verify with hub_list_backups (scope=hub_local) or in the Hubitat UI (Settings -> Backup and Restore). " +
                           "Once the backup has finished, destructive tools accept it directly from the hub's backup list -- no re-run of hub_create_backup needed."
@@ -1086,33 +1052,56 @@ private Map _applyNetworkBackup(Map spec, boolean test, Map cur) {
     return out
 }
 
+// Starts a local backup and waits for it to finish: [confirmed, unreadable, seconds].
+// Never read the reply here: the load makes the platform block this app's device calls about 13
+// minutes later. So the request is asynchronous and the backup is confirmed from the hub's list.
+// Only a NEWER entry proves a backup. An idle statusJson does not: it reads the same before the
+// backup starts and after one that failed. The entry is listed while the hub is still writing the
+// file, so a local backup in progress is waited for; a cloud upload is not, because Hub Protect
+// holds it for minutes after the .lzf is written (issue #361).
+private Map _awaitLocalBackup(String kind, Map request) {
+    return { wrapped ->
+        Long pre = _latestLocalHubBackupEpoch(kind)
+        long t0 = now()
+        def cookie = getHubSecurityCookie()
+        asynchttpGet("backupResponseSink", [uri: hubBaseUri()] + request + (cookie ? [headers: [Cookie: cookie]] : [:]))
+        // A background worker has no request waiting on it, only its 3-minute lease. Slow reads count
+        // against the limit too.
+        long waitMs = mrtrWorkerSliceStartedAt != null ? 150000L : 57000L
+        int unreadable = 0
+        for (int i = 0; i <= waitMs.intdiv(3000L); i++) {
+            pauseExecution(3000)
+            def status = null
+            try { status = _parseJsonOrNull(hubInternalGet("/hub/backup/statusJson", null, 10)) } catch (Exception ignored) { }
+            boolean writing = status instanceof Map &&
+                (kind == "full" ? status.fullLocalBackupInProgress == true : status.backupInProgress == true && status.cloudBackupInProgress != true)
+            // Without a pre-trigger read, only an entry stamped since just before the trigger counts.
+            Long newest = _latestLocalHubBackupEpoch(kind)
+            // An unreadable status cannot rule out a full backup still being written.
+            if (!writing && (kind != "full" || status instanceof Map) && newest != null && newest > (pre != null ? pre : t0 - 60000L)) return [confirmed: true]
+            if (status == null && newest == null && ++unreadable >= 3) return [confirmed: false, unreadable: true]   // stop burning time
+            if (now() - t0 >= waitMs) break
+        }
+        return [confirmed: false, unreadable: false, seconds: waitMs.intdiv(1000L)]
+    }.call(null) as Map
+}
+
 // Full local backup (.tar.gz: database, File Manager files up to 100 MiB, Zigbee and Z-Wave data):
 // GET /hub2/createFullLocalBackup, the create-and-download request the 2.5.2 UI sends on the LAN
-// (/hub2/createLocalBackup?full=true is the Remote Admin form and 404s locally). Fired asynchronously
-// like /hub/backupDB, so the archive never loads into the app, and confirmed by a newer full entry.
+// (/hub2/createLocalBackup?full=true is the Remote Admin form and 404s locally).
 private Map _createFullLocalBackup(boolean scheduleUpdated, networkBackup) {
-    Long pre = _latestLocalHubBackupEpoch("full")
-    long t0 = now()
-    def params = [uri: hubBaseUri(), path: "/hub2/createFullLocalBackup", timeout: 600]
-    def cookie = getHubSecurityCookie()
-    if (cookie) params.headers = [Cookie: cookie]
-    asynchttpGet("backupResponseSink", params)
-    boolean confirmed = false
-    for (int i = 0; i < 15 && now() - t0 < 57000L; i++) {
-        pauseExecution(4000)
-        Long newest = _latestLocalHubBackupEpoch("full")
-        if (newest != null && newest > (pre != null ? pre : t0 - 60000L)) { confirmed = true; break }
-    }
+    def waited = _awaitLocalBackup("full", [path: "/hub2/createFullLocalBackup", timeout: 600])
     def out = [full: true, scheduleUpdated: scheduleUpdated]
     if (networkBackup) out.networkBackup = networkBackup
-    if (!confirmed) {
+    if (!waited.confirmed) {
         return out + [success: false, confirmed: false, outcome: "unknown",
-                error: "The full backup was requested but no new full backup appeared within ~60s.",
+                error: waited.unreadable ? "The full backup was requested, but the hub's backup status and list were both unreadable." :
+                                           "The full backup was requested but did not finish within ${waited.seconds}s.",
                 note: "A full backup with many File Manager files can take minutes. Check hub_list_backups(scope='hub_local') for a fullBackup:true entry before relying on it; a hub refusal shows in hub_get_logs(mode='mcp'). The 24h destructive-confirm gate was not stamped."]
     }
     def stamp = now()
     state.lastBackupTimestamp = stamp
-    return out + [success: true, confirmed: true, message: "Full local backup created (database, File Manager files, and radio data).",
+    return out + [success: true, confirmed: true, message: "Full local backup created.",
             backupTimestamp: formatTimestamp(stamp), backupTimestampEpoch: stamp,
             note: "Listed with fullBackup:true in hub_list_backups(scope='hub_local'); restore it with hub_restore_backup(scope='hub_local', fileName=..., fullRestore={...})."]
 }
@@ -1120,40 +1109,47 @@ private Map _createFullLocalBackup(boolean scheduleUpdated, networkBackup) {
 // Copies a cloud backup into File Manager: POST /hub2/downloadCloudDatabaseBackup (the .lzf database)
 // or /hub2/downloadCloudFilesBackup (the File Manager archive) with {fileName: <cloud path>, password}.
 private Map _downloadCloudBackup(Map spec) {
-    def part = (spec.part ?: "database").toString()
-    String ext = (part == "files") ? ".tar.gz" : ".lzf"
-    String name = "cloud-backup-${part}-${new Date(now()).format('yyyyMMdd-HHmmss')}${ext}"
-    // The whole copy is held in memory, so it is sized first from the cloud list's total.
-    def total = _cloudBackupSize(spec.path.toString())
-    if (total.size == null || total.size > 16L * 1024 * 1024) {
-        return [success: false, cloudDownload: true,
-                error: (total.size == null) ? _sizeLookupError(total.reason, spec.path.toString(), "cloud") :
-                                              "That cloud backup is ${_mbText(total.size as long)}, over the 16 MB in-app limit.",
-                note: "Check the path with hub_list_backups(scope='hub_cloud'), or download it from Settings > Backup and Restore in the Hubitat web UI. Nothing was saved."]
-    }
-    try {
-        def got = hubInternalBytes("POST", (part == "files") ? "/hub2/downloadCloudFilesBackup" : "/hub2/downloadCloudDatabaseBackup", null,
-                                   [fileName: spec.path.toString(), password: (spec.cloudBackupPassword ?: "").toString()])
-        byte[] bytes = got.bytes
-        if (!bytes || bytes.length == 0) {
-            return [success: false, cloudDownload: true, error: "The hub returned no backup for that cloud path${got.error ? ': ' + got.error : '.'}",
-                    note: "Check the path and the cloud backup password (hub_list_backups(scope='hub_cloud')). Nothing was saved."]
+    return { wrapped ->
+        def part = (spec.part ?: "database").toString()
+        String ext = (part == "files") ? ".tar.gz" : ".lzf"
+        String name = "cloud-backup-${part}-${new Date(now()).format('yyyyMMdd-HHmmss')}${ext}"
+        // The whole copy is held in memory, so it is sized first. The cloud list gives only the total, which
+        // is mostly File Manager files; the largest local database backup is the closer size for the database.
+        def total = _cloudBackupSize(spec.path.toString())
+        if (part == "database" && total.size != null) {
+            Long db = _largestDatabaseBackupSize()
+            if (db != null) total.size = Math.min(total.size as long, db)
         }
-        if (!((part == "files") ? _isGzip(bytes) : _isH2Database(bytes))) {
-            return [success: false, cloudDownload: true, error: "The hub's reply is not a ${part} backup: ${_bytesPreview(bytes)}",
-                    note: "Check the path and the cloud backup password. Nothing was saved."]
+        if (total.size == null || total.size > 16L * 1024 * 1024) {
+            return [success: false, cloudDownload: true,
+                    error: (total.size == null) ? _sizeLookupError(total.reason, spec.path.toString(), "cloud") :
+                                                  "That cloud backup's ${part} part is up to ${_mbText(total.size as long)}, over the 16 MB in-app limit.",
+                    note: "Check the path with hub_list_backups(scope='hub_cloud'), or download it from Settings > Backup and Restore in the Hubitat web UI. Nothing was saved."]
         }
-        uploadHubFile(name, bytes)
-        return [success: true, cloudDownload: true, part: part, fileName: name, sizeBytes: bytes.length,
-                message: "Cloud backup ${part} saved to File Manager as ${name}.",
-                note: "Download it from http://<HUB_IP>/local/${name}."]
-    } catch (IllegalArgumentException iae) {
-        throw iae
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "cloud backup download failed", e)
-        return [success: false, cloudDownload: true, error: "Cloud backup download failed: ${e.message}",
-                note: "Check the path and the cloud backup password (hub_list_backups(scope='hub_cloud')), and that File Manager has room for the file."]
-    }
+        try {
+            def got = hubInternalBytes("POST", (part == "files") ? "/hub2/downloadCloudFilesBackup" : "/hub2/downloadCloudDatabaseBackup", null,
+                                       [fileName: spec.path.toString(), password: (spec.cloudBackupPassword ?: "").toString()])
+            byte[] bytes = got.bytes
+            if (!bytes || bytes.length == 0) {
+                return [success: false, cloudDownload: true, error: "The hub returned no backup for that cloud path${got.error ? ': ' + got.error : '.'}",
+                        note: "Check the path and the cloud backup password (hub_list_backups(scope='hub_cloud')). Nothing was saved."]
+            }
+            if (!((part == "files") ? _isGzip(bytes) : _isH2Database(bytes))) {
+                return [success: false, cloudDownload: true, error: "The hub's reply is not a ${part} backup: ${_bytesPreview(bytes)}",
+                        note: "Check the path and the cloud backup password. Nothing was saved."]
+            }
+            uploadHubFile(name, bytes)
+            return [success: true, cloudDownload: true, part: part, fileName: name, sizeBytes: bytes.length,
+                    message: "Cloud backup ${part} saved to File Manager as ${name}.",
+                    note: "Download it from http://<HUB_IP>/local/${name}."]
+        } catch (IllegalArgumentException iae) {
+            throw iae
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "cloud backup download failed", e)
+            return [success: false, cloudDownload: true, error: "Cloud backup download failed: ${e.message}",
+                    note: "Check the path and the cloud backup password (hub_list_backups(scope='hub_cloud')), and that File Manager has room for the file."]
+        }
+    }.call(null) as Map
 }
 
 // Fetch + normalize the hub-DB backup lists (GET /hub2/localBackups, /hub2/cloudBackups). Used by
@@ -1178,7 +1174,7 @@ private _listHubBackups(boolean wantLocal, boolean wantCloud) {
             def raw = hubInternalGet("/hub2/cloudBackups", [force: false])
             def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : [:]
             def list = (parsed instanceof Map) ? (parsed.backups ?: []) : []
-            out.cloud = list.collect { [path: it.path, createTime: it.createTime, hubVersion: it.hubVersion, hubName: it.hubName] }
+            out.cloud = list.collect { [path: it.path, createTime: it.createTime, size: it.fileSize, hubVersion: it.hubVersion, hubName: it.hubName] }
         } catch (Exception e) { mcpLogError("hub-admin", "list cloud hub backups failed", e); out.errors << "cloud: ${e.message}" }
     }
     return out
@@ -1197,6 +1193,17 @@ private Map _localBackupSize(String fileName) {
     if (entry == null) return [reason: "notListed"]
     Long size = _parseSizeBytes(entry.fileSize ?: entry.size)
     return (size != null) ? [size: size] : [reason: "sizeUnknown"]
+}
+
+// The largest database backup in the hub's local list; null when none gives a size.
+private Long _largestDatabaseBackupSize() {
+    try {
+        def parsed = _parseJsonOrNull(hubInternalGet("/hub2/localBackups"))
+        return (parsed instanceof List) ? parsed.findAll { it instanceof Map && it.fullBackup != true }.collect { _parseSizeBytes(it.fileSize ?: it.size) }.max() : null
+    } catch (Exception e) {
+        mcpLog("warn", "hub-admin", "local backup list unreadable (${e.message})")
+        return null
+    }
 }
 
 // The cloud list gives each backup's total size: an upper bound for either part of it.

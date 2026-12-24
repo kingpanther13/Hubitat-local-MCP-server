@@ -35,7 +35,7 @@ class ToolBackupSpec extends ToolSpecBase {
             '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00+0000","size":1024}' +
                 (triggers && backupLands ? ',{"name":"local-2.lzf","createTimeOrig":"2026-06-02T00:00:00+0000","size":1024}' : '') + ']'
         }
-        hubGet.register('/hub2/cloudBackups') { params -> '{"backups":[{"path":"cloud/abc.lzf","createTime":"2026-06-02","hubVersion":"2.5.0","hubName":"CrameHub"}]}' }
+        hubGet.register('/hub2/cloudBackups') { params -> '{"backups":[{"path":"cloud/abc.lzf","createTime":"2026-06-02","fileSize":"24 MB","hubVersion":"2.5.0","hubName":"CrameHub"}]}' }
         ['/hub2/restoreLocalBackup', '/hub2/restoreCloudBackup', '/hub2/restoreUploadedBackup',
          '/hub2/deleteLocalBackup', '/hub2/deleteCloudBackup'].each { p ->
             hubGet.register(p) { params -> '{"success":true}' }
@@ -106,6 +106,7 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         r.hubCloudBackups.size() == 1
         r.hubCloudBackups[0].path == 'cloud/abc.lzf'
+        r.hubCloudBackups[0].size == '24 MB'
         r.schedule.localBackupFrequency == 1
     }
 
