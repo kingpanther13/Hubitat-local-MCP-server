@@ -147,6 +147,42 @@ class MasterVisibilitySpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "#gateway does not know the hidden legacy tool #tool"() {
+        when:
+        def response = mcpDriver.callTool(gateway, [tool: tool, args: [:]])
+
+        then:
+        response.error.code == -32602
+        response.error.message.contains("Unknown tool '${tool}' in ${gateway}")
+
+        where:
+        gateway                  | tool
+        'hub_read_rules'         | 'hub_get_custom_rule'
+        'hub_read_diagnostics'   | 'hub_list_captured_states'
+        'hub_manage_diagnostics' | 'hub_delete_captured_state'
+    }
+
+    @spock.lang.Unroll
+    def "#tool refuses the legacy ruleId argument while the engine is hidden (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool(tool, args + [ruleId: '5'])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("Unknown ${tool} argument: ruleId")
+
+        where:
+        tool               | args          | useGateways
+        'hub_get_logs'     | [mode: 'mcp'] | true
+        'hub_get_logs'     | [mode: 'mcp'] | false
+        'hub_report_issue' | [title: 'x']  | true
+        'hub_report_issue' | [title: 'x']  | false
+    }
+
+    @spock.lang.Unroll
     def "a 2026-07-28 client gets the unknown-tool answer for #tool before any gate (write=#write)"() {
         given: 'the best-practice gate as an install has it'
         settingsMap.enableMandatoryBPS = true
@@ -226,20 +262,24 @@ class MasterVisibilitySpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "getCustomEngineMode is '#expected' for engine=#engine read=#read"() {
+    def "getCustomEngineMode is '#expected' for engine=#engine readOnly=#readOnly read=#read"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = readOnly
         if (engine == null) settingsMap.remove('enableCustomRuleEngine') else settingsMap.enableCustomRuleEngine = engine
         if (read == null) settingsMap.remove('enableRead') else settingsMap.enableRead = read
 
-        expect: "engine ON => full; else readonly when the Read master is on, off when it is off"
+        expect: "engine ON => full; both toggles off => hidden; else readonly or off by the Read master"
         script.getCustomEngineMode() == expected
 
         where:
-        engine | read  || expected
-        true   | true  || "full"
-        true   | false || "full"
-        false  | true  || "readonly"
-        null   | null  || "readonly"
-        false  | false || "off"
+        engine | readOnly | read  || expected
+        true   | false    | true  || "full"
+        true   | true     | false || "full"
+        false  | true     | true  || "readonly"
+        null   | true     | null  || "readonly"
+        false  | true     | false || "off"
+        false  | false    | true  || "hidden"
+        null   | null     | null  || "hidden"
+        false  | false    | false || "hidden"
     }
 }

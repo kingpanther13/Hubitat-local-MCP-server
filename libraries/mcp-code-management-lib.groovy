@@ -2027,6 +2027,9 @@ private Map _updateAppOAuth(appId, oauth) {
             isSelf = true
         } else {
             def selfClassId = _resolveSelfAppClassId()
+            if (selfClassId == null && !settings.enableDeveloperMode) {
+                throw new IllegalArgumentException("hub_update_app cannot verify that appId ${appId} is not the MCP server's own app: the server's Apps Code class id could not be resolved. The OAuth settings were not changed. Retry when the app-code list is available.")
+            }
             if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
         }
         if (isSelf && !settings.enableDeveloperMode) {

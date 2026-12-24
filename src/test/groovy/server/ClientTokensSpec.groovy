@@ -119,6 +119,24 @@ class ClientTokensSpec extends ToolSpecBase {
         []                                        | false
     }
 
+    @spock.lang.Unroll
+    def "a client's access says how many saved grants it cannot show (shown=#shown)"() {
+        given:
+        settingsMap.enableCustomRuleReadOnly = shown
+        settingsMap.clientTools_1 = ['hub_get_custom_rule', 'hub_list_rules']
+
+        when:
+        def view = script._clientAccessView('1')
+
+        then:
+        view.tools == (shown ? ['hub_get_custom_rule', 'hub_list_rules'] : ['hub_list_rules'])
+        shown ? view.note == null : view.note.startsWith('1 more saved grant')
+        !(view.note ?: '').contains('custom')
+
+        where:
+        shown << [true, false]
+    }
+
     def "with the legacy engine shown an API list without a legacy tool removes it"() {
         given:
         settingsMap.enableCustomRuleReadOnly = true

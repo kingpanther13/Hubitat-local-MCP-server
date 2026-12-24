@@ -2714,6 +2714,7 @@ class TestRunner:
                 assert "Unknown tool" in str(exc), f"{tool}: expected an unknown-tool refusal, got: {exc}"
                 continue
             raise AssertionError(f"{tool} answered while the legacy engine is off: {answer}")
+        self._expect_tool_refusal("hub_get_logs", {"mode": "mcp", "ruleId": "1"}, "Unknown hub_get_logs argument: ruleId")
         info = self.client.call_tool("hub_get_info")
         shown = {"mcpRuleCount", "mcpCapturedStates", "customRuleEngineEnabled"} & set(info)
         assert not shown, f"hub_get_info reports the legacy engine: {sorted(shown)}"

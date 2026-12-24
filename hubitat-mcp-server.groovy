@@ -114,10 +114,10 @@ private String _effectiveBackupSetting(String key) {
 // Memo of the tool-search corpus fingerprint, kept OUTSIDE the lock-guarded block above:
 // unlike those, it is deliberately unsynchronized. Computing it walks the whole catalog,
 // which would otherwise happen on EVERY hub_search_tools call just to decide the cache is
-// warm. The tool surface is code plus the two legacy toggles: a code deploy recompiles the class
-// and clears it, and updated() clears it when a toggle changes. Between those the value cannot
-// change, so concurrent computers race to the same answer. It is assigned, not mutated in place;
-// volatile so one handler's result is visible to the next.
+// warm. A code deploy recompiles the class and clears it; updated() clears it too. A client that
+// flips a legacy toggle changes the catalog without updated(), so the reader first checks that the
+// memo's prefix names the current visibility. Concurrent computers race to the same answer. It is
+// assigned, not mutated in place; volatile so one handler's result is visible to the next.
 @groovy.transform.Field static volatile String TOOL_SEARCH_CORPUS_FP = null
 // The BM25 search index (corpus + per-doc tokens, keyed by the corpus fingerprint). A class static,
 // NOT atomicState: persisted, the two lists were ~244 KB of app state that Hubitat re-serialised
@@ -396,12 +396,8 @@ def mainPage() {
         }
 
         section("Settings") {
-            // Migration warning: the legacy 'enableRuleEngine' toggle (default ON)
-            // was renamed to 'enableCustomRuleEngine' (default OFF). Existing users
-            // who had child rules created via the MCP custom rule engine will see
-            // their rules become unreachable via tools/list until they explicitly
-            // re-enable the toggle. Surface this prominently when we detect the
-            // mismatch (child apps exist, read-only access on, the engine toggle off).
+            // Shown with read-only access on, the engine toggle off and rules installed: it says what the AI can
+            // still do with them. With both toggles off the page does not mention the engine's rules (#669).
             def existingRuleCount = _legacyEngineShown() ? (getChildApps()?.size() ?: 0) : 0
             def customEngineExplicitlyOn = settings.enableCustomRuleEngine == true
             def readEnabled = settings.enableRead != false
@@ -792,10 +788,18 @@ Map _revokeUntrackedAccessTokens() {
 
 // One client's access as stored, for hub_update_mcp_settings(clientToken).
 Map _clientAccessView(String id) {
-    return [tools: (_clientAllowedTools(id) - _alwaysGrantedToolNames()).sort(),
+    Map view = [tools: (_clientAllowedTools(id) - _alwaysGrantedToolNames()).sort(),
             read: _clientAllows(id, "clientRead"), write: _clientAllows(id, "clientWrite"),
             local: _clientAllows(id, "clientLocal"), cloud: _clientAllows(id, "clientCloud"),
             toolNumber: (_clientSetting(id, "clientToolNumber") ?: "main").toString()]
+    int kept = _hiddenLegacyGrants(id).size()
+    if (kept) view.note = "${kept} more saved grant(s) are for tools this server does not offer now. A new tools list keeps them; an empty list removes every grant.".toString()
+    return view
+}
+
+// A client's saved grants on legacy tools while that engine is hidden: unusable, and in no list the caller sees.
+private List _hiddenLegacyGrants(String id) {
+    _legacyEngineShown() ? [] : (_withSavedLegacy(_clientSetting(id, "clientTools"), [:]).keySet() as List)
 }
 
 // Validates a client access change ({tools, read, write, local, cloud, toolNumber}, every key
@@ -807,8 +811,8 @@ Map _clientAccessWrites(String id, Map access) {
     if (unknown) throw new IllegalArgumentException("Unknown clientToken.access keys: ${unknown.sort()}. Allowed: tools, read, write, local, cloud, toolNumber.")
     if (access.containsKey("tools")) {
         def grantable = _grantableToolOptions().keySet()
-        // The caller cannot see a grant on a hidden legacy tool, so a new list keeps it. An empty list revokes everything.
-        def hiddenGrants = _legacyEngineShown() ? [] : (_withSavedLegacy(_clientSetting(id, "clientTools"), [:]).keySet() as List)
+        // The caller cannot name what it cannot see, so a new list keeps those. An empty list revokes everything.
+        def hiddenGrants = _hiddenLegacyGrants(id)
         def tools = access.tools
         if (tools == "all") {
             writes["clientTools_${id}".toString()] = [type: "enum", value: (grantable as List) + hiddenGrants]
@@ -6354,15 +6358,15 @@ def getGatewayConfig() {
 //     which is why the key is always emitted explicitly. The snapshot specs
 //     force every classification through code review.
 
-// The legacy custom-rule engine's mode, meaningful only while _legacyEngineShown(): hidden, it still says "readonly".
+// The legacy custom-rule engine's mode.
 // "full"     -- engine ON; all custom_* tools shown.
-// "readonly" -- engine OFF + Read master ON; read custom_* shown, write custom_* hidden.
-// "off"      -- engine OFF + Read master OFF; all custom_* hidden.
-// (Pre-#113 the "readonly" trigger was the Built-in App toggle; with that toggle
-// removed it is the Read master -- if the client can read at all, it can read existing
-// custom rules.) Consumed by getHiddenToolNames() and executeTool.
+// "hidden"   -- both toggles OFF, the default; the catalog has no custom_* tool.
+// "readonly" -- read-only access ON + Read master ON; read custom_* shown, write custom_* hidden.
+// "off"      -- read-only access ON + Read master OFF; all custom_* hidden.
+// Consumed by getHiddenToolNames() and executeTool.
 def getCustomEngineMode() {
     if (settings.enableCustomRuleEngine == true) return "full"
+    if (!_legacyEngineShown()) return "hidden"
     return (settings.enableRead != false) ? "readonly" : "off"
 }
 
@@ -6426,7 +6430,7 @@ def getHiddenToolNames() {
         }
     }
     // Legacy custom-rule engine visibility. While hidden its tools are not in the catalog at all.
-    def mode = _legacyEngineShown() ? getCustomEngineMode() : null
+    def mode = getCustomEngineMode()
     if (mode == "off") {
         ["hub_get_custom_rule", "hub_create_custom_rule", "hub_update_custom_rule", "hub_delete_custom_rule", "hub_test_custom_rule", "hub_export_custom_rule", "hub_import_custom_rule", "hub_clone_custom_rule"].each { hide << it }
     } else if (mode == "readonly") {
@@ -7214,7 +7218,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
 
         // Custom Rule Engine gate. The tools also disappear from tools/list
         // (see getToolDefinitions), but a stale client cache could still call
-        // them -- fail clearly here. See getCustomEngineMode() for the three modes.
+        // them -- fail clearly here. See getCustomEngineMode() for the modes.
         def customEngineMode = getCustomEngineMode()
         def customReadonlyTools = ["hub_get_custom_rule", "hub_test_custom_rule",
                                    "hub_update_custom_rule"] as Set
