@@ -15341,7 +15341,7 @@ def toolUpdateRule(ruleId, args, String customEngineMode = "full") {
     ]
 }
 def toolDeleteRule(args) {
-    if (args.confirm != true) {
+    if (!args.confirm) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to delete a rule. This action is IRREVERSIBLE.")
     }
     def childApp = getChildAppById(args.ruleId)
