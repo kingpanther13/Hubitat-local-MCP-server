@@ -562,6 +562,9 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         // sandbox_lint guard parses source TEXT; this pins the actual runtime
         // concatenation — a dropped `+ _partRooms()`, a chunk returning [], or a
         // duplicated chunk would corrupt the list while the source still scans clean.
+        given: 'every chunk, the legacy engine included'
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def names = script.getAllToolDefinitions()*.name
 
