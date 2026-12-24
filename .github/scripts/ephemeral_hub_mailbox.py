@@ -81,7 +81,9 @@ EDGE = 'trycloudflare.com'
 class EdgeConnection(http.client.HTTPSConnection):
     def connect(self):
         plain = socket.create_connection((EDGE, 443), self.timeout)
-        self.sock = ssl.create_default_context().wrap_socket(plain, server_hostname=self.host)
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.sock = context.wrap_socket(plain, server_hostname=self.host)
 
 
 def call(url, data=None, timeout=20):
