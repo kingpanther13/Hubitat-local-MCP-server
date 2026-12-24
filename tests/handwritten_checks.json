@@ -389,10 +389,8 @@
   "_rmReplayConditionSlot | /^rCapab_(\\d+)$/": "reads-hub",
   "_rmVisualRuleRow | /^Visual Rule Builder (1\\.0|2\\.0)$/": "reads-hub",
   "_rmWriteRuleSnapshotLocked | snapshot.appType in ['rule_machine', 'button_rule', 'visual_rule']": "arg",
-  "_vrbTogglePaused | (!(compiled?.ruleFormat in [\"vrb-graph\", \"vrb-classic\"]": "copies-hub",
   "toolRunRmRule | (!(action in [\"actions\", \"stop\", \"start\", \"pause\", \"resume\"]": "arg",
   "toolRunRmRule | (action in [\"pause\", \"resume\"]": "arg",
-  "toolRunRmRule | /.*\\s1(\\.\\d+)*/": "reads-hub",
   "toolRunRmRule | action in [\"stop\", \"start\"]": "arg"
  },
  "libraries/mcp-native-runtime-lib.groovy": {
@@ -433,8 +431,6 @@
   "_incrementHubVariable | (!(type in [\"integer\", \"bigdecimal\"]": "copies-hub"
  },
  "libraries/mcp-visual-rules-lib.groovy": {
-  "_vrbCreateChild | /\\/installedapp\\/configure\\/(\\d+)|\\/app\\/ruleBuilder(?:20)?\\/(\\d+)/": "reads-hub",
-  "_vrbFromClassic | !(it.triggerType.toString() in [\"sampleTrigger\", \"sampleCondition\"]": "arg",
-  "_vrbFromClassic | it.triggerType.toString() in [\"timeIsBetween\", \"daysOfWeek\"]": "arg"
+  "_vrbCreateChild | /\\/app\\/ruleBuilder20\\/(\\d+)/": "reads-hub"
  }
 }

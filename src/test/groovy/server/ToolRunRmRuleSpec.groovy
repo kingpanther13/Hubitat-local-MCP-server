@@ -14,7 +14,8 @@ import support.ToolSpecBase
  * in the target state is left alone, and re-rendered after the click so hub_list_rules is current.
  * A Visual Rule runs through /app/ruleBuilderRun and pauses through /app/ruleBuilderPause, and has
  * no stop. Every id is looked up before anything runs (the target guard): a missing id, a non-rule
- * app or a failed lookup refuses the whole call, a batch included, and so does a disabled rule.
+ * app or a failed lookup refuses the whole call, a batch included, and so does a disabled
+ * rule or a Visual Rule Builder 1.0 rule.
  */
 class ToolRunRmRuleSpec extends ToolSpecBase {
 
@@ -489,7 +490,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
 
     def "a disabled Visual Rule is refused the same way, without calling its builder"() {
         given:
-        visualRule(171, 'graph', false)
+        visualRule(171)
         disabledIds << 171
 
         when:
@@ -1319,24 +1320,18 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
 
     // ---- Visual Rules ----
 
-    private void visualRule(int id, String format, boolean paused) {
-        appTypes[id] = format == 'graph' ? 'Visual Rule Builder 2.0' : 'Visual Rule Builder 1.0'
+    private void visualRule(int id, boolean paused = false) {
+        appTypes[id] = 'Visual Rule Builder 2.0'
         vrPaused[id] = paused
-        if (format == 'graph') {
-            hubGet.register("/app/ruleBuilderJson/${id}") { params -> '{}' }
-            hubGet.register("/app/ruleBuilder20Json/${id}") { params ->
-                JsonOutput.toJson([name: 'Porch', rulePaused: vrPaused[id], ruleJson: '', validationErrors: []])
-            }
-        } else {
-            hubGet.register("/app/ruleBuilderJson/${id}") { params ->
-                JsonOutput.toJson([name: 'Porch', rulePaused: vrPaused[id], whenNodes: [], thenNodes: [], elseNodes: []])
-            }
+        hubGet.register("/app/ruleBuilderJson/${id}") { params -> '{}' }
+        hubGet.register("/app/ruleBuilder20Json/${id}") { params ->
+            JsonOutput.toJson([name: 'Porch', rulePaused: vrPaused[id], ruleJson: '', validationErrors: []])
         }
     }
 
-    def "action=actions on a graph Visual Rule runs it through /app/ruleBuilderRun"() {
+    def "action=actions on a Visual Rule runs it through /app/ruleBuilderRun"() {
         given:
-        visualRule(170, 'graph', false)
+        visualRule(170)
         hubGet.register('/app/ruleBuilderRun/170') { params -> '{"success":true}' }
 
         when:
@@ -1352,62 +1347,48 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "action=actions naming a classic (1.0) Visual Rule is refused before anything runs (#label, useGateways=#useGateways)"() {
-        given: 'the classic builder has no run button; only the 2.0 builder calls /app/ruleBuilderRun'
+    def "action=#action naming a Visual Rule Builder 1.0 rule is refused before anything runs (#ruleId, useGateways=#useGateways)"() {
+        given:
         settingsMap.useGateways = useGateways
-        visualRule(173, 'classic', false)
-        visualRule(174, 'graph', false)
+        appTypes[173] = 'Visual Rule Builder 1.0'
+        visualRule(174)
 
         when:
-        def response = mcpDriver.callTool('hub_call_rule', [ruleId: ruleId, action: 'actions'])
+        def response = mcpDriver.callTool('hub_call_rule', [ruleId: ruleId, action: action])
         def inner = mcpDriver.parseInner(response)
 
         then: "nothing is dispatched, the batch's other rules included"
         response.result.isError == true
-        inner.error.contains('Visual Rule Builder 1.0 rules have no run button')
-        inner.error.contains('rule(s) 173 are 1.0 rules')
-        inner.error.contains('Nothing was dispatched')
-        hubGet.calls*.path.every { !it.startsWith('/app/ruleBuilderRun') }
+        inner.error.contains('Rule(s) 173 are Visual Rule Builder 1.0 rules. Nothing was dispatched.')
+        inner.error.contains('Migrate a 1.0 rule page')
+        hubGet.calls*.path.every { !it.startsWith('/app/ruleBuilder') }
         posts.isEmpty()
 
         where:
-        label           | ruleId           | useGateways
-        'a single rule' | 173              | true
-        'a single rule' | 173              | false
-        'a mixed batch' | [101, 174, 173]  | true
+        action    | ruleId          | useGateways
+        'actions' | 173             | true
+        'actions' | 173             | false
+        'pause'   | 173             | true
+        'resume'  | 173             | false
+        'actions' | [101, 174, 173] | true
+        'pause'   | [174, 173]      | true
     }
 
-    @spock.lang.Unroll
-    def "action=actions on a Visual Rule typed '#type' is #outcome by the version in its type name alone"() {
-        given: "the rule's stored builder format disagrees with its type name, and is not read"
-        visualRule(175, classicShape ? 'classic' : 'graph', false)
-        appTypes[175] = type
-        hubGet.register('/app/ruleBuilderRun/175') { params -> '{"success":true}' }
-        hubGet.calls.clear()
+    def "a Visual Rule Builder 1.0 rule is refused on a direct call too"() {
+        given:
+        appTypes[173] = 'Visual Rule Builder 1.0'
 
         when:
-        def result
-        def thrown = null
-        try { result = script.toolRunRmRule([ruleId: 175, action: 'actions']) } catch (IllegalArgumentException e) { thrown = e }
+        script.toolRunRmRule([ruleId: 173, action: 'actions'])
 
         then:
-        (thrown != null) == refused
-        if (refused) assert thrown.message.contains('have no run button') && thrown.message.contains('rule(s) 175 are 1.0 rules')
-        else assert result.success == true
-        hubGet.calls*.path.count { it == '/app/ruleBuilderRun/175' } == (refused ? 0 : 1)
-        hubGet.calls*.path.every { !it.startsWith('/app/ruleBuilderJson') && !it.startsWith('/app/ruleBuilder20Json') }
-
-        where:
-        type                      | classicShape || refused | outcome
-        'Visual Rule Builder 1.0' | false        || true    | 'refused'
-        'Visual Rule Builder 1.1' | false        || true    | 'refused'
-        'Visual Rule Builder 2.0' | true         || false   | 'run'
-        'Visual Rule Builder 2.1' | false        || false   | 'run'
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('Rule(s) 173 are Visual Rule Builder 1.0 rules')
     }
 
     def "a Visual Rule the hub does not run comes back as a runtime failure with the hub's message"() {
         given:
-        visualRule(171, 'graph', false)
+        visualRule(171)
         hubGet.register('/app/ruleBuilderRun/171') { params -> '{"success":false,"message":"rule is not a 2.0 rule"}' }
 
         when:
@@ -1422,9 +1403,9 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "action=#action on a #format Visual Rule #outcome"() {
+    def "action=#action on a Visual Rule #outcome"() {
         given:
-        visualRule(172, format, pausedBefore)
+        visualRule(172, pausedBefore)
         hubGet.register("/app/ruleBuilderPause/172/${action == 'pause'}") { params -> vrPaused[172] = (action == 'pause'); '{"success":true}' }
 
         when:
@@ -1437,16 +1418,16 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         posts.isEmpty()
 
         where:
-        action   | format    | pausedBefore | rmAction                     | pauseCalls | outcome
-        'pause'  | 'graph'   | false        | 'ruleBuilderPause -> true'   | 1          | 'pauses it through its builder endpoint'
-        'resume' | 'classic' | true         | 'ruleBuilderPause -> false'  | 1          | 'resumes it through its builder endpoint'
-        'pause'  | 'classic' | true         | 'noop'                       | 0          | 'is left alone when already paused'
-        'resume' | 'graph'   | false        | 'noop'                       | 0          | 'is left alone when not paused'
+        action   | pausedBefore | rmAction                     | pauseCalls | outcome
+        'pause'  | false        | 'ruleBuilderPause -> true'   | 1          | 'pauses it through its builder endpoint'
+        'resume' | true         | 'ruleBuilderPause -> false'  | 1          | 'resumes it through its builder endpoint'
+        'pause'  | true         | 'noop'                       | 0          | 'is left alone when already paused'
+        'resume' | false        | 'noop'                       | 0          | 'is left alone when not paused'
     }
 
     def "a Visual Rule pause the endpoint refuses is a runtime failure"() {
         given:
-        visualRule(173, 'graph', false)
+        visualRule(173)
         hubGet.register('/app/ruleBuilderPause/173/true') { params -> '{"success":false,"message":"busy"}' }
 
         when:
@@ -1463,7 +1444,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "a Visual Rule run whose answer is #label may have run, and the note says so"() {
         given:
-        visualRule(175, 'graph', false)
+        visualRule(175)
         hubGet.register('/app/ruleBuilderRun/175', answer)
 
         when:
@@ -1484,7 +1465,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
 
     def "a Visual Rule run answered without a success verdict is uncertain, not a refusal"() {
         given:
-        visualRule(177, 'graph', false)
+        visualRule(177)
         hubGet.register('/app/ruleBuilderRun/177') { params -> '{"message":"queued"}' }
 
         when:
@@ -1528,7 +1509,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "action=#action naming a Visual Rule is refused before anything runs, the batch's Rule Machine rules included"() {
         given:
-        visualRule(174, 'graph', false)
+        visualRule(174)
         rule(101, action == 'start')
 
         when:
@@ -1548,7 +1529,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
 
     def "a mixed batch runs each rule through its own route"() {
         given:
-        visualRule(175, 'graph', false)
+        visualRule(175)
         hubGet.register('/app/ruleBuilderRun/175') { params -> '{"success":true}' }
 
         when:

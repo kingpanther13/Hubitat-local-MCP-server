@@ -1897,6 +1897,8 @@ class TestRunner:
         "test_set_rule_action_mutations",
         # Its refused controller edit must report the backup it took.
         "test_button_rule_create_via_controller",
+        # Its in-place restore uses the backup a refused edit leaves.
+        "test_visual_rule_backup_restore",
     })
 
     def _rule_edit_backups(self, on: bool) -> None:
@@ -8542,6 +8544,16 @@ def updated() {}
             assert str(rule_id) in {str(r.get("id")) for r in by_type.get("apps") or []}, by_type
             listed_rules = self.client.call_tool("hub_list_rules", {})
             assert str(rule_id) not in {str(r.get("id")) for r in listed_rules.get("rules") or []}, listed_rules
+            # The hub deletes an app's children with it, so a plain delete is refused by naming them, and a
+            # forced one says what went with it.
+            refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(controller_id), "confirm": True})
+            assert f"has 1 child app(s): {rule_id} '" in str(refused.get("error")) and "force=true" in refused["note"], refused
+            assert {str(controller_id), str(rule_id)} <= {str(r.get("id")) for r in self._installed_app_rows()}, \
+                "a refused delete removed an app"
+            deleted = self.client.call_tool("hub_delete_native_app", {"appId": int(controller_id), "force": True, "confirm": True})
+            assert deleted.get("success") is True and f"child app(s): {rule_id} '" in deleted["note"], deleted
+            self._untrack_native_app(controller_id)
+            controller_id = None
         except (McpError, McpToolError, requests.HTTPError) as exc:
             if "504" not in str(exc):
                 raise
@@ -11705,6 +11717,9 @@ def updated() {}
                 "deviceId": member, "mode": "details", "sections": ["relationships"]})["sections"]["relationships"]
             assert any(str(row.get("id")) == str(scene_app) and row.get("source") in ("devicePage", "platform")
                        for row in rel.get("appsUsing", [])), f"scene app {scene_app} missing from its member's appsUsing: {rel}"
+            # The scene's activator device would go with it, so a plain delete is refused.
+            kept = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(scene_app), "confirm": True})
+            assert "has 1 child device(s): " in str(kept.get("error")), kept
             listed = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": label})
             activators = [str(d["id"]) for d in (listed.get("devices") or []) if d.get("label") == label]
             assert len(activators) == 1, f"expected one activator device labelled {label}: {listed}"
@@ -12782,9 +12797,9 @@ def updated() {}
     # GROUP 4b2: visual_rules -- the Visual Rules Builder tools
     # (hub_get_visual_rule / hub_set_visual_rule; listing through hub_list_rules, delete through
     # hub_delete_native_app, pause/resume/run through hub_call_rule).
-    # A Visual Rule is one JSON document, a 2.0 graph ({version, nodes, edges}) saved with one POST to
-    # /app/ruleBuilder20Json; the hub validates it. The hub keeps 1.0 rules read-only, so none can be
-    # made here: a 1.0 definition is tested through its conversion to 2.0.
+    # A Visual Rule is one JSON document, a 2.0 graph ({version, nodes, edges}); the hub validates it
+    # before it is saved. The hub no longer makes 1.0 rules, so the refusal of an existing one is
+    # tested in Spock only.
     # -----------------------------------------------------------------------
 
     def _vrb_definition(self, switch_id: int, switch_event: str) -> dict:
@@ -12816,7 +12831,7 @@ def updated() {}
 
     @staticmethod
     def _vrb_invalid_graph(switch_id: int) -> dict:
-        """A 2.0 document the hub stores but will not activate: no triggerMerge node."""
+        """A 2.0 document the hub's validation refuses: no triggerMerge node."""
         return {
             "version": 1,
             "nodes": [
@@ -12962,6 +12977,10 @@ def updated() {}
         assert toggled.get("success") is True, toggled
         assert self._get_visual_rule(rule_id).get("paused") is paused, f"hub_call_rule did not set paused={paused}"
 
+    def _set_app_disabled(self, app_id: Any, disabled: bool) -> None:
+        done = self.client.call_tool("hub_set_app_disabled", {"appId": int(app_id), "disabled": disabled})
+        assert done.get("success") is True, f"hub_set_app_disabled({app_id}, {disabled}) failed: {done}"
+
     def _check_visual_literal_pause_name(self, rule_id: Any, name: str) -> None:
         """A typed name that looks like the hub's paused decoration stays the typed name, and only the
         hub's exact decoration marks the rule paused."""
@@ -13023,39 +13042,19 @@ def updated() {}
         assert vh.get("ruleFormat") == "vrb-graph", f"hub_get_rule did not report Visual Rule {rule_id} as a 2.0 rule: {vh}"
         assert vh.get("broken") is False, f"a freshly created healthy 2.0 rule should report broken:false: {vh}"
 
-    def _check_visual_rule_from_1_0(self, switch_id: int) -> None:
-        """A 1.0 definition creates a 2.0 rule the hub accepts, and paused:true creates it paused."""
-        definition = {
-            "whenNodes": [{"type": "when", "index": 0, "triggerType": "switch", "switches": [switch_id],
-                           "deviceIds": [switch_id], "switchEvent": "Turns off"},
-                          {"type": "when", "index": 1, "triggerType": "sampleTrigger"}],
-            "thenNodes": [{"type": "then", "index": 0, "actionType": "turnOff", "switches": [switch_id],
-                           "deviceIds": [switch_id]}],
-            "elseNodes": []}
-        name = f"{PREFIX}VrbFrom10"
-        made = self._soft_write(lambda: self._set_visual_rule(name=name, definition=definition, paused=True),
-                                lambda: self._find_visual_rule_id_by_name(name), "hub_set_visual_rule create (1.0 definition)")
-        rule_id = made["evidence"] if made["relayDropped"] else made["response"].get("ruleId")
-        assert rule_id, f"the 1.0 definition created no rule: {made}"
-        self.created_native_app_ids.append(str(rule_id))
-        try:
-            if not made["relayDropped"]:
-                created = made["response"]
-                assert created.get("success") is True and created.get("version") == "2.0", created
-                assert created.get("convertedFrom") == "1.0" and len(created.get("conversionNotes") or []) == 1, created
-                assert created.get("paused") is True, created
-            got = self._get_visual_rule(rule_id)
-            assert got.get("version") == "2.0" and got.get("activated") is True and got.get("paused") is True, got
-            assert got.get("name") == name and not got.get("validationErrors"), got
-            self._assert_trigger_device(got, switch_id, "converted rule's ")
-            assert [n.get("type") for n in got["definition"]["nodes"] if n.get("kind") == "action"] == ["turnOff"], got
-        finally:
-            self._delete_visual_rule(rule_id)
+    def _visual_rule_edit_refused(self, rule_id: Any, definition: dict, unchanged: dict) -> dict:
+        """An edit the hub's validation refuses: nothing is saved, so the rule reads back exactly as before."""
+        bad = self.client.call_tool_failure("hub_manage_rule_machine", {
+            "tool": "hub_set_visual_rule", "args": {"ruleId": int(rule_id), "confirm": True, "definition": definition}})
+        assert bad.get("validationErrors") and "It was not saved" in str(bad.get("error")), bad
+        assert "keeps its name and document" in str(bad.get("note")), bad
+        assert self._get_visual_rule(rule_id) == unchanged, f"a refused edit changed the rule: {self._get_visual_rule(rule_id)}"
+        return bad
 
     @test("visual_rules")
     def test_visual_rule_graph_lifecycle(self) -> None:
         # Visual Rule Builder 2.0 round trip: create (one save, the hub's verdict), read, list, edit,
-        # rename, hub_call_rule, an invalid edit of a running rule rolled back, delete.
+        # rename, hub_call_rule, an invalid edit refused unsaved, delete.
         # HARMLESS-STRAND INVARIANT (see _vrb_definition) holds on every save.
         switch_id = int(self.get_test_switch_id())
         name = f"{PREFIX}VrbGraph"
@@ -13081,18 +13080,21 @@ def updated() {}
             row = self._visual_rule_row(rule_id)
             assert row is not None and row.get("version") == "2.0" and row.get("status") == "active", row
 
-            # A misspelled 1.0 key, a document of neither shape and an edit with nothing to change are
-            # refused before any write.
+            # A 1.0 definition and an edit with nothing to change are refused before any write.
             self._set_visual_rule_refused(
-                {"ruleId": int(rule_id), "confirm": True, "definition": {"whenNodes": [], "thenNodez": []}}, "thenNodez")
-            self._set_visual_rule_refused(
-                {"ruleId": int(rule_id), "confirm": True, "definition": {"triggers": []}}, "definition must be")
+                {"ruleId": int(rule_id), "confirm": True, "definition": {"whenNodes": [], "thenNodes": [], "elseNodes": []}},
+                "definition must be a Visual Rule Builder 2.0 document")
             self._set_visual_rule_refused({"ruleId": int(rule_id), "confirm": True}, "Nothing to change")
             assert self._get_visual_rule(rule_id).get("definition") == got.get("definition"), \
                 "the refused edits must have left the rule untouched"
 
             self._check_visual_rule_health(rule_id)
             self._check_visual_rule_call_rule(rule_id, switch_id)
+
+            held = self._set_visual_rule(name=f"{name}Held", definition=self._vrb_definition(switch_id, "Turns off"), paused=True)
+            self.created_native_app_ids.append(str(held.get("ruleId")))
+            assert held.get("success") is True and held.get("paused") is True, held
+            assert self._get_visual_rule(held["ruleId"]).get("paused") is True, "a rule created paused must be paused"
 
             # EDIT: the read's definition with the 'Turns on' variant.
             ew = self._soft_write(
@@ -13116,55 +13118,58 @@ def updated() {}
             assert after_rename.get("definition") == edited.get("definition"), \
                 f"a rename must keep the stored document: {after_rename}"
 
-            # AN INVALID EDIT OF A RUNNING RULE: the hub stores it as an inactive draft, so the tool
-            # saves the previous document back and reports the failure.
-            bad = None
-            try:
-                bad = self.client.call_tool_failure("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"ruleId": int(rule_id), "confirm": True,
-                             "definition": self._vrb_invalid_graph(switch_id)}})
-            except requests.HTTPError as exc:
-                if "504" not in str(exc):
-                    raise
-                print("    invalid edit of a running rule: response lost to relay 504; checking the rule")
-            if bad is not None:
-                assert bad.get("restored") is True and bad.get("activated") is True, \
-                    f"the previous document must be saved back and the result say the rule is active: {bad}"
-                assert bad.get("validationErrors"), f"the hub's verdict must be forwarded: {bad}"
-                assert bad.get("previousDefinition") == after_rename.get("definition"), bad
-            back = self._get_visual_rule(rule_id)
-            assert back.get("activated") is True and back.get("name") == renamed, \
-                f"the rolled-back rule must be running again under its name: {back}"
-            assert back.get("definition") == after_rename.get("definition"), \
-                f"the rolled-back rule must hold its previous document: {back}"
-            # A paused working rule keeps its document the same way, and stays paused.
+            # AN INVALID EDIT is refused before it is saved, on a running rule and on a paused one.
+            self._visual_rule_edit_refused(rule_id, self._vrb_invalid_graph(switch_id), after_rename)
             self._set_visual_rule_paused(rule_id, True)
-            paused_bad = self.client.call_tool_failure("hub_manage_rule_machine", {
-                "tool": "hub_set_visual_rule",
-                "args": {"ruleId": int(rule_id), "confirm": True, "definition": self._vrb_invalid_graph(switch_id)}})
-            assert paused_bad.get("restored") is True and paused_bad.get("validationErrors"), paused_bad
-            assert "still paused" in paused_bad.get("note", ""), paused_bad
-            kept = self._get_visual_rule(rule_id)
-            assert kept.get("paused") is True and kept.get("activated") is True, kept
-            assert kept.get("definition") == after_rename.get("definition"), kept
+            self._visual_rule_edit_refused(rule_id, self._vrb_invalid_graph(switch_id), self._get_visual_rule(rule_id))
             self._set_visual_rule_paused(rule_id, False)
             self._check_visual_literal_pause_name(rule_id, f"{PREFIX}VisualGraphLiteral (Paused)")
-            self._check_visual_rule_from_1_0(switch_id)
         finally:
             self._delete_visual_rule(rule_id)
 
     @test("visual_rules")
     def test_visual_rule_backup_restore(self) -> None:
-        # hub_delete_native_app on a Visual Rule takes a snapshot of its document and deletes it
-        # (force is not needed); hub_restore_backup recreates it under a new id, proven by reading the
-        # recreated rule back. The rule is paused, so the restore must pause the new one too.
+        # hub_restore_backup puts a live rule's document back in place, and recreates a deleted rule
+        # under a new id, paused and disabled as it was. A disabled rule can be read, backed up and
+        # deleted, but the hub saves nothing on it, so an edit and an in-place restore are refused.
         switch_id = int(self.get_test_switch_id())
         name = f"{PREFIX}VrbRestore"
         rule_id, _ = self._create_visual_rule(
             name, self._vrb_definition(switch_id, "Turns off"), "hub_set_visual_rule create (restore fixture)")
         original = self._get_visual_rule(rule_id)
+        # A refused hub_set_native_app update leaves its backup beside the live rule, and another one after
+        # an edit reuses that backup instead of replacing it with the edited rule.
+        live_key = None
+        for attempt in range(2):
+            try:
+                res = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+                    "operation": "update", "appId": int(rule_id), "args": {"fields": {"nosuch": "x"}}, "confirm": True}})
+                raise AssertionError(f"a field the page does not have must be refused: {res}")
+            except McpError as exc:
+                assert "nosuch" in str(exc), str(exc)
+            keys = self._rm_backup_keys(rule_id)
+            assert len(keys) == 1, f"refused update {attempt + 1} must leave one backup of Visual Rule {rule_id}: {keys}"
+            assert live_key in (None, *keys), f"the second refused update dropped backup {live_key}: {keys}"
+            live_key = next(iter(keys))
+            if attempt == 0:
+                self._set_visual_rule(ruleId=int(rule_id), name=f"{name}Edited", definition=self._vrb_definition(switch_id, "Turns on"))
+        assert self._get_visual_rule(rule_id).get("definition") != original.get("definition")
+        in_place = self.client.call_tool("hub_manage_backup", {
+            "tool": "hub_restore_backup", "args": {"backupKey": live_key, "confirm": True}})
+        assert in_place.get("success") is True and in_place.get("recreated") is False, in_place
+        assert str(in_place.get("ruleId")) == str(rule_id) and in_place.get("activated") is True, in_place
+        assert self._get_visual_rule(rule_id) == original, f"the in-place restore must put the rule back: {self._get_visual_rule(rule_id)}"
+
         self._set_visual_rule_paused(rule_id, True)
+        self._set_app_disabled(rule_id, True)
+        disabled = self._get_visual_rule(rule_id)
+        assert disabled.get("disabled") is True and disabled.get("paused") is True and disabled.get("name") == name, disabled
+        assert disabled.get("definition") == original.get("definition"), disabled
+        for tool, args in (("hub_set_visual_rule", {"ruleId": int(rule_id), "name": f"{name}No"}),
+                           ("hub_restore_backup", {"backupKey": live_key})):
+            refused = self.client.call_tool_failure(tool, {**args, "confirm": True})
+            assert "is disabled" in str(refused.get("error")) and "hub_set_app_disabled" in str(refused.get("note")), refused
+        assert self._get_visual_rule(rule_id) == disabled, "a refused edit or restore changed the disabled rule"
         try:
             deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {
                 "tool": "hub_delete_native_app", "args": {"appId": int(rule_id), "confirm": True}})
@@ -13201,7 +13206,10 @@ def updated() {}
                 self.created_native_app_ids.append(str(new_id))
             assert restored.get("success") is True and restored.get("type") == "visual-rule", restored
             assert restored.get("recreated") is True and restored.get("version") == "2.0", restored
+            assert restored.get("disabled") is True, f"a disabled rule must come back disabled: {restored}"
             assert new_id and str(new_id) != str(rule_id), f"recreate must mint a new id: {restored}"
+            assert self._get_visual_rule(new_id).get("disabled") is True
+            self._set_app_disabled(new_id, False)
             got = self._get_visual_rule(new_id)
             assert restored.get("paused") is True and got.get("paused") is True, f"a paused rule must come back paused: {restored} {got}"
             assert got.get("name") == name and got.get("version") == "2.0" and got.get("activated") is True, got
@@ -13250,14 +13258,7 @@ def updated() {}
             "paused must be true or false")
         self._set_visual_rule_refused(
             {"name": refused_name, "definition": {"nodes": {"a": 1}, "edges": []}, "confirm": True},
-            "definition.nodes must be a list")
-        self._set_visual_rule_refused(
-            {"name": refused_name, "definition": {"whenNodes": [], "nodes": []}, "confirm": True}, "definition mixes 2.0 keys")
-        self._set_visual_rule_refused(
-            {"name": refused_name, "definition": {"whenNodes": [{"switches": [switch_id]}]}, "confirm": True}, "triggerType")
-        self._set_visual_rule_refused(
-            {"name": refused_name, "definition": {"whenNodes": [{"triggerType": "switch", "config": {"switches": [switch_id]}}]},
-             "confirm": True}, "1.0 node with a config object")
+            "with nodes a list")
         masked = self._vrb_definition(switch_id, "Turns off")
         masked["nodes"][0]["config"]["note"] = "access_token=***redacted (access token)***"
         self._set_visual_rule_refused({"name": refused_name, "definition": masked, "confirm": True}, "redaction marker")
@@ -13292,8 +13293,8 @@ def updated() {}
             self.created_native_app_ids.append(leftover)
         assert leftover is None, f"a failed create left Visual Rule {leftover} behind"
 
-        # (d) The hub re-checks a document on every save, so a rename of an active rule whose device was
-        # deleted is refused unwritten: re-sending the stored document would stop the rule.
+        # (d) A save re-checks the whole document, so a rename of an active rule whose device was deleted
+        # is refused unsaved, and the rule keeps running.
         dev_label = f"{PREFIX}VrbGoneSwitch"
         dev_id = self._create_virtual_switch_device(dev_label)
         dni = self._last_created_dni
@@ -13315,15 +13316,8 @@ def updated() {}
             refused = self.client.call_tool_failure("hub_manage_rule_machine", {
                 "tool": "hub_set_visual_rule",
                 "args": {"ruleId": int(orphan_id), "name": f"{orphan_name}Renamed", "confirm": True}})
-            assert "Rename refused" in str(refused.get("error")) and "missing device" in str(refused.get("error")), refused
-            after = self._get_visual_rule(orphan_id)
-            assert after.get("activated") is True and after.get("name") == orphan_name, f"a refused rename must change nothing: {after}"
-            # A new document with its own mistake stops this rule: the old one cannot go back either, and the note says why.
-            stopped = self.client.call_tool_failure("hub_manage_rule_machine", {
-                "tool": "hub_set_visual_rule",
-                "args": {"ruleId": int(orphan_id), "confirm": True, "definition": self._vrb_graph_of_types(types)}})
-            assert stopped.get("restored") is False and stopped.get("activated") is False, stopped
-            assert "missing device" in str(stopped.get("note")) and "bogusType" in str(stopped.get("error")), stopped
+            assert "missing device" in str(refused.get("error")) and "It was not saved" in str(refused.get("error")), refused
+            assert self._get_visual_rule(orphan_id) == before, "a refused rename must change nothing"
         finally:
             self._delete_visual_rule(orphan_id)
 

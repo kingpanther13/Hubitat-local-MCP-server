@@ -59,7 +59,7 @@ Teardown prompts SHOULD explicitly call `hub_delete_native_app(appId=<id>, force
 ## Safety Rules
 
 - **All tests use the `BAT-RM-` prefix** for artifacts (rules, local variables). Cleanup grep targets that prefix.
-- **Teardown uses `hub_delete_native_app(appId=ruleId, force=true)`** to skip any mandatory-backup gate or child-app checks. The `force=true` flag is the BAT-standard cleanup; it uses the `/installedapp/forcedelete/<id>/quiet` endpoint which always succeeds.
+- **Teardown uses `hub_delete_native_app(appId=ruleId, force=true)`** to delete an app together with its child apps and child devices. The snapshot is still taken first. The `force=true` flag is the BAT-standard cleanup; it uses the `/installedapp/forcedelete/<id>/quiet` endpoint which always succeeds.
 - **Device commands only target BAT-created virtual devices** — never touch physical devices.
 - **No tests run against production RM rules** — agents must create their own scratch rule as the target.
 - Orphan-cleanup: every test SHOULD include a teardown that removes any rule it creates, even on assertion failure. Long-term orphans under RM parent are the #1 side-effect class for this surface.
@@ -1871,7 +1871,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_rule` does NOT reject the VRB rule. It returns `health` with `ruleFormat` `vrb-graph` or `vrb-classic`, `localVariables: null` and a `note` pointing at `hub_get_visual_rule` for the definition. For a graph rule, `broken` is a boolean derived from `validationErrors` (true when non-empty); for a classic VRB rule, `broken` is null. SAFETY: only BAT-prefixed devices/rules are touched.
+**Expected**: `hub_get_rule` does NOT reject the VRB rule. It returns `health` with `ruleFormat` `vrb-graph`, `localVariables: null` and a `note` pointing at `hub_get_visual_rule` for the definition. `broken` is a boolean derived from `validationErrors` (true when non-empty). SAFETY: only BAT-prefixed devices/rules are touched.
 **Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- a graph Visual Rule read `health.ruleFormat: "vrb-graph"`, `broken:false`, no issues, `localVariables: null` and a note pointing at `hub_get_visual_rule`; the `hub_set_visual_rule` create response carried the same `health` block. That block has since been removed from the create response, and the prompt no longer asks about it.
 
 ### T459 — hub_get_rule reads the health of classic apps (Button Controller, Basic Rule) (issue #254)

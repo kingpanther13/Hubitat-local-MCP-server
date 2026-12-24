@@ -389,7 +389,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | `hub_test_custom_rule` | Dry-run a custom-engine rule without executing actions |
 | `hub_list_rules` | List the Rule Machine 5.x rules (via the official `hubitat.helper.RMUtils` API) and the Visual Rules, with each rule's `kind` and live status (Button Rules: `hub_list_apps`) |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. |
-| `hub_get_visual_rule` | Read one Visual Rules Builder rule: name, version (`2.0` nodes/edges or `1.0` whenNodes/thenNodes/elseNodes), paused, activation and its JSON document. |
+| `hub_get_visual_rule` | Read one Visual Rules Builder rule: name, paused, activation and its JSON document. |
 
 </details>
 
@@ -590,12 +590,12 @@ Write/delete require the Write master + confirm + a recent backup.
 |------|-------------|
 | `hub_set_rule` | Read, create, update or use native RM editor forms. Omit operation for help; unconfirmed writes return argument schemas. |
 | `hub_list_rules` | List the Rule Machine 5.x rules (via the official `hubitat.helper.RMUtils` API) and the Visual Rules, with each rule's `kind` and live status (Button Rules: `hub_list_apps`; also in `hub_read_rules`) |
-| `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes pause and resume, and actions only on a graph (2.0) Visual Rule) |
+| `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes actions, pause and resume) |
 | `hub_set_rule_private_boolean` | Set the private boolean of one or more RM rules (`ruleId` takes an id or an array) |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. (also in `hub_read_rules`) |
-| `hub_delete_native_app` | Delete any classic native app incl. RM rules and Visual Rules (auto-snapshot first; `force=true` for hard delete; also in `hub_manage_native_rules_and_apps`) |
-| `hub_get_visual_rule` | Read one Visual Rules Builder rule: name, version, paused, activation and its JSON document (also in `hub_read_rules`) |
-| `hub_set_visual_rule` | Create, replace or rename a Visual Rules Builder rule from the hub's own rule document; the hub validates it, a create whose document fails validation (or that the hub does not store) is removed, one not activated for another reason is kept with `activated: false`, and an edit that would break a working rule is undone. Delete with `hub_delete_native_app`. |
+| `hub_delete_native_app` | Delete any classic native app incl. RM rules and Visual Rules (auto-snapshot first; refuses an app with child apps or devices unless `force=true`; also in `hub_manage_native_rules_and_apps`) |
+| `hub_get_visual_rule` | Read one Visual Rules Builder rule: name, paused, activation and its JSON document (also in `hub_read_rules`) |
+| `hub_set_visual_rule` | Create, replace or rename a Visual Rules Builder rule from the hub's own rule document; the hub checks it before it is saved, so a refused edit leaves the rule as it was and a refused create leaves nothing behind. Delete with `hub_delete_native_app`. |
 
 Reads (`hub_list_rules`, `hub_get_rule`, `hub_get_visual_rule`) are gated by the Read master; the writes by the Write master (both ON by default). Confirmed `hub_set_rule` writes, `hub_delete_native_app` and `hub_set_visual_rule` additionally require `confirm=true` + a backup within 24h.
 
@@ -607,12 +607,12 @@ Reads (`hub_list_rules`, `hub_get_rule`, `hub_get_visual_rule`) are gated by the
 | Tool | Description |
 |------|-------------|
 | `hub_list_rules` | List the Rule Machine 5.x rules (via the official `hubitat.helper.RMUtils` API) and the Visual Rules, with each rule's `kind` and live status (Button Rules: `hub_list_apps`; also in `hub_read_rules`) |
-| `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes pause and resume, and actions only on a graph (2.0) Visual Rule) |
+| `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes actions, pause and resume) |
 | `hub_set_rule_private_boolean` | Set the private boolean of one or more RM rules (`ruleId` takes an id or an array) |
 | `hub_set_rule` | Read, create, update or use native RM editor forms. Omit operation for help; unconfirmed writes return argument schemas. |
 | `hub_set_native_app` | Create, update or drive the native forms of every other classic app, user and community apps included (`operation`: create/update/form). Omit operation for help; unconfirmed writes return argument schemas. |
 | `hub_set_app_disabled` | Enable or disable an installed app without deleting it. |
-| `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting). |
+| `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting; refuses one with child apps or devices unless `force=true`). |
 | `hub_clone_native_app` | Clone an existing classic SmartApp via Hubitat's `appCloner` endpoint (deep: child apps + pause state copy, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
 | `hub_export_native_app` | Export a classic SmartApp to JSON and persist it to File Manager (round-trippable with `hub_import_native_app`). |
 | `hub_import_native_app` | Import previously-exported app JSON into a new instance (keeps the original's pause state, so a paused rule's copy is enabled and paused, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |

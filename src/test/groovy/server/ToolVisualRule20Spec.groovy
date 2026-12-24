@@ -1,602 +1,402 @@
 package server
 
 import groovy.json.JsonOutput
-import groovy.json.JsonSlurper
 import spock.lang.Unroll
-import support.HubHttpException
-import support.ToolSpecBase
+import support.VisualRuleSpecBase
 
 /**
- * Spec for the Visual Rule Builder 2.0 save in hub_set_visual_rule (McpVisualRulesLib): one POST of
- * {name, ruleJson} per save, the result read from the hub's own answer with no read-back, a create that
- * fails validation or is not stored deleted again, a working rule's broken edit restored, and a rename
- * re-sending the stored document.
- *
- * The answer's keys (storedSuccessfully, activatedSuccessfully, validationErrors, validationIssues,
- * revision, referencedDeviceIds, activationError, storageError) follow the hub's VRB2 authoring guide
- * (resources/hub2-source/vrb2-authoring-guide.md, "Save response contract"); all are optional on the
- * wire. Hub API contracts otherwise as ToolVisualRulesSpec documents.
+ * How hub_set_visual_rule saves (McpVisualRulesLib): the hub checks the document with the rule app's own
+ * validateRuleJson before anything is stored, a refused create leaves no rule behind, a refused edit changes
+ * nothing, and the one save's own answer is the result, with no read-back. The hub's answers are in VisualRuleSpecBase.
  */
-class ToolVisualRule20Spec extends ToolSpecBase {
+class ToolVisualRule20Spec extends VisualRuleSpecBase {
 
-    private static final String CREATE_2_0 = '/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/700'
-    private static final String FORCE_DELETE = '/installedapp/forcedelete/801/quiet'
-    private static final String PAUSED = " <span class='text-red'>(Paused)</span>"
+    def setup() { enableWrite() }
 
-    List rawPaths = []
-    List posts = []
+    private Map create(Map args = [:]) { script.toolSetVisualRule([name: 'Porch', definition: graph(), confirm: true] + args) }
 
-    def setup() {
-        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat']] }
-    }
-
-    private void enableWrite() {
-        settingsMap.enableWrite = true
-        stateMap.lastBackupTimestamp = 1234567890000L
-    }
-
-    private static String json(Object o) { JsonOutput.toJson(o) }
-
-    private static Map graph(String action = 'turnOff') {
-        [version: 1,
-         nodes: [[id: 't1', kind: 'trigger', type: 'switch', config: [switches: [59], switchEvent: 'Turns off']],
-                 [id: 'trigger-merge', kind: 'merge', type: 'triggerMerge', config: [:]],
-                 [id: 'decision', kind: 'decision', type: 'all', config: [conditions: []]],
-                 [id: 'a1', kind: 'action', type: action, config: [switches: [59]]]],
-         edges: [[from: 't1', to: 'trigger-merge', port: 'next'],
-                 [from: 'trigger-merge', to: 'decision', port: 'next'],
-                 [from: 'decision', to: 'a1', port: 'true']]]
-    }
-
-    private void registerParent() {
-        hubGet.register('/hub2/appsList') { params ->
-            json([apps: [[key: 700, data: [id: 700, name: 'Visual Rules Builder', type: 'Visual Rules Builder', disabled: false], children: []]]])
-        }
-    }
-
-    private void stubRaw() {
-        def paths = rawPaths
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
-            paths << path
-            path.startsWith('/installedapp/createchild/') ? [status: 302, location: '/installedapp/configure/801', data: null] :
-                    [status: 302, location: '/installedapp/list', data: null]
-        }
-    }
-
-    /** Records each POST with its ruleJson string parsed, and answers with the next queued answer. */
-    private void stubPosts(List answers) {
-        def captured = posts
-        def queue = new ArrayList(answers)
-        script.metaClass.hubInternalPostJson = { String path, String jsonBody, int timeout = 420, boolean isRetry = false ->
-            def body = new JsonSlurper().parseText(jsonBody)
-            captured << [path: path, body: body, raw: jsonBody]
-            def next = queue ? queue.remove(0) : null
-            if (next instanceof Throwable) throw next
-            next
-        }
-    }
-
-    private void registerRule(int id, Map body) {
-        hubGet.register("/app/ruleBuilder20Json/${id}") { json(body) }
-    }
+    private Map edit(Map args) { script.toolSetVisualRule([ruleId: 31, confirm: true] + args) }
 
     // ==================== create ====================
 
-    def "a 2.0 create posts the document once as a pretty-printed string and passes the hub's verdict through"() {
+    def "a create checks the document, saves it once and passes the hub's verdict through"() {
         given:
-        enableWrite()
-        registerParent()
-        stubRaw()
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: true, validationErrors: [],
-                    revision: 'r1', referencedDeviceIds: [59], graphDocument: graph()]])
+        saveAnswer = [revision: 'r1']
 
         when:
-        def result = script.toolSetVisualRule([name: 'Hall', definition: graph(), confirm: true])
+        def result = create()
+
+        then:
+        sent == ['create', 'check 801', 'save 801']
+        result == [success: true, ruleId: 801, name: 'Porch', version: '2.0', created: true, paused: false, activated: true,
+                   validationErrors: [], validationIssues: [], revision: 'r1', referencedDeviceIds: [59]]
+
+        and: 'the text checked is the text saved, compact because the hub caps its size'
+        saves == [[name: 'Porch', ruleJson: json(graph())]]
+        checked == [saves[0].ruleJson]
+        warnings().isEmpty()
+    }
+
+    def "a create the hub's check refuses saves nothing, deletes the empty rule and logs the reason"() {
+        given:
+        verdict = refusedVerdict()
+
+        when:
+        def result = create(definition: graph('bogus'), paused: true)
+
+        then:
+        sent == ['create', 'check 801', 'delete 801']
+        result.success == false
+        result.error == "The hub refused the document: Action node 'a1' has unsupported type 'bogus'. It was not saved."
+        result.validationErrors == refusedVerdict().validationErrors
+        result.validationIssues == refusedVerdict().validationIssues
+        result.note.contains('app 801) was deleted again')
+        result.note.contains('Fix the document')
+        !result.containsKey('ruleId')
+        warnings() == ["hub_set_visual_rule create of 'Porch' failed: ${result.error}".toString()]
+    }
+
+    @Unroll
+    def "a check that gives no verdict (#label) refuses the create"() {
+        given:
+        verdict = answer
+
+        when:
+        def result = create()
+
+        then:
+        sent == ['create', 'check 801', 'delete 801']
+        result.success == false
+        result.error.contains(error)
+        !result.containsKey('validationErrors')
+        result.note.contains('Retry the create')
+        !result.note.contains('Fix the document')
+        warnings().size() == 1
+
+        where:
+        label            | answer                            | error
+        'null'           | null                              | 'gave no verdict'
+        'invalid, no why'| [valid: false]                    | 'gave no verdict'
+        'an exception'   | new RuntimeException('app gone')  | 'could not check the document (app gone)'
+    }
+
+    def "a create whose app handle cannot be found is refused, not saved unchecked"() {
+        given:
+        script.metaClass.getChildAppsByParentId = { Long id -> [] }
+
+        when:
+        def result = create()
+
+        then:
+        result.error.contains('gave no verdict')
+        sent == ['create', 'delete 801']
+    }
+
+    @Unroll
+    def "a create whose checked document is still not saved (#label) is deleted again"() {
+        given:
+        saveAnswer = answer
+
+        when:
+        def result = create()
+
+        then:
+        sent == ['create', 'check 801', 'save 801', 'delete 801']
+        result.success == false
+        result.error.contains(error)
+        result.note.contains('was deleted again')
+        result.note.contains('Then retry the create')
+        !result.containsKey('ruleId')
+        !result.containsKey('activated')
+        warnings()[-1].contains(error)
+
+        where:
+        label           | answer                                                                                          | error
+        'storage error' | [success: false, storedSuccessfully: false, activatedSuccessfully: false, storageError: 'full'] | 'did not store it (full)'
+        'refused again' | [success: false, storedSuccessfully: false, validationErrors: ['too big']]                      | 'did not store it (too big)'
+        'no answer'     | null                                                                                            | 'could not be read (the hub\'s answer was empty)'
+        'not JSON'      | [_unparseable: true, message: 'login page']                                                     | 'could not be read (login page)'
+        'save threw'    | new RuntimeException('timeout')                                                                 | 'could not be read (the save request failed (timeout))'
+    }
+
+    def "a failed create whose rule cannot be deleted names it for hub_delete_native_app"() {
+        given:
+        verdict = refusedVerdict()
+        deleteFails = true
+
+        expect:
+        create().note.contains('still exists; delete it with hub_delete_native_app(appId=801, confirm=true)')
+    }
+
+    def "a stored create the hub does not activate is kept and says why"() {
+        given:
+        saveAnswer = [activatedSuccessfully: false, activationError: 'scheduler busy', deviceTrackingError: 'not tracked']
+
+        when:
+        def result = create()
 
         then:
         result.success == true
         result.ruleId == 801
-        result.version == '2.0'
-        result.created == true
-        result.activated == true
-        result.revision == 'r1'
-        result.referencedDeviceIds == [59]
-        result.validationErrors == []
-        !result.containsKey('graphDocument')
-        rawPaths == [CREATE_2_0]
-        posts.size() == 1
-        posts[0].path == '/app/ruleBuilder20Json/801'
-        posts[0].body.name == 'Hall'
-        posts[0].body.ruleJson instanceof String
-        posts[0].body.ruleJson.contains('\n')
-        new JsonSlurper().parseText(posts[0].body.ruleJson) == graph()
-    }
-
-    def "a create the hub stores but does not activate for validation errors is deleted again"() {
-        given:
-        enableWrite()
-        registerParent()
-        stubRaw()
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false,
-                    validationErrors: ["Action node 'a1' has unsupported type 'bogus'"],
-                    validationIssues: [[nodeId: 'a1', field: 'type', message: 'unsupported']]]])
-        hubGet.register('/installedapp/json/801') { throw new HubHttpException(404) }
-
-        when:
-        def result = script.toolSetVisualRule([name: 'Hall', definition: graph('bogus'), confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('did not activate it')
-        result.validationErrors == ["Action node 'a1' has unsupported type 'bogus'"]
-        result.validationIssues[0].nodeId == 'a1'
-        result.note.contains('was deleted again')
-        result.note.contains('Fix the document')
-        !result.containsKey('ruleId')
-        !result.containsKey('activated')
-        rawPaths == [CREATE_2_0, FORCE_DELETE]
-    }
-
-    def "a create whose cleanup leaves the rule behind names it for hub_delete_native_app"() {
-        given:
-        enableWrite()
-        registerParent()
-        stubRaw()
-        stubPosts([[success: true, storedSuccessfully: false, storageError: 'too large']])
-        hubGet.register('/installedapp/json/801') { json([id: 801, name: '', type: 'Visual Rule Builder 2.0']) }
-
-        when:
-        def result = script.toolSetVisualRule([name: 'Hall', definition: graph(), confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('did not store it (too large)')
-        result.storageError == 'too large'
-        result.note.contains('hub_delete_native_app(appId=801')
-        result.note.contains('Retry once the hub can store')
-        !result.note.contains('validationErrors')
-    }
-
-    @Unroll
-    def "a create whose answer cannot be read is cleaned up: #label"() {
-        given:
-        enableWrite()
-        registerParent()
-        stubRaw()
-        stubPosts([answer])
-        hubGet.register('/installedapp/json/801') { throw new HubHttpException(404) }
-
-        when:
-        def result = script.toolSetVisualRule([name: 'Hall', definition: graph(), confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains("answer could not be read")
-        result.note.startsWith("The hub's answer to the save was lost.")
-        result.note.contains('was deleted again')
-        result.note.contains('Retry the create')
-        !result.note.contains('Fix the document')
-        rawPaths == [CREATE_2_0, FORCE_DELETE]
-
-        where:
-        label         | answer
-        'empty'       | null
-        'not JSON'    | [_unparseable: true, message: 'login page']
-        'POST threw'  | new RuntimeException('timeout')
-    }
-
-    def "a create activated false with no validation errors keeps the rule and says why"() {
-        given:
-        enableWrite()
-        registerParent()
-        stubRaw()
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, activationError: 'scheduler busy', deviceTrackingError: 'not tracked']])
-
-        when:
-        def result = script.toolSetVisualRule([name: 'Hall', definition: graph(), confirm: true])
-
-        then:
-        result.success == true
         result.activated == false
         result.activationError == 'scheduler busy'
         result.deviceTrackingError == 'not tracked'
         !result.containsKey('stored')
         result.note.contains('NOT activated: scheduler busy')
-        rawPaths == [CREATE_2_0]
+        sent == ['create', 'check 801', 'save 801']
     }
 
-    def "an answer without storedSuccessfully is stored unless success is false"() {
-        given:
-        enableWrite()
-        registerParent()
-        stubRaw()
-        stubPosts([[success: true, name: 'Hall', validationErrors: []]])
-
+    def "a rule created paused is paused before its document is saved, under its plain name"() {
         when:
-        def result = script.toolSetVisualRule([name: 'Hall', definition: graph(), confirm: true])
+        def result = create(paused: true)
 
         then:
+        sent == ['create', 'check 801', 'pause 801', 'save 801']
         result.success == true
-        !result.containsKey('activated')
+        result.paused == true
+        result.note.contains("hub_call_rule(action:'resume')")
+        saves[0].name == 'Porch'
+    }
+
+    @Unroll
+    def "a rule that cannot be created paused (#label) is not saved and not left behind"() {
+        given:
+        stubPause(801, true, answer)
+
+        when:
+        def result = create(paused: true)
+
+        then:
+        sent == ['create', 'check 801', 'pause 801', 'delete 801']
+        result.success == false
+        result.error.contains(error)
+        result.error.contains('its document was not saved')
+
+        where:
+        label        | error                | answer
+        'refused'    | 'nope'               | '{"success":false,"message":"nope"}'
+        'no verdict' | 'no success verdict' | '{}'
+        'throws'     | 'Read timed out'     | new RuntimeException('Read timed out')
     }
 
     // ==================== edit ====================
 
-    def "an edit posts once, returns the previous document and does not read back"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: true, revision: 'r2']])
+    @Unroll
+    def "an edit checks and saves once, returns the previous document and leaves the pause state alone (paused=#paused)"() {
+        given: "the builder read gives a paused rule's plain name; the hub keeps the marker itself"
+        registerRule(31, [rulePaused: paused])
+        saveAnswer = [revision: 'r2']
 
         when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('turnOn'), confirm: true])
+        def result = edit(definition: graph('turnOn'))
 
         then:
+        sent == ['check 31', 'save 31']
+        saves == [[name: 'Hall', ruleJson: json(graph('turnOn'))]]
         result.success == true
+        result.name == 'Hall'
         result.activated == true
         result.revision == 'r2'
         result.previousDefinition == graph()
-        posts.size() == 1
-        new JsonSlurper().parseText(posts[0].body.ruleJson) == graph('turnOn')
-    }
+        !result.containsKey('stored')
+        (result.note?.contains('rule is paused') ?: false) == paused
+        hubGet.calls.count { it.path == '/app/ruleBuilder20Json/31' } == 1
 
-    def "an edit of a paused rule keeps the builder's pause marker on the stored name"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: "Hall${PAUSED}", rulePaused: true, ruleJson: json(graph())])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: true]])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', definition: graph('turnOn'), confirm: true])
-
-        then:
-        result.success == true
-        result.name == 'Porch'
-        result.note.contains('paused')
-        posts.size() == 1
-        posts[0].body.name == "Porch${PAUSED}"
-    }
-
-    def "a running rule whose new document is not activated is restored to its previous document and name"() {
-        given:
-        enableWrite()
-        def storedJson = JsonOutput.prettyPrint(json(graph()))
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: storedJson, runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type'], revision: 8, referencedDeviceIds: [5]],
-                   [success: true, storedSuccessfully: true, activatedSuccessfully: true, revision: 9]])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, name: 'Renamed', definition: graph('bogus'), confirm: true])
-
-        then:
-        result.success == false
-        result.restored == true
-        result.validationErrors == ['bad type']
-        result.error.contains('bad type')
-        result.note.contains('active again')
-        result.activated == true
-        result.name == 'Hall'
-        result.revision == 9
-        !result.containsKey('referencedDeviceIds')
-        result.previousDefinition == graph()
-        posts.size() == 2
-        posts[1].body.name == 'Hall'
-        posts[1].body.ruleJson == storedJson
-    }
-
-    def "a save-back whose answer is lost says whether the previous document went back is unknown"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']],
-                   new RuntimeException('timeout')])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
-
-        then:
-        result.success == false
-        result.restored == false
-        result.note.contains('Whether the previous document was saved back is unknown')
-        !result.containsKey('activated')
-        result.note.contains('hub_get_visual_rule(ruleId=31)')
-        posts.size() == 2
-    }
-
-    def "a save-back the hub refuses says the new document is an inactive draft and NOT running"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']],
-                   [success: false, storedSuccessfully: false, storageError: 'disk full']])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
-
-        then:
-        result.success == false
-        result.restored == false
-        result.note.contains('disk full')
-        result.note.contains('NOT running')
-        result.activated == false
+        where:
+        paused << [false, true]
     }
 
     @Unroll
-    def "a save-back the hub stores but does not activate says the previous document is not running and why (#field)"() {
+    def "an edit the hub's check refuses (#label) posts nothing and keeps the rule's name and document"() {
         given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']],
-                   [success: true, storedSuccessfully: true, activatedSuccessfully: false, (field): value]])
+        registerRule(31)
+        verdict = answer
 
         when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
+        def result = edit(name: 'Renamed', definition: graph('bogus'))
 
         then:
+        sent == ['check 31']
         result.success == false
-        result.restored == false
-        result.note.contains('The previous document was saved back but is not running')
-        result.note.contains(why)
-        result.validationErrors == ['bad type']
-        result.activated == false
+        result.name == 'Hall'
+        result.error.contains(error)
+        result.validationErrors == errors
+        result.note.contains('keeps its name and document')
+        !result.containsKey('activated')
+        !result.containsKey('previousDefinition')
+        !result.containsKey('stored')
+        warnings() == ["hub_set_visual_rule edit of rule 31 failed: ${result.error}".toString()]
 
         where:
-        field              | value                              | why
-        'activationError'  | 'scheduler busy'                   | 'scheduler busy'
-        'validationErrors' | ["references missing device '59'"] | "references missing device '59'"
+        label        | answer                       | errors                              | error
+        'invalid'    | refusedVerdict()             | refusedVerdict().validationErrors   | "unsupported type 'bogus'"
+        'no verdict' | null                         | null                                | 'gave no verdict'
+        'throws'     | new RuntimeException('busy') | null                                | 'could not check the document (busy)'
     }
 
-    def "a running rule whose stored string is blank is rolled back with the hub's graphDocument"() {
+    def "an edit the hub does not store after its check gives the hub's reason and no activation state"() {
         given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: '', graphDocument: graph(), runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']],
-                   [success: true, storedSuccessfully: true, activatedSuccessfully: true]])
+        registerRule(31)
+        saveAnswer = [success: false, storedSuccessfully: false, activatedSuccessfully: false,
+                      validationErrors: ['Rule JSON must be at most 100000 UTF-8 bytes; received 101427']]
 
         when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
-
-        then:
-        result.restored == true
-        posts.size() == 2
-        new JsonSlurper().parseText(posts[1].body.ruleJson) == graph()
-    }
-
-    def "a paused working rule whose new document fails validation is restored, still paused"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: "Hall${PAUSED}", rulePaused: true, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']],
-                   [success: true, storedSuccessfully: true, activatedSuccessfully: true]])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
+        def result = edit(name: 'Porch', definition: graph('turnOn'))
 
         then:
         result.success == false
-        result.restored == true
-        result.validationErrors == ['bad type']
-        result.note.contains('still paused')
-        !result.note.contains('active again')
-        posts.size() == 2
-        posts[1].body.name == "Hall${PAUSED}"
-        new JsonSlurper().parseText(posts[1].body.ruleJson) == graph()
-    }
-
-    def "a rename the hub does not activate is undone and blames no document the caller sent"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, activationError: 'scheduler busy'],
-                   [success: true, storedSuccessfully: true, activatedSuccessfully: true]])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', confirm: true])
-
-        then:
-        result.success == false
-        result.restored == true
+        result.error.contains('did not store the rule: Rule JSON must be at most 100000 UTF-8 bytes')
         result.name == 'Hall'
-        result.error.contains('scheduler busy')
-        !result.error.contains('new document')
-        !result.note.contains('validationErrors')
-        !result.note.contains('Fix the document')
-        posts*.body.name == ['Porch', 'Hall']
+        result.note.contains('keeps its name and document')
+        !result.containsKey('activated')
+        !result.containsKey('previousDefinition')
+        saves.size() == 1
+        warnings()[-1].contains('at most 100000 UTF-8 bytes')
+    }
+
+    def "an edit whose answer is lost says the outcome is unknown and to read the rule"() {
+        given:
+        registerRule(31)
+        saveAnswer = new RuntimeException('timeout')
+
+        when:
+        def result = edit(definition: graph('turnOn'))
+
+        then:
+        result.success == false
+        result.error.contains('is unknown: the save request failed (timeout)')
+        result.note.contains('hub_get_visual_rule(ruleId=31)')
+        result.previousDefinition == graph()
+        !result.containsKey('name')
+    }
+
+    def "a stored edit the hub does not activate succeeds with activated false"() {
+        given:
+        registerRule(31)
+        saveAnswer = [activatedSuccessfully: false, activationError: 'scheduler busy']
+
+        when:
+        def result = edit(definition: graph('turnOn'))
+
+        then:
+        result.success == true
+        result.activated == false
+        result.note.contains('scheduler busy')
+        sent == ['check 31', 'save 31']
     }
 
     def "a previous document too large for the response is left out and the edit's result kept"() {
         given: 'quotes and backslashes, which the response escapes twice'
-        enableWrite()
         def big = graph()
         big.nodes[3].config.note = '"\\' * 20000
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(big), runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']],
-                   [success: true, storedSuccessfully: true, activatedSuccessfully: true]])
+        registerRule(31, [ruleJson: json(big)])
 
         when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
+        def result = edit(definition: graph('turnOn'))
 
         then:
-        result.ruleId == 31
-        result.restored == true
-        result.validationErrors == ['bad type']
+        result.success == true
+        result.activated == true
         !result.containsKey('previousDefinition')
         result.previousDefinitionOmitted.contains('too large')
     }
 
-    def "a rename of an active rule whose stored document no longer validates is refused before any write"() {
-        given: 'its device was deleted after the rule was saved, so a re-save would stop the rule'
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []],
-                          validationErrors: ["Node 't1' config.switches references missing device '59'"]])
-        stubPosts([])
+    @Unroll
+    def "a definition holding a redaction marker is refused before any hub call (#form)"() {
+        given:
+        registerRule(31)
+        def masked = graph()
+        masked.nodes[3].config.notificationMessage = script._appConfigRedactedMarker()
+        String escaped = json(masked).replace('***redacted', '\\u002a\\u002a\\u002aredacted')
+        assert escaped.contains('u002aredacted')
 
         when:
-        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', confirm: true])
+        edit(definition: form == 'an object' ? masked : escaped)
 
         then:
-        result.success == false
-        result.name == 'Hall'
-        result.error.contains('Rename refused')
-        result.error.contains("missing device '59'")
-        result.note.contains('together with a definition')
-        posts.isEmpty()
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('redaction marker')
+        sent.isEmpty()
+
+        where:
+        form << ['an object', 'a JSON string that escapes it']
     }
 
-    def "an edit the hub refuses for its size gives the hub's reason and no activation state"() {
+    def "a masked access token inside a definition's text is refused too"() {
         given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
-        stubPosts([[success: false, storedSuccessfully: false, activatedSuccessfully: false,
-                    validationErrors: ['Rule JSON must be at most 100000 UTF-8 bytes; received 101427']]])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('turnOn'), confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('at most 100000 UTF-8 bytes')
-        !result.containsKey('activated')
-        posts.size() == 1
-    }
-
-    def "a definition holding a redaction marker is refused before any write"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph())])
-        stubPosts([])
         def masked = graph()
         masked.nodes[3].config.notificationMessage = "http://hub/apps?access_token=${script._accessTokenRedactedMarker()}".toString()
 
         when:
-        script.toolSetVisualRule([ruleId: 31, definition: masked, confirm: true])
+        edit(definition: masked)
 
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('redaction marker')
-        posts.isEmpty()
-    }
-
-    def "a JSON-string definition whose escapes decode to a redaction marker is refused before any write"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph())])
-        stubPosts([])
-        def masked = graph()
-        masked.nodes[3].config.notificationMessage = script._appConfigRedactedMarker()
-        String escaped = json(masked).replace('***redacted', '\\u002a\\u002a\\u002aredacted')
-
-        when:
-        script.toolSetVisualRule([ruleId: 31, definition: escaped, confirm: true])
-
-        then:
-        escaped.contains('u002aredacted')
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('redaction marker')
-        posts.isEmpty()
-    }
-
-    def "a rule that was not running keeps the new document as an inactive draft"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: null])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']]])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
-
-        then:
-        result.success == true
-        result.activated == false
-        result.validationErrors == ['bad type']
-        result.note.contains('inactive draft')
-        !result.containsKey('restored')
-        posts.size() == 1
-    }
-
-    def "an edit the hub does not store leaves the previous document and fails"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
-        stubPosts([[success: false, storedSuccessfully: false, storageError: 'too large']])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', definition: graph('turnOn'), confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('too large')
-        result.note.contains('unchanged')
-        result.name == 'Hall'
-        posts.size() == 1
-    }
-
-    def "an edit whose answer cannot be read fails and says to read the rule"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph())])
-        stubPosts([null])
-
-        when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('turnOn'), confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('unknown')
-        result.note.contains('hub_get_visual_rule(ruleId=31)')
+        sent.isEmpty()
     }
 
     // ==================== rename ====================
 
-    def "a rename re-sends the stored document string unchanged"() {
+    @Unroll
+    def "a rename re-sends the stored text unchanged under the plain new name (paused=#paused)"() {
         given:
-        enableWrite()
-        def storedJson = JsonOutput.prettyPrint(json(graph()))
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: storedJson, runtimeGraph: [nodes: []]])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: true]])
+        def stored = JsonOutput.prettyPrint(json(graph()))
+        registerRule(31, [ruleJson: stored, rulePaused: paused])
 
         when:
-        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', confirm: true])
+        def result = edit(name: 'Porch')
 
         then:
         result.success == true
         result.name == 'Porch'
         !result.containsKey('previousDefinition')
-        posts[0].body == [name: 'Porch', ruleJson: storedJson]
+        saves == [[name: 'Porch', ruleJson: stored]]
+        sent == ['check 31', 'save 31']
+
+        where:
+        paused << [false, true]
     }
 
-    def "a rename of a rule whose stored string is blank re-sends the hub's graphDocument"() {
+    def "a rename of a rule whose stored text is blank sends the hub's graphDocument"() {
         given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: '', graphDocument: graph()])
-        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: true]])
+        registerRule(31, [ruleJson: '', graphDocument: graph()])
 
         when:
-        script.toolSetVisualRule([ruleId: 31, name: 'Porch', confirm: true])
+        edit(name: 'Porch')
 
         then:
-        new JsonSlurper().parseText(posts[0].body.ruleJson) == graph()
+        parsed(saves[0].ruleJson) == graph()
     }
 
-    @Unroll
-    def "a rename of a rule with no readable document writes nothing: #label"() {
-        given:
-        enableWrite()
-        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: ruleJson])
-        stubPosts([])
+    def "a rename whose stored document no longer validates changes nothing and says how to rename it"() {
+        given: 'its device was deleted after the rule was saved'
+        registerRule(31)
+        verdict = [valid: false, validationErrors: ["Node 't1' config.switches references missing device '59'"], validationIssues: []]
 
         when:
-        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', confirm: true])
+        def result = edit(name: 'Porch')
 
         then:
         result.success == false
-        result.error.contains(message)
-        result.note.contains('with a definition')
-        posts.isEmpty()
+        result.name == 'Hall'
+        result.error.contains("missing device '59'")
+        result.note.contains('together with a definition')
+        saves.isEmpty()
+    }
 
-        where:
-        label         | ruleJson | message
-        'never saved' | ''       | 'no stored document yet'
-        'unreadable'  | '{nope'  | 'could not be read'
+    def "a rename of a rule that was never saved is refused before any write"() {
+        given:
+        registerRule(31, [ruleJson: '', runtimeGraph: null])
+
+        when:
+        def result = edit(name: 'Porch')
+
+        then:
+        result.success == false
+        result.error.contains('no stored document yet')
+        result.note.contains('with a definition')
+        sent.isEmpty()
+        warnings().size() == 1
     }
 }

@@ -1,5 +1,5 @@
 > **Source:** Hubitat's own VRB 2.0 authoring guide, served verbatim by the hub's built-in AI Connector Integration as the MCP resource `hubitat://vrb2/schema`.
-> **Captured:** 2026-12-22 from a hub on platform **2.5.3.152**.
+> **Captured:** 2026-12-23 from a hub on platform **2.5.3.158**.
 > **License:** Hubitat's text, not ours — vendored under the same terms as the bundles (see `README.md` § *License note*); do not redistribute outside this repo.
 
 # Visual Rule Builder 2.0 JSON format
@@ -11,7 +11,13 @@ use the same two action branches. Independent workflows belong in separate app
 instances.
 
 This document describes schema version `1`, the only version currently accepted.
-VRB2 does not migrate Visual Rule Builder 1 documents.
+The Visual Rules Builder parent app can translate an installed 1.0 child into
+this format. **Migrate a 1.0 rule** previews the descriptions saved by the
+original editor and checks the graph against current devices and modes.
+**Create paused 2.0 copy** keeps the source running if it was running before.
+**Pause 1.0 and start 2.0** switches future events to the reviewed copy and
+keeps the original installed for existing callers. Shared multi-device timers
+require review because version 2 times each device separately.
 
 ## Storage and lifecycle
 
@@ -154,7 +160,10 @@ and sends a common notification.
 | `edges` | array | yes | Directed connections between nodes. May be empty only where the topology permits no action branch. |
 
 Unknown schema versions are rejected. IDs are strings, must be nonblank, and are
-case-sensitive. Document order has no execution meaning; edges define order.
+case-sensitive. Use strings for node IDs, edge endpoints and condition IDs, including repeat stops.
+For compatibility, the editor and hub treat a numeric graph ID such as `1` as `"1"`. The editor writes
+string IDs on save. Changing only this representation preserves pending waits and repetitions.
+Document order has no execution meaning. Edges define order.
 
 ## Nodes
 
@@ -250,7 +259,7 @@ configured device group.
 | Type | Required config |
 | --- | --- |
 | `timeOfDay` | `timeOfDay`: `HHmm` |
-| `sunriseSunset` | `triggerCondition`: `beforeSunrise`, `sunrise`, `afterSunrise`, `beforeSunset`, `sunset`, or `afterSunset`; offset selectors also require the corresponding nonnegative `minutesBeforeSunrise`, `minutesAfterSunrise`, `minutesBeforeSunset`, or `minutesAfterSunset` |
+| `sunriseSunset` | `triggerCondition`: `beforeSunrise`, `sunrise`, `afterSunrise`, `beforeSunset`, `sunset`, or `afterSunset`; before and after triggers require an integer from 1 to 720 minutes inclusive in the corresponding field (`minutesBeforeSunrise`, `minutesAfterSunrise`, `minutesBeforeSunset`, or `minutesAfterSunset`). Use `sunrise` or `sunset` for the exact event. |
 | `motion` | `motionSensors`; `motionSensorEvent`: `Motion starts`, `Motion stops`, or `Motion stops and stays inactive for...` |
 | `contact` | `contactSensors`; `contactSensorEvent`: `Contact opens`, `Contact closes`, `Contact opens and stays open for...`, or `Contact closes and stays closed for...` |
 | `presence` | `presenceSensors`; `presenceSensorEvent`: `Everyone leaves`, `Anyone leaves`, or `Someone arrives` |
@@ -342,7 +351,7 @@ devices or later branch nodes from running.
 | `toggle` | `switches`; reads `switch`, then calls the opposite command |
 | `setShadePosition` | `windowShades`; integer `position` from 0 to 100; calls `setPosition(position)`. |
 | `setBrightness` | `dimmers`; integer `brightness` 0–100; calls `setLevel()` |
-| `setColorTemp` | `colorTempBulbs`; positive integer `colorTemp`; calls `setColorTemperature()` |
+| `setColorTemp` | `colorTempBulbs`; integer `colorTemp` from 1500 to 6500 K inclusive; calls `setColorTemperature()` |
 | `setColor` | `colorBulbs`; `color` object with numeric `h`, `s`, and `b`, each 0–100; converted to Hubitat `hue`, `saturation`, and `level` |
 | `setLightEffect` | `effectDevices`; positive integer `effectId` advertised by every device's `lightEffects` map; calls `setEffect(effectId)` |
 | `lock` / `unlock` | `locks`; calls the same-named command |

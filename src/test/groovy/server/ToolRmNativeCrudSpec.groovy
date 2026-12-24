@@ -754,6 +754,92 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         bodies[0]["settings[note]"] == "root"
     }
 
+    @Unroll
+    def "deleting an app with children names them and needs force (force #force)"() {
+        given:
+        enableWrite()
+        def config = new groovy.json.JsonSlurper().parseText(ruleConfigJson(201, "parent"))
+        config.childApps = [[id: 251, label: "Desk <span>(Not Installed)</span>"]]
+        config.childDevices = [[id: 42, name: "Scene switch"]]
+        hubGet.register('/installedapp/configure/json/201') { params -> JsonOutput.toJson(config) }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        List deletes = [], uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << fn }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> deletes << path; [status: 302, location: '/installedapps', data: ''] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
+
+        then:
+        result.success == force
+        (force ? result.note : result.error).contains("1 child app(s): 251 'Desk (Not Installed)'; 1 child device(s): 42 'Scene switch'")
+        force || result.note.contains('force=true')
+        deletes.any { it.contains('forcedelete/201') } == force
+        uploads.isEmpty() == !force
+
+        where:
+        force << [false, true]
+    }
+
+    @Unroll
+    def "a delete whose child apps cannot be read is refused without force (force #force)"() {
+        given: 'the first read of the page fails and the backup that follows works'
+        enableWrite()
+        int reads = 0
+        hubGet.register('/installedapp/configure/json/201') { params ->
+            if (reads++ == 0) throw new IOException('read timed out')
+            ruleConfigJson(201, "parent")
+        }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        List deletes = []
+        hubGet.register('/installedapp/delete/201') { params -> deletes << 'soft'; JsonOutput.toJson([success: true]) }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> if (path.contains('forcedelete')) deletes << 'force'; [status: 302, location: '/installedapps', data: ''] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
+
+        then:
+        result.success == force
+        result.backup != null
+        deletes == (force ? ['force'] : [])
+        (force ? result.note : result.error).contains('read timed out')
+        force || result.note.contains('pass force=true')
+
+        where:
+        force << [false, true]
+    }
+
+    @Unroll
+    def "hub_delete_native_app via dispatch refuses an app with only #children and offers force (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        def config = new groovy.json.JsonSlurper().parseText(ruleConfigJson(201, "parent")) + rows
+        hubGet.register('/installedapp/configure/json/201') { params -> JsonOutput.toJson(config) }
+        List deletes = []
+        hubGet.register('/installedapp/delete/201') { params -> deletes << 'soft'; JsonOutput.toJson([success: true]) }
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << fn }
+
+        when:
+        def response = mcpDriver.callTool('hub_delete_native_app', [appId: 201, confirm: true])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        inner.error.contains("App 201 has ${children}. The hub would delete them with it")
+        inner.note.contains('Nothing was deleted')
+        inner.note.contains('force=true')
+        deletes.isEmpty()
+        uploads.isEmpty()
+
+        where:
+        useGateways | children                         | rows
+        true        | "1 child app(s): 251 'Desk'"     | [childApps: [[id: 251, label: 'Desk']], childDevices: []]
+        false       | "1 child device(s): 42 'Switch'" | [childApps: [], childDevices: [[id: 42, name: 'Switch']]]
+    }
+
     def "delete_rm_rule soft-delete surfaces hubMessage on refusal"() {
         given:
         enableWrite()
@@ -770,6 +856,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         result.success == false
         result.hubMessage?.contains("child devices")
+        result.error.contains("The hub refused to delete app") && result.error.contains("child devices")
         result.note?.contains("force=true")
         result.backup != null
     }

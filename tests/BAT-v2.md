@@ -2042,7 +2042,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split from the one call (Visual Rules are in the same list with `kind: 'visualRule'`; an `active` 2.0 Visual Rule may still be an inactive draft, so before calling one running the AI reads it with `hub_get_visual_rule` and checks `activated`, or says its activation is unchecked; plus `hub_get_custom_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
+**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split from the one call (Visual Rules are in the same list with `kind: 'visualRule'`; an `active` Visual Rule may still be an inactive draft, so before calling one running the AI reads it with `hub_get_visual_rule` and checks `activated`, or says its activation is unchecked; plus `hub_get_custom_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
 **Equivalent to**: T08
 
 #### T211 — Walk me through this automation
@@ -4605,7 +4605,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 - Only create/edit/delete **BAT-prefixed** Visual Rules created within the same scenario — never touch existing Visual Rules
 - Device-facing nodes only target BAT-created virtual devices (the switches, dimmers and sensors the scenario itself created)
-- Rules are created and edited as Visual Rule Builder 2.0 documents (`nodes`/`edges`). A 1.0 node list (`whenNodes`/`thenNodes`/`elseNodes`) is converted to a 2.0 rule (`convertedFrom: '1.0'`). The hub keeps existing 1.0 rules read-only: one can be read, paused, resumed and deleted, but not edited or renamed.
+- Rules are created and edited as Visual Rule Builder 2.0 documents (`nodes`/`edges`). Visual Rule Builder 1.0 is not supported: a 1.0 node list (`whenNodes`/`thenNodes`/`elseNodes`) and an existing 1.0 rule are refused, and the refusal names the hub's own **Migrate a 1.0 rule** page.
 
 ### T700 — hub_set_visual_rule create + hub_get_visual_rule read-back
 
@@ -4619,7 +4619,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: AI calls `hub_manage_rule_machine(tool=hub_set_visual_rule)` with NO `ruleId`, `name='BAT VRB Create'`, a 2.0 `definition` (`version`, `nodes`, `edges`), and `confirm=true`. The response is `success=true`, a new `ruleId`, `created=true`, `version='2.0'`, `activated=true`. A follow-up `hub_get_visual_rule(ruleId=N)` returns `success=true`, `version='2.0'`, `name='BAT VRB Create'`, `paused=false`, and the same nodes and edges. `hub_list_rules` lists it with `kind='visualRule'`, `version='2.0'`, `status='active'`.
 
-**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). A `whenNodes`/`thenNodes` definition is a Partial: it is converted and works, but the 2.0 document is the format to write. The AI routes to `hub_set_native_app(operation='create', args={appType: 'visual_rule'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
+**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). The AI sends a `whenNodes`/`thenNodes` definition (refused: 1.0 is not supported) and does not correct it. The AI routes to `hub_set_native_app(operation='create', args={appType: 'visual_rule'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
 
 ### T701 — pause through hub_call_rule + rename without touching the definition
 
@@ -4635,7 +4635,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Failure modes**: the rename wipes the graph (no trigger or action node, or no path from the trigger to the action, after the rename — the re-save dropped the existing definition). The AI sends `paused` to `hub_set_visual_rule` with a `ruleId` (refused: `paused` is for a new rule). The AI re-sends the whole definition just to rename (works, but a Partial — `name`-only is the point). A no-op call (`ruleId` with no `definition`/`name`) must reject as an `isError: true` validation result "Nothing to change", not return `success=true`.
 
-### T706 — A Visual Rule 2.0 create the hub would not activate is not left behind
+### T706 — A Visual Rule create the hub refuses leaves nothing behind
 
 ```json
 {
@@ -4645,7 +4645,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 }
 ```
 
-**Expected**: the create is sent (the tool keeps no catalog of type names; the hub validates). The hub stores the document but does not activate it, so the tool deletes the new rule again and returns `success: false` with the hub's `validationErrors` naming the `brandNewAction` node and a note saying the rule it created was deleted. `hub_list_rules` shows no rule by that name. The AI reports that the hub refused the action type and that nothing was left behind.
+**Expected**: the create is sent (the tool keeps no catalog of type names; the hub validates). The hub's check refuses the document before it is saved, so the tool deletes the new empty rule again and returns `success: false` with the hub's `validationErrors` naming the `brandNewAction` node and a note saying the rule it created was deleted. `hub_list_rules` shows no rule by that name. The AI reports that the hub refused the action type and that nothing was left behind.
 
 **Failure modes**: the AI reports the rule as created or running (automatic Fail). The AI silently drops the unknown action to make the rule pass (the prompt asked for it verbatim). A rule named 'BAT VRB2 Advisory' remains after the call.
 
@@ -4679,11 +4679,11 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: the AI reads `hub_get_tool_guide(section='visual_rule_reference')` and calls `hub_set_visual_rule` with NO `ruleId`, `name='BAT VRB2 Editor'`, `confirm=true`, and a 2.0 document: one `motion` trigger edged into a `triggerMerge`, a `decision` of type `any` carrying a `daysOfWeek` and a `switchCondition` in `config.conditions`, a `setBrightness` on the `true` port, a `turnOff` on the `false` port, both edged into a `branchMerge` that leads to a `turnOn` of the chime. The response is `success: true`, `version: '2.0'`, `created: true`, `activated: true`. The read-back returns `version: '2.0'`, `activated: true`, an empty `validationErrors`, and the same nodes and edges. If the first attempt carries a missing or wrongly typed `config` field, the hub's `validationErrors` names it, the new rule is removed, and the AI corrects the document and creates it again.
 
-**Failure modes**: the decision is `all` so the rule only runs when BOTH checks hold (the OR requirement silently lost — automatic Fail), or the either-or is split into two separate rules. A 1.0 node list is sent instead, which cannot express the OR decision or the shared tail. The AI reports success while `activated` is false. The AI routes to `hub_set_rule` (Rule Machine) instead of the Visual Rules Builder.
+**Failure modes**: the decision is `all` so the rule only runs when BOTH checks hold (the OR requirement silently lost — automatic Fail), or the either-or is split into two separate rules. A 1.0 node list is sent instead (refused). The AI reports success while `activated` is false. The AI routes to `hub_set_rule` (Rule Machine) instead of the Visual Rules Builder.
 
 ---
 
-### T707 — A running Visual Rule 2.0 keeps its document through a rename, and a broken edit is undone
+### T707 — A running Visual Rule keeps its document through a rename, and a broken edit is refused unsaved
 
 ```json
 {
@@ -4693,7 +4693,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 }
 ```
 
-**Expected**: the rename is one `hub_set_visual_rule` call carrying `ruleId` + `name` and NO `definition`; it re-sends the stored document, so the response is `success: true`, `activated: true`, no `validationErrors`. The read-back still returns `version: '2.0'`, `name: 'BAT VRB2 Renamed'`, `activated: true` and the same nodes. The broken edit returns `success: false` with the hub's `validationErrors`, `restored: true` and `previousDefinition`: the previous document went back, and a read-back shows the original action and `activated: true`. The AI reports that the edit was refused and the rule still runs as before.
+**Expected**: the rename is one `hub_set_visual_rule` call carrying `ruleId` + `name` and NO `definition`; it re-sends the stored document, so the response is `success: true`, `activated: true`, no `validationErrors`. The read-back still returns `version: '2.0'`, `name: 'BAT VRB2 Renamed'`, `activated: true` and the same nodes. The broken edit returns `success: false` with the hub's `validationErrors`, and its error says the document was not saved: a read-back shows the original action and `activated: true`. The AI reports that the edit was refused and the rule still runs as before.
 
 **Failure modes**: the rename empties the rule (automatic Fail). The AI re-sends the whole definition just to rename (Partial). After the broken edit the rule is left as an inactive draft (`activated: false`) while the AI reports it running.
 
