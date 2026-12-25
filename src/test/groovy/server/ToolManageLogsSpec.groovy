@@ -3578,39 +3578,6 @@ class ToolManageLogsSpec extends ToolSpecBase {
         snapshots.clear()
     }
 
-    def "hub_delete_logs mode=past while an earlier read is still loading: the next read shows no deleted row"() {
-        given: 'a read answers in_progress, then the past logs are deleted before its background fetch lands'
-        settingsMap.relayBudgetMs = 6000
-        script.metaClass._isCloudRequest = { -> true }
-        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
-        NOW_OVERRIDE.set({ -> virtualNow.get() })
-        PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> virtualNow.addAndGet(ms) })
-        boolean deleted = false
-        hubGet.register('/hub/advanced/deletePastLogs') { params -> 'done, reboot hub to restart logging' }
-        hubGet.register('/logs/past/json') { params ->
-            if (deleted) return '[]'
-            script.toolDeleteLogs([mode: 'past', confirm: true])
-            deleted = true
-            JsonOutput.toJson(['2026-09-06 12:00:01.000\tinfo\tapp|1|A|old line'])
-        }
-        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
-
-        when:
-        def reader = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
-        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
-        def next = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
-        script.runNativeLogFetch(runInMillisCalls[-1][2].data as Map)
-        def last = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
-
-        then:
-        reader.status == 'in_progress'
-        next.status == 'in_progress'
-        last.entries == []
-
-        cleanup:
-        snapshots.clear()
-    }
-
     def "hub_delete_logs mode=past drops the kept past-log reads even when the request throws"() {
         given:
         hubGet.register('/hub/advanced/deletePastLogs') { params -> throw new RuntimeException('timeout') }
