@@ -3004,19 +3004,28 @@ def toolCallDestructiveOps(args) {
         def resp
         // --- Network/fabric wipe (unpairs all devices) ---
         if (action == "reset") {
-            def path
-            switch (radio) {
-                case "zwave": path = "/hub/zwave/resetJson"; break
-                case "zigbee": path = "/hub/zigbee/reset"; break
-                case "matter": path = "/hub/matter/reset"; break
-                default: throw new IllegalArgumentException("target must be zwave, zigbee, or matter for reset.")
-            }
-            resp = _radioGet(path)
-            mcpLog("warn", "hub-admin", "DESTRUCTIVE: ${radio} radio reset via MCP")
-            return [success: true, target: radio, action: action,
-                    message: "${radio} radio/fabric reset. ALL ${radio} devices have been unpaired.",
-                    warning: "This is irreversible. Every ${radio} device must be re-paired.",
-                    lastBackup: formatTimestamp(state.lastBackupTimestamp), response: resp]
+            // In a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+            return { wrapped ->
+                def path
+                switch (radio) {
+                    case "zwave": path = "/hub/zwave/resetJson"; break
+                    case "zigbee": path = "/hub/zigbee/reset"; break
+                    case "matter": path = "/hub/matter/reset"; break
+                    default: throw new IllegalArgumentException("target must be zwave, zigbee, or matter for reset.")
+                }
+                def answer = _radioGet(path)
+                // The hub answers true/false (Z-Wave) or {success} (Zigbee, Matter).
+                if (!(answer == true || (answer instanceof Map && answer.success == true))) {
+                    mcpLog("warn", "hub-admin", "${radio} radio reset via MCP: the hub answered ${answer}")
+                    return [success: false, target: radio, action: action, error: "The hub reported that the ${radio} reset failed.",
+                            note: "hub_get_radio_details(radio='${radio}') shows whether the radio is enabled and which devices are still paired.", response: answer]
+                }
+                mcpLog("warn", "hub-admin", "DESTRUCTIVE: ${radio} radio reset via MCP")
+                return [success: true, target: radio, action: action,
+                        message: "${radio} radio/fabric reset. ALL ${radio} devices have been unpaired.",
+                        warning: "This is irreversible. Every ${radio} device must be re-paired.",
+                        lastBackup: formatTimestamp(state.lastBackupTimestamp), response: answer]
+            }.call(null)
         }
 
         // --- Firmware flash (can brick hardware) ---
@@ -3031,6 +3040,10 @@ def toolCallDestructiveOps(args) {
                 if (radio != "zwave") throw new IllegalArgumentException("device_firmware_abort is Z-Wave only.")
                 if (args.nodeId == null) throw new IllegalArgumentException("device_firmware_abort requires nodeId.")
                 resp = _radioPost("/hub/zwave/deviceFirmware/abort", groovy.json.JsonOutput.toJson([nodeId: args.nodeId]))
+                if (_radioRefused(resp, true)) {
+                    return [success: false, target: radio, action: action, error: "Abort failed: ${_radioReason(resp)}",
+                            note: "hub_get_radio_details(radio='zwave', includeFirmware=true, nodeId='${args.nodeId}') shows the radio's state and the node's firmware progress.", response: resp]
+                }
                 return [success: true, target: radio, action: action, message: "Z-Wave device firmware update aborted for node ${args.nodeId}.", response: resp]
             case "device_firmware_start_available":
                 if (radio != "zwave") throw new IllegalArgumentException("device_firmware_start_available is Z-Wave only.")
@@ -3091,6 +3104,10 @@ def toolCallDestructiveOps(args) {
             case "zigbee_firmware":
                 if (radio != "zigbee") throw new IllegalArgumentException("zigbee_firmware is Zigbee only.")
                 resp = _radioGet("/hub/zigbee/updateFirmware/latest")
+                if (_radioRefused(resp, true)) {
+                    return [success: false, target: radio, action: action, error: "The hub did not update the Zigbee firmware: ${_radioReason(resp)}",
+                            note: "hub_get_radio_details(radio='${radio}') shows whether the radio is enabled.", response: resp]
+                }
                 return [success: true, target: radio, action: action,
                         message: "Zigbee radio firmware update to latest started.",
                         warning: "Do NOT power-cycle the hub during the flash; interruption can brick the radio.", response: resp]
@@ -3101,12 +3118,12 @@ def toolCallDestructiveOps(args) {
         throw iae
     } catch (Exception e) {
         mcpLogError("hub-admin", "hub_call_destructive_ops ${radio}/${action} failed", e)
-        return [success: false, target: radio, action: action, error: "Destructive radio op '${action}' on ${radio} failed: ${e.message}", note: "Check Hub Security credentials."]
+        return [success: false, target: radio, action: action, error: "Destructive radio op '${action}' on ${radio} failed: ${e.message}", note: "hub_get_radio_details(radio='${radio}') shows whether the radio is enabled."]
     }
 }
 
 // target=network: disconnect the hub's WiFi or Ethernet link. GET endpoints RE'd from
-// resources/hub2-source/vue-hub2.min.js. Confirm-gated by the caller; a structured error on failure.
+// resources/hub2-source/vue-hub2-network-settings.min.js. Confirm-gated by the caller; a structured error on failure.
 private _destructiveNetworkOp(String action) {
     def path
     switch (action) {
@@ -3132,7 +3149,7 @@ private _destructiveNetworkOp(String action) {
 }
 
 // target=cloud: disable or enable the hub's cloud controller. Disabling severs Alexa/Google, cloud
-// dashboards, firmware updates, and subscription features. GET endpoints RE'd from vue-hub2.min.js.
+// dashboards, firmware updates, and subscription features. GET endpoints from vue-hub2-settings.min.js.
 private _destructiveCloudOp(String action) {
     def path
     switch (action) {

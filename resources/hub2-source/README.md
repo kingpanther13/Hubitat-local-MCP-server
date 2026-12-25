@@ -3,80 +3,63 @@
 This folder vendors Hubitat's first-party browser JavaScript — the code that
 powers the hub's `/ui2/` admin UI — as a reference for interoperability work
 with the hub's HTTP surface. Every file is downloaded verbatim from a hub at
-`http://<hub-ip>/ui2/js/<file>`.
+`http://<hub-ip>/ui2/js/<file>`, and every script is from the current stable
+platform: a refresh replaces the whole set, so no copy of an older build stays
+here to be read as current. One change is made to the bytes: the Google Maps
+browser key in the location pages (`vue-hub2-hub-details-drawer`,
+`vue-hub2-onboarding`) is replaced with `GOOGLE_API_KEY_REDACTED`.
 
 **Two distinct UIs ship in `/ui2/`, and both matter here:**
 
 | File(s) | What it is |
 |---|---|
-| `vue-hub2.min.js` (~3.3 MB, platform 2.5.0.143) | The modern **Vue 3 SPA** as one MONOLITH — every component body inline, so this is the file whose string literals carry the **whole endpoint corpus** (`/hub2/appsList`, `/device/runmethod`, `/app/saveOrUpdateJson`, …). Kept deliberately: the 2.5.1 build is code-split and its shell no longer contains those literals |
-| `vue-hub2-shell-2.5.2.min.js` (~610 KB, platform 2.5.2.129) | The 2.5.2 **shell** — routes, the chunk-filename map (`.u=function(e)`) for every lazily-loaded chunk, the alert store (`/hub/alertsJson`, `/hub/dismissAlert`), and the components that were not split out. Grep it for routing; use the current chunks below for their endpoints and the monolith as historical reference |
-| `vue-hub2-visual-rule-builder-20.min.js` (~585 KB, platform 2.5.2.129) | The **Visual Rule Builder 2.0** code-split chunk — the entire 2.0 editor: graph compose/decompose, dialogs, and its own endpoints |
-| `vue-hub2-device-details.min.js`, `vue-hub2-device-details-shared.min.js` (platform 2.5.2.129) | Current device details and shared configuration components; use these for device read/write contracts, including preferences and Assistants |
-| `vue-hub2-{backup-restore,zwave-info,zwave-node-state,zwave-local-backup,add-device,alerts,matter-info,file-manager,subscriptions,cloud-calls,developer-documentation,cron-expression-generator,registration}.min.js` (platform 2.5.2.129) | The 2.5.2 chunks behind the endpoints in *Firmware 2.5.2 endpoints* below: full local backups, network-share backup, cloud downloads, Z-Wave JS, the Z-Wave firmware updater and local backup, Matter pairing with network credentials, alerts, File Manager folders, subscriptions, cloud calls and the on-hub API documentation |
+| `vue-hub2.min.js` (~717 KB) | The modern **Vue 3 SPA**'s shell — routes, the chunk-filename map (`.u=function(e)`) for every lazily-loaded chunk, the alert store (`/hub/alertsJson`, `/hub/dismissAlert`), and the components that were not split out. Grep it for routing |
+| `vue-hub2-<name>.min.js` (79 files, plus `vue-hub2-8734.min.js`) | One chunk per page or shared component: every name in the shell's map. A page's endpoints are in its own chunk, for example `vue-hub2-apps` (`/hub2/appsList`), `vue-hub2-app-code-editor` (`/app/saveOrUpdateJson`), `vue-hub2-network-settings`, `vue-hub2-hub-mesh`, `vue-hub2-backup-restore`, `vue-hub2-logs`, `vue-hub2-dashboards`, `vue-hub2-swap-device`, `vue-hub2-hub-variables` |
+| `vue-hub2-device-details.min.js`, `vue-hub2-device-details-shared.min.js` | Device details and shared configuration components; use these for device read/write contracts, including preferences and Assistants |
+| `vue-hub2-visual-rule-builder-20.min.js` (~699 KB) | The **Visual Rule Builder 2.0** chunk — the entire 2.0 editor: graph compose/decompose, dialogs, and its own endpoints. `vue-hub2-visual-rule-builder.min.js` is the 1.0 builder |
 | `appUI.js`, `main.js`, `helpers.js`, `hub2utils.js`, `hubitat.min.js`, `success-compiled.js` | The **classic server-rendered `dynamicPage` engine** — the client side of the legacy app-config flow that Rule Machine and every other classic app still use |
+
+The shell also loads three chunks by number, which its filename map does not
+name. `vue-hub2-8734.min.js` is vendored: beside UI-library components it holds
+the Activity page's feed (`/activity/apps`, `/activity/devices`,
+`/activity/events`). `vue-hub2-923` (a charting library) and `vue-hub2-7137` (an
+image) hold no hub path and are left out, as are the third-party libraries the
+hub serves beside these (jQuery, CodeMirror, Moment and the like).
 
 ## Capture state
 
-**2026-10-08, platform 2.5.2.129 (C-8):** the shell (now `vue-hub2-shell-2.5.2.min.js`,
-replacing the 2.5.1 shell), the VRB 2.0 chunk, both device chunks, `main.js` and
-`hubitat.min.js` were re-captured, and thirteen 2.5.2 chunks were added (see the
-table). The device and VRB chunks carry the same endpoint literals as their 2.5.1
-captures; the shell adds `/hub/alertsJson`, `/hub/dismissAlert` (replacing
-`/hub/dismissPlatformUpdate` and `/hub/dismissWeakZigbee`), `/hub/backup/statusJson`,
-`/hub/subscriptions`, `/hub/developerDocumentation` and `/hub2/createFullLocalBackup`.
-`appUI.js`, `helpers.js`, `hub2utils.js` and `success-compiled.js` were left alone:
-2.5.2.129 still serves them minified, with the same endpoint-literal deltas as 2.5.1.181
-(see below). SHA-256 of the 2.5.2.129 captures:
+**2026-12-25, platform 2.5.3.161 (C-7):** every script in this folder. The capture
+replaced the earlier mixed set (a 2.5.0.143 single-file SPA and readable classic
+engine beside a 2.5.2.129 shell and sixteen chunks) and added the 64 chunks that
+were not vendored before. `vrb2-authoring-guide.md` has its own capture date in
+its header. SHA-256 of the main scripts:
 
-- Shell: `4cfa23004ee6a1e756c34f981107982a210970242cd44e3e409b94fe2f03b387`
-- Device details: `11a300a4a6f9f9f4099a24ef0f784bdaafa57fd9b9a0d978581180e9f1fee8a8`
-- Shared device details: `90ccd285277ce8aab5a010d5c9607f25e90c11caebcbf1052aad8395075aa201`
-- VRB 2.0: `027c95200b4ac68ee698f13471f21b6778707de8852c68310038a7fbc1e720f3`
+- Shell (`vue-hub2.min.js`): `75a6b61c835a4dbb9ec556410f8166a06d3b5dbe3336fee3d40a292ed58fddcd`
+- Device details: `f7228b9e0fd118a1e2c47cb1e036ee867d80d02cd15ee052741434f6475400d8`
+- Shared device details: `fdc0e0ba22da093f707bd362d89fd913820b1a8d8b4f2bab7ba02613b049dcee`
+- VRB 2.0: `20f89e9cf12ebb920b398545977c9ac5d80b755aa7cd79ee0b3d930615e4aa36`
+- `appUI.js`: `84a8f0fb137cb65b787d322c6878c59b9b542da938d5b35571936957ef1a0d28`
+- `main.js`: `7de49a60ee7b219ab026feb762aac7cc9d2dd61fabf89c0157fa12d679b7a9b0`
 
-The notes below record the earlier captures. The two device chunks were first captured **2026-09-08** from platform **2.5.1.181**,
-using the filenames mapped by the live shell. Their source paths are
-`/ui2/js/vue-hub2-device-details.min.js` and
-`/ui2/js/vue-hub2-device-details-shared.min.js`. SHA-256:
+Every endpoint path the MCP server's code names that the earlier set held is in
+this one too. Paths in the inventory below that no vendored script references
+any more say so in their row.
 
-- Device details: `8c2ca8dc92e8b0c322fcd1ec249900136b4db67dc822c4287015e7b8bff02546`
-- Shared device details: `ee7272d1bcd6a411fd937d3b23c71286696ce2cd7ac6841033c2e2a9bc3d8aba`
-
-These are the primary device interoperability reference. The current UI reads
+The device chunks are the primary device interoperability reference. The current UI reads
 `/device/fullJson/<id>` and consumes `settings`, `inputValues`, and `device`
 separately. Driver declarations/defaults and saved device values are distinct.
 A multiple-enum saved value reads back as a JSON-array string (`["red"]`) when
 it was saved that way, and comma-joined when it was saved as a list (see
 `/device/preference/save` below). Device reads accept both.
 The shared component supplies the current `/device/update` form and
-`/device/updateAssistants` JSON contracts. The old monolith remains historical
-reference for components whose current chunks have not been captured.
+`/device/updateAssistants` JSON contracts.
 
-The 2.5.1 shell, `main.js` and `vue-hub2-visual-rule-builder-20.min.js`
-were first captured **2026-09-03** from a Hubitat **C-8** on platform **2.5.1.181**.
-`vue-hub2.min.js` is still the **2.5.0.143 monolith** (captured 2026-05-26 / 2026-06-08),
-on purpose: the 2.5.1 SPA is code-split, so the shell that replaced it holds only a
-fraction of the endpoint literals (five of five sampled endpoints — `/hub2/appsList`,
-`/device/runmethod`, `/device/preference/save`, `/app/saveOrUpdateJson`, `/bundle2/uploadZip`
-— were then present only in the monolith; the device chunks above now supply the
-current device endpoints). The monolith stays as the
-greppable corpus until every chunk that carries an endpoint is vendored.
-`hubitat.min.js` was re-fetched the same day and is byte-identical to the earlier
-capture, so it carries both dates.
-
-`appUI.js`, `helpers.js`, `hub2utils.js` and `success-compiled.js` are still the
-**2026-06-08 / firmware 2.5.0.143** captures, and that is deliberate: **2.5.1.181
-serves those four MINIFIED**, so re-capturing would replace the only readable
-copy of the classic engine that exists anywhere with a mangled one. Their
-contract has barely moved in the interim — the *only* endpoint-literal deltas
-between the two captures are `/installedapp/grouping/` (new in the 2.5.1.181
-`appUI.js`) and `/installedapp/configure/` + `/hub/edit` (no longer present as
-whole literals). If you do re-capture them, keep an unminified copy alongside.
-
-Hubitat ships no source maps, so for everything else these minified bundles are
+The hub serves every file minified and ships no source maps, so these bundles are
 the only form available — but **string literals survive minification**
-(capability names, field keys, endpoint paths), so plain `grep` is the fastest
-way to find a feature's data shape.
+(capability names, field keys, endpoint paths), and so do the classic engine's
+function names (`jsonSubmit`, `buttonClick`, `changeSubmit`), so plain `grep` is
+the fastest way to find a feature's data shape. A file is one or a few very long
+lines: cite a string to grep for, never a line number.
 
 ## Why these live in the repo
 
@@ -84,15 +67,13 @@ Several issues need the MCP server wired to hub features whose contract is the
 JSON/form payload the browser sends, not something the server documents. The
 two UIs split the work:
 
-- **Vue SPA (`vue-hub2.min.js`, the 2.5.0.143 monolith, plus the 2.5.1 shell and
-  chunks)** — the contract for apps rewritten
-  in Vue (Basic Rules, Visual Rules Builder, …) is the JSON the Vue components
-  POST. The bundle is code-split, so a feature's body usually lives in a chunk,
-  not the shell — Visual Rule Builder 2.0 is in
-  `vue-hub2-visual-rule-builder-20.min.js`.
-  Device swap is a Vue page too (`vue-hub2-swap-device.min.js`, not vendored); see the
-  `/hub2/swapDevice` rows below. (Hub variables use the native
-  `/hub2/variables` endpoints — see the `/hub2/variables` row below.)
+- **Vue SPA (`vue-hub2.min.js` and its chunks)** — the contract for pages and apps
+  written in Vue (Visual Rules Builder, device swap, hub variables, …) is the JSON
+  the Vue components send. The bundle is code-split, so a feature's body lives in
+  a chunk, not the shell — Visual Rule Builder 2.0 is in
+  `vue-hub2-visual-rule-builder-20.min.js`, device swap in
+  `vue-hub2-swap-device.min.js` (the `/hub2/swapDevice` rows below) and hub
+  variables in `vue-hub2-hub-variables.min.js` (the `/hub2/variables` row).
 - **Classic engine (`appUI.js` + `main.js`)** — the contract for Rule Machine
   and the other classic `dynamicPage` apps is the form/settings POST this
   jQuery engine performs on `submitOnChange`, button clicks, and page
@@ -104,26 +85,27 @@ two UIs split the work:
 The classic config page (`/installedapp/configure/<id>`) loads this set. The
 two load-bearing files:
 
-- **`appUI.js`** (48 KB) — the `dynamicPage` driver. Implements `submitOnChange`
+- **`appUI.js`** (35 KB) — the `dynamicPage` driver. Implements `submitOnChange`
   (the per-field re-POST that re-renders the wizard) and `stateAttribute`
   button encoding. Endpoints it calls: `/installedapp/update/json` (settings
   POST), `/installedapp/btn` (button click), `/installedapp/ssr/` (server-side
-  page render), `/installedapp/collapseCallback/`, `/installedapp/configure/`.
-- **`main.js`** (145 KB) — the broader classic app-list / app-config UI logic:
+  page render), `/installedapp/collapseCallback/`, `/installedapp/grouping/`,
+  `/device/listJson`.
+- **`main.js`** (152 KB) — the broader classic app-list / app-config UI logic:
   `submitOnChange`, `formAction`, `nextPage` / `btnNext` page navigation,
   `AppButtons`, plus `/installedapp/status/`, `/installedapp/createchild/`,
   `/installedapp/disable`, `/installedapp/configure/`.
 
 Supporting files:
 
-- **`helpers.js`** (16 KB) — shared UI helpers (`/installedapp/list`).
-- **`hub2utils.js`** (3.7 KB) — small shared utility shims.
+- **`helpers.js`** (6.8 KB) — shared UI helpers (`/installedapp/list`).
+- **`hub2utils.js`** (1.8 KB) — small shared utility shims.
 - **`hubitat.min.js`** (33 KB) — **not** the dynamicPage engine: the Handlebars
   template runtime (`registerPartial`/`registerHelper`/`unregisterDecorator`),
   modal / z-index helpers (`showModal`, `updateZIndex`), and the hub-control
   toolbar (`reboot`/`shutdown`/`zwaveRepair` via jQuery `.ajax`). Vendored for
   completeness of the classic `/ui2/js` set.
-- **`success-compiled.js`** (842 B) — tiny precompiled Handlebars template bundle.
+- **`success-compiled.js`** (650 B) — tiny precompiled Handlebars template bundle.
 
 ### Classic form behaviours the native form engine mirrors (observed on a hub)
 
@@ -181,12 +163,13 @@ Supporting files:
   `updateSetting(name, [type: 'time', value: ..])` checks the value itself: it
   keeps a clock, stores a full date and time as its `HH:mm` in hub time, and
   throws on anything else (observed 2026-12-22, platform 2.5.3.152).
-- **A new Rule Machine rule stores no `broken` flag on platform 2.5.3.158.** Its
-  `installed()` logs "Cannot invoke method acquire() on null object" and stops,
+- **A Rule Machine rule created on platform 2.5.3.158 stored no `broken` flag.** Its
+  `installed()` logged "Cannot invoke method acquire() on null object" and stopped,
   from the hub's own Create New Rule button too, so `/app/ruleBuilderJson/<id>`
   has no `broken` key until the rule's own `broken()` check runs. The rule is
   usable afterwards. On 2.5.3.152 the install stored the flag (observed
-  2026-12-22 on a C-7).
+  2026-12-22 on a C-7), and on 2.5.3.161 a new rule logs only `Initialized`
+  (observed 2026-12-25 on a C-7).
 - **The Visual Rule Builder 1.0 save answers 405 on platform 2.5.3.158.** That is
   a POST to `/app/ruleBuilderJson/<id>` (observed 2026-12-22); the release notes
   call 1.0 rules read-only and point to a migration tool that moves a rule to
@@ -285,25 +268,20 @@ per-action; `<N>` is the action index unless noted.
   with" — negation is the `not<N>` toggle + `*contains*`. A numeric variable
   gets numeric comparators instead.
 
-## Vue SPA (`vue-hub2.min.js` monolith, plus the 2.5.1 shell and chunks)
+## Vue SPA (`vue-hub2.min.js` and its chunks)
 
 The production Vue 3 SPA. Notable groups: app/driver/library editor, devices,
-**Visual Rules Builder** (`VisualRuleBuilder`, `VisualRuleBuilder20`,
-`VRB*Dialog`, `ConditionsController`, …), Basic Rules (`BasicRulesApp`),
-dashboards, Z-Wave/Zigbee admin, hub/system (backup, hub mesh, variables, modes,
-HSM, onboarding).
+**Visual Rules Builder** (1.0 and 2.0), dashboards, Z-Wave/Zigbee/Matter/Thread
+admin, hub/system (backup, hub mesh, variables, modes, onboarding).
 
-**On 2.5.1 the SPA is code-split.** The file the hub serves as `vue-hub2.min.js`
-shrank from ~3.3 MB (2.5.0.143) to ~573 KB (2.5.1.181) because component bodies
-moved into lazily-loaded chunks; that shell keeps only the routes and the
-chunk-id → filename map (the `.u=function(e)` map, `"js/vue-hub2-" + {…}[e] +
-".min.js"`); the current one is vendored here as `vue-hub2-shell-2.5.2.min.js`. The
-`vue-hub2.min.js` in this folder is deliberately the 2.5.0.143 MONOLITH, because
-it still carries the historical endpoint corpus inline. **Use the current device
-chunks for device contracts, the VRB 2.0 chunk for that editor, and the shell for
-routing.** The monolith is a historical reference for uncaptured components;
-fetch their current chunk from `/ui2/js/<name>` before relying on its contract.
-The three `ruleBuilder20*` endpoints do not appear in the shell itself.
+**The SPA is code-split.** `vue-hub2.min.js` is the shell: it keeps the routes and
+the chunk-id → filename map (the `.u=function(e)` map, `"js/vue-hub2-" + {…}[e] +
+".min.js"`), and most component bodies are in lazily-loaded chunks; the shell keeps
+a few, such as the reboot dialog and the backup download. **Use the device
+chunks for device contracts, the VRB 2.0 chunk for that editor, the page's own
+chunk for any other page, and the shell for routing.** To find which chunk holds an
+endpoint, grep the folder for its path. The three `ruleBuilder20*` endpoints do not
+appear in the shell itself.
 
 **There are TWO Vue builder components with different wire formats** behind one
 user-facing app type ("Visual Rules Builder" parent; children are hidden type
@@ -312,13 +290,13 @@ user-facing app type ("Visual Rules Builder" parent; children are hidden type
 - **`VisualRuleBuilder`** (v1.1) — the older when/then/else node-list editor (1.0
   rules). Wire format: `{whenNodes, thenNodes, elseNodes}` via
   `GET/POST /app/ruleBuilderJson/<id>` (the POST answers 405 on 2.5.3.158, so 1.0
-  rules are read-only there), including the AI-generate flow
-  (`/app/ruleBuilderGenerateRule`, Gemini cloud).
+  rules are read-only there). Its chunk is `vue-hub2-visual-rule-builder.min.js`,
+  which on 2.5.3.161 no longer has the 1.0 AI-generate flow.
 - **`VisualRuleBuilder20`** — a graph editor (`nodes`/`edges`) backed by
   `/app/ruleBuilder20Json/<id>`. **Live and OUT OF BETA on the 2.5.1 stable
   line** — it shipped 2.5.1.138 as "Visual Rule Builder 2.0 (beta)" and is now
   the format newly-created VRB rules speak on such a hub. Its component body is
-  **not in the shell**: `vue-hub2-shell-2.5.2.min.js` registers only the route, so grep the
+  **not in the shell**: `vue-hub2.min.js` registers only the route, so grep the
   vendored chunk `vue-hub2-visual-rule-builder-20.min.js` for anything 2.0.
   A graph-format rule answers on `ruleBuilder20Json` and a classic rule does
   not (nor does a disabled 2.0 rule); on 2.5.1
@@ -373,19 +351,19 @@ meaningless; `grep -o` for the strings below:
 
 | Function | Direction | Grep anchor |
 |---|---|---|
-| `W(graph)` | decompose → editor | `The rule must contain a trigger merge and an AND/OR decision.` |
-| `U(editor)` | compose → graph | `function U(e){const t=H(e.triggers` |
+| decompose (`ln(graph)` on 2.5.3.161) | graph → editor | `The rule must contain a trigger merge and an AND/OR decision.` |
+| compose (`cn(editor)` on 2.5.3.161) | editor → graph | `Unsupported decision type` |
 
-The editor state is
+The one-letter names change with every build; the anchor strings do not. The editor state is
 `{triggers, conditions, decisionType, thenActions, elseActions, commonActions, structureIds:{triggerMerge, decision, branchMerge}}`.
-`U` emits nodes in the order `triggers`, `triggerMerge`, `decision` (carrying
+Compose emits nodes in the order `triggers`, `triggerMerge`, `decision` (carrying
 `config.conditions`), `thenActions`, `elseActions`, then — only when
 `commonActions` is non-empty — `branchMerge` and the common actions. Default
 structure ids are `trigger-merge`, `decision`, `branch-merge`, suffixed `-1`,
 `-2` on collision. A chain with an EMPTY list still emits its edge when there is
 a terminal, so an empty else-branch yields `decision -> branchMerge` on port
-`false`. `U` throws on an unsupported `decisionType`, and on `any` with zero
-conditions; `W` additionally throws on a missing merge/decision, a non-action
+`false`. Compose throws on an unsupported `decisionType`, and on `any` with zero
+conditions; decompose additionally throws on a missing merge/decision, a non-action
 node in an action chain, and an action cycle.
 
 **Dialog → config mapping.** A dialog node and a graph node are the same object
@@ -422,7 +400,7 @@ the schema. Accepted `timeIsBetween` configs are
 
 **Read shape, live-verified 2.5.1.181:** the loader prefers the hub's parsed
 `graphDocument` over re-parsing the `ruleJson` string
-(`n.graphDocument || this.parseRuleJson(n.ruleJson)`), and the MCP server reads
+(`n.graphDocument||(a?JSON.parse(n.ruleJson):null)`), and the MCP server reads
 the same way — so a rule can be read in full even when `ruleJson` is blank.
 
 #### Save semantics — stored vs activated
@@ -446,17 +424,17 @@ Paused rules: the hub appends the literal constant
 `" <span class='text-red'>(Paused)</span>"` to the rule's name in the app list
 (`/hub2/appsList`, `/installedapp/json/<id>`). The builder read's `name` is the
 plain name even while paused (observed 2026-12-23, platform 2.5.3.158; earlier
-2.5.3 builds decorated it, and the chunk still strips 39 characters). Names are raw
+2.5.3 builds decorated it). Names are raw
 strings: remove that exact suffix only from an app-list name of a paused rule,
 because stripping arbitrary HTML or decoding entities corrupts literal user text.
 
 #### AI generate (2.0)
 
 The 2.0 dialog has its own AI path, distinct from the classic 1.0 one:
-`POST /app/ruleBuilder20GenerateRule` with a JSON body `{appId, prompt}` →
+`POST /app/ruleBuilder20GenerateRule` with a JSON body `{appId, prompt, roomId?}` →
 `{success, graphDocument | ruleJson, message}`. The builder prefers
 `graphDocument` and falls back to `JSON.parse(ruleJson)`, then feeds the result
-straight through `W()` into the editor without saving; Save then makes the ordinary
+straight through decompose into the editor without saving; Save then makes the ordinary
 `POST /app/ruleBuilder20Json/<id>`. An MCP client writes the document itself, so the server
 calls that save endpoint and not the generator. A failure surfaces as
 `success:false` plus `message`. Prompt suggestions come from
@@ -523,14 +501,14 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 | `GET  /installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/<parentId>` | Creates a new Visual Rule Builder 2.0 child under the Visual Rules Builder parent and answers 302 to `/installedapp/configure/<newId>`; the builder's own create above needs no parent id. The older `GET /app/createVisualRuleBuilderRule` answers 404 on platform 2.5.3.158 (observed 2026-12-22 on a C-7), so nothing calls it. On a hub without the Visual Rules Builder parent, `GET /installedapp/sysApp/Visual Rules Builder` installs it (observed the same day). In the hub UI on that platform the parent is added under Automations > Add Automation, not under Apps > Add built-in app. |
 | `GET  /app/ruleBuilderPause/<id>/<true\|false>` | Pause/resume a Visual Rule — boolean rides in the path → `{success}`. Shared by BOTH builders: the 2.0 chunk calls the same path |
 | `GET  /app/ruleBuilderRun/<id>` | Run a Visual Rule 2.0 now → `{success, message?}`. The builder's "run rule" button; conditions still select the action branch. The classic (1.0) builder has no run button: on a 1.0 rule this answers `success:true` while the rule logs `MethodSelectionException … runActions()` |
-| `GET  /app/ruleBuilderGenerateRule?appId=&prompt=` | VRB AI generate (Gemini cloud) → `{success, whenNodes, thenNodes, elseNodes}`. Query params `appId` + `prompt` (Vue `handleGeminiRule`: `URLSearchParams({appId, prompt})`). Returns `{success:false, message:null}` (HTTP 200) when cloud Gemini is unconfigured. NOT folded into an MCP tool (issue #257): the success body is the 1.0 node structure, which the hub no longer saves |
-| `GET  /app/ruleBuilderSuggestions` | Prompt suggestions for the classic (1.0) VRB AI-generate dialog |
-| `POST /app/ruleBuilder20GenerateRule` | VRB **2.0** AI generate — a JSON body `{appId, prompt}` (NOT the 1.0 query-string form) → `{success, graphDocument\|ruleJson, message}`. The builder prefers `graphDocument` and falls back to `JSON.parse(ruleJson)`, loads it into the editor, and does NOT save it; `success:false` carries `message` |
-| `GET  /app/ruleBuilder20Suggestions` | Prompt suggestions for the VRB **2.0** AI-generate dialog (the dialog's `suggestions-endpoint` prop) — a JSON array; live-probed `[]` on 2.5.1.181, as is the 1.0 endpoint |
+| `GET  /app/ruleBuilderGenerateRule?appId=&prompt=` | VRB AI generate (Gemini cloud) → `{success, whenNodes, thenNodes, elseNodes}`. Query params `appId` + `prompt`. Returned `{success:false, message:null}` (HTTP 200) when cloud Gemini was unconfigured. NOT folded into an MCP tool (issue #257): the success body is the 1.0 node structure, which the hub no longer saves. No script the hub serves on 2.5.3.161 references it |
+| `GET  /app/ruleBuilderSuggestions` | Prompt suggestions for the classic (1.0) VRB AI-generate dialog. No script the hub serves on 2.5.3.161 references it |
+| `POST /app/ruleBuilder20GenerateRule` | VRB **2.0** AI generate — a JSON body `{appId, prompt, roomId?}` (NOT the 1.0 query-string form; the MCP server does not call it) → `{success, graphDocument\|ruleJson, message}`. The builder prefers `graphDocument` and falls back to `JSON.parse(ruleJson)`, loads it into the editor, and does NOT save it; `success:false` carries `message` |
+| `GET  /app/ruleBuilder20Suggestions` | Prompt suggestions for the VRB **2.0** AI-generate dialog, which requests it with `?roomId=<id>` — a JSON array of prompt strings (five on a C-7 on 2.5.3.161, without a room; `[]` on 2.5.1.181) |
 | `GET  /hub2/vrb/devices` | The VRB 2.0 device picker feed and the **successor to the removed `/device/listWithCapabilities/json`** — a flat JSON array of `{id, label, capabilities[], temperature, lightEffects, supportedFanSpeeds, buttonCount}` (the last four null unless the device has them; `lightEffects` is a JSON STRING of an id→name map). Live-probed on 2.5.1.181. Read-only and capability-bearing, and it returns the FULL flat inventory — 127 entries against 127 nodes in the `/hub2/devicesList` tree on the probed hub — so unlike the Groovy device model it is not authorization-scoped. **`hub_list_devices` reads it for capabilities and `buttonCount` only** (`capabilityFilter`, `fields` naming `capabilities` or `buttonCount`, `format='context'` and the context resources; `buttonCount` is the `numberOfButtons` value, or 1 when unset, for a device with a button capability), keyed by id onto the `/hub2/devicesList` inventory; it never supplies inventory. When it cannot be read, or lists no device beside a populated page, the response says `capabilitiesUnavailable: true` and `capabilityFilter` matches nothing. The `hub_update_mcp_settings` `selectedDevices` validation uses the `/hub2/devicesList` tree alone |
 | `GET  /device/listWithCapabilities/json` | **Removed in platform 2.5.1.173 and later (404; confirmed on .173, .174 and .181).** Before that: all-hub device list with capabilities (`id`, `label`, `capabilities`) — fed the VRB device pickers AND `hub_list_devices` `scope='all'`. `hub_list_devices` no longer reads it on any firmware: inventory comes from `/hub2/devicesList` (below) and capabilities from `/hub2/vrb/devices` (above) |
 | `GET  /hub2/devicesList` | All-hub device INVENTORY as a parent/child tree: `{devices: [{key, data: {id, name, secondaryName, ...}, children: [...]}]}` — `data.name` is the user-facing label, `secondaryName` the device's own name field (shown under the label; empty when unset) and `type` the driver name (verified live on 2.5.2.135); child devices nest under their parent's `children`. Carries NO capabilities. On firmware 2.5.1.181, each data node also carries lastActivity (offset timestamp or null), roomId/roomName, disabled, and currentStates. A read-only probe returned 127 nodes in 675 ms, with lastActivity present on every node (one null); these fields permit bulk health and room reads without per-device fullJson requests. Every node carries all of these: `disabled` is always a boolean, `roomName` a string (empty for no room), `lastActivity` a key even when null, and `currentStates` a list (empty when the device has none). Each node also carries `isOrphan`, `user` (user-installed driver), `defaultCurrentState`, `hubMesh` (Hub Mesh sharing on), `homekit` (exposed to HomeKit while that integration is on), `showOnHome`, `dashboardTypes`, `defaultIcon` and `remoteDeviceUrl` (empty unless linked); `hub_list_devices` returns them through `fields` as `orphan`, `user`, `defaultCurrentState`, `meshEnabled`, `homekit`, `showOnHome`, `dashboardTypes`, `defaultIcon`, `remoteDeviceUrl`. It is the ONE inventory source of `hub_list_devices` (every scope), `hub_get_room(roomId)`, `hub_get_info`'s reachable count under the allowlist bypass and the context resources: the tree is flattened depth-first (children after their parent) in one read; a node without a `data.id` fails the read as a shape error; a read failure is a structured retry error (no per-device fallback); an entry whose `lastActivity` does not parse is excluded from the activity filters and named in `metadataUnavailableIds` |
-| `GET  /device/listJson?capability=<cap>` | Classic `dynamicPage` device-input picker feed (`appUI.js` line 209 `$.getJSON('/device/listJson?capability='…)`, `main.js`) — a capability-filtered device list. The MCP server reaches the same data via `/device/fullJson` + `hub_list_devices`; this is the older classic-engine path, distinct from the Vue `listWithCapabilities/json` above |
+| `GET  /device/listJson?capability=<cap>` | Classic `dynamicPage` device-input picker feed (`appUI.js` `$.getJSON("/device/listJson",{capability:…})`) — a capability-filtered device list. The MCP server reaches the same data via `/device/fullJson` + `hub_list_devices`; this is the older classic-engine path, distinct from the Vue `listWithCapabilities/json` above |
 | `GET  /hub/zwave/getChildAndRouteInfoJson` | Z-Wave mesh route map — `{nodes, connectors}` (per-node route/neighbor graph). Read-only. Feeds `hub_get_radio_details(includeTopology=true)` |
 | `GET  /hub/zigbee/getChildAndRouteInfoJson` | Zigbee mesh route map — `{children, neighbors, routes}` (routes carry `status`/`age`/`nextHopId`). Read-only. Feeds `hub_get_radio_details(includeTopology=true)` |
 | `GET  /hub/zwaveTopology` | Z-Wave raw route table (plain text). Read-only companion to the JSON route map above |
@@ -553,17 +531,17 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 | Z-Wave node/mesh lifecycle (non-idempotent) → `hub_call_zwave`: `GET /hub/zwaveRepair2?resetStats=false` · `/hub/zwaveCancelRepair` · `/hub/zwaveNodeRepair2?` (repair); `GET /hub/startZwaveJoin` · `/hub/stopJoin` + `POST /hub/zwave/securityKeys` · `/hub/zwave/securityCode` (inclusion + S2 grant/DSK); `GET /hub/zwaveExclude` · `/hub/stopZWaveExclude` (exclusion ⚠️); `POST /hub/zwave/{refreshNodeStatus,discoverDevice,nodeReinitialize}` (`zwaveNodeId`) · `GET /hub/zwaveNodeDetailGet` (maintenance); `POST /hub2/zwave/nodeReplace` (`{zwaveNodeId}`) + `GET /hub/zwave/nodeReplace/{info,status}` + `POST /hub/zwave/nodeReplace/stop`; `POST /hub/zwave/nodeRemove` (`zwaveNodeId`) ⚠️; `GET /hub/zwave2/{startAntennaTest?node=,antennaTestContinue}` | The full Z-Wave lifecycle surface. Modern `zwaveRepair2` supersedes the legacy `zwaveRepair` that the old `hub_call_zwave_repair` used (now absorbed into `hub_call_zwave`) |
 | `GET  /hub/rebootZigbeeRadio` · `/hub/rebuildZigbeeNetwork` · `/hub/zigbeeChannelScan` | Zigbee radio reboot, network rebuild, channel-scan trigger (non-idempotent). Feed `hub_call_zigbee` |
 | `GET  /hub/matter/enable/<bool>` · `/hub/matter/pair?setupCode=` · `/hub/matter/openPairingWindow?node=` | Matter enable/disable (needs a hub reboot to take effect), commission a device by setup code (firmware before 2.5.2; see `pairWithNetworkCredentials` below for 2.5.2), open a share/pairing window (→ `{success,setupCode}`). Feed `hub_call_matter` |
-| **DESTRUCTIVE (radio)** → `hub_call_destructive_ops` (target=zwave\|zigbee\|matter, `hub_manage_destructive_ops`, `confirm`-gated): `GET /hub/zwave/resetJson` · `/hub/zigbee/reset` · `/hub/matter/reset` (network/fabric wipe — unpairs everything); `POST /hub/zwave/deviceFirmware/{start,abort}` (JSON `{nodeId,target,fileName}` / `{nodeId}`; the tool's `targetIndex` arg maps to the JSON `target`) · `GET /hub/zwave/startUpdateHubFirmware` · `/hub/zigbee/updateFirmware/latest` (firmware flash — device OTA, Z-Wave chip, Zigbee) | All radio operations that wipe state or can brick hardware, isolated in one confirm-gated destructive tool |
-| **DESTRUCTIVE (network/cloud)** → `hub_call_destructive_ops` (`hub_manage_destructive_ops`, `confirm`-gated): `GET /hub/advanced/disconnectWiFi` · `/hub/advanced/disconnectEthernet` (target=network; drop a link — the hub may become unreachable over it); `GET /hub/advanced/disableCloudController` · `/hub/advanced/enableCloudController` (target=cloud; disabling severs Alexa/Google, cloud dashboards, cloud firmware updates, and Hub Protect/subscriptions). Endpoint paths RE'd from `vue-hub2.min.js`. | Connectivity/cloud kill-switches folded into the same confirm-gated destructive tool |
+| **DESTRUCTIVE (radio)** → `hub_call_destructive_ops` (target=zwave\|zigbee\|matter, `hub_manage_destructive_ops`, `confirm`-gated): `GET /hub/zwave/resetJson` · `/hub/zigbee/reset` · `/hub/matter/reset` (network/fabric wipe — unpairs everything); `POST /hub/zwave/deviceFirmware/{start,abort}` (JSON `{nodeId,target,fileName}` / `{nodeId}`; the tool's `targetIndex` arg maps to the JSON `target`) · `GET /hub/zwave/startUpdateHubFirmware` · `/hub/zigbee/updateFirmware/latest` (firmware flash — device OTA, Z-Wave chip, Zigbee) | All radio operations that wipe state or can brick hardware, isolated in one confirm-gated destructive tool. The Z-Wave reset answers a bare `true` or `false` (`true` on a C-7 with the radio on, `false` on a hub with no Z-Wave radio, HTTP 500 on a C-7 with the radio turned off) and the Zigbee and Matter resets `{"success":true}`, on a C-7 with both off too. A device firmware abort with no update running answers `{"success":false,"message":"Failed to abort firmware update: …"}`, and the Zigbee firmware update `{"success":false,"message":"Not supported"}` on a C-7 (`"Zigbee firmware updates are supported on C-8 Pro hubs only"` on a hub without a Zigbee radio). Observed 2026-12-25, platform 2.5.3.161; the tool reports each of these only on a true answer |
+| **DESTRUCTIVE (network/cloud)** → `hub_call_destructive_ops` (`hub_manage_destructive_ops`, `confirm`-gated): `GET /hub/advanced/disconnectWiFi` · `/hub/advanced/disconnectEthernet` (target=network; drop a link — the hub may become unreachable over it); `GET /hub/advanced/disableCloudController` · `/hub/advanced/enableCloudController` (target=cloud; disabling severs Alexa/Google, cloud dashboards, cloud firmware updates, and Hub Protect/subscriptions). The disconnect paths are in `vue-hub2-network-settings.min.js`; the Settings page builds the cloud-controller pair from a template (`vue-hub2-settings.min.js`, `updateDisableCloudController`). | Connectivity/cloud kill-switches folded into the same confirm-gated destructive tool |
 | `GET  /hub/cloud/{checkForUpdate,updatePlatform,checkUpdateStatus}` | Hub **platform/firmware** update — token-free cloud path. `checkForUpdate` → `{version, upgrade, status:"UPDATE_AVAILABLE"\|..., releaseNotesUrl, beta, accountEmails[...]}` (live-verified more current than `/hub2/hubData.alerts.platformUpdateAvailable`; `accountEmails` is the hub owner's own account email, which `hub_update_firmware` drops from its result); With no update pending `checkForUpdate` → only `{status:"NO_UPDATE_AVAILABLE"}` (no `version`/`upgrade`). `updatePlatform` applies (downloads, installs, self-reboots); with nothing pending it answers `{"success":"true"}` and does nothing (live-verified on 2.5.3.149: still answering, same version). `checkUpdateStatus` → `{status:"IDLE"\|"RUNNING_LATEST"\|...}`. Feeds `hub_update_firmware` (confirm-gated; `statusOnly=true` polls). The `/management/firmwareUpdate?token=` family also exists (503 without `/hub/advanced/getManagementToken`) but is not used. |
 | `GET  /hub/details/json` | Read the hub's location/identity settings: `{hubName, timeZone, latitude, longitude, zipCode, tempScale, dateFormat, timeFormat, ttsCurrent, mdnsName, platformVersion, hardwareVersion, sunrise, sunset, ...}` (live-verified fw 2.5.0.159). Read-only. The read-merge source for `hub_set_system_settings`. |
-| `POST /location/update` | The Settings → Location **save** (the live path). Wholesale JSON body `{name, timeZone, latitude, longitude, clock, dateFormat, zipCode, temperatureScale, voice, mdnsName}` — `name` is the hub name, `clock`=`timeFormat`, `voice`=`ttsCurrent`. Because it is wholesale, **omitted fields are blanked**, so a caller MUST read-merge from `/hub/details/json` and override only the changed fields. ⚠️ **A timeZone change REBOOTS the hub** (1-3 min). Returns `{success, ...}`. Backs `hub_set_system_settings` (one atomic POST; timeZone leg is confirm-gated). NOTE: `GET /hub/updateLatLongTimezone?...` and `GET /hub/updateName?name=` are the **onboarding-wizard** endpoints (they 404 on a configured hub) — do NOT use them for a live settings change. |
+| `POST /location/update` | The Settings → Location **save** (the live path). Wholesale JSON body `{name, timeZone, latitude, longitude, clock, dateFormat, zipCode, temperatureScale, voice, mdnsName}` — `name` is the hub name, `clock`=`timeFormat`, `voice`=`ttsCurrent`. Because it is wholesale, **omitted fields are blanked**, so a caller MUST read-merge from `/hub/details/json` and override only the changed fields. ⚠️ **A timeZone change REBOOTS the hub** (1-3 min). Returns `{success, ...}`. Backs `hub_set_system_settings` (one atomic POST; timeZone leg is confirm-gated). NOTE: `GET /hub/updateLatLongTimezone?...` and `GET /hub/updateName?name=` are the **onboarding-wizard** endpoints (they 404 on a configured hub; no script the hub serves on 2.5.3.161 references `/hub/updateLatLongTimezone`) — do NOT use them for a live settings change. |
 | `GET  /hub/applyDarkMode/<true\|false>` | HTTP 200 **empty body**; sets the admin-UI dark/light theme. Setter-only — there is **no read-back** (`/hub/details/json` has no dark/theme key), the same shape as `GET /device/setShowOnHome`. Live-verified on fw 2.5.0.159. MAY be firmware-gated (404 on older firmware, like `/device/setShowOnHome` on 2.5.0.157). Backs `hub_set_system_settings(darkMode)` (an independent leg — NOT part of the `/location/update` POST). |
-| `GET  /hub/advanced/switchToStaticIp?address=&netmask=&gateway=&nameserver=` | Settings → Network **static IP** save. Query param names RE'd from `vue-hub2.min.js` (`switchToStatic()` builds `URLSearchParams({address, netmask, gateway, nameserver})`). ⚠️ A network change can **disconnect the hub**. Backs `hub_set_system_settings(network:{ipMode:"static", address, netmask, gateway, nameserver})` (an independent, confirm-gated leg — NOT part of `/location/update`). |
-| `GET  /hub/advanced/switchToDhcp?nameserver=&useDNSFallover=<true\|false>` | Settings → Network **DHCP** save (also used to override/clear DNS while on DHCP). Param names RE'd from `vue-hub2.min.js` (`switchToDHCP()` builds `URLSearchParams({nameserver, useDNSFallover})`). ⚠️ Can disconnect the hub. Backs `hub_set_system_settings(network:{ipMode:"dhcp", nameserver, useDNSFallover})` (confirm-gated leg). |
-| `GET  /hub/advanced/network/ethernetMode/<true\|false>` | Settings → Network **Ethernet autonegotiation** toggle (`updateLanAutoneg()` in `vue-hub2.min.js`). ⚠️ Can disconnect the hub. Backs `hub_set_system_settings(network:{ethernetAutoneg})` (confirm-gated leg). |
-| `GET  /hub2/networkConfiguration` | Read the Settings → Network state the Vue page loads (`reloadNetworkConfiguration()`/`processNetworkConfiguration()` in `vue-hub2.min.js`). Keys: `usingStaticIP` (Boolean; drives `ipMode`), `wlanAddr`, `dnsServers`, `staticIP`/`staticGateway`/`staticSubnetMask`/`staticNameServers` (the SAVED static config, present whether or not static is the active mode — null on a DHCP-only hub; there is **no** current-gateway field), `dhcpNameServers`, `useDNSFallover`, `lanAutoneg`, `hasEthernet`, `hasWiFi`, `wifiNetwork` (joined SSID — **never** the psk/password), `wifiDriversInstalled`, `restartBonjourOnSchedule`, `hubVersion`. Read-only. Backs the `network` block folded into `hub_get_info(includeNetwork=true)` (explicit-allowlist projection; the current LAN address is the top-level `localIP`, not here). |
-| `GET  /hub/advanced/setWiFiNetworkInfo?ssid=&psk=` | Settings → Network **join WiFi** (Ethernet-only hubs). Param names RE'd from `vue-hub2.min.js` (`joinWiFiNetwork()` builds `URLSearchParams({ssid, psk})`; an async variant `setWiFiNetworkInfoAsync` + `getWiFiNetworkInfoAsyncStatus` exists for WiFi-capable hubs but is not used). ⚠️ Can disconnect the hub. Backs `hub_set_system_settings(network:{wifiSsid, wifiPassword})` — `wifiPassword` maps to `psk` (confirm-gated leg). |
+| `GET  /hub/advanced/switchToStaticIp?address=&netmask=&gateway=&nameserver=` | Settings → Network **static IP** save. Query param names RE'd from `vue-hub2-network-settings.min.js` (`switchToStatic()` builds `URLSearchParams({address, netmask, gateway, nameserver})`). ⚠️ A network change can **disconnect the hub**. Backs `hub_set_system_settings(network:{ipMode:"static", address, netmask, gateway, nameserver})` (an independent, confirm-gated leg — NOT part of `/location/update`). |
+| `GET  /hub/advanced/switchToDhcp?nameserver=&useDNSFallover=<true\|false>` | Settings → Network **DHCP** save (also used to override/clear DNS while on DHCP). Param names RE'd from `vue-hub2-network-settings.min.js` (`switchToDHCP()` builds `URLSearchParams({nameserver, useDNSFallover})`). ⚠️ Can disconnect the hub. Backs `hub_set_system_settings(network:{ipMode:"dhcp", nameserver, useDNSFallover})` (confirm-gated leg). |
+| `GET  /hub/advanced/network/ethernetMode/<true\|false>` | Settings → Network **Ethernet autonegotiation** toggle (`updateLanAutoneg()` in `vue-hub2-network-settings.min.js`). ⚠️ Can disconnect the hub. Backs `hub_set_system_settings(network:{ethernetAutoneg})` (confirm-gated leg). |
+| `GET  /hub2/networkConfiguration` | Read the Settings → Network state the Vue page loads (`reloadNetworkConfiguration()`/`processNetworkConfiguration()` in `vue-hub2-network-settings.min.js`). Keys: `usingStaticIP` (Boolean; drives `ipMode`), `wlanAddr`, `dnsServers`, `staticIP`/`staticGateway`/`staticSubnetMask`/`staticNameServers` (the SAVED static config, present whether or not static is the active mode — null on a DHCP-only hub; there is **no** current-gateway field), `dhcpNameServers`, `useDNSFallover`, `lanAutoneg`, `hasEthernet`, `hasWiFi`, `wifiNetwork` (joined SSID — **never** the psk/password), `wifiDriversInstalled`, `restartBonjourOnSchedule`, `hubVersion`. Read-only. Backs the `network` block folded into `hub_get_info(includeNetwork=true)` (explicit-allowlist projection; the current LAN address is the top-level `localIP`, not here). |
+| `GET  /hub/advanced/setWiFiNetworkInfo?ssid=&psk=` | Settings → Network **join WiFi** (Ethernet-only hubs). Param names RE'd from `vue-hub2-network-settings.min.js` (`joinWiFiNetwork()` builds `URLSearchParams({ssid, psk})`; an async variant `setWiFiNetworkInfoAsync` + `getWiFiNetworkInfoAsyncStatus` exists for WiFi-capable hubs but is not used). ⚠️ Can disconnect the hub. Backs `hub_set_system_settings(network:{wifiSsid, wifiPassword})` — `wifiPassword` maps to `psk` (confirm-gated leg). |
 | `GET  /hub2/hubMeshJson` | (The Hub Mesh admin PAGE itself is `/device/hubMesh` — Settings → Hub Mesh; the mesh endpoints below are what that Vue page calls.) **Hub Mesh** (hub-to-hub device/variable sharing between Hubitat hubs on the same LAN — NOT the Z-Wave/Zigbee radio mesh) — the whole page payload in one read. Keys (from the Vue `populatePage`): `hubList` (peer hubs; live rows on current firmware: `{active, bootId, deviceIds[], hubId (UUID string), hubVarNames[], ipAddress, lastActive (ms), name, offline, syncGeneration, uiSSLOnly, uiSecurityEnabled, warning}`), `hubMeshToken` (THIS hub's own mesh auth token — a credential; the text `No token defined yet` until one is generated), `hubMeshEnabled` (bool), `fullRefreshInterval` (seconds, `0`=Never), `sharedDevices` (this hub's devices shared INTO the mesh: `id`, `name`, `childCount`), `privateDevices` (this hub's UNshared devices — can be hundreds), `localLinkedDevices` (remote devices linked ONTO this hub: `id`, `name`, `childCount`, `appsUsing[]`, `sourceHubId`), `availableLinkedDevices` (remote shared devices: `childCount`, `childDevice`, `deviceDisplayName`, `deviceId`, `hubId`, `hubIpAddress`, `hubName`, `linkedLocally`), the four hub-variable analogues `localHubVariables` / `sharedHubVariables` / `localLinkedHubVariables` / `availableLinkedHubVariables` (variable rows carry `name` and `type`; available ones add `hubName`, `hubId`, `linkedLocally`; linked ones add `sourceVarName`, `sourceHubId`, and their `name` is "<name> on <peer>"), `modeHubId` (the peer hub whose modes this hub follows; **empty, null or absent means local modes** — `""` after `/device/followModes/none` — and the UI maps it to `"none"`), `modeHubName` (that peer's name), and `migrationSourceHubs` / `migrationDestinationHubs` (`{id, name}` options for the migrate action below). Read-only. Backs `hub_get_hub_mesh`, which passes every key through except `hubMeshToken` (only with `includeToken`) and `privateDevices`/`localHubVariables` (COUNTS only). |
 | `GET  /hub/advanced/enableHubMesh` · `/hub/advanced/disableHubMesh` | Turn Hub Mesh on/off. ⚠️ **Both require a hub REBOOT to take effect** — the UI's own message is "Hub mesh enabled/disabled, please reboot the hub." Back `hub_update_hub_mesh(enabled)`. |
 | `GET  /device/setHubMeshFullRefreshInterval/<seconds>` | Hub Mesh full-sync interval; `<seconds>` rides in the path and `0` is Never. The hub's own picker offers `0`, `120`, `300` and `3600`, but the endpoint also takes others, such as `600`, and moves `42` to `60` and `86400` to `3600`: read `hubMeshJson.fullRefreshInterval` back. Backs `hub_update_hub_mesh(fullRefreshInterval)`. |
@@ -587,11 +565,11 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 | `POST /modes/jsonCreate` · `POST /modes/jsonUpdate` · `GET /modes/jsonDelete/{id}` | Mode CRUD (Vue Modes UI). Create/update POST the mode object `{name, icon?}` (+ `id` for update); delete is id-in-path. Returns `{success, message?}`, with HTTP 200 for a refusal too (`Mode not found`). The hub accepts an empty name, a name already in use, and deleting the mode it is in, after which it reports its first mode as the current one, with no mode event. Back `hub_manage_mode` (create/rename/delete; activate uses the SDK `location.setMode`) |
 | `POST /location/mode/update` | Activate a mode (Vue Modes UI): body `{modeId}`, returns `{"status":"success"}`. The hub activates by the mode's name: with two modes of one name, either id activates the first (live-probed fw 2.5.3.152). An unknown id is an HTTP 500 |
 | `GET  /modes/setModeManager/{builtIn\|legacy\|app}` · `GET\|POST /modes/easyModeManager/json` | Mode Manager: select which manager runs (valid ids from the Vue `modeManagerOptions` — `builtIn` always, `legacy` when a legacy app exists, `app` only when `modeManagerAppId` is set; **`easy` is rejected "Invalid mode manager"**, live-confirmed on the e2e hub). `easyModeManager/json` is the built-in/**Integrated** Mode Manager's per-mode conditions (GET reads, POST replaces, keyed by mode id; independent of the selected manager, returns `{}` when none set). Back `hub_set_mode_manager` + `hub_list_modes.modeManager` |
-| `GET  /appui/createBasicRulesChild` | Server-creates a new Basic Rules child → `{success, appId}` |
-| `GET  /appui/clearEmptyBasicRules` | Sweeps empty (never-saved) Basic Rules children |
+| `GET  /appui/createBasicRulesChild` | Server-creates a new Basic Rules child → `{success, appId}`. No script the hub serves on 2.5.3.161 references `/appui/`; the MCP server never used it |
+| `GET  /appui/clearEmptyBasicRules` | Sweeps empty (never-saved) Basic Rules children. Not referenced on 2.5.3.161 either |
 | `GET  /hub2/userAppTypes` · `GET  /hub2/appsList` | App-type catalog sources. `/hub2/userAppTypes` is the Apps Code registry — a JSON **array** of user (community) code DEFINITIONS, each with its class `id` + `usedBy`, including child-app templates with zero running instances; it omits `menu` and all built-in types. `/hub2/appsList` (the payload the Apps admin page loads) is a **Map** with `userAppTypes[]` and `systemAppTypes[]`, each entry carrying `{id, namespace, name, menu, …}` — `menu` = the Apps/Automations/Integrations tab the app's `definition()` declares. `hub_list_apps(scope='types')` reads the registry as its primary source (built-in types never appear there) and layers `menu` + the built-in (`systemAppTypes`) catalog on from `/hub2/appsList`, matching by class id then namespace+name. A missing `appsList.userAppTypes` only nulls community menus (the types still list from the registry); a missing `systemAppTypes` omits the built-ins. Read-only. `hub_delete_bundle(deleteCode:true)` reads the registry (with `/hub2/userDeviceTypes` and `/hub2/userLibraries`) to check the bundle's stored code ids before the delete and to report which were deleted after it; `hub_install_bundle` reads all three before and, on a failed install, after, to report code the install still added. |
 | `GET  /hub2/appsList` (`hidden`) | Every instance node's `apps[].data.hidden` is `true` when the app is hidden in the Apps list; child nodes nest under their parent's `children`, which gives each child its parent id. The hub leaves some apps it creates itself (the Easy Mobile Dashboards for every room and for All Devices) hidden there or off the list entirely. `hub_get_device`'s dependents (`relationships.appsUsing`) read it for the `parentAppId` and `notAddedByUser` markers, only when the platform lookup reports apps the device page leaves out |
-| `GET  /app/list/single/data/<id>` · `/driver/list/single/data/<id>` · `/library/list/single/data/<id>` | The record each code editor page loads (`fetchAppData`/`fetchDriverData`/`fetchLibraryData` in `vue-hub2.min.js`): a JSON **array** whose element 0 is the code. Checked live: an app record has `id, version, author, category, description, icon*Url, name, namespace, menu, type, singleInstance, installOnOpen, parentAppId, singleInstanceInstalledId, documentationLink, videoLink, private, source, importUrl, oauthClientId, oauthClientSecret, installedAppCount`; a driver `id, version, name, namespace, author, type, category, parentAppTypeId, private, source, importUrl, installedDriverCount`; a library the `/hub2/userLibraries` row plus `usedByAppTypeCount, usedByDeviceTypeCount`. **`oauthClientId` and `oauthClientSecret` are secrets** (built-in app records carry them too). An unknown id answers `[]`; a built-in (`type: "sys"`) app or driver answers its record with `source: ""`. **Each app or driver read keeps hub memory**, about the size of the source: 2.4 MB of free memory per read of a 2.5 MB app on a C-7, not returned 20 s later, where `ajax/code` kept none. A library read keeps none (a 2 MB library, five runs). So `hub_get_source` reads only libraries here, for the `namespace` that `ajax/code` leaves out, and app and driver version checks read the code lists (`_itemRowVersion`). Library update and backup reads and the app OAuth read still use it. |
+| `GET  /app/list/single/data/<id>` · `/driver/list/single/data/<id>` · `/library/list/single/data/<id>` | The record each code editor page loads (`fetchAppData`/`fetchDriverData`/`fetchLibraryData` in `vue-hub2-app-code-editor.min.js`, `-driver-code-editor` and `-library-code-editor`): a JSON **array** whose element 0 is the code. Checked live: an app record has `id, version, author, category, description, icon*Url, name, namespace, menu, type, singleInstance, installOnOpen, parentAppId, singleInstanceInstalledId, documentationLink, videoLink, private, source, importUrl, oauthClientId, oauthClientSecret, installedAppCount`; a driver `id, version, name, namespace, author, type, category, parentAppTypeId, private, source, importUrl, installedDriverCount`; a library the `/hub2/userLibraries` row plus `usedByAppTypeCount, usedByDeviceTypeCount`. **`oauthClientId` and `oauthClientSecret` are secrets** (built-in app records carry them too). An unknown id answers `[]`; a built-in (`type: "sys"`) app or driver answers its record with `source: ""`. **Each app or driver read keeps hub memory**, about the size of the source: 2.4 MB of free memory per read of a 2.5 MB app on a C-7, not returned 20 s later, where `ajax/code` kept none. A library read keeps none (a 2 MB library, five runs). So `hub_get_source` reads only libraries here, for the `namespace` that `ajax/code` leaves out, and app and driver version checks read the code lists (`_itemRowVersion`). Library update and backup reads and the app OAuth read still use it. |
 | `GET  /app/ajax/code?id=<id>` · `/driver/ajax/code?id=<id>` · `/library/ajax/code?id=<id>` | The source `hub_get_source` reads for apps and drivers: `{id, name, version, source, status}` for an app or library, the same without `name` for a driver. Checked live: an unknown app id answers those keys as `null` with `status: "success"`, an unknown driver id answers HTTP 500, an unknown library id answers HTTP 404, and a built-in app or driver answers `source: ""`. |
 | `GET  /hub2/userLibraries` | The Libraries Code page list: a JSON **array** of `{id, version, author, category, description, name, namespace, type, documentationLink, updateTime, usedByAppTypes, usedByDeviceTypes, private, lastModified, source}`. `usedByAppTypes`/`usedByDeviceTypes` are strings (`""` when nothing includes the library) and `source` is `null`. `hub_list_libraries` keeps id (as a string), name, namespace, version, both usedBy strings and `lastModified`. A failed or non-array read is `success:false`. |
 | `GET  /hub2/userAppTypes` · `/hub2/userDeviceTypes` (row fields) | The Apps Code and Drivers Code lists: arrays of `{id, name, namespace, lastModified, usedBy: [{id, name}]}`, with `oauth` (`"enabled"`/`"disabled"`) on app rows and `capabilities` on driver rows. `hub_list_apps(scope='types')` and `hub_list_drivers` pass the rows through; a failed or non-array read is `success:false`. |
@@ -600,7 +578,7 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 | `GET  /bundle/list/json` | Every bundle record with the code ids the hub stored for it: `id`, `name`, `namespace`, `appTypeIds`, `deviceTypeIds`, `libraryIds`, `sourceUrl` (the URL it was installed from), `contentReadable` (the same display summary as `content` above), plus `sourcePassword` / `encryptedPassword` (the zip password; **never return or log these**). Answers on 2.5.2.135 and 2.5.3.123 (maintainer probe); the exact JSON nesting is not captured yet, so `hub_list_bundles` reads a top-level array or a map holding it under `bundles` (`_bundleListRecords` in `libraries/mcp-bundles-lib.groovy`). `hub_list_bundles` returns the records without the password fields, and `hub_install_bundle` diffs it before and after an install to find the new bundle, `sourceUrl` breaking a tie. Read-only. |
 | `GET  /bundle/json/<id>` | One bundle record (same fields) under `bundle`; `{"success":false}` for an id the hub does not have. Answers on 2.5.2.135 and 2.5.3.123. `hub_delete_bundle` reads it as its existence check and for the code ids `deleteCode` backs up, deletes and re-checks, and again after a delete the hub did not confirm; `hub_export_bundle` reads it for the default file name (`_bundleRecordReply` holds the assumed shape). `/bundle/editorData/<id>` exists only on 2.5.3 beta. Read-only. |
 | `GET  /bundle2/uploadZipFromUrl?url=&pwd=&private=` | Install a bundle .zip the hub fetches (HPM's path) → `{"success":true,"message":null}`. The reply carries **no bundle id**; a fresh install after a delete gets a new id (3, 4, 5, ...), so `hub_install_bundle` finds the id by reading `/bundle/list/json` before and after. A refused install can still leave part of the zip's code in Code (e.g. its app when the hub refuses a library name). `private` is HPM's installer flag. |
-| `GET  /bundle2/processUploadedZip` | The Bundles page's import-from-file path: the browser uploads the zip first, then this call installs it (vendored `vue-hub2.min.js` `doImport`, tab 0). Not used by the MCP server: it installs from a URL instead. |
+| `GET  /bundle2/processUploadedZip` | The Bundles page's import-from-file path: the browser uploads the zip first, then this call installs it (`vue-hub2-bundles-code.min.js` `doImport`, tab 0). Not used by the MCP server: it installs from a URL instead. |
 | `GET  /bundle/deleteJson/<id>` | Delete a bundle (what the Bundles page calls) → `{"success":true,"message":null}`. Returns `success:true` **even for an id that does not exist** (99999), so `hub_delete_bundle` reads `/bundle/json/<id>` first. Without `full` the delivered code stays in Code. Replaces the older `GET /bundle/delete/<id>` (302). |
 | `GET  /bundle/deleteJson/<id>?full=true` | The page's "delete bundle code" option: also deletes the code ids stored on the bundle record (`appTypeIds` / `deviceTypeIds` / `libraryIds`), not code matched by name. Code still in use (e.g. app code with an installed instance, a library another app `#include`s) is **kept silently**: the call still answers `success:true` and removes the bundle. When a stored id has no code behind it (e.g. the library was deleted by hand) it answers `{"success":false,"message":null}` **after** deleting the bundle and the rest of its code (maintainer probe, C-7 2.5.2.135). `hub_delete_bundle(deleteCode:true)` refuses such a bundle up front and re-reads the code lists to report `codeDeleted` vs `codeKept`. |
 | `GET  /installedapp/configure/json/<id>` | Full live config page (sections, inputs, settings) — the RM **read** path the MCP server uses |
@@ -613,13 +591,14 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 | `GET  /dashboard/all?pinToken=<globalDashboardPinToken>` · `/dashboard/create` · `/dashboard/update?id=<id>` · `/dashboard/delete?id=<id>` | The Dashboards page's list and its save/delete (all GETs with query params; create sends `version=2.0`, update drops it; both answer `{success, id}`). Each list row carries `installedAppId`, `version` (`1.0` legacy Hubitat® Dashboard / `2.0` Easy), `name`, `deviceIds`, the tile toggles, `navigationSelection`, `dashboardPin`, `hsmPin`, `theme`, `localOnly` ("Local access only"; also a setting on `/installedapp/configure/json/<id>`), and `accessToken` — the page builds a legacy dashboard's URL `/apps/api/<id>/dashboard/<id>?access_token=<accessToken>` from it, and its edit drawer opens straight from the row. The `pinToken` is scraped from `/dashboard/select` and honoured only in that page's session. `hub_get_dashboard` reads a legacy layout with the row's token, and reads statusJson only when the row lacks the token or `deviceIds`. A legacy statusJson lists the `devicesPicked` setting only once devices have been picked, so a readable page without it means no devices. The create stores `showEdit` and `showNavigation` as true and drops `navigationSelection` whatever it is sent (an update stores them). An update stores a `navigationSelection` that is not an id as `0`, and saves the id of a dashboard that does not exist (this list leaves it out, the app's settings still show it), both with `success: true`. It also keeps the id of an installed app that is not a dashboard, in this list too, and shows no link for it. `0` as a sent id is the Home button. An update that omits `localOnly` turns it off, so `hub_update_dashboard` re-sends the stored value. `/dashboard/delete` answers `success:false` even on a real delete, and an app's `statusJson` answers 404 once it is gone, which is how `hub_delete_dashboard` confirms. |
 | Legacy dashboard layout fields (`/apps/api/<id>/dashboard/<id>/layout`) | On 2.5.3.149, a new dashboard's layout holds `name`, `cols`, `rows`, `colWidth`, `rowHeight`, `gridGap`, `bgColor`, `fontSize`, `customColors`, `roundedCorners`, `noColors`, `clockMode`, `cloudRefresh`, `lanRefresh`, `localization`, `readOnly`, `tempScale`, `hsmPin`, `modesPin`, `tiles`. The page's editor (`/ui2/dashboard2/js/app.js`) also saves `iconSize`, `hideLabels`, `hideIconText`, `hideTextShadow`, `hideEvents`, `hide3dot`, `goBack`, `dateFormat`, `background`, `customCSS`. The hub stores any other field without an error and ignores it. A save ignores `hsmPin`, `modesPin`, `lanRefresh`, `readOnly` and `tempScale` (200, and the echo shows the stored values). It fills in a missing `gridGap`, and answers HTTP 500 when `cloudRefresh` is missing. `hsmPin` and `modesPin` are unsalted MD5 hashes of the app settings of the same names. |
 | `GET  /installedapp/eventsJson/<id>` | Events history JSON |
+| `GET  /activity/apps` · `/activity/devices` · `/activity/events?device=&app=&before=&id=` | The Activity page's feed (`vue-hub2-8734.min.js`; read on a C-7, platform 2.5.3.161, 2026-12-25). `apps` → `[{id, label}]` (string ids, labels with the hub's status markup); `devices` → `[{id, name, roomId, roomName, defaultIcon, switchType}]`; `events` → `{events:[{id, time (epoch ms), device, name, value, unit, type, oldest, producer:{href, key (APP-<id> or DEV-<id>), label, copyright}, requester, triggered}], more}`, newest first. The page filters with comma-joined `device` and `app` ids and pages with `before` and `id` (the last row's `time` and `id`). No tool uses it |
 | `POST /installedapp/forcedelete/<id>/quiet` | Force-delete, no prompts |
-| `GET  /installedapp/create/<typeId>` | Installs a built-in (system) app type by the id `/hub2/appsList` `systemAppTypes` lists it under -- what Apps > Add Built-In App does (`installApp` in the Vue bundle); 302 to the new instance's `configure/<id>` page. The MCP server uses it for a parent with no `sysApp` alias (Notifications). |
+| `GET  /installedapp/create/<typeId>` | Installs a built-in (system) app type by the id `/hub2/appsList` `systemAppTypes` lists it under -- what Apps > Add Built-In App does (`installApp` in `vue-hub2-apps.min.js`); 302 to the new instance's `configure/<id>` page. The MCP server uses it for a parent with no `sysApp` alias (Notifications). |
 | `GET  /installedapp/createchild/<namespace>/<appName>/parent/<parentId>` | Server-creates a child app instance under a parent — a raw GET that 302-redirects to the new child's `configure/<id>` page. Used by the MCP server (`_rmCreateChildApp`) to instantiate classic child apps (Basic Rule, RM child, etc.). The Visual Rules Builder children are `Visual Rule Builder 1.0` / `Visual Rule Builder 2.0`: a 2.0 rule is created with `/app/createVisualRuleBuilder20Rule` instead, and a 1.0 child can never be saved since 2.5.3.158. CAVEAT: the platform HTTP client may auto-follow an ABSOLUTE `Location` and hand back 200 with no header; the child then exists but its id was lost |
-| `POST /installedapp/disable` | Enable/disable an installed app — body `{id, disable:<bool>}` (`true` disables, `false` enables). Posted by `main.js` `enableApp()`/`disableApp()`. Used by `hub_set_app_disabled` (read-back verified via `/installedapp/json/<id>`) |
+| `POST /installedapp/disable` | Enable/disable an installed app — body `{id, disable:<bool>}` (`true` disables, `false` enables). Posted by `main.js` `enableApp()` and by the app details page (`vue-hub2-app-details.min.js`). Used by `hub_set_app_disabled` (read-back verified via `/installedapp/json/<id>`) |
 | `GET  /installedapp/direct/<alias>` | NOT a Vue CRUD endpoint — a name-addressed 302 redirect chain: `direct/<alias>` → `create/<typeId>` → `configure/<instanceId>` (type ids vary per hub; the alias is the stable key). Get-or-create, so it doubles as a stable name→id resolver (fw 2.5.0.143) |
 | `GET  /installedapp/direct/hubVariables` | Singleton: the chain lands on the SAME instance every visit. Its classic `hubVar` wizard was the variable-CRUD contract before `/hub2/variables` (next row); this server no longer uses it |
-| `GET  /hub2/variables` · `POST /hub2/variables/{create,update,rename,remove,createConnector,removeConnector}` (JSON) | Native Hub Variables page, the only path `libraries/mcp-variables-lib.groovy` uses (verified on firmware 2.5.2.135). `GET` → `{"timeZone":"America/New_York","variables":[{"name":"V","type":"integer","value":"9","linked":false,"meshEnabled":false,"sourceName":"Local","sourceIp":null,"connectorId":8,"connectorLabel":"V","connectorType":"Variable","connectorOptions":["Variable","Illuminance","Humidity","Dimmer","Volume","ColorTemp"],"usedBy":[],"connectorUsedBy":[{"id":2,"label":"All Devices"},{"id":3,"label":"Devices without room"}]}]}`. `value` is TEXT for every type, so the tools keep reading typed values from `getAllGlobalVars()`/`getGlobalVar()` and take `connectorType`/`connectorLabel` (when `connectorId` is set), `meshEnabled` (→ `meshShared`, confirmed live after a Hub Mesh share), `linked` and `sourceName` (→ `sourceHubName` for a linked variable; not yet seen live), `usedBy`/`connectorUsedBy` (`[{id, label}]`: apps using the variable directly, or through its connector device) and `connectorOptions` from the rows. On a hub with the auto-generated Easy Mobile Dashboards, every connector's `connectorUsedBy` lists dashboards such as "All Devices"; a variable shared over Hub Mesh lists the hub's Hub Mesh app in `usedBy` (`{id, label:"Hub mesh"}`). The row has no DateTime `mode`: the kind is only in the stored value (date and time `2026-03-05T08:15:00.000-0500`; date only `2026-03-05T99:99:99.999-9999`; time only `9999-99-99T08:15:00.000-0500`, offset = the hub zone's offset when written).<br><br>`create` takes `{name, type, value}` with the native type names `integer`/`bigdecimal`/`string`/`boolean`/`datetime` (the tools' Number/Decimal/String/Boolean/DateTime). A DateTime adds `mode`: `"datetime"` with `date` (`yyyy-MM-dd`), `time` (`HH:mm`) and `value` (`yyyy-MM-ddTHH:mm` or the full stored form; the time is kept), `"date"` with `date` and `value:<date>`, or `"time"` with `time` and `value:<time>`. The hub stores the value TEXT as given when it accepts it (boolean `"TRUE"` stored `"TRUE"`, integer `"+7"` stored `"+7"`, bigdecimal `"1e3"` stored `"1e3"`; `getGlobalVar` returns `true`, `7`, `1000.0`), so the tools send canonical text; boolean `"yes"`, integer `"5.0"` and `"1.5"` are refused. An empty String value is accepted and persisted. An integer holds a Java Long (`"3000000000"` works; `"9223372036854775808"` is refused). `remove` and `removeConnector` take `{name, acknowledgeUse}`; `acknowledgeUse:true` is sent only for a forced delete of an in-use variable or connector, or a Hub Mesh linked variable. `remove` also deletes the variable's connector device. `createConnector` takes `{name, connectorType}`, which must be one of that row's `connectorOptions`.<br><br>`update` takes `{name, value, expectedValue}` (measured on firmware 2.5.3.123): `value` and `expectedValue` must be JSON strings (otherwise 400 "value must be text." / "expectedValue must be text."), and `expectedValue` must equal the row's current `value` text, else 409 "The value changed while you were editing. Reopen the editor and try again." (also when it is missing or null). The type check runs first (400 "The value does not match the variable type."), text over 1024 characters is 400 "Max global variable value size is 1024 characters.", and an unknown name is 400 "This variable no longer exists. Refresh the table.". The text is stored as sent, like `create`. A DateTime needs `mode` (else 400 "Select a date/time mode."); with mode `datetime` the `date`/`time` fields win over `value`, and the hub changes the kind (datetime/date/time) if a different mode is sent. Every applied update emits the location event `variable:<name>`. `rename` takes `{name, newName}` and answers 204; it keeps the value and the connector (the connector label follows), refuses a name in use (400 "A variable with this name already exists.") or an invalid one (the name-rule message), and accepts the same name or a case-only change. Events after a rename are under the new name; earlier ones stay under the old name. The rename repoints a Rule Machine rule's trigger, condition, set-variable target and `%name%` text to the new name, but not a running rule's subscription: its `statusJson` `eventSubscriptions` keeps the entry `{type, name:"variable:<old name>", handler, filter, subscriptionData}` (the fields the App Status page's subscriptions table shows, `vue-hub2.min.js` `AppEventSubscriptions`) until the rule's Done runs again. Pressing Done (`POST /installedapp/update/json` with `id=<rule>&_action_update=Done&_cancellable=true`) moves it to the new name, and a paused rule stays paused; a stopped rule has no subscriptions and Start subscribes from the renamed settings (maintainer's check on a C-7). `hub_set_variable(newName)` does this for each running or paused rule in `usedBy`.<br><br>Every successful POST answers HTTP 204 with an EMPTY body, and the hub has applied it by then. A refusal is HTTP 400 with `{"message":"..."}`; seen: "The value does not match the variable type.", "The name already exists or the value is invalid.", "Use a name of 1-255 characters without leading/trailing spaces, control characters, or quotes, backslashes, ~, [, ], :, <, >.", "value must be text.", "This variable no longer exists. Refresh the table.". A value set is one `update` POST carrying `expectedValue`; an increment sends one per attempt and retries on 409, up to five attempts. The tools treat a 2xx answer whose body is not JSON (an HTML login page, say) as an unknown outcome; an empty body or a JSON body is taken as the hub's answer (a JSON body with `error` or `success:false` is a failure). |
+| `GET  /hub2/variables` · `POST /hub2/variables/{create,update,rename,remove,createConnector,removeConnector}` (JSON) | Native Hub Variables page, the only path `libraries/mcp-variables-lib.groovy` uses (verified on firmware 2.5.2.135). `GET` → `{"timeZone":"America/New_York","variables":[{"name":"V","type":"integer","value":"9","linked":false,"meshEnabled":false,"sourceName":"Local","sourceIp":null,"connectorId":8,"connectorLabel":"V","connectorType":"Variable","connectorOptions":["Variable","Illuminance","Humidity","Dimmer","Volume","ColorTemp"],"usedBy":[],"connectorUsedBy":[{"id":2,"label":"All Devices"},{"id":3,"label":"Devices without room"}]}]}`. `value` is TEXT for every type, so the tools keep reading typed values from `getAllGlobalVars()`/`getGlobalVar()` and take `connectorType`/`connectorLabel` (when `connectorId` is set), `meshEnabled` (→ `meshShared`, confirmed live after a Hub Mesh share), `linked` and `sourceName` (→ `sourceHubName` for a linked variable; not yet seen live), `usedBy`/`connectorUsedBy` (`[{id, label}]`: apps using the variable directly, or through its connector device) and `connectorOptions` from the rows. On a hub with the auto-generated Easy Mobile Dashboards, every connector's `connectorUsedBy` lists dashboards such as "All Devices"; a variable shared over Hub Mesh lists the hub's Hub Mesh app in `usedBy` (`{id, label:"Hub mesh"}`). The row has no DateTime `mode`: the kind is only in the stored value (date and time `2026-03-05T08:15:00.000-0500`; date only `2026-03-05T99:99:99.999-9999`; time only `9999-99-99T08:15:00.000-0500`, offset = the hub zone's offset when written).<br><br>`create` takes `{name, type, value}` with the native type names `integer`/`bigdecimal`/`string`/`boolean`/`datetime` (the tools' Number/Decimal/String/Boolean/DateTime). A DateTime adds `mode`: `"datetime"` with `date` (`yyyy-MM-dd`), `time` (`HH:mm`) and `value` (`yyyy-MM-ddTHH:mm` or the full stored form; the time is kept), `"date"` with `date` and `value:<date>`, or `"time"` with `time` and `value:<time>`. The hub stores the value TEXT as given when it accepts it (boolean `"TRUE"` stored `"TRUE"`, integer `"+7"` stored `"+7"`, bigdecimal `"1e3"` stored `"1e3"`; `getGlobalVar` returns `true`, `7`, `1000.0`), so the tools send canonical text; boolean `"yes"`, integer `"5.0"` and `"1.5"` are refused. An empty String value is accepted and persisted. An integer holds a Java Long (`"3000000000"` works; `"9223372036854775808"` is refused). `remove` and `removeConnector` take `{name, acknowledgeUse}`; `acknowledgeUse:true` is sent only for a forced delete of an in-use variable or connector, or a Hub Mesh linked variable. `remove` also deletes the variable's connector device. `createConnector` takes `{name, connectorType}`, which must be one of that row's `connectorOptions`.<br><br>`update` takes `{name, value, expectedValue}` (measured on firmware 2.5.3.123): `value` and `expectedValue` must be JSON strings (otherwise 400 "value must be text." / "expectedValue must be text."), and `expectedValue` must equal the row's current `value` text, else 409 "The value changed while you were editing. Reopen the editor and try again." (also when it is missing or null). The type check runs first (400 "The value does not match the variable type."), text over 1024 characters is 400 "Max global variable value size is 1024 characters.", and an unknown name is 400 "This variable no longer exists. Refresh the table.". The text is stored as sent, like `create`. A DateTime needs `mode` (else 400 "Select a date/time mode."); with mode `datetime` the `date`/`time` fields win over `value`, and the hub changes the kind (datetime/date/time) if a different mode is sent. Every applied update emits the location event `variable:<name>`. `rename` takes `{name, newName}` and answers 204; it keeps the value and the connector (the connector label follows), refuses a name in use (400 "A variable with this name already exists.") or an invalid one (the name-rule message), and accepts the same name or a case-only change. Events after a rename are under the new name; earlier ones stay under the old name. The rename repoints a Rule Machine rule's trigger, condition, set-variable target and `%name%` text to the new name, but not a running rule's subscription: its `statusJson` `eventSubscriptions` keeps the entry `{type, name:"variable:<old name>", handler, filter, subscriptionData}` (the fields the App Status page's subscriptions table shows, `vue-hub2-app-details.min.js` `AppEventSubscriptions`) until the rule's Done runs again. Pressing Done (`POST /installedapp/update/json` with `id=<rule>&_action_update=Done&_cancellable=true`) moves it to the new name, and a paused rule stays paused; a stopped rule has no subscriptions and Start subscribes from the renamed settings (maintainer's check on a C-7). `hub_set_variable(newName)` does this for each running or paused rule in `usedBy`.<br><br>Every successful POST answers HTTP 204 with an EMPTY body, and the hub has applied it by then. A refusal is HTTP 400 with `{"message":"..."}`; seen: "The value does not match the variable type.", "The name already exists or the value is invalid.", "Use a name of 1-255 characters without leading/trailing spaces, control characters, or quotes, backslashes, ~, [, ], :, <, >.", "value must be text.", "This variable no longer exists. Refresh the table.". A value set is one `update` POST carrying `expectedValue`; an increment sends one per attempt and retries on 409, up to five attempts. The tools treat a 2xx answer whose body is not JSON (an HTML login page, say) as an unknown outcome; an empty body or a JSON body is taken as the hub's answer (a JSON body with `error` or `success:false` is a failure). |
 | `GET  /hub2/swapDevice/devices` | Devices the hub offers for swapping: `[{id, name, room, features:["Switch"], displayCapabilities, dashboardTypes, defaultIcon, currentStates}, ...]`. App-owned child devices are left out (live, fw 2.5.3.149) |
 | `GET  /hub2/swapDevice/{original}/{replacement}` | Swap review: `{original:{id, name, features, apps:[{id, name}]}, replacement:{same}, token}`. Read-only; the token stays the same until either device or its apps change. `apps` includes the automatic dashboards. 409 `{message}`: `Choose two different eligible devices.` (same, unknown or app-owned device), `These devices no longer share a supported function.` Feeds `hub_call_device_swap(review=true)` |
 | `POST /hub2/swapDevice/{original}/{replacement}` | Runs the swap. Send the review's token in the header `X-Hubitat-Swap-Review`, no body. 200 repeats the review, still with the names from BEFORE the swap; the two records have exchanged label and network id, and app references stay on their ids. 400 `Review the swap before confirming it.` (missing or malformed token), 409 `The devices or their apps changed. Review the swap again.` (token of another pair, already used, or stale after e.g. a rename); neither changes anything. Backs `hub_call_device_swap` |
@@ -698,28 +677,42 @@ data shape. To read control flow:
 
 ## Refresh procedure
 
-When Hubitat ships new firmware that updates the UI:
+When Hubitat ships new stable firmware, replace the whole set from a hub that
+runs it, so a file the hub no longer serves does not stay behind:
 
 ```bash
-for f in main.js hubitat.min.js vue-hub2-visual-rule-builder-20.min.js; do
-  curl -s "http://<hub-ip>/ui2/js/$f" -o "$f"
+cd resources/hub2-source && rm ./*.js
+for f in appUI.js main.js helpers.js hub2utils.js hubitat.min.js success-compiled.js vue-hub2.min.js; do
+  curl -sSf "http://<hub-ip>/ui2/js/$f" -o "$f" || echo "MISSING $f"
 done
-curl -s "http://<hub-ip>/ui2/js/vue-hub2.min.js" -o vue-hub2-shell-<platform>.min.js   # the code-split SHELL -- never over the monolith
+# every chunk the shell's filename map names
+grep -o '"js/vue-hub2-"+({[^}]*}' vue-hub2.min.js | grep -o '"[a-z0-9-]*"' | tr -d '"' | while read -r n; do
+  curl -sSf "http://<hub-ip>/ui2/js/vue-hub2-$n.min.js" -o "vue-hub2-$n.min.js" || echo "MISSING vue-hub2-$n.min.js"
+done
+# the hub's own Google Maps browser key does not belong in this repo
+sed -i -E 's/AIza[0-9A-Za-z_-]{35}/GOOGLE_API_KEY_REDACTED/g' ./*.js
 ```
 
-**Do NOT blindly re-capture `appUI.js`, `helpers.js`, `hub2utils.js` or
-`success-compiled.js`** — platform 2.5.1.181 serves those four minified, so a
-plain overwrite destroys the unminified classic-engine source vendored here and
-available nowhere else. See *Capture state* at the top. If you need the current
-bytes, fetch them to a scratch path and diff the string literals rather than
-replacing the readable copies.
+Then:
 
-To pick up another code-split chunk, read the chunk-id → filename map out of the
-shell (`grep -o '\.u=function(e)...' vue-hub2-shell-2.5.2.min.js`) and fetch
-`/ui2/js/vue-hub2-<name>.min.js` the same way.
-
-Record the platform version + capture date in *Capture state* at the top of this
-README, and update the per-file sizes in the table.
+- Check that nothing is missing: a `MISSING` line, or a count of
+  `vue-hub2-*.min.js` files that differs from the map's names plus the numbered
+  chunks kept.
+- The shell loads a few chunks by number (`grep -o '\.e([0-9]*)' ./*.js | sort -u`
+  lists every id; the ones the map does not name are `vue-hub2-<id>.min.js`).
+  Fetch each and keep the ones that hold a hub path (`grep -o 'fetch("/[a-z]'`).
+- Record the platform version, capture date and hashes in *Capture state*, and
+  update the sizes and the chunk count in the table.
+- `vrb2-authoring-guide.md` is not a script: re-read it from the hub's MCP
+  resource `hubitat://vrb2/schema` and update the date in its header.
+- `git grep -n 'hub2-source\|vue-hub2\|appUI.js'` outside this folder and fix any
+  comment whose file or anchor string moved. The watchdog sources are the
+  exception: they change only for a CI or repair need
+  (`docs/agents/github-workflow.md`).
+- For each path in *Endpoints discovered* that no vendored script holds any more,
+  say so in its row; a path a tool calls is checked on a hub first. A page can
+  build a path from a template, so search for its distinctive part
+  (`CloudController`), not the whole path.
 
 ## License note
 

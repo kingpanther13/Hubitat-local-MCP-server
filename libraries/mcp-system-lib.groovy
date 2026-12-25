@@ -381,7 +381,7 @@ def toolGetHubInfo(args = null) {
 //                         /device/setShowOnHome. Applied on its own leg, never via /location/update; a
 //                         darkMode-only call makes no /location/update POST.
 //   NETWORK (separate):   the Settings -> Network page's GET endpoints (param names RE'd from
-//                         resources/hub2-source/vue-hub2.min.js, confirmed live on fw 2.5.0.159):
+//                         resources/hub2-source/vue-hub2-network-settings.min.js, confirmed live on fw 2.5.0.159):
 //                         DHCP    GET /hub/advanced/switchToDhcp?nameserver=<>&useDNSFallover=<true|false>
 //                         STATIC  GET /hub/advanced/switchToStaticIp?address=<>&netmask=<>&gateway=<>&nameserver=<>
 //                         ETH     GET /hub/advanced/network/ethernetMode/<true|false>  (autoneg on/off)
@@ -557,7 +557,7 @@ private _validateNetworkArgs(network) {
 // Apply the network config legs in order (ip mode -> ethernet autoneg -> wifi), appending each that
 // succeeds to `applied`. Returns null on full success; on a sub-op failure returns the structured
 // {success:false, error, applied} envelope (applied carries what already committed). Param names RE'd
-// from resources/hub2-source/vue-hub2.min.js (ssid/psk for wifi; address/netmask/gateway/nameserver for
+// from resources/hub2-source/vue-hub2-network-settings.min.js (ssid/psk for wifi; address/netmask/gateway/nameserver for
 // static; nameserver/useDNSFallover for dhcp).
 private _applyNetworkConfig(network, List applied) {
     // CONTRACT: every leg here is a fire-and-return GET -- success == the GET returned 2xx. There is
@@ -636,7 +636,7 @@ private _validateCoordinate(String key, Map args, Number lo, Number hi) {
 
 // ---------------------------------------------------------------------------
 // Hub Mesh (hub-to-hub device/variable sharing). Endpoints RE'd from the Vue
-// Hub Mesh page in resources/hub2-source/vue-hub2.min.js, except the always-fetch
+// Hub Mesh page in resources/hub2-source/vue-hub2-hub-mesh.min.js, except the always-fetch
 // routes, which are on no hub page -- see that folder's README endpoint inventory.
 // NOT the Z-Wave/Zigbee radio mesh.
 // ---------------------------------------------------------------------------
@@ -1158,7 +1158,7 @@ def toolGetHsmStatus() {
 // folds in, and the read counterpart of hub_set_system_settings(network:...). Reads GET
 // /hub2/networkConfiguration (the JSON the Settings -> Network page loads via
 // reloadNetworkConfiguration()/processNetworkConfiguration(); field names RE'd from
-// resources/hub2-source/vue-hub2.min.js, see that folder's README endpoint inventory). SECURITY: the
+// resources/hub2-source/vue-hub2-network-settings.min.js, see that folder's README endpoint inventory). SECURITY: the
 // endpoint returns the joined WiFi SSID (wifiNetwork) but NEVER the password/psk, and this helper
 // projects an explicit allowlist of fields -- a psk-like key would be dropped even if a future firmware
 // added one. The current LAN address is deliberately omitted: hub_get_info already reports it as localIP.
