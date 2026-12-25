@@ -1929,12 +1929,16 @@ private _canonicalDeviceIdArg(value) {
 }
 
 // A String is let through: normalizeCommandParams repairs the shape the hub's JSON parser produces
-// when a nested object defeats it. The marker is looked for in JSON text, so one inside a nested
-// object (a color map) is found too.
+// when a nested object defeats it.
 private void _checkCommandParameters(parameters, String where) {
     if (parameters != null && !(parameters instanceof List) && !(parameters instanceof String)) {
         throw new IllegalArgumentException("${where} must be an array when present (got: ${_describeValueForError(parameters)}). Nothing was sent.")
     }
+    _refuseMaskedParameters(parameters, where)
+}
+
+// Checked as JSON text so a marker inside a nested object (a color map) is found too.
+private void _refuseMaskedParameters(parameters, String where) {
     if (parameters != null && _isRedactionMarker(groovy.json.JsonOutput.toJson(parameters))) {
         throw new IllegalArgumentException("${where} contains a redaction marker from a masked result, not the real value. Nothing was sent. Send the real value, or ask the user for it.")
     }
@@ -2095,13 +2099,12 @@ private Map _waitForSpec(waitFor, boolean multi, int maxTimeoutMs, int defaultIn
             if (!(v instanceof String)) throw new IllegalArgumentException("waitFor.expectedValues[${i}] must be a string, got: ${_describeValueForError(v)}")
         }
     }
-    Map bounds = [timeoutMs: [100, maxTimeoutMs, 5000], pollIntervalMs: [50, 5000, defaultIntervalMs], stableForMs: [0, null, 0]]
+    Map bounds = [timeoutMs: [100, maxTimeoutMs, 5000], pollIntervalMs: [50, 5000, defaultIntervalMs], stableForMs: [0, maxTimeoutMs, 0]]
     Map ms = [:]
     bounds.each { key, b ->
         def v = waitFor.containsKey(key) ? waitFor.get(key) : b[2]
-        if (!(v instanceof Number) || v < b[0] || (b[1] != null && v > b[1])) {
-            String range = b[1] != null ? "between ${b[0]} and ${b[1]}" : ">= 0"
-            throw new IllegalArgumentException("waitFor.${key} must be a number ${range} (got: ${_describeValueForError(v)})")
+        if (!(v instanceof Number) || v < b[0] || v > b[1]) {
+            throw new IllegalArgumentException("waitFor.${key} must be a number between ${b[0]} and ${b[1]} (got: ${_describeValueForError(v)})")
         }
         ms.put(key, v as Integer)
     }

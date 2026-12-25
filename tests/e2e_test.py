@@ -5866,6 +5866,9 @@ def updated() {}
             # Parameters that are not an array are refused, never sent as text or dropped.
             ({"deviceId": sw_a, "command": "off", "parameters": 0}, "parameters must be an array when present (got: 0 (number))"),
             ({"deviceId": sw_a, "command": "off", "parameters": {"level": 50}}, "parameters must be an array when present"),
+            ({"deviceId": sw_a, "command": "off",
+              "waitFor": {"attribute": "switch", "expectedValue": "off", "stableForMs": 3000000000}},
+             "waitFor.stableForMs must be a number between 0 and 30000"),
             # A masked value copied out of a result is refused in both forms.
             ({"commands": [{"deviceId": sw_a, "command": "off"},
                            {"deviceId": sw_a, "command": "off", "parameters": ["***redacted (access token)***"]}]},
