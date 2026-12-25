@@ -708,7 +708,7 @@ Map _createClientToken(String rawLabel) {
         mcpLogError("server", "createAnotherAccessToken failed for client '${label}'", e)
     }
     if (!token || !_liveAccessTokens().contains(token)) {
-        return [success: false, error: "No token created for '${label}': the hub did not issue one (per-client tokens need firmware 2.5.2 or later)."]
+        return [success: false, error: "No token created for '${label}': the hub did not issue one. Nothing changed; check the hub logs for this app, then try again."]
     }
     int next = (state.nextClientTokenId instanceof Number) ? (state.nextClientTokenId as int) : 1
     String id = next.toString()
@@ -1138,10 +1138,20 @@ def advancedOverridesPage() {
             def dt = (settings.disabled_tools ?: []).size()
             def dg = (settings.disabled_gateways ?: []).size()
             paragraph "Currently disabling <b>${dt}</b> tool(s) and <b>${dg}</b> gateway(s)."
+            def stale = _staleOverrideNames(overrideOptions)
+            if (stale) {
+                paragraph "<b>No longer a tool or gateway, so nothing is turned off by:</b> ${stale.join(', ')}. It was renamed or removed: turn off its new name above, if it has one, and remove the old one."
+            }
             input "resetOverridesBtn", "button", title: "Reset all overrides"
             href name: "backToMainFromAdvanced", page: "mainPage", title: "Back"
         }
     }
+}
+
+// A renamed tool keeps no alias, so a saved name that matches nothing no longer turns anything off.
+List _staleOverrideNames(Map overrideOptions = buildOverrideOptions()) {
+    ([settings.disabled_tools, settings.disabled_gateways].flatten().findAll { it }*.toString()) -
+        (overrideOptions.tools.keySet() + overrideOptions.gateways.keySet())
 }
 
 // Builds the value->label option maps for the Advanced per-tool overrides
@@ -5039,7 +5049,7 @@ def _mrtrRecentOperations(int limit = 10) {
         } else if (status == "active") {
             phase = (rec.claimId != null) ? "running" : "paused_resuming"
         } else if (status == "abandoned") {
-            // Refused in the request after its claim: nothing ran, and the guide lists no abandoned status.
+            // Refused in the request after its claim; slices committed before the refusal stay applied.
             phase = "finished_with_error"
         } else {
             phase = status ?: "unknown"
@@ -5056,7 +5066,10 @@ def _mrtrRecentOperations(int limit = 10) {
             // A refusal the worker's own argument checks made carries only its message.
             if (result.__workerValidation != null) row.putAll([success: false, error: result.__workerValidation.toString()])
         } else if (status == "abandoned") {
-            row.putAll([success: false, error: rec.reason?.toString() ?: "refused before it ran"])
+            int ran = (rec.rounds ?: 0) as Integer
+            row.putAll([success: false, error: rec.reason?.toString() ?: (ran > 0 ? "refused after ${ran} slice(s) had run".toString() : "refused before it ran")])
+            // As the write log's partial outcome: what the earlier slices changed was not undone.
+            if (ran > 0) row.partial = true
         }
         rows << row
     }
@@ -6774,7 +6787,7 @@ def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChec
         toolArgs = parsed as Map
     }
     if (toolArgs != null && !(toolArgs instanceof Map)) {
-        throw new IllegalArgumentException("Gateway arg 'args' must be a JSON object of the tool's arguments; got ${toolArgs instanceof List ? 'an array' : toolArgs.getClass().simpleName}.")
+        throw new IllegalArgumentException("Gateway arg 'args' must be a JSON object of the tool's arguments; got ${toolArgs instanceof List ? 'an array' : toolArgs instanceof Number ? 'a number' : toolArgs instanceof Boolean ? 'a boolean' : 'a ' + _typeName(toolArgs)}.")
     }
 
     // Option D: Pre-validate required parameters and throw a helpful error listing ALL
@@ -12550,7 +12563,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 ### hub_update_mcp_settings — bypassDeviceAllowlist (DANGEROUS escape hatch)
 
-`bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Swap and replace both verify a bypass-only id against native metadata before any native request.[[LEGACY]] The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.[[/LEGACY]]
+`bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Replace checks a bypass-only id against native metadata before any change; swap leaves that check to the hub's own swap review, which refuses an id it does not offer for swapping before anything changes.[[LEGACY]] The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.[[/LEGACY]]
 ''',
 
         virtual_devices: '''## Virtual Device Types

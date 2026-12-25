@@ -4532,6 +4532,28 @@ class MrtrContinuationSpec extends ToolSpecBase {
         rows*.error == ['command is required', 'appId must be numeric']
     }
 
+    def "recentWrites marks a write refused after slices had run as partial, and one refused before any as not"() {
+        given:
+        long t = script.now()
+        seedMrtrRecords([
+            'mrtr-abandoned-late-01': [status: 'abandoned', leafTool: 'hub_call_rule', rounds: 2, reason: 'hub_call_rule is disabled in Advanced settings',
+                startedAt: t, updatedAt: t + 2L, expiresAt: t + 60000L],
+            'mrtr-abandoned-noreason': [status: 'abandoned', leafTool: 'hub_update_app', rounds: 1,
+                startedAt: t, updatedAt: t + 1L, expiresAt: t + 60000L],
+            'mrtr-abandoned-early-01': [status: 'abandoned', leafTool: 'hub_set_native_app', reason: 'appId must be numeric',
+                startedAt: t, updatedAt: t, expiresAt: t + 60000L]])
+
+        when:
+        List rows = script._mrtrRecentOperations() as List
+
+        then:
+        rows*.tool == ['hub_call_rule', 'hub_update_app', 'hub_set_native_app']
+        rows*.status == ['finished_with_error'] * 3
+        rows*.partial == [true, true, null]
+        rows*.slices == [2, 1, 0]
+        rows*.error == ['hub_call_rule is disabled in Advanced settings', 'refused after 1 slice(s) had run', 'appId must be numeric']
+    }
+
     def "recentWrites keeps a short error whole"() {
         given:
         seedMrtrRecords([s1: [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1L, updatedAt: 2L,

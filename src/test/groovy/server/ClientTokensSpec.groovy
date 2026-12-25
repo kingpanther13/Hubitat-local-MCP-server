@@ -189,7 +189,7 @@ class ClientTokensSpec extends ToolSpecBase {
         then:
         !stateMap.clientTokens
         stateMap.nextClientTokenId == null
-        stateMap.clientTokenNotice.contains('firmware 2.5.2')
+        stateMap.clientTokenNotice.contains('the hub did not issue one. Nothing changed')
     }
 
     def "a revoke leaves no empty entry in the hub's token list, wherever the token sat"() {

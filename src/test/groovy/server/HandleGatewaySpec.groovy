@@ -294,8 +294,8 @@ class HandleGatewaySpec extends ToolSpecBase {
         where:
         label    | value | kind
         'array'  | [1]   | 'an array'
-        'false'  | false | 'Boolean'
-        'zero'   | 0     | 'Integer'
+        'false'  | false | 'a boolean'
+        'zero'   | 0     | 'a number'
     }
 
     def "Map args (existing happy path) is unaffected by the defensive parse"() {
