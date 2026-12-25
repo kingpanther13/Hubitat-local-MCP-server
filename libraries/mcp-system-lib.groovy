@@ -1769,7 +1769,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_hsm",
-            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status[[FLAT_TRIM]]; the others are sent unconfirmed[[/FLAT_TRIM]].[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
+            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status or its exit delay[[FLAT_TRIM]]; the others are sent unconfirmed[[/FLAT_TRIM]].[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
