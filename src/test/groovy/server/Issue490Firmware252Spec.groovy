@@ -829,6 +829,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         saved.path == '/hub/zwave/localBackup/download/job-9'
         saved.name == 'zwave-backup-job-9.tar.gz'
         saved.size == 4
+        r.note.contains('security keys') && r.note.contains('hub_delete_file')
     }
 
     def "local_backup_download refuses a reply that is not an archive"() {
@@ -861,6 +862,43 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.success == true
         r.importId == 'imp-7'
         up == [path: '/hub/zwave/localBackup/upload', fileName: 'net.tar.gz']
+    }
+
+    @Unroll
+    def "local_backup_import names #label"() {
+        given:
+        enableWrite()
+        def up = [:]
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> body }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> up.fileName = fileName; [success: true, importId: 'imp-8'] }
+
+        when:
+        script.toolCallZwave([action: 'local_backup_import', backupUrl: url, confirm: true])
+
+        then:
+        up.fileName == expected
+
+        where:
+        label                      | url                          | body                                     | expected
+        'a gzip by its content'          | 'https://h/x/download.php'   | ([0x1f, 0x8b, 8, 0] as byte[])           | 'zwave-backup.tar.gz'
+        'a zip by its content'           | 'https://h/dl?id=5'          | ([0x50, 0x4b, 3, 4] as byte[])           | 'zwave-backup.zip'
+        'another file by its link'       | 'https://h/x/net.bkp'        | 'NVM'.getBytes('UTF-8')                  | 'net.bkp'
+        'another file with no extension' | 'https://h/dl?id=6'          | 'NVM'.getBytes('UTF-8')                  | 'zwave-backup.bin'
+    }
+
+    def "local_backup_import fails when the hub accepts the upload but returns no importId"() {
+        given:
+        enableWrite()
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> 'NVM'.getBytes('UTF-8') }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> [success: true] }
+
+        when:
+        def r = script.toolCallZwave([action: 'local_backup_import', backupUrl: 'https://h/x/net.tar.gz', confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'The hub accepted the upload but returned no importId, so it cannot be inspected or restored.'
+        r.importId == null
     }
 
     def "local_backup_restore, firmware-service and batch flashes go through the destructive tool"() {

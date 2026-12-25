@@ -1093,20 +1093,38 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_radio_details zwave falls back to sdk_only when all zwave endpoints fail"() {
-        given: 'both zwave endpoints throw realistic hub errors (404 on older firmware)'
+    def "hub_get_radio_details zwave reports a failed details read as an error, with no older-firmware retry"() {
+        given:
         settingsMap.enableRead = true
         sharedLocation.hub = new TestHub(zwaveVersion: '7.0.0')
-        hubGet.register('/hub/zwaveDetails/json') { params -> throw new RuntimeException('404 Not Found') }
-        hubGet.register('/hub2/zwaveInfo')        { params -> throw new RuntimeException('404 Not Found') }
+        def legacyCalls = 0
+        hubGet.register('/hub/zwaveDetails/json') { params -> throw new RuntimeException('Read timed out') }
+        hubGet.register('/hub2/zwaveInfo')        { params -> legacyCalls++; '<html></html>' }
 
         when:
         def result = script.toolGetZwaveDetails([:])
 
         then:
         result.source == 'sdk_only'
-        result.note.contains('unavailable')
+        result.error == 'Z-Wave query failed: Read timed out'
+        result.note.contains('not a missing or disabled radio')
         result.zwaveVersion == '7.0.0'
+        legacyCalls == 0
+    }
+
+    def "hub_get_radio_details zwave with an empty details reply is sdk_only with no error"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(zwaveVersion: '7.0.0')
+        hubGet.register('/hub/zwaveDetails/json') { params -> '' }
+
+        when:
+        def result = script.toolGetZwaveDetails([:])
+
+        then:
+        result.source == 'sdk_only'
+        !result.containsKey('error')
+        result.note.contains('returned no Z-Wave details')
     }
 
     def "hub_get_radio_details zwave captures raw response when endpoint returns non-JSON"() {
@@ -1210,19 +1228,22 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_radio_details zigbee falls back to sdk_only when all endpoints fail"() {
-        given: 'both zigbee endpoints throw realistic hub errors'
+    def "hub_get_radio_details zigbee reports a failed details read as an error, with no older-firmware retry"() {
+        given:
         settingsMap.enableRead = true
         sharedLocation.hub = new TestHub(zigbeeChannel: 20, zigbeeId: '0xAAAA')
-        hubGet.register('/hub/zigbeeDetails/json') { params -> throw new RuntimeException('404 Not Found') }
-        hubGet.register('/hub2/zigbeeInfo')        { params -> throw new RuntimeException('404 Not Found') }
+        def legacyCalls = 0
+        hubGet.register('/hub/zigbeeDetails/json') { params -> throw new RuntimeException('500 Internal Server Error') }
+        hubGet.register('/hub2/zigbeeInfo')        { params -> legacyCalls++; '<html></html>' }
 
         when:
         def result = script.toolGetZigbeeDetails([:])
 
         then:
         result.source == 'sdk_only'
+        result.error == 'Zigbee query failed: 500 Internal Server Error'
         result.zigbeeChannel == 20
+        legacyCalls == 0
     }
 
     def "hub_get_radio_details zigbee captures raw response when endpoint returns non-JSON"() {
