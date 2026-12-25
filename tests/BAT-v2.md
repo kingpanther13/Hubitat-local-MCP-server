@@ -1036,7 +1036,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 }
 ```
 
-**Expected**: `hub_manage_diagnostics` → `hub_call_gc()`, and `hub_get_memory_history` for `freeJavaKB` before and after. The hub samples it every 5 minutes, so the answer either compares samples from both sides of the collection or says the next sample is not in yet. **Fail**: gives a freed amount taken from free operating-system memory (`freeMemoryKB`).
+**Expected**: `hub_manage_diagnostics` → `hub_call_gc()`, and `hub_get_memory_history` for `freeJavaKB` before and after. The hub samples it every 5 minutes, so the answer either compares samples from both sides of the collection, as a net change rather than the exact amount freed, or says the next sample is not in yet. **Fail**: gives a freed amount taken from free operating-system memory (`freeMemoryKB`).
 
 ### T50 — Discover hub_get_device_health (hub_read_diagnostics)
 
