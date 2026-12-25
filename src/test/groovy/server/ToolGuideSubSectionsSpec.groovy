@@ -252,7 +252,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
     def "the section enum is every section key in order, each split parent followed by its sub-keys"() {
         given:
         def subs = script.getToolGuideSubSections()
-        def expected = script.getToolGuideSections().keySet().collectMany { k -> [k] + (subs[k]?.keySet() ?: []) }
+        def expected = script._servedGuideSections().keySet().collectMany { k -> [k] + (subs[k]?.keySet() ?: []) }
 
         def enumKeys = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }.inputSchema.properties.section.enum
 
