@@ -6773,6 +6773,9 @@ def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChec
         }
         toolArgs = parsed as Map
     }
+    if (toolArgs != null && !(toolArgs instanceof Map)) {
+        throw new IllegalArgumentException("Gateway arg 'args' must be a JSON object of the tool's arguments; got ${toolArgs instanceof List ? 'an array' : toolArgs.getClass().simpleName}.")
+    }
 
     // Option D: Pre-validate required parameters and throw a helpful error listing ALL
     // of them at once (types/enums/descriptions) so a gateway-mode caller -- which sees
