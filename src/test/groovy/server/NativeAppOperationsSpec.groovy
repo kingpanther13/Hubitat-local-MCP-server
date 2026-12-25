@@ -2543,19 +2543,27 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         jsonPosts.isEmpty()
     }
 
-    def 'a stored type that is not in effect is finished without sending the change again'() {
+    @Unroll
+    def 'a stored type that is not in effect is finished without sending the change again (old name shared=#shared)'() {
         given:
         Map hub = typeHub()
         hub.stored = 175L
+        if (shared) {
+            Closure listed = pages['/hub2/userAppTypes']
+            pages['/hub2/userAppTypes'] = { -> listed() + [[id: 176, name: 'NA561 A', namespace: 'other', usedBy: []]] }
+        }
 
         when:
         Map result = run('set_type', [appTypeId: 175], 23)
 
-        then:
-        result.success && result.type == 'NA561 B'
-        !result.containsKey('previousTypeId')
+        then: 'the old type is named by the app itself, and by id when only one type has that name'
+        result.success && result.type == 'NA561 B' && result.previousType == 'NA561 A'
+        result.previousTypeId == (shared ? null : 174)
         !gets.contains('/hub/advanced/setAppType/23/175')
         hub.saves.size() == 1
+
+        where:
+        shared << [false, true]
     }
 
     @Unroll

@@ -972,6 +972,71 @@ class NativeFormsSpec extends ToolSpecBase {
         refused.message.contains('requires page')
     }
 
+    // The Periodic Schedule page of a trigger, on which Rule Machine's Done saves whatever is there.
+    private void periodicPage(List checks, String type = 'Rule-5.1') {
+        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: type], disabled: false] }
+        script.metaClass._nrHandle = { Long id -> [periodicScheduleError: { Object n -> calls << [check: n]; checks.remove(0) }] }
+        model.doneButton = false
+        model.settings = [whichPeriod2: 'Minutes']
+        model.configPage = [name: 'periodic', sections: [[input: [
+            [element: 'input', name: 'whichPeriod2', type: 'enum', options: ['Minutes', 'Hourly'], submitOnChange: true],
+            [element: 'input', name: 'everyNC2', type: 'number']
+        ]]]]
+    }
+
+    def 'Done on an unfinished Periodic Schedule is refused with the rule own message before anything is sent'() {
+        given:
+        periodicPage(['Select the number of minutes.', null])
+        def opened = open()
+        calls.clear()
+        when:
+        def refused = submit([:], '_action_previous|Done|', 'periodic')
+        then:
+        refused.success == false && refused.partial == false && refused.reopenRequired == false
+        refused.error == 'Done was not pressed, because the Periodic Schedule is not complete: Select the number of minutes.'
+        calls == [[check: '2']]
+        when: 'the page is still held, so the same caller can finish it: the fields are saved, checked, then Done'
+        calls.clear()
+        model.app.version = 5
+        def done = submit([everyNC2: 5], '_action_previous|Done|', 'periodic')
+        then:
+        done.success
+        calls.collect { it.path ?: 'check' } == ['/installedapp/update/json', 'check', '/installedapp/update/json']
+        calls[0].body['settings[everyNC2]'] == '5' && !calls[0].body.containsKey('_action_previous')
+        calls[2].body._action_previous == 'Done' && calls[2].body.version == '5'
+    }
+
+    def 'fields sent with Done are saved, and Done is not, when they leave the Periodic Schedule unfinished'() {
+        given:
+        periodicPage(['Select the number of minutes.'])
+        open()
+        calls.clear()
+        when:
+        def result = submit([everyNC2: 0], '_action_previous|Done|', 'periodic')
+        then:
+        result.success == false && result.partial && result.reopenRequired
+        result.error.endsWith('not complete: Select the number of minutes.')
+        calls.collect { it.path ?: 'check' } == ['/installedapp/update/json', 'check']
+        !calls[0].body.containsKey('_action_previous')
+    }
+
+    @Unroll
+    def 'the Periodic Schedule check is not run for #label'() {
+        given:
+        periodicPage([], type)
+        open()
+        calls.clear()
+        when:
+        def result = submit([:], control, 'periodic')
+        then:
+        result.success
+        calls*.path == ['/installedapp/update/json']
+        where:
+        label                | type       | control
+        'Cancel'             | 'Rule-5.1' | '_action_update|Cancel|'
+        'another app type'   | 'Other'    | '_action_previous|Done|'
+    }
+
     def 'a page with a next and a done page offers _action_done, posted like the other navigation after the required check'() {
         given: 'the firmware renders _action_done instead of Next when the page names both'
         model.doneButton = false

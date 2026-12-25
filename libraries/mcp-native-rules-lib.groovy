@@ -3689,8 +3689,10 @@ private Map _naSetType(Long id, Long typeId) {
         if (record.id?.toString() != id.toString()) throw new IllegalArgumentException('appId must identify an installed app')
         if (record.user != true) throw new IllegalArgumentException("App ${id} is a built-in app (${record.type}); only a user app can change its type. Nothing was changed.".toString())
         base.previousType = record.type
-        def oldType = rows.find { type -> type.usedBy?.any { it.id?.toString() == id.toString() } }?.id
-        if (oldType != null && !pending) base.previousTypeId = oldType
+        // With the change stored but not in effect, the app still names its old type, and only a unique name tells its id.
+        List oldTypes = pending ? rows.findAll { !already && it.name?.toString() == record.type?.toString() && it.id?.toString() != typeId.toString() } :
+            rows.findAll { type -> type.usedBy?.any { it.id?.toString() == id.toString() } }
+        if (oldTypes.size() == 1) base.previousTypeId = oldTypes[0].id
         if (already) return base + [success: true, type: record.type, changed: false, note: "App ${id} already has this type; nothing was changed.".toString()]
         if (!pending) {
             String answer = null

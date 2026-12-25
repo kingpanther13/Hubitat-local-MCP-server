@@ -32,6 +32,7 @@ import threading
 import time
 import urllib.parse
 from collections import Counter
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
@@ -3997,9 +3998,10 @@ class TestRunner:
             assert "could not be read: Installed app not found" in missing["error"], missing
         finally:
             if original is not None:
-                restored = self._native_app("group", {"groups": [g for g in original if g["name"] != f"{PREFIX}Group"]}, parent, tolerant=True)
-                if restored.get("success") is not True:
-                    print(f"  [WARN] the child-app groups of app {parent} were not restored: {restored}")
+                with self._teardown_step(f"restoring the child-app groups of app {parent}"):
+                    restored = self._native_app("group", {"groups": [g for g in original if g["name"] != f"{PREFIX}Group"]}, parent, tolerant=True)
+                    if restored.get("success") is not True:
+                        print(f"  [WARN] the child-app groups of app {parent} were not restored: {restored}")
             self._delete_native(app_id)
 
     SET_TYPE_APP = """definition(name: "BAT_E2E_SetType", namespace: "mcptest", author: "ci",
@@ -4136,14 +4138,17 @@ def updated() {}
             assert off.get("success") is True and off.get("config") == {} and off["previousConfig"].get("offDelayMinutes") == wanted, off
             assert not self._app_still_present(app_id), f"app {app_id} outlived turning the room off"
         finally:
-            reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
-            if reset.get("success") is not True:
-                print(f"  [WARN] Room Occupancy Lighting of room {room_id} was not turned off: {reset}")
-            self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
+            with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
+                reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
+                if reset.get("success") is not True:
+                    print(f"  [WARN] Room Occupancy Lighting of room {room_id} was not turned off: {reset}")
+            with self._teardown_step(f"deleting room {room_id}"):
+                self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
             # Turning a room on installs the parent app on a hub that had none.
-            parent = None if had_parent else next((r for r in self._installed_app_rows() if r.get("type") == parent_type), None)
-            if parent:
-                self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": int(parent["id"]), "confirm": True}})
+            with self._teardown_step(f"deleting the {parent_type} parent app"):
+                parent = None if had_parent else next((r for r in self._installed_app_rows() if r.get("type") == parent_type), None)
+                if parent:
+                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": int(parent["id"]), "confirm": True}})
 
     @test("devices")
     def test_get_device(self) -> None:
@@ -6747,6 +6752,16 @@ def updated() {}
     def _untrack_native_app(self, app_id) -> None:
         if str(app_id) in self.created_native_app_ids:
             self.created_native_app_ids.remove(str(app_id))
+
+    @staticmethod
+    @contextmanager
+    def _teardown_step(what: str):
+        """One cleanup step in a finally: a failure is printed, never raised, so the test keeps its own result
+        and the next step still runs. Nothing is sent again."""
+        try:
+            yield
+        except (McpError, requests.RequestException) as exc:
+            print(f"  [WARN] (cleanup) {what} failed: {exc}")
 
     def _native_app(self, operation: str, args: dict, app_id: Any = None, *,
                     refused: bool = False, tolerant: bool = False) -> dict:
@@ -9615,7 +9630,7 @@ def updated() {}
             copies.append(str(scene))
             self.created_native_app_ids.append(str(scene))
             named = f"{PREFIX}SceneCopy_{_run_artifact_suffix()}"
-            clone = self.client.call_tool("hub_clone_native_app", {"appId": scene, "newName": named, "confirm": True})
+            clone = self.client.call_tool_result("hub_clone_native_app", {"appId": scene, "newName": named, "confirm": True})
             if clone.get("newAppId"):
                 copies.append(str(clone["newAppId"]))
                 self.created_native_app_ids.append(copies[-1])
@@ -9627,14 +9642,14 @@ def updated() {}
             assert "has 1 child device(s): " in str(refused.get("error")), refused
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": scene, "force": True, "confirm": True})
             assert deleted.get("success") is True and "1 child device(s): " in deleted["note"], deleted
-            restored = self.client.call_tool("hub_restore_backup", {
+            copies.remove(str(scene))
+            self._untrack_native_app(scene)
+            restored = self.client.call_tool_result("hub_restore_backup", {
                 "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
             if restored.get("ruleId"):
                 copies.append(str(restored["ruleId"]))
                 self.created_native_app_ids.append(copies[-1])
             assert restored.get("success") is True and "A device the app made again has a new id" in restored["note"], restored
-            copies.remove(str(scene))
-            self._untrack_native_app(scene)
             # A rule from hub_set_native_app has no actions page state yet; its first hub_set_rule edit still lands.
             bare = self._native_app("create", {"appType": "rule_machine", "name": f"{PREFIX}BareRule"}).get("appId")
             assert bare, "the rule create returned no appId"
@@ -9679,10 +9694,8 @@ def updated() {}
         finally:
             for app in [source, *copies]:
                 self._delete_native(app)
-            try:
+            with self._teardown_step(f"deleting {large_file}"):
                 self.client.call_tool("hub_delete_file", {"fileName": large_file, "confirm": True})
-            except McpToolError as exc:
-                print(f"  (cleanup) {large_file} was not deleted: {exc}")
 
     @test("native_apps")
     def test_call_rule_multi_id_aggregates_per_rule(self) -> None:
@@ -10202,6 +10215,10 @@ def updated() {}
                 "steps": [self._rm_step(form, fields={daily["name"]: "2026-01-01T08:00:00.000-0500"})]}})
             assert daily["name"] in self._rm_refused(stale) and not stale.get("partial"), stale
             form = self._rm_submit(app_id, form, fields={frequency["name"]: "Cron String"})
+            # Done would save an unfinished schedule as an empty trigger, so it is refused with the rule's own message.
+            early = self._rm_call({"operation": "form", "ruleId": app_id, "confirm": True, "args": {
+                "steps": [self._rm_step(form, control=self._rm_control(form, name="_action_previous"))]}})
+            assert "the Periodic Schedule is not complete: Enter a Cron string." in self._rm_refused(early) and not early.get("partial"), early
             cron = next(row for row in form["fields"] if row["name"].startswith("cronStr"))
             form = self._rm_form(app_id, self._rm_step(form, fields={cron["name"]: "0 0/5 * * * ?"}))
             form = self._rm_submit(app_id, form, control=self._rm_control(form, name="_action_previous"))
@@ -14735,7 +14752,7 @@ def updated() {}
             deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {
                 "tool": "hub_delete_native_app", "args": {"appId": app_id, "confirm": True}})
             assert deleted.get("success") is True, deleted
-            restored = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
+            restored = self.client.call_tool_result("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
                 "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True}})
             self._untrack_native_app(app_id)
             app_id = restored.get("ruleId") or app_id
@@ -19505,8 +19522,10 @@ def updated() {}
                         raise AssertionError(f"a client without hub_delete_native_app turned the room off: {allowed}")
                     assert self._app_still_present(room_app), f"the refused call deleted app {room_app}"
                 finally:
-                    self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
-                    self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
+                    with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
+                        self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
+                    with self._teardown_step(f"deleting room {room_id}"):
+                        self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
             finally:
                 manage({"action": "revoke", "clientId": writer["clientId"]})
             # A client token always reads credentials and access tokens redacted, so includeStatus says so
