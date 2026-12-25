@@ -17530,6 +17530,15 @@ def updated() {}
             f"activeAlerts must list the hub's alerts: {redact_hub_payload(alerts, 'activeAlerts')}"
 
     @test("system_tools")
+    def test_force_garbage_collection(self) -> None:
+        result = self.client.call_tool("hub_manage_diagnostics", {
+            "tool": "hub_call_gc",
+        })
+        assert result.get("success") is True and result.get("reply") == "DONE", f"hub_call_gc: {result}"
+        assert "freeJavaKB" in result.get("note", ""), f"No pointer to the Java memory history: {result}"
+        assert "memoryReclaimed" not in result and "deltaKB" not in result, f"Claims freed memory: {result}"
+
+    @test("system_tools")
     def test_get_memory_history_with_limit(self) -> None:
         """Verify limit parameter works (v0.9.0 fix for response-too-large)."""
         result = self.client.call_tool("hub_manage_diagnostics", {

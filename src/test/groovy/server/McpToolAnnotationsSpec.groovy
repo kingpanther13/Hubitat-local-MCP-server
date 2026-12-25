@@ -126,7 +126,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_update_mcp_settings',
             'hub_delete_captured_state',
             'hub_delete_logs',
-            'hub_create_backup',
+            'hub_create_backup', 'hub_call_gc',
             'hub_reboot', 'hub_shutdown', 'hub_delete_device',
             'hub_set_zwave', 'hub_set_zigbee',
             'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
@@ -179,7 +179,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_manage_code',          // install/update/delete code
             'hub_manage_devices',            // hub_call_device_command, hub_call_device_swap, hub_update_device
             'hub_manage_logs',               // hub_delete_logs, hub_set_log_level
-            'hub_manage_diagnostics',        // hub_delete_captured_state
+            'hub_manage_diagnostics',        // hub_call_gc, hub_delete_captured_state
             'hub_manage_radio',              // hub_set_zwave/zigbee, hub_call_zwave/zigbee/matter
             'hub_manage_files',              // hub_write_file, hub_delete_file
             'hub_manage_native_rules_and_apps', // create/update/delete/run native rules
@@ -266,7 +266,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def "hub_manage_diagnostics is labelled by its visible sub-tools (legacy engine #legacy, Write #write)"() {
-        // Its one write, hub_delete_captured_state, is a legacy tool: hidden by either setting.
+        // hub_call_gc keeps it a write gateway without the legacy engine; Write off hides both of its writes.
         given:
         settingsMap.remove('useGateways')
         settingsMap.enableCustomRuleEngine = legacy
@@ -283,8 +283,9 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         where:
         legacy | write || readOnly
         true   | true  || false
+        false  | true  || false
         true   | false || true
-        false  | true  || true
+        false  | false || true
     }
 
     def "every name in getIdempotentWriteToolNames() resolves to a real WRITE tool"() {
@@ -351,7 +352,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             // hub_set_variable(increment) adds again on a retry; a hub restore reboots again.
             'hub_set_variable', 'hub_restore_backup',
             'hub_create_backup',
-            'hub_reboot', 'hub_shutdown', 'hub_update_firmware',
+            'hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_call_gc',
             'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
             'hub_manage_virtual_device', 'hub_manage_mode',
             'hub_set_system_settings',
@@ -529,6 +530,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_delete_logs', 'hub_set_log_level',
             'hub_create_backup',
             'hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_delete_device',
+            'hub_call_gc',
             'hub_set_zwave', 'hub_set_zigbee',
             'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
             'hub_manage_virtual_device', 'hub_update_device', 'hub_create_device',
@@ -573,7 +575,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         names.size() == (names as Set).size()
 
         and: 'no chunk dropped — the full surface is present (bump on intentional add/remove)'
-        names.size() == 107
+        names.size() == 108
 
         and: 'sentinels from the first and last chunks survive the concatenation chain'
         names.contains('hub_list_devices')   // first chunk

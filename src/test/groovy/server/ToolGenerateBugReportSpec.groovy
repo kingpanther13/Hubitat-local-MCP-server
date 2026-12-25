@@ -415,7 +415,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         sharedLocation.hub = new TestHub()
         childAppsList << new TestChildApp(id: 1L, label: 'Rule A')
         settingsMap.enableWrite = false
-        settingsMap.disabled_tools = ['hub_get_custom_rule', 'hub_set_log_level']
+        settingsMap.disabled_tools = ['hub_get_custom_rule', 'hub_call_gc']
         seedLogs([])
 
         when:
@@ -423,7 +423,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
         then:
         !['custom rule', 'custom_rule', 'captured', 'Loop guard'].any { report.toLowerCase().contains(it.toLowerCase()) }
-        report.contains('- **Disabled tools:** hub_set_log_level')
+        report.contains('- **Disabled tools:** hub_call_gc')
         report.contains('**Native Rule Machine')
     }
 

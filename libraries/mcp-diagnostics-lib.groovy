@@ -1,4 +1,4 @@
-library(name: "McpDiagnosticsLib", namespace: "mcp", author: "kingpanther13", description: "Diagnostics + maintenance tool implementations (hub logs/performance/jobs/metrics/memory/radio/device-health/Z-Wave repair/captured states) for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
+library(name: "McpDiagnosticsLib", namespace: "mcp", author: "kingpanther13", description: "Diagnostics + maintenance tool implementations (hub logs/performance/jobs/metrics/memory/radio/device-health/GC/Z-Wave repair/captured states) for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
 // Radio-details dispatch helper. Extracted from the executeTool switch so the
 // case body is a plain method call: a bare `{ ... }` block right after a
@@ -2059,6 +2059,28 @@ def toolGetMemoryHistory(args) {
     return result
 }
 
+// The hub answers {"message":"DONE"}. Free OS memory cannot show a collection (the Java heap keeps what it
+// reserved), so no before/after reading is taken here.
+def toolForceGarbageCollection(args) {
+    String reply
+    try {
+        reply = hubInternalGet("/hub/forceGC")?.toString()?.trim()
+    } catch (Exception e) {
+        mcpLogError("monitoring", "/hub/forceGC failed", e)
+        return [success: false, error: "The garbage collection request failed: ${e.message ?: e.class.simpleName}", note: "The hub may still have run it. Calling again is safe."]
+    }
+    def parsed = null
+    try { parsed = new groovy.json.JsonSlurper().parseText(reply ?: "") } catch (Exception ignored) { }
+    if (parsed instanceof Map && parsed.message != null) reply = parsed.message.toString()
+    if (reply != "DONE") {
+        mcpLog("warn", "monitoring", "hub_call_gc: the hub did not confirm the collection: ${reply ?: 'empty reply'}")
+        return [success: false, reply: reply, error: "The hub did not confirm the garbage collection: ${reply ?: 'empty reply'}", note: "Calling again is safe."]
+    }
+    mcpLog("info", "monitoring", "hub_call_gc: ${reply}")
+    return [success: true, reply: reply, timestamp: formatTimestamp(now()),
+            note: "To see the effect, compare freeJavaKB in hub_get_memory_history before and after this time; the hub samples it every 5 minutes. Free operating-system memory (freeMemoryKB) does not show it."]
+}
+
 // GET /hub/reliability/checkins is the Troubleshooting Center's only read; its other endpoints
 // (snooze, exclude, settings save, device test) change the hub and stay in the hub UI.
 private Map _troubleshootingCenter(Number resolvedSinceHours = null) {
@@ -3435,6 +3457,14 @@ def _getAllToolDefinitions_partDiagnostics() {
             ]
         ],
         [
+            name: "hub_call_gc",
+            description: "Force a Java garbage collection on the hub. Returns the hub's answer, not the memory freed: for that compare freeJavaKB in hub_get_memory_history before and after (sampled every 5 minutes). Non-destructive but may cause a brief pause.[[FLAT_TRIM]] Requires the Write master.[[/FLAT_TRIM]]",
+            inputSchema: [
+                type: "object",
+                properties: [:]
+            ]
+        ],
+        [
             name: "hub_set_zwave",
             description: "Configure the Z-Wave radio[[FLAT_TRIM]]: enable/disable it, set region and long-range channel, or switch between the legacy and Z-Wave JS stacks (reboots the hub)[[/FLAT_TRIM]]. Read current values with hub_get_radio_details(radio='zwave').[[FLAT_TRIM]] Requires Write master.[[/FLAT_TRIM]]",
             inputSchema: [
@@ -3613,6 +3643,7 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_delete_logs: [title: "Delete Logs", summary: "Clear the MCP log or the hub's past logs, delete scheduled jobs, or reset app or device runtime statistics."],
         hub_get_metrics: [title: "Get Hub Metrics", summary: "Hub metrics with CSV trend history."],
         hub_get_memory_history: [title: "Get Memory History", summary: "Free-memory and CPU-load history with summary stats."],
+        hub_call_gc: [title: "Force Garbage Collection", summary: "Force a Java garbage collection on the hub."],
         hub_get_device_health: [title: "Get Device Health", summary: "Read Troubleshooting Center findings, ping LAN hosts or the gateway, run traceroute/speedtest, or blink the hub LED."],
         hub_get_radio_details: [title: "Get Radio Details", summary: "Radio details, topology, node state, status, channel scan, SmartStart, firmware, Zigbee activity, Z-Wave backup jobs."],
         hub_set_zwave: [title: "Set Z-Wave Radio", summary: "Enable/disable the Z-Wave radio, set region and long-range channel, or switch to or from Z-Wave JS."],

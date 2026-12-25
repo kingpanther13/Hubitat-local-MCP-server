@@ -15,6 +15,7 @@ import support.ToolSpecBase
  *
  * - toolGetHubPerformance   -> hub_get_metrics
  * - toolGetMemoryHistory    -> hub_get_memory_history
+ * - toolForceGarbageCollection -> hub_call_gc
  * - toolDeviceHealthCheck   -> hub_get_device_health (incl. the Troubleshooting Center:
  *                              includeTroubleshooting, resolvedSinceHours; a call with no
  *                              option is refused, and the removed staleHours, includeHealthy
@@ -818,6 +819,90 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.entries == []
         result.summary.message.contains('No memory history')
         result.activeAlerts == [[key: 'HUB_LOW_MEMORY', message: 'Hub is low on memory']]
+    }
+
+    // -------- toolForceGarbageCollection --------
+
+    def "hub_call_gc throws when the Write master is disabled"() {
+        given: 'hub_call_gc is a write (not in getReadOnlyToolNames), so the Write master gates it'
+        settingsMap.enableWrite = false
+
+        when:
+        script.executeTool('hub_call_gc', [:])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('Write tools are disabled')
+    }
+
+    def "hub_call_gc returns the hub's answer and reads no operating-system memory"() {
+        given:
+        hubGet.register('/hub/forceGC') { params -> '{"message":"DONE"}' }
+
+        when:
+        def result = script.toolForceGarbageCollection([:])
+
+        then:
+        hubGet.calls*.path == ['/hub/forceGC']
+        result.keySet() == ['success', 'reply', 'timestamp', 'note'] as Set
+        result.success == true
+        result.reply == 'DONE'
+        result.note.contains('freeJavaKB in hub_get_memory_history')
+    }
+
+    @spock.lang.Unroll
+    def "hub_call_gc via dispatch returns the hub's answer (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        hubGet.register('/hub/forceGC') { params -> '{"message":"DONE"}' }
+
+        when:
+        def response = mcpDriver.callTool('hub_call_gc', [:])
+
+        then:
+        response.error == null
+        !response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.success == true
+        inner.reply == 'DONE'
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_call_gc reports a failure when the hub answers '#body'"() {
+        given:
+        hubGet.register('/hub/forceGC') { params -> body }
+
+        when:
+        def result = script.toolForceGarbageCollection([:])
+
+        then:
+        result.success == false
+        result.reply == reply
+        result.error == "The hub did not confirm the garbage collection: ${shown}"
+
+        where:
+        body                  || reply            | shown
+        ''                    || ''               | 'empty reply'
+        '{"message":"BUSY"}'  || 'BUSY'           | 'BUSY'
+        '<html>Login</html>'  || '<html>Login</html>' | '<html>Login</html>'
+    }
+
+    def "hub_call_gc is an error result when the request fails"() {
+        given:
+        hubGet.register('/hub/forceGC') { params -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def response = mcpDriver.callTool('hub_call_gc', [:])
+
+        then:
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error == 'The garbage collection request failed: Read timed out'
+        inner.note.contains('Calling again is safe')
     }
 
     // -------- toolDeviceHealthCheck --------

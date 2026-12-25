@@ -144,21 +144,21 @@ class ToolDisplayMetaSpec extends ToolSpecBase {
         settingsMap.enableCustomRuleEngine = true
         (scriptStaticField('TOOL_SEARCH_INDEX') as Map).clear()
         Map meta = script.getToolDisplayMeta()
-        script.metaClass.getToolDisplayMeta = { -> meta + [hub_call_destructive_ops: (meta.hub_call_destructive_ops as Map) + [title: 'Destructive Hub Ops Quokka']] }
+        script.metaClass.getToolDisplayMeta = { -> meta + [hub_call_gc: (meta.hub_call_gc as Map) + [title: 'Force Garbage Collection Quokka']] }
 
         when: 'a query phrased like the friendly name, not the bare name'
-        def result = script.toolSearchTools([query: 'destructive hub ops', maxResults: 5])
+        def result = script.toolSearchTools([query: 'force garbage collection', maxResults: 5])
 
         then: 'the corpus was enriched with titles and the arcane bare name ranks'
         (scriptStaticField('TOOL_SEARCH_INDEX') as Map).corpus.every { it.title }
-        result.results*.tool.contains('hub_call_destructive_ops')
+        result.results*.tool.contains('hub_call_gc')
 
         and: 'results surface the friendly title alongside the bare name'
-        result.results.find { it.tool == 'hub_call_destructive_ops' }.title == 'Destructive Hub Ops Quokka'
+        result.results.find { it.tool == 'hub_call_gc' }.title == 'Force Garbage Collection Quokka'
 
         and: 'the TITLE itself is tokenized into the BM25 doc: "quokka" is only in the title'
         def corpus = (scriptStaticField('TOOL_SEARCH_INDEX') as Map).corpus
-        def idx = corpus.findIndexOf { it.name == 'hub_call_destructive_ops' }
+        def idx = corpus.findIndexOf { it.name == 'hub_call_gc' }
         idx >= 0
         (scriptStaticField('TOOL_SEARCH_INDEX') as Map).tokens[idx].contains('quokka')
     }
@@ -219,9 +219,6 @@ class ToolDisplayMetaSpec extends ToolSpecBase {
         // The stored disabled_gateways/disabled_tools settings are matched by bare
         // name in getEffectiveDisabledTools() -- a swapped key/label map would
         // silently break every existing override. Pin keys AND label format.
-        given: 'the legacy engine included: its tool is the only write in hub_manage_diagnostics'
-        settingsMap.enableCustomRuleEngine = true
-
         when:
         def opts = script.buildOverrideOptions()
         def gwConfig = script.getGatewayConfig()
