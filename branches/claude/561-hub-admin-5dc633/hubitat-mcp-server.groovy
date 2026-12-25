@@ -2,9 +2,9 @@
  * MCP Rule Server for Hubitat
  *
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
- * with a built-in custom rule engine for creating automations via Claude.
+ * and lets AI assistants control devices and create automations.
  *
- * Version: 6.1.4 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.2.0 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -72,7 +72,7 @@ definition(
     name: "MCP Rule Server",
     namespace: "mcp",
     author: "kingpanther13",
-    description: "MCP Server with Custom Rule Engine for Hubitat",
+    description: "MCP Server for Hubitat",
     category: "Automation",
     iconUrl: "",
     iconX2Url: "",
@@ -207,8 +207,9 @@ private String _requireDashboardId(rawId, String param, String verbNote) {
     if (!s) {
         throw new IllegalArgumentException("${param} is required (the dashboard id${verbNote}). Call hub_list_dashboards to find it.")
     }
-    if (!(s ==~ /\d+/)) {
-        throw new IllegalArgumentException("${param} must be a numeric dashboard id; got '${rawId}'. Call hub_list_dashboards to find it.")
+    if (!(s ==~ /\d+/) || !s.isInteger()) {
+        String problem = (s ==~ /\d+/) ? "is too large for a dashboard id" : "must be a numeric dashboard id"
+        throw new IllegalArgumentException("${param} ${problem}; got '${rawId}'. Call hub_list_dashboards to find it.")
     }
     return s
 }
@@ -364,6 +365,7 @@ private Map _dashboardConfigFromApp(String id) {
     }
 }
 def toolCreateDashboard(args) {
+    _requireDashboardPins(args?.options)
     return _dashboardFailureNote(_createDashboard(args ?: [:]))
 }
 private Map _createDashboard(Map args) {
@@ -386,11 +388,12 @@ private Map _createDashboard(Map args) {
         return [success: false, outcomeUnknown: true, error: "Failed to confirm dashboard creation: ${e.message}",
                 note: "A dashboard may have been created. Inspect hub_list_dashboards before retrying; retrying blindly may create a duplicate."]
     }
-    return created.success == true ? _applyEasyCreateOnlyOffSettings(created, q) : created
+    return created.success == true ? _applyEasyCreateIgnoredSettings(created, q) : created
 }
-private Map _applyEasyCreateOnlyOffSettings(Map created, Map q) {
+private Map _applyEasyCreateIgnoredSettings(Map created, Map q) {
     def off = ["showEdit", "showNavigation"].findAll { q.get(it) == "false" }
-    if (!off) return created
+    def ignored = off + (q.navigationSelection ? ["navigationSelection"] : [])
+    if (!ignored) return created
     String failure = null
     if (created.id == null) {
         failure = "the create answer carried no dashboard id"
@@ -403,9 +406,18 @@ private Map _applyEasyCreateOnlyOffSettings(Map created, Map q) {
             failure = e.message
         }
     }
-    if (failure == null) return created + [offAfterCreate: off]
-    def warnings = (created.warnings ?: []) + ["The dashboard was created with ${off.join(' and ')} on: the hub's create turns ${off.size() == 1 ? 'it' : 'them'} on, and the follow-up update that turns ${off.size() == 1 ? 'it' : 'them'} off failed (${failure}). Set ${off.size() == 1 ? 'it' : 'them'} with hub_update_dashboard."]
+    if (failure == null) return _warnDroppedNavigation(created + (off ? [offAfterCreate: off] : [:]), q.navigationSelection)
+    def warnings = (created.warnings ?: []) + ["The dashboard was created, but ${ignored.join(' and ')} may not have taken effect: the hub's create ignores that, and the follow-up update that sets it failed (${failure}). Set it with hub_update_dashboard."]
     return created + [warnings: warnings]
+}
+private Map _warnDroppedNavigation(Map result, String sent) {
+    if (!sent || result.success != true) return result
+    def out = _readDashboards().out
+    if (out.success == false || out.partial) return result
+    def known = ["0"] + (out.dashboards ?: []).collect { it.id?.toString() }
+    def dropped = (sent.split(",") as List).findAll { !(it in known) }
+    if (!dropped || !(result.id?.toString() in known)) return result
+    return result + [warnings: (result.warnings ?: []) + ["navigationSelection ${dropped.join(', ')} is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards."]]
 }
 private void _requireUnprotectedEasyDashboardParent() {
     def protectedIds = _protectedAppIds()
@@ -562,7 +574,7 @@ private Map _copyDashboard(Map args) {
     }
     _requireDashboardDevicesSelected(src.deviceIds, "a copy of dashboard ${sourceId}", "authorize")
     def opts = [:]
-    (_dashboardTileKeys() + ["theme", "navigationSelection", "dashboardPin", "hsmPin", "localOnly"]).each { k ->
+    _dashboardOptionKeys().each { k ->
         if (src.containsKey(k)) opts.put(k, src.get(k))
     }
     def created = _createDashboard([name: name, deviceIds: src.deviceIds, options: opts])
@@ -601,24 +613,31 @@ private Map _copyLegacyDashboard(String sourceId, Map src, String name) {
     def newId = created.id.toString()
     def status = _dashboardStatus(newId)
     String saveError
+    List notStored = []
     if (status?.legacy == true && status.accessToken) {
         try {
             def post = _legacyLayoutPost(newId, status.accessToken, new LinkedHashMap(src.layout as Map))
             if (!post.sent) saveError = "Could not mint a dashboard requestToken (the dashboard page render failed), so the layout was not saved."
             else if (post.saved == null) saveError = "the layout endpoint did not echo a saved layout (outcome unconfirmed)"
-        } catch (Exception e) { saveError = e.message }
+            else notStored = _layoutFieldsNotStored(src.layout as Map, post.saved as Map)
+        } catch (Exception e) {
+            mcpLogError("dashboard", "legacy copy layout save failed", e)
+            saveError = e.message ?: e.toString()
+        }
     } else {
         saveError = "the new dashboard's access token was unreadable"
     }
     if (saveError) {
         return [success: false, id: newId, sourceId: sourceId, type: "legacy",
                 error: "Copy ${newId} was created but its layout could not be written: ${saveError}",
-                note: "Re-apply with hub_update_dashboard(dashboardId=${newId}, layout=<the layout from hub_get_dashboard(dashboardId=${sourceId})>)."]
+                note: "Re-apply with hub_update_dashboard(dashboardId=${newId}, layout=<the layout from hub_get_dashboard(dashboardId=${sourceId})>). It names any field the copy cannot take, such as the PINs; leave out a key it refuses as unknown."]
     }
     def out = [success: true, id: newId, sourceId: sourceId, type: "legacy",
                message: "Copied legacy dashboard ${sourceId} with its devices and layout into a new dashboard (${newId})."]
     if (created.name) out.name = created.name
-    if (created.warnings) out.warnings = created.warnings
+    def warnings = (created.warnings ?: []) as List
+    if (notStored) warnings << "The copy did not take ${notStored.join(', ')} from the source. ${_notStoredHelp()}".toString()
+    if (warnings) out.warnings = warnings
     return out
 }
 def toolUpdateDashboard(args) {
@@ -655,10 +674,14 @@ private Map _updateDashboardLocked(String updateId, Map args) {
     if (!args.name?.toString()?.trim()) {
         throw new IllegalArgumentException("name is required. Update REPLACES the dashboard's config wholesale (there is no server-side read-merge), so pass the full desired config every time.")
     }
+    if (args.options instanceof Map && args.options.showTutorial != null) {
+        throw new IllegalArgumentException("options.showTutorial applies only when a dashboard is created: the hub ignores it on an update. Leave it out. Nothing was changed.")
+    }
+    _requireDashboardPins(args.options)
     def deviceCsv = _dashboardDeviceCsv(args.deviceIds, true)
     String pinMarker = _appConfigRedactedMarker()
     args = [:] + args
-    def opts = (args.options instanceof Map) ? args.options.findAll { k, v -> !(k in ["dashboardPin", "hsmPin"] && v?.toString() == pinMarker) } : [:]
+    def opts = _dashboardOptionsArg(args.options).findAll { k, v -> !(k in ["dashboardPin", "hsmPin", "localOnly"] && (v == null || v.toString() == pinMarker)) }
     def kept = ["dashboardPin", "hsmPin", "localOnly"].findAll { k -> !opts.containsKey(k) }
     boolean selectionGate = _mcpAuthorizedIds(getChildDevices() ?: []) != null
     def cur = (kept || selectionGate) ? _dashboardConfigFromApp(updateId) : null
@@ -690,7 +713,7 @@ private Map _updateDashboardLocked(String updateId, Map args) {
             }
             result.note = "Update applied, but the current config couldn't be read to keep the omitted settings: ${lost.join(', and ')}. Re-set them with another update if needed."
         }
-        return result
+        return _warnDroppedNavigation(result, q.navigationSelection)
     } catch (Exception e) {
         mcpLogError("dashboard", "update dashboard failed", e)
         return [success: false, error: "Failed to update dashboard: ${e.message}", note: "The dashboard may be unchanged; verify with hub_get_dashboard."]
@@ -725,13 +748,15 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
             return failed("The dashboard's access token could not be read from its app state, so its layout endpoint is unreachable. Nothing was changed.",
                 "Open the dashboard app page once (or reset its token) and retry.")
         }
+        Map current = null
+        try { current = _legacyLayoutFetch(id, status.accessToken) } catch (Exception e) {
+            mcpLogError("dashboard", "legacy layout read-before-edit failed", e)
+        }
         if (hasWholesale) {
             newLayout = new LinkedHashMap(args.layout as Map)
+            if (current != null) _requireKnownKeys(newLayout, "layout", "key", _legacyLayoutKeys(current))
+            else warnings << "The current layout could not be read, so the keys of the layout sent were not checked."
         } else {
-            Map current = null
-            try { current = _legacyLayoutFetch(id, status.accessToken) } catch (Exception e) {
-                mcpLogError("dashboard", "legacy layout read-before-edit failed", e)
-            }
             if (current == null) {
                 return failed("Could not read the current layout to apply the edits. Nothing was changed.", "Retry; if it persists, check hub connectivity." + _lanAccessHint(status))
             }
@@ -784,10 +809,29 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
         applied.addAll(hasWholesale ? ["layout"] : ["removeTileIds", "updateTiles", "addTiles", "setOptions"].findAll { it in granular })
         out.tileCount = saved.tiles.size()
         out.layout = saved
+        def notStored = _layoutFieldsNotStored(hasWholesale ? newLayout : (args.setOptions ?: [:]), saved)
+        if (notStored) {
+            out.success = false
+            out.error = "The hub kept its own value for ${notStored.join(', ')}. The other layout fields sent were stored; the returned layout shows the tiles as saved."
+            out.note = _notStoredHelp()
+        }
+        if (hasWholesale && !hasName && newLayout.name != null && newLayout.name?.toString() != saved.name?.toString()) {
+            warnings << "layout.name was ignored: the dashboard name is its app label; pass the top-level name arg to change it."
+        }
     }
     out.applied = applied
     if (warnings) out.warnings = warnings
     return out
+}
+private List _layoutFieldsNotStored(Map sent, Map saved) {
+    return sent.findAll { k, v ->
+        if (k in ["tiles", "name"]) return false
+        def kept = saved.get(k)
+        return v?.toString() == _appConfigRedactedMarker() ? !kept : (kept != v && kept?.toString() != v?.toString())
+    }.keySet() as List
+}
+private String _notStoredHelp() {
+    return "Set the PINs, lanRefresh and readOnly with hub_set_native_app(operation='update', appId=<dashboardId, as a number>, args={fields: {...}}, confirm=true): the fields are hsmPin and modesPin (the PIN itself, not the hash a layout holds), lanRefresh, and dbReadOnly for readOnly. tempScale follows the hub's temperature scale. For any other field, the hub did not accept the value."
 }
 private Map _applyLegacyLayoutOps(Map current, Map args, Map status, List warnings) {
     def layout = new LinkedHashMap(current)
@@ -852,25 +896,28 @@ private Map _applyLegacyLayoutOps(Map current, Map args, Map status, List warnin
         if (!(args.setOptions instanceof Map)) {
             throw new IllegalArgumentException("setOptions must be an object of top-level layout fields (e.g. cols, rows, bgColor, iconSize, fontSize, gridGap, roundedCorners).")
         }
-        args.setOptions.each { k, v ->
-            def key = k?.toString()
-            if (key == "tiles") throw new IllegalArgumentException("setOptions cannot replace tiles; use addTiles / updateTiles / removeTileIds (or a wholesale layout).")
-            if (key == "name") throw new IllegalArgumentException("The dashboard name is its app label; pass the top-level name arg, not setOptions.name.")
-            layout.put(key, v)
-        }
+        if (args.setOptions.containsKey("tiles")) throw new IllegalArgumentException("setOptions cannot replace tiles; use addTiles / updateTiles / removeTileIds (or a wholesale layout).")
+        if (args.setOptions.containsKey("name")) throw new IllegalArgumentException("The dashboard name is its app label; pass the top-level name arg, not setOptions.name.")
+        _requireKnownKeys(args.setOptions, "setOptions", "key", _legacyLayoutKeys(current) - ["tiles", "name"])
+        layout.putAll(args.setOptions)
     }
     layout.tiles = tiles
     return layout
 }
 private List _legacyTileKeys() {
-    return ["id", "template", "device", "col", "row", "colSpan", "rowSpan", "templateExtra",
-            "globalVar", "linkName", "bgImage", "hideUnit", "refreshInterval"]
+    return "id,template,device,col,row,colSpan,rowSpan,templateExtra,globalVar,linkName,bgImage,hideUnit,refreshInterval".tokenize(",")
+}
+private List _legacyLayoutKeys(Map current) {
+    return ((current.keySet() as List) +
+            "iconSize,hideLabels,hideIconText,hideTextShadow,hideEvents,hide3dot,goBack,dateFormat,background,customCSS".tokenize(",")).unique()
 }
 private void _requireKnownTileKeys(Map spec, String op) {
-    def allowed = _legacyTileKeys()
+    _requireKnownKeys(spec, op, "tile key", _legacyTileKeys())
+}
+private void _requireKnownKeys(Map spec, String op, String what, List allowed) {
     def unknown = spec.keySet().collect { it?.toString() }.findAll { !(it in allowed) }
     if (unknown) {
-        throw new IllegalArgumentException("${op}: unknown tile key${unknown.size() == 1 ? '' : 's'} ${unknown.join(', ')}. Allowed keys: ${allowed.join(', ')}.")
+        throw new IllegalArgumentException("${op}: unknown ${what}${unknown.size() == 1 ? '' : 's'} ${unknown.join(', ')}. Allowed keys: ${allowed.join(', ')}.")
     }
 }
 private Integer _tileIdOf(tile) {
@@ -958,7 +1005,10 @@ private List _dashboardChangedDeviceIds(Collection current, Collection next) {
     return (nxt.findAll { !cur.contains(it) } + cur.findAll { !nxt.contains(it) }).unique()
 }
 private List _dashboardTileKeys() {
-    return ["showModeTile", "showClockTile", "showCalendarTile", "showHSMTile", "showEdit", "showNavigation", "showTutorial"]
+    return "showModeTile,showClockTile,showCalendarTile,showHSMTile,showEdit,showNavigation,showTutorial".tokenize(",")
+}
+private List _dashboardOptionKeys() {
+    return _dashboardTileKeys() + ["theme", "navigationSelection", "dashboardPin", "hsmPin", "localOnly"]
 }
 private Map _summarizeDashboard(Map raw) {
     def out = [
@@ -1017,20 +1067,20 @@ private _dashboardPublic(result) {
     if (!_redactsCredentials()) return result
     if (result instanceof Map) {
         return result.collectEntries { k, v ->
-            [(k): (k in ["dashboardPin", "hsmPin"] && v != null && v.toString()) ? _appConfigRedactedMarker() : _dashboardPublic(v)]
+            [(k): (k in ["dashboardPin", "hsmPin", "modesPin"] && v != null && v.toString()) ? _appConfigRedactedMarker() : _dashboardPublic(v)]
         }
     }
     if (result instanceof List) return result.collect { _dashboardPublic(it) }
     return result
 }
 private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
-    def opts = (args.options instanceof Map) ? args.options : [:]
+    def opts = _dashboardOptionsArg(args.options)
     def opt = { String k -> opts.get(k) }
     def q = [name: args.name.toString(), deviceIds: deviceCsv]
     _dashboardTileKeys().each { k ->
         def v = opt(k)
         if (v == null && k in ["showEdit", "showNavigation"]) v = true
-        q.put(k, (v == true || v?.toString()?.toLowerCase() == "true") ? "true" : "false")
+        q.put(k, _dashboardToggle(k, v))
     }
     ["dashboardPin", "hsmPin"].each { k ->
         def v = opt(k)
@@ -1040,10 +1090,32 @@ private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
         q.put(k, v != null ? v.toString() : "")
     }
     def localOnly = opt("localOnly")
-    if (localOnly != null) q.localOnly = (localOnly == true || localOnly.toString().toLowerCase() == "true") ? "true" : "false"
+    if (localOnly != null) q.localOnly = _dashboardToggle("localOnly", localOnly)
     q.navigationSelection = _dashboardNavSelectionCsv(opt("navigationSelection"))
+    if (!(q.navigationSelection ==~ /(\d+(,\d+)*)?/)) {
+        throw new IllegalArgumentException("options.navigationSelection must be dashboard ids, as an array or comma-separated (got '${opt("navigationSelection")}').")
+    }
     q.theme = _dashboardTheme(opt("theme"))
     return q
+}
+private void _requireDashboardPins(options) {
+    ["dashboardPin", "hsmPin"].each { k ->
+        def v = (options instanceof Map) ? options.get(k)?.toString() : null
+        if (v && v != _appConfigRedactedMarker() && !(v ==~ /\d{4}/)) {
+            throw new IllegalArgumentException("options.${k} must be exactly 4 digits. Nothing was changed. On an update, leave it out to keep the stored PIN.")
+        }
+    }
+}
+private Map _dashboardOptionsArg(options) {
+    if (options == null) return [:]
+    if (!(options instanceof Map)) throw new IllegalArgumentException("options must be an object of dashboard settings.")
+    _requireKnownKeys(options, "options", "key", _dashboardOptionKeys())
+    return options
+}
+private String _dashboardToggle(String key, value) {
+    def v = value == null ? "false" : value.toString().toLowerCase()
+    if (!(v in ["true", "false"])) throw new IllegalArgumentException("options.${key} must be true or false (got '${value}').")
+    return v
 }
 private String _dashboardNavSelectionCsv(navigationSelection) {
     if (!_dashboardRealValue(navigationSelection)) return ""
@@ -1141,7 +1213,7 @@ def _getAllToolDefinitions_partDashboards() {
                     dashboardId: idParam,
                     name: [type: "string", description: "Display name (Easy) or app label (legacy)."],
                     deviceIds: [type: "array", description: "Full device id set. Required (>=1) for Easy; replaces a legacy dashboard's authorized devices.", items: [type: "string"]],
-                    options: [type: "object", description: "Easy-only. Every config field (tile toggles, navigationSelection, theme, PINs, localOnly) goes here, never top level; same keys as hub_create_dashboard.options."],
+                    options: [type: "object", description: "Easy-only. Every config field (tile toggles, navigationSelection, theme, PINs, localOnly) goes here, never top level; same keys as hub_create_dashboard.options except showTutorial, which only a create uses."],
                     layout: [type: "object", description: "Legacy-only. Wholesale layout replace: the whole layout object hub_get_dashboard returns, edited (every top-level field, not only cols/rows/tiles)."],
                     setOptions: [type: "object", description: "Legacy-only. Merge top-level layout fields (cols, rows, bgColor, iconSize, fontSize, gridGap)."],
                     addTiles: [type: "array", description: "Legacy-only. Tiles to add; each needs template, col, row.", items: [type: "object"]],
@@ -2714,23 +2786,6 @@ private Map _filesMissing(String fileName, String error, String extraNote = null
     return [success: false, fileName: fileName, error: error,
             note: "Use hub_list_files (filter narrows it) to find the exact file name.${extraNote ? ' ' + extraNote : ''} ${FILES_GUIDE_POINTER}".toString()]
 }
-private int _filesIntArg(Map args, String key, int defaultValue, int min, int max) {
-    def v = args?.get(key)
-    if (v == null) return defaultValue
-    String t = (v instanceof Number || v instanceof CharSequence) ? v.toString().trim() : ""
-    String outOfRange = "${key} must be an integer from ${min} to ${max}; got ${v}."
-    if (v instanceof Number && !t.isLong() && t.isBigDecimal()) {
-        BigDecimal d = new BigDecimal(t)
-        if (d.compareTo(new BigDecimal(min)) < 0 || d.compareTo(new BigDecimal(max)) > 0) {
-            throw new IllegalArgumentException(outOfRange)
-        }
-        if (d.signum() == 0 || d.stripTrailingZeros().scale() <= 0) t = d.toBigInteger().toString()
-    }
-    if (!t.isLong() || t.toLong() < min || t.toLong() > max) {
-        throw new IllegalArgumentException(outOfRange)
-    }
-    return t.toInteger()
-}
 private List _filesBackupNameParts(String fileName) {
     int dotIndex = fileName.lastIndexOf('.')
     return dotIndex > 0 ? [fileName.substring(0, dotIndex), fileName.substring(dotIndex)] : [fileName, ""]
@@ -2821,8 +2876,8 @@ def toolReadFile(args) {
     if (!args.fileName) throw new IllegalArgumentException("fileName is required.")
     String fileName = args.fileName.toString()
     _filesRequireRootName(fileName, "hub_read_file")
-    int requestedOffset = _filesIntArg(args, "offset", 0, 0, Integer.MAX_VALUE)
-    int requestedLength = _filesIntArg(args, "length", defaultReadChunkChars() as int, 1, 60000)
+    int requestedOffset = _intArg(args?.offset, "offset", 0, 0, Integer.MAX_VALUE)
+    int requestedLength = _intArg(args?.length, "length", defaultReadChunkChars() as int, 1, 60000)
     mcpLog("debug", "file-manager", "Reading file: ${fileName} (offset: ${requestedOffset}, length: ${requestedLength})")
     def content
     try {
@@ -2845,36 +2900,18 @@ def toolReadFile(args) {
             directDownload: _filesDownloadUrl(fileName)
         ]
     }
-    def totalLength = content.length()
-    long requestedEnd = (long) requestedOffset + requestedLength
-    int endIndex = (int) Math.min(requestedEnd, (long) totalLength)
-    def chunk = (requestedOffset < totalLength) ? content.substring(requestedOffset, endIndex) : ""
-    def hasMore = endIndex < totalLength
-    def result = [
-        success: true,
-        fileName: fileName,
-        totalLength: totalLength,
-        offset: requestedOffset,
-        chunkLength: chunk.length(),
-        hasMore: hasMore,
-        content: chunk,
-        directDownload: _filesDownloadUrl(fileName)
-    ]
-    if (hasMore) {
-        result.nextOffset = endIndex
-        result.remainingChars = totalLength - endIndex
-        result.hint = "Call again with offset: ${endIndex} to get the next chunk."
-    }
-    mcpLog("info", "file-manager", "Read file '${fileName}' (${totalLength} chars total, returned offset ${requestedOffset}..${endIndex}${hasMore ? ', more available' : ''})")
-    return result
+    Map chunk = _textChunk(content, "content", requestedOffset, requestedLength)
+    mcpLog("info", "file-manager", "Read file '${fileName}' (${chunk.totalLength} chars total, returned ${chunk.chunkLength} from offset ${chunk.offset}${chunk.hasMore ? ', more available' : ''})")
+    return [success: true, fileName: fileName, directDownload: _filesDownloadUrl(fileName)] + chunk
 }
 def toolWriteFile(args) {
     requireDestructiveConfirm(args.confirm)
     if (!args.fileName) throw new IllegalArgumentException("fileName is required.")
     if (args.content == null) throw new IllegalArgumentException("content is required.")
+    if (!(args.content instanceof String)) throw new IllegalArgumentException("content must be a string (serialize JSON yourself before writing); got: ${_describeValueForError(args.content)}")
     String fileName = args.fileName.toString()
     _filesRequireRootName(fileName, "hub_write_file")
-    String content = args.content.toString()
+    String content = args.content
     byte[] existingBytes = null
     String downloadError = "the hub returned no content"
     boolean missing = false
@@ -2961,8 +2998,8 @@ def toolDeleteFile(args) {
     String fileName = args.fileName.toString()
     _filesRequireRootName(fileName, "hub_delete_file")
     String missingError = "File '${fileName}' does not exist in File Manager; nothing was deleted."
-    def isBackupFile = fileName.contains("_backup_") || fileName.startsWith("mcp-backup-") ||
-        fileName.startsWith("mcp-rm-backup-") || fileName.startsWith("mcp-prerestore-")
+    String uuid = "(-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?"
+    boolean isBackupFile = fileName ==~ /mcp-(backup|prerestore)-(app|driver|library)-\d+${uuid}\.groovy|mcp-backup-index(\.corrupt-\d{8}-\d{6})?\.json|mcp-rm-backup-\d+-\d{8}-\d{6}(-\d{3})?${uuid}\.json|mcp_rule_backup_\w+_\d{8}-\d{6}\.json|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
     String backupFileName = null
     boolean existenceUnknown = false
     if (!isBackupFile) {
@@ -3383,12 +3420,12 @@ private Map _toolRestoreSourceBackup(args) {
         if (entry.type == "library") {
             return [
                 success: false,
-                error: "Library backups cannot be restored via hub_restore_backup -- use hub_create_library or hub_update_library with the backup source from '${entry.fileName}' instead.",
+                error: "hub_restore_backup restores apps, drivers and rules, not libraries. Nothing was restored. Restore this library with hub_update_library(libraryId='${entry.id}', sourceFile='${entry.fileName}', backup=false, confirm=true), or with hub_create_library if it was deleted.",
                 backupKey: args.backupKey,
                 type: "library",
                 backupFile: entry.fileName,
                 directDownload: "http://<HUB_IP>/local/${entry.fileName}",
-                hint: "Download the backup from File Manager or use hub_get_backup to retrieve the source, then call hub_update_library with sourceFile mode."
+                hint: "backup=false keeps this backup file. The current source is then not saved: if you may need it, read it with hub_get_source and store it with hub_write_file first."
             ]
         }
         if (entry.type == "rm-rule") {
@@ -3543,7 +3580,14 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: source.length(),
                     at: now()
                 ]
-                if (success && parsed == null) stash.assumed = true
+                if (success && parsed == null) {
+                    stash.assumed = true
+                    if (currentVersion != null) {
+                        stash.status = "saving"
+                        stash.startedVersion = currentVersion
+                        stash.appId = entry.id.toString()
+                    }
+                }
                 atomicState.lastSelfDeploy = stash
             } catch (Exception stashErr) {
                 mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
@@ -4563,7 +4607,7 @@ private List _reportErrorSnapshot() {
     if (settings?.retainReportErrors != true) return []
     def entries = atomicState.reportErrors instanceof List ? atomicState.reportErrors : []
     def generation = atomicState.debugLogGeneration
-    def current = entries.findAll { it instanceof Map && it.generation == generation }
+    def current = _withoutHiddenRuleRows(entries.findAll { it instanceof Map && it.generation == generation })
     return new groovy.json.JsonSlurper().parseText(groovy.json.JsonOutput.toJson(current.takeRight(10)))
 }
 private List _reportErrorsForScope(args, List entries) {
@@ -4770,7 +4814,7 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         timeZone: privacyMode == "public" ? "<time-zone>" : timeZone,
         logLevel: getConfiguredLogLevel(),
         toolMode: (settings.useGateways == false) ? "flat" : "gateway",
-        customMcpRuleCount: getChildApps()?.size() ?: 0,
+        customMcpRuleCount: _legacyEngineShown() ? (getChildApps()?.size() ?: 0) : null,
         nativeRm: _bugReportNativeRmStatus(),
         deviceCount: _bugReportDeviceCount(),
         hubState: _bugReportHubState(),
@@ -4821,9 +4865,11 @@ private List _bugReportSettingsLines(String privacyMode) {
                 return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
             }
             def nameList = { raw -> (raw ?: []).collect { it.toString() } }
-            def disabledGateways = nameList(settings.disabled_gateways)
-            def disabledTools = nameList(settings.disabled_tools)
-            def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
+            boolean legacyShown = _legacyEngineShown()
+            def namedTools = { raw -> nameList(raw).findAll { legacyShown || !_isLegacyEngineTool(it) } }
+            def disabledTools = namedTools(settings.disabled_tools)
+            def hiddenTools = namedTools(getHiddenToolNames()).sort()
+            def disabledGateways = namedTools(settings.disabled_gateways)
             def extraOrigins = _configuredExtraOriginHosts()
             def onOff = { value -> value ? "on" : "off" }
             def access = _clientAccessInfo()
@@ -4840,7 +4886,6 @@ private List _bugReportSettingsLines(String privacyMode) {
                 "- **Protected apps:** ${_protectedAppIds().size()}",
                 "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
                 "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
-                "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
                 "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
                 "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
                 "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
@@ -4860,11 +4905,13 @@ private List _bugReportSettingsLines(String privacyMode) {
                 "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
                 "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
                 "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
-                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
+                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}"
+            ] + (!legacyShown ? [] : [
+                "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
                 "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
                 "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
                 "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
-            ]
+            ])
         } catch (Throwable e) {
             return ["- **Settings:** unavailable (${_bugReportField("${e.class.simpleName}: ${e.message}")})".toString()]
         }
@@ -5141,8 +5188,7 @@ private String _bugReportBuildMarkdown(Map params) {
 - **Protocol version:** ${env.protocolVersion}
 - **MCP log level:** ${env.logLevel}
 - **Tool mode:** ${env.toolMode}
-- **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}
-- ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
+${env.customMcpRuleCount == null ? '' : "- **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}\n"}- ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
 - **Devices exposed to MCP:** ${env.deviceCount}
 - **Hub state:** ${env.hubState}
 - **LLM / client:** ${env.llmClient}
@@ -5345,14 +5391,14 @@ def _getAllToolDefinitions_partDebugLogging() {
                     issueType: [type: "string", enum: ["bug", "enhancement", "agent_behavior"], description: "Default bug."],
                     failingTool: [type: "string", description: "Failed MCP tool; scopes logs and title."],
                     ruleId: [type: "string", description: "Legacy custom MCP rule-engine rule id; scopes logs to it.[[FLAT_TRIM]] A native Rule Machine rule goes in nativeAppId, not here.[[/FLAT_TRIM]]"],
-                    nativeAppId: [type: "string", description: "Native Rule Machine app id; scopes logs to that app.[[FLAT_TRIM]] A legacy custom MCP rule goes in ruleId.[[/FLAT_TRIM]]"],
+                    nativeAppId: [type: "string", description: "Native Rule Machine app id; scopes logs to that app.[[FLAT_TRIM]][[LEGACY]] A legacy custom MCP rule goes in ruleId.[[/LEGACY]][[/FLAT_TRIM]]"],
                     llmClient: [type: "string", description: "Host app + version, e.g. Claude Code 2.1 or Claude Desktop; ask the user, never guess."],
                     llmModel: [type: "string", description: "Model in use, e.g. Opus 5; ask if unknown."],
                     verbatimToolCalls: [type: "string", description: "EXACT failing call (tool + args JSON) and raw response text, not paraphrased.[[FLAT_TRIM]] Copy from the transcript: the wording of the real error is usually the whole diagnosis.[[/FLAT_TRIM]]"],
                     clientLogs: [type: "string", description: "Raw MCP client-host log lines for the failure window.[[FLAT_TRIM]] Claude Desktop writes mcp-server-*.log; Claude Code has its own debug log. Paste the lines, not a summary. Also takes pasted hub_get_logs output.[[/FLAT_TRIM]]"],
                     privacyMode: [type: "string", enum: ["private", "public"], description: "'public' placeholders hub name; withholds raw logs and the pasted verbatim/client-log sections.[[FLAT_TRIM]] Default private; any other value is refused.[[/FLAT_TRIM]]"],
                     includeRawLogs: [type: "boolean", description: "Private only (default true). false also hides pasted sections. Public always withholds."],
-                    includeUnrelatedRecentLogs: [type: "boolean", description: "When scoped (failingTool/ruleId/nativeAppId set), also attach recent logs outside that scope.[[FLAT_TRIM]] Default false, no-op when unscoped.[[/FLAT_TRIM]]"],
+                    includeUnrelatedRecentLogs: [type: "boolean", description: "When scoped (failingTool/[[LEGACY]]ruleId/[[/LEGACY]]nativeAppId set), also attach recent logs outside that scope.[[FLAT_TRIM]] Default false, no-op when unscoped.[[/FLAT_TRIM]]"],
                     logWindowSeconds: [type: "integer", description: "Default 120."]
                 ],
                 required: ["title", "expected", "actual"]
@@ -5859,7 +5905,7 @@ private Map _logsModeArgs() {
         scheduledJobs: shared + ["deviceId", "appId"],
         runningJobs: shared + ["deviceId", "appId"],
         hubActions: shared + ["deviceId", "appId"],
-        mcp: ["level", "component", "ruleId", "pattern", "patterns", "patternMode", "limit", "cursor"],
+        mcp: ["level", "component"] + (_legacyEngineShown() ? ["ruleId"] : []) + ["pattern", "patterns", "patternMode", "limit", "cursor"],
         status: []
     ]
 }
@@ -7318,11 +7364,11 @@ def toolCallZwave(args) {
                             note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE, then save it with action='local_backup_download'.", response: resp]
                 case "local_backup_download":
                     if (!args.jobId) throw new IllegalArgumentException("local_backup_download requires jobId (the jobId from local_backup_create).")
-                    if (!args.confirm) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
+                    if (args.confirm != true) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
                     return _zwaveBackupDownload(args.jobId.toString())
                 case "local_backup_import":
                     if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
-                    if (!args.confirm) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
+                    if (args.confirm != true) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
                     return _zwaveBackupImport(args.backupUrl.toString())
                 case "local_backup_keys":
                     if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")
@@ -8333,16 +8379,17 @@ def toolGetHubInfo(args = null) {
     if (reach.bypassed) info.deviceAllowlistBypassed = true
     if (reach.containsKey("error")) info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${reach.error}); the count covers the selected and MCP-managed devices only.".toString()
     info.mcpDeviceCount = reach.count
-    info.mcpRuleCount = getChildApps()?.size() ?: 0
+    boolean legacyShown = _legacyEngineShown()
+    if (legacyShown) info.mcpRuleCount = getChildApps()?.size() ?: 0
     def logBuffer = initDebugLogs()
     synchronized (logBuffer) { info.mcpLogEntries = logBuffer.hydrated ? logBuffer.entries.size() : null }
-    info.mcpCapturedStates = countCapturedStates()
+    if (legacyShown) info.mcpCapturedStates = countCapturedStates()
     info.lastBackupEpoch = state.lastBackupTimestamp ?: null
     info.hubSecurityRetired = (state.hubSecurityRetired == true)
     if (!info.hubSecurityRetired) info.hubSecurityConfigured = settings.hubSecurityEnabled ?: false
     info.readEnabled = settings.enableRead != false
     info.writeEnabled = settings.enableWrite != false
-    info.customRuleEngineEnabled = settings.enableCustomRuleEngine == true
+    if (legacyShown) info.customRuleEngineEnabled = settings.enableCustomRuleEngine == true
     info.developerModeEnabled = settings.enableDeveloperMode ?: false
     info.localAccessEnabled = settings.enableLocalAccess != false
     info.cloudAccessEnabled = settings.enableCloudAccess != false
@@ -9589,7 +9636,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **After a reboot, and the self-deploy record:**
 - Right after a reboot the hub can take a few minutes to answer its internal reads: `model` may be null, readings such as `freeMemoryKB` missing or "unavailable", and the first call may fail. When `uptimeSeconds` is under about 300, wait and read again.
-- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `status: "saving"` means the compile is still running, and `assumed: true` that the hub's answer was lost, so `success` is inferred until `confirmedVersion` appears or the source is read back. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
+- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `status: "saving"` means the compile is still running or its outcome is not known yet, and `assumed: true` that the hub's answer was lost, so `success` is inferred until `confirmedVersion` appears or the source is read back. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
 
 **Always returned (regardless of the flags below):**
 - `platformUpdate` — the pending hub FIRMWARE/platform update (hub_update_firmware installs it); the running version is `firmwareVersion`. On firmware 2.5.2.129 and later, which dropped the pending-update flag, `available` comes from the hub's PLATFORM_UPDATE_AVAILABLE alert, or from the platform's latest-version check when that alert is absent or dismissed (true only when that version is newer than the running one); it is null when the hub data is unreadable or neither answers.
@@ -13192,7 +13239,7 @@ def toolDeleteDevice(args) {
             warnings << "COULD NOT CHECK which local apps use this linked device (mesh read failed); deletion may break apps that reference it. Review hub_get_hub_mesh localLinkedDevices before proceeding."
         }
     }
-    try {
+    if (_legacyEngineShown()) try {
         def childApps = getChildApps()
         def referencingRules = []
         def containsDeviceRef
@@ -13914,7 +13961,9 @@ def _toolDisplayMeta_partVirtualDevices() {
         hub_manage_virtual_device: [title: "Manage Virtual Device", summary: "Create or delete an MCP-managed virtual device."]
     ]
 }
+private List _hubVarNeedles(name) { ["\"${name}\"".toString(), "%${name}%".toString()] }
 private boolean _refreshHubVarInUseRegistrations() {
+    if (!_legacyEngineShown() && getChildApps()) return true
     Set<String> currentVars = [] as Set
     Set<String> hubVarNames
     try {
@@ -13931,8 +13980,7 @@ private boolean _refreshHubVarInUseRegistrations() {
                 if (ruleData) {
                     def serialized = groovy.json.JsonOutput.toJson(ruleData)
                     hubVarNames.each { varName ->
-                        def needle = "\"${varName}\""
-                        if (serialized?.contains(needle)) currentVars << varName
+                        if (_hubVarNeedles(varName).any { serialized?.contains(it) }) currentVars << varName
                     }
                 }
             }
@@ -13986,7 +14034,8 @@ def toolListVariables(args = null) {
         hubVarsError = e.message ?: e.toString()
         mcpLog("warn", "hub-vars", "hub_list_variables: getAllGlobalVars() failed: ${hubVarsError} -- returning empty hubVariables", null, [details: [error: hubVarsError]])
     }
-    def ruleVariables = state.ruleVariables?.collect { name, value ->
+    boolean legacyShown = _legacyEngineShown()
+    def ruleVariables = (legacyShown ? state.ruleVariables : null)?.collect { name, value ->
         [name: name, value: value, source: "rule_engine"]
     } ?: []
     if (args?.type != null) {
@@ -14006,6 +14055,7 @@ def toolListVariables(args = null) {
         totalRuleVariables: ruleVariables.size(),
         total: hubVariables.size() + ruleVariables.size()
     ]
+    if (!legacyShown) result.keySet().removeAll(["ruleVariables", "totalRuleVariables"])
     if (hubVarsError) result.hubVariablesError = hubVarsError
     if (detailsError) result.detailsError = detailsError
     if (cursor != null && paged.nextCursor != null) result.nextCursor = paged.nextCursor
@@ -14024,7 +14074,7 @@ def toolGetVariable(args) {
         hubReadError = e.message ?: e.class.simpleName
         mcpLog("debug", "hub-vars", "Hub variable '${name}' lookup threw ${e.class.simpleName}: ${e.message}")
     }
-    if (found == null) {
+    if (found == null && _legacyEngineShown()) {
         def ruleVar = state.ruleVariables?.get(name)
         if (ruleVar != null) found = [name: name, value: ruleVar, source: "rule_engine"]
     }
@@ -15069,6 +15119,10 @@ private Map _setVariableValueLeg(name, value) {
                 note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
     }
     if (hubVar != null) return _setHubVariableValue(name.toString(), hubVar, value)
+    if (!_legacyEngineShown()) {
+        boolean usedByRule = state.ruleVariables?.containsKey(name.toString())
+        throw new IllegalArgumentException("Hub variable not found: ${name}. ${usedByRule ? 'Nothing was changed.' : 'Create it with hub_create_variable.'}")
+    }
     try {
         if (setGlobalVar(name, value)) {
             return [success: true, name: name, value: value, source: "hub"]
@@ -15173,161 +15227,166 @@ private List _meshSharedHubVarNames() {
     return j.sharedHubVariables.collect { it?.name?.toString() }
 }
 def toolDeleteHubVariable(args) {
-    requireDestructiveConfirm(args?.confirm)
-    def varName = args?.name?.toString()?.trim()
-    if (!varName) throw new IllegalArgumentException("name is required")
-    def force = args?.force == true
-    def hubVar = null
-    try { hubVar = getGlobalVar(varName) }
-    catch (Exception e) { return _hubVarsLookupFailure("hub_delete_variable", varName, e) }
-    def isHubVar = (hubVar != null)
-    def isRuleVar = state.ruleVariables?.containsKey(varName) ?: false
-    if (!isHubVar && !isRuleVar) {
-        throw new IllegalArgumentException(
-            "Variable '${varName}' not found in either the hub-variables namespace or the rule_engine namespace.")
-    }
-    def consumers = []
-    try {
-        def needles = ["\"${varName}\"".toString(), "%${varName}%".toString()]
-        getChildApps()?.each { child ->
-            def ruleData = null
-            try { ruleData = child.getRuleData() } catch (Exception e) {   }
-            if (ruleData) {
-                def serialized = groovy.json.JsonOutput.toJson(ruleData)
-                if (needles.any { serialized?.contains(it) }) {
-                    consumers << [id: child.id, label: child.label]
+    return { wrapped ->
+        requireDestructiveConfirm(args?.confirm)
+        def varName = args?.name?.toString()?.trim()
+        if (!varName) throw new IllegalArgumentException("name is required")
+        def force = args?.force == true
+        def hubVar = null
+        try { hubVar = getGlobalVar(varName) }
+        catch (Exception e) { return _hubVarsLookupFailure("hub_delete_variable", varName, e) }
+        def isHubVar = (hubVar != null)
+        boolean legacyShown = _legacyEngineShown()
+        def isRuleVar = legacyShown && state.ruleVariables?.containsKey(varName)
+        if (!isHubVar && !isRuleVar) {
+            throw new IllegalArgumentException(
+                "Variable '${varName}' not found${legacyShown ? ' in either the hub-variables namespace or the rule_engine namespace' : ''}.")
+        }
+        def consumers = []
+        try {
+            def needles = _hubVarNeedles(varName)
+            if (legacyShown) getChildApps()?.each { child ->
+                def ruleData = null
+                try { ruleData = child.getRuleData() } catch (Exception e) {   }
+                if (ruleData) {
+                    def serialized = groovy.json.JsonOutput.toJson(ruleData)
+                    if (needles.any { serialized?.contains(it) }) {
+                        consumers << [id: child.id, label: child.label]
+                    }
                 }
             }
-        }
-    } catch (Exception e) {
-        mcpLog("debug", "hub-vars", "hub_delete_variable: getChildApps() scan failed: ${e.class.simpleName}: ${e.message}")
-    }
-    Boolean platformInUse = null
-    List registryApps = null, connectorApps = null
-    String registryError = null
-    def linkedRow = null
-    if (isHubVar) {
-        Map meshJson = _meshJson()
-        def meshRows = (meshJson?.localLinkedHubVariables instanceof List) ? meshJson.localLinkedHubVariables : null
-        if (meshRows != null) {
-            linkedRow = meshRows.find { it instanceof Map && it.name?.toString() == varName }
-        }
-        try {
-            Map using = _hubVarsNativeAppsUsing(_hubVarsNativeRow(_hubVarsNativeModel(), varName))
-            registryApps = using.all
-            connectorApps = using.connector
-            platformInUse = !registryApps.isEmpty()
         } catch (Exception e) {
-            registryError = e.message ?: e.class.simpleName
-            mcpLog("warn", "hub-vars", "hub_delete_variable: platform in-use check failed: ${e.class.simpleName}: ${e.message}")
+            mcpLog("debug", "hub-vars", "hub_delete_variable: getChildApps() scan failed: ${e.class.simpleName}: ${e.message}")
         }
-        if (linkedRow != null) {
-            def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
-            if (linkedRow.inUseByApps != false && !force) {
-                String why = (linkedRow.inUseByApps == true) ?
-                    "But at least one real app on this hub uses it and will break when it is removed." :
-                    "This hub could not confirm whether a real app uses it, so it is treated as in use."
-                throw new IllegalArgumentException(
-                    "Hub Variable '${varName}' is a Hub Mesh variable linked to '${linkedRow.sourceVarName}' on ${srcHub}: " +
-                    "deleting it UNLINKS it -- only this hub's local copy is removed, the source variable on ${srcHub} is untouched. " +
-                    "${why} Update or remove the consuming apps first, or pass force=true to unlink anyway.")
+        Boolean platformInUse = null
+        List registryApps = null, connectorApps = null
+        String registryError = null
+        def linkedRow = null
+        if (isHubVar) {
+            Map meshJson = _meshJson()
+            def meshRows = (meshJson?.localLinkedHubVariables instanceof List) ? meshJson.localLinkedHubVariables : null
+            if (meshRows != null) {
+                linkedRow = meshRows.find { it instanceof Map && it.name?.toString() == varName }
             }
-            if (!force && hubVar.deviceId != null && (connectorApps == null || connectorApps)) {
-                throw new IllegalArgumentException("Unlinking '${varName}' also deletes its connector device, " + (connectorApps ?
-                    "which is in use by ${_hubVarsConsumerText(connectorApps)}. Update or remove those apps first, or pass force=true to unlink anyway." :
-                    "and which apps use that device could not be read (${registryError}). Retry, or pass force=true to unlink anyway."))
+            try {
+                Map using = _hubVarsNativeAppsUsing(_hubVarsNativeRow(_hubVarsNativeModel(), varName))
+                registryApps = using.all
+                connectorApps = using.connector
+                platformInUse = !registryApps.isEmpty()
+            } catch (Exception e) {
+                registryError = e.message ?: e.class.simpleName
+                mcpLog("warn", "hub-vars", "hub_delete_variable: platform in-use check failed: ${e.class.simpleName}: ${e.message}")
             }
-        } else if (platformInUse != false && !force) {
-            throw new IllegalArgumentException(platformInUse ?
-                "Hub Variable '${varName}' is in use by ${_hubVarsConsumerText(registryApps)}. Deleting it breaks those apps, which is why the hub's own delete prompt warns. Update or remove the consuming apps first, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables')." :
-                "Could not read the hub's in-use registry for Hub Variable '${varName}'${registryError ? " (${registryError})" : ''}, so whether an app uses it is unknown. Check Settings > Hub Variables (an in-use variable is shown in orange), then retry, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
+            if (linkedRow != null) {
+                def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
+                if (linkedRow.inUseByApps != false && !force) {
+                    String why = (linkedRow.inUseByApps == true) ?
+                        "But at least one real app on this hub uses it and will break when it is removed." :
+                        "This hub could not confirm whether a real app uses it, so it is treated as in use."
+                    throw new IllegalArgumentException(
+                        "Hub Variable '${varName}' is a Hub Mesh variable linked to '${linkedRow.sourceVarName}' on ${srcHub}: " +
+                        "deleting it UNLINKS it -- only this hub's local copy is removed, the source variable on ${srcHub} is untouched. " +
+                        "${why} Update or remove the consuming apps first, or pass force=true to unlink anyway.")
+                }
+                if (!force && hubVar.deviceId != null && (connectorApps == null || connectorApps)) {
+                    throw new IllegalArgumentException("Unlinking '${varName}' also deletes its connector device, " + (connectorApps ?
+                        "which is in use by ${_hubVarsConsumerText(connectorApps)}. Update or remove those apps first, or pass force=true to unlink anyway." :
+                        "and which apps use that device could not be read (${registryError}). Retry, or pass force=true to unlink anyway."))
+                }
+            } else if (platformInUse != false && !force) {
+                throw new IllegalArgumentException(platformInUse ?
+                    "Hub Variable '${varName}' is in use by ${_hubVarsConsumerText(registryApps)}. Deleting it breaks those apps, which is why the hub's own delete prompt warns. Update or remove the consuming apps first, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables')." :
+                    "Could not read the hub's in-use registry for Hub Variable '${varName}'${registryError ? " (${registryError})" : ''}, so whether an app uses it is unknown. Check Settings > Hub Variables (an in-use variable is shown in orange), then retry, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
+            }
         }
-    }
-    if (consumers && !force) {
-        def consumerCount = consumers.size()
-        def consumerWord = consumerCount == 1 ? "rule" : "rules"
-        throw new IllegalArgumentException(
-            "Variable '${varName}' is referenced by ${consumerCount} ${consumerWord}: " +
-            "${consumers.collect { "${it.label} (id=${it.id})" }.join(', ')}. " +
-            "Deleting will silently break ${consumerCount == 1 ? 'that rule' : 'those rules'} (null lookups, false conditions, " +
-            "literal %${varName}% in substitutions). Pass force=true to proceed anyway, " +
-            "or update/remove the consuming ${consumerWord} first."
-        )
-    }
-    if (isHubVar) {
-        def previousValue = hubVar.value
-        def previousType  = hubVar.type
-        def hadConnector  = hubVar.deviceId != null
-        try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedRow != null]) }
-        catch (Exception e) {
-            if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
-            return _hubVarsPostFailure("hub_delete_variable", e)
+        if (consumers && !force) {
+            def consumerCount = consumers.size()
+            def consumerWord = consumerCount == 1 ? "rule" : "rules"
+            throw new IllegalArgumentException(
+                "Variable '${varName}' is referenced by ${consumerCount} ${consumerWord}: " +
+                "${consumers.collect { "${it.label} (id=${it.id})" }.join(', ')}. " +
+                "Deleting will silently break ${consumerCount == 1 ? 'that rule' : 'those rules'} (null lookups, false conditions, " +
+                "literal %${varName}% in substitutions). Pass force=true to proceed anyway, " +
+                "or update/remove the consuming ${consumerWord} first."
+            )
         }
-        def stillThere
-        try { stillThere = getGlobalVar(varName) }
-        catch (Exception e) {
+        if (isHubVar) {
+            def previousValue = hubVar.value
+            def previousType  = hubVar.type
+            def hadConnector  = hubVar.deviceId != null
+            try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedRow != null]) }
+            catch (Exception e) {
+                if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
+                return _hubVarsPostFailure("hub_delete_variable", e)
+            }
+            def stillThere
+            try { stillThere = getGlobalVar(varName) }
+            catch (Exception e) {
+                _nfForgetAllApps(varName)
+                return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}")
+            }
+            if (stillThere != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
             _nfForgetAllApps(varName)
-            return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}")
+            boolean ruleEngineCopyDeleted = false
+            if (isRuleVar) {
+                state.ruleVariables = state.ruleVariables.findAll { k, v -> k != varName }
+                ruleEngineCopyDeleted = true
+            }
+            def prevStr = previousValue?.toString()
+            def auditValue = prevStr == null ? "null" : (prevStr.length() > 80 ? "${prevStr.take(80)} [truncated, original length: ${prevStr.length()}]" : prevStr)
+            def connectorNote = hadConnector ? " (connector deviceId=${hubVar.deviceId} also deleted)" : ""
+            def consumerNote = ""
+            if (consumers) {
+                def cc = consumers.size()
+                consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
+            }
+            boolean unlinked = (linkedRow != null)
+            String unlinkNote = null
+            String meshNote = ""
+            if (unlinked) {
+                def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
+                unlinkNote = "Unlinked the Hub Mesh variable '${varName}' — removed this hub's local copy; the source variable on ${srcHub} is untouched.".toString()
+                meshNote = " (mesh unlink; source '${linkedRow.sourceVarName}' on ${srcHub} untouched)"
+            }
+            String registryState = platformInUse == null ? "unreadable${registryError ? ": ${registryError}" : ''}" :
+                _hubVarsConsumerText(registryApps)
+            def registryNote = (platformInUse != false && !unlinked) ? " (forced; hub in-use registry: ${registryState})" : ""
+            mcpLog("warn", "developer-mode", "hub_delete_variable: removed hub var '${varName}' (type=${previousType}, previous value: ${auditValue})${connectorNote}${registryNote}${consumerNote}${meshNote}${ruleEngineCopyDeleted ? ' (same-name rule-engine variable also deleted)' : ''}")
+            def result = [
+                success: true,
+                name: varName,
+                deleted: true,
+                unlinked: unlinked ?: null,
+                source: "hub",
+                type: previousType,
+                previousValue: previousValue,
+                connectorDeleted: hadConnector,
+                ruleEngineCopyDeleted: ruleEngineCopyDeleted,
+                brokenConsumers: consumers ?: null,
+                platformInUse: platformInUse,
+                platformInUseError: registryError,
+                coverageNote: _hubVarDeleteCoverageNote(),
+                note: unlinkNote ?: ((hadConnector && _hubVarsNoConnectorLeft()) ? _hubVarsLastConnectorNote() : null)
+            ]
+            if (!legacyShown) result.keySet().removeAll(["ruleEngineCopyDeleted", "brokenConsumers"])
+            return result
         }
-        if (stillThere != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
-        _nfForgetAllApps(varName)
-        boolean ruleEngineCopyDeleted = false
-        if (isRuleVar) {
-            state.ruleVariables = state.ruleVariables.findAll { k, v -> k != varName }
-            ruleEngineCopyDeleted = true
-        }
+        def previousValue = state.ruleVariables.get(varName)
+        def updated = state.ruleVariables.findAll { k, v -> k != varName }
+        state.ruleVariables = updated
         def prevStr = previousValue?.toString()
         def auditValue = prevStr == null ? "null" : (prevStr.length() > 80 ? "${prevStr.take(80)} [truncated, original length: ${prevStr.length()}]" : prevStr)
-        def connectorNote = hadConnector ? " (connector deviceId=${hubVar.deviceId} also deleted)" : ""
         def consumerNote = ""
         if (consumers) {
             def cc = consumers.size()
             consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
         }
-        boolean unlinked = (linkedRow != null)
-        String unlinkNote = null
-        String meshNote = ""
-        if (unlinked) {
-            def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
-            unlinkNote = "Unlinked the Hub Mesh variable '${varName}' — removed this hub's local copy; the source variable on ${srcHub} is untouched.".toString()
-            meshNote = " (mesh unlink; source '${linkedRow.sourceVarName}' on ${srcHub} untouched)"
-        }
-        String registryState = platformInUse == null ? "unreadable${registryError ? ": ${registryError}" : ''}" :
-            _hubVarsConsumerText(registryApps)
-        def registryNote = (platformInUse != false && !unlinked) ? " (forced; hub in-use registry: ${registryState})" : ""
-        mcpLog("warn", "developer-mode", "hub_delete_variable: removed hub var '${varName}' (type=${previousType}, previous value: ${auditValue})${connectorNote}${registryNote}${consumerNote}${meshNote}${ruleEngineCopyDeleted ? ' (same-name rule-engine variable also deleted)' : ''}")
-        return [
-            success: true,
-            name: varName,
-            deleted: true,
-            unlinked: unlinked ?: null,
-            source: "hub",
-            type: previousType,
-            previousValue: previousValue,
-            connectorDeleted: hadConnector,
-            ruleEngineCopyDeleted: ruleEngineCopyDeleted,
-            brokenConsumers: consumers ?: null,
-            platformInUse: platformInUse,
-            platformInUseError: registryError,
-            coverageNote: _hubVarDeleteCoverageNote(),
-            note: unlinkNote ?: ((hadConnector && _hubVarsNoConnectorLeft()) ? _hubVarsLastConnectorNote() : null)
-        ]
-    }
-    def previousValue = state.ruleVariables.get(varName)
-    def updated = state.ruleVariables.findAll { k, v -> k != varName }
-    state.ruleVariables = updated
-    def prevStr = previousValue?.toString()
-    def auditValue = prevStr == null ? "null" : (prevStr.length() > 80 ? "${prevStr.take(80)} [truncated, original length: ${prevStr.length()}]" : prevStr)
-    def consumerNote = ""
-    if (consumers) {
-        def cc = consumers.size()
-        consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
-    }
-    mcpLog("warn", "developer-mode", "hub_delete_variable: removed '${varName}' (previous value: ${auditValue})${consumerNote}")
-    return [success: true, name: varName, deleted: true, source: "rule_engine", previousValue: previousValue, brokenConsumers: consumers ?: null]
+        mcpLog("warn", "developer-mode", "hub_delete_variable: removed '${varName}' (previous value: ${auditValue})${consumerNote}")
+        return [success: true, name: varName, deleted: true, source: "rule_engine", previousValue: previousValue, brokenConsumers: consumers ?: null]
+    }.call(null)
 }
 String _hubVarDeleteCoverageNote() {
-    return "Checked the hub's in-use registry and this server's own rules. Apps that do not register Hub Variable use with the hub, such as webCoRE pistons, are not covered."
+    return "Checked the hub's in-use registry${_legacyEngineShown() ? " and this server's own rules" : ''}. Apps that do not register Hub Variable use with the hub, such as webCoRE pistons, are not covered."
 }
 String _hubVarDependentsCoverageNote() {
     return "Lists apps that register Hub Variable use with the hub -- what Settings > Hub Variables shows in orange (Rule Machine, Room Lighting, Thermostat Scheduler, and other registering apps). Apps that do not register their use, such as webCoRE pistons, are not covered."
@@ -15336,7 +15395,7 @@ def _getAllToolDefinitions_partVariables() {
     def defs = { [
         [
             name: "hub_list_variables",
-            description: "List all hub variables and rule-engine variables.[[FLAT_TRIM]] Includes every type, even ones without connectors. A hub variable also carries connectorType/connectorLabel when it has a connector, meshShared, and linked (with sourceHubName) for a variable linked to another hub's over Hub Mesh.[[/FLAT_TRIM]]",
+            description: "List all hub variables[[LEGACY]] and rule-engine variables[[/LEGACY]].[[FLAT_TRIM]] Includes every type, even ones without connectors. A hub variable also carries connectorType/connectorLabel when it has a connector, meshShared, and linked (with sourceHubName) for a variable linked to another hub's over Hub Mesh.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15347,7 +15406,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_get_variable",
-            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]][[LEGACY]] Searches the hub-variable namespace first, then falls back to rule-engine variables.[[/LEGACY]] Use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15360,7 +15419,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_set_variable",
-            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]].[[FLAT_TRIM]] For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit. A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment, newName and a new mesh source each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]].[[FLAT_TRIM]] For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit. A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work).[[LEGACY]] A name that is not a hub variable falls back to the rule_engine namespace.[[/LEGACY]] Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh[[LEGACY]] (rule-only vars rejected)[[/LEGACY]]; provide value, meshShared, or both; increment, newName and a new mesh source each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15403,13 +15462,13 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_delete_variable",
-            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable.[[FLAT_TRIM]] Gated on the Write master + confirm=true + a recent backup.\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
+            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Also deletes a hub variable's connector device when one exists.[[LEGACY]] Auto-detects whether the target is a hub variable (a rule_engine variable of the same name goes with it) or a rule_engine variable.[[/LEGACY]][[FLAT_TRIM]] Gated on the Write master + confirm=true + a recent backup.\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read.[[LEGACY]] It also scans this server's child rules for the name, quoted or as a %name% substitution.[[/LEGACY]] Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage[[LEGACY]]; `brokenConsumers` then lists the affected child rules[[/LEGACY]].\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Variable name to delete"],
                     confirm: [type: "boolean", description: "REQUIRED: true, with a backup <24h"],
-                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]], or when its use cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "Delete even if in use[[FLAT_TRIM]], or when its use cannot be checked[[/FLAT_TRIM]].[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, or the in-use registry cannot be read[[LEGACY]], or a child rule references it[[/LEGACY]].[[/FLAT_TRIM]]"],
                 ],
                 required: ["name", "confirm"]
             ]
@@ -15455,7 +15514,7 @@ def _idempotentWriteToolNames_partVariables() {
 }
 def _toolDisplayMeta_partVariables() {
     return [
-        hub_list_variables: [title: "List Variables", summary: "List hub and rule-engine variables, optionally only hub variables of one type."],
+        hub_list_variables: [title: "List Variables", summary: "List hub [[LEGACY]]and rule-engine [[/LEGACY]]variables, optionally only hub variables of one type."],
         hub_get_variable: [title: "Get Variable", summary: "Get a variable's value and metadata (optionally the apps that reference it and its recent changes)."],
         hub_set_variable: [title: "Set Variable", summary: "Set an existing variable's value, add to a numeric hub variable, or rename a hub variable."],
         hub_create_variable: [title: "Create Variable", summary: "Create a new hub variable."],
@@ -16168,67 +16227,58 @@ def _toolDisplayMeta_partCustomRules() {
         hub_clone_custom_rule: [title: "Clone Custom Rule", summary: "Clone an existing custom-engine rule (the copy starts disabled)."]
     ]
 }
-def toolListHubApps(args) {
-    def cursor = args?.cursor
-    def result = [:]
+def toolListApps(args) {
+    String scope = (args?.scope == null) ? "instances" : args.scope.toString()
+    if (!(scope in ["instances", "types"])) throw new IllegalArgumentException("scope must be 'instances' or 'types' (got '${scope}').")
+    _requireJsonBooleans(args, ["includeHidden"])
+    if (scope == "instances") return toolListInstalledApps(args)
+    def wrong = ["filter", "includeHidden"].findAll { args?.get(it) != null && !(it == "includeHidden" && args.get(it) == false) }
+    if (wrong) throw new IllegalArgumentException("${wrong.join(' and ')} appl${wrong.size() == 1 ? 'ies' : 'y'} only to scope='instances'. Call again without ${wrong.size() == 1 ? 'it' : 'them'}, or with scope='instances'.")
+    return toolListHubApps(args)
+}
+private void _requireJsonBooleans(args, List keys, String prefix = "") {
+    def bad = keys.find { args?.get(it) != null && !(args.get(it) instanceof Boolean) }
+    if (bad) throw new IllegalArgumentException("${prefix}${bad} must be a JSON boolean (true or false, unquoted), got '${args.get(bad)}'. Nothing was changed.".toString())
+}
+def _codeListJson(String path, Map query = null) {
+    def text = hubInternalGet(path, query)
+    if (!text) throw new RuntimeException("the hub returned an empty response")
     try {
-        def responseText = hubInternalGet("/hub2/userAppTypes")
-        if (responseText) {
-            def parsed = null
-            boolean notJson = false
-            try {
-                parsed = new groovy.json.JsonSlurper().parseText(responseText)
-            } catch (Exception parseErr) {
-                result.apps = []
-                result.rawResponse = responseText?.take(2000)
-                result.source = "hub_api_raw"
-                result.note = "Response was not JSON. This endpoint may return HTML on your firmware version."
-                notJson = true
-            }
-            if (!notJson) {
-                if (parsed instanceof List) {
-                    def enrich = _appTypeEnrichment()
-                    def types = []
-                    parsed.each { t -> if (t instanceof Map) types << _projectAppType(t, false, enrich) }
-                    enrich.builtIn.each { t -> if (t instanceof Map) types << _projectAppType(t, true, enrich) }
-                    result.apps = types
-                    result.count = types.size()
-                    result.source = "hub_api"
-                    if (enrich.note) result.note = enrich.note
-                } else {
-                    result.apps = parsed
-                    result.count = 0
-                    result.source = "hub_api"
-                    result.note = "/hub2/userAppTypes returned an unexpected (non-array) shape; passing it through unprojected. Hubitat firmware may have changed the endpoint format."
-                }
-            }
-        } else {
-            result.apps = []
-            result.note = "Empty response from hub API"
-        }
+        return new groovy.json.JsonSlurper().parseText(text)
     } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
-        def childApps = getChildApps()
-        result.apps = childApps?.collect { ca ->
-            [id: ca.id.toString(), name: ca.getSetting("ruleName") ?: ca.label ?: "Unknown", type: "MCP Rule"]
-        } ?: []
-        result.count = result.apps.size()
-        result.source = "mcp_only"
-        result.note = "Hub internal API unavailable (${e.message}). Showing only MCP Rule Server apps. This may require Hub Security credentials or a firmware update."
+        throw new RuntimeException("the hub's answer was not JSON")
     }
-    if (args?.nameFilter && result.apps instanceof List) {
-        result.apps = _nameFiltered(result.apps, args.nameFilter)
-        result.count = result.apps.size()
-    }
-    if (cursor != null && result.apps instanceof List) {
-        def paged = _paginateList(result.apps, cursor, 50, "hub_list_apps")
-        result.total = result.apps.size()
-        result.apps = paged.page
-        result.count = paged.page.size()
-        if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
-    }
-    mcpLog("info", "hub-admin", "Listed hub apps (source: ${result.source})")
+}
+private Map _codeListFailure(String tool, String what, String reason) {
+    mcpLogError("hub-admin", "${tool} could not read ${what}: ${reason}")
+    return [success: false, error: "Could not read the ${what} from the hub: ${reason}.".toString(),
+            note: "Nothing was listed. Retry in a moment; if it keeps failing, check that the hub's web UI opens and shows its code pages."]
+}
+private Map _pagedList(Map result, String key, cursor, String tool) {
+    if (cursor == null) return result
+    def paged = _paginateList(result[key], cursor, 50, tool)
+    result.total = result[key].size()
+    result.put(key, paged.page)
+    result.count = paged.page.size()
+    if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
     return result
+}
+def toolListHubApps(args) {
+    def parsed
+    try {
+        parsed = _codeListJson("/hub2/userAppTypes")
+    } catch (Exception e) {
+        return _codeListFailure("hub_list_apps", "Apps Code list", e.message)
+    }
+    if (!(parsed instanceof List)) return _codeListFailure("hub_list_apps", "Apps Code list", "the answer was not a list")
+    def enrich = _appTypeEnrichment()
+    def types = []
+    parsed.each { t -> if (t instanceof Map) types << _projectAppType(t, false, enrich) }
+    enrich.builtIn.each { t -> if (t instanceof Map) types << _projectAppType(t, true, enrich) }
+    if (args?.nameFilter) types = _nameFiltered(types, args.nameFilter)
+    def result = [apps: types, count: types.size()]
+    if (enrich.note) result.note = enrich.note
+    return _pagedList(result, "apps", args?.cursor, "hub_list_apps")
 }
 def _appTypeEnrichment() {
     def out = [menuById: [:], menuByNsName: [:], builtIn: [], note: null]
@@ -16241,7 +16291,7 @@ def _appTypeEnrichment() {
             if (parsed.userAppTypes instanceof List) catalog += parsed.userAppTypes
             else notes << "community app types are still listed (from the code registry) but without their menu tab"
             if (parsed.systemAppTypes instanceof List) catalog += parsed.systemAppTypes
-            else notes << "built-in (system) app types are omitted this call"
+            else notes << "built-in app types are missing from this list, so retry before concluding that one is absent"
             if (notes) out.note = "/hub2/appsList did not return a usable list this call; " + notes.join("; ") + "."
             catalog.each { e ->
                 if (e instanceof Map) {
@@ -16255,13 +16305,16 @@ def _appTypeEnrichment() {
             }
             if (parsed.systemAppTypes instanceof List) out.builtIn = parsed.systemAppTypes.findAll { it instanceof Map }
         } else {
-            out.note = "Built-in vs community split and menu tab unavailable this call: /hub2/appsList returned an unexpected shape. Community app types are listed without a menu tab."
+            out.note = _appTypeEnrichmentNote(txt ? "an unexpected shape" : "an empty response")
         }
     } catch (Exception e) {
-        out.note = "Built-in vs community split and menu tab unavailable this call (${e.message}). Community app types are listed without a menu tab."
-        mcpLog("warn", "hub-admin", "hub_list_apps could not enrich app types from /hub2/appsList: ${e.message}")
+        out.note = _appTypeEnrichmentNote(e.message)
     }
+    if (out.note) mcpLog("warn", "hub-admin", "hub_list_apps: ${out.note}")
     return out
+}
+private String _appTypeEnrichmentNote(String reason) {
+    return "Built-in app types are missing from this list and community types have no menu tab: the hub's app catalog could not be read (${reason}). Retry before concluding that a built-in app is absent.".toString()
 }
 def _projectAppType(Map t, boolean builtIn, Map enrich) {
     def out = [:]
@@ -16290,198 +16343,53 @@ def toolListHubDrivers(args) {
     def include = (args?.include ?: "user").toString().toLowerCase()
     if (!(include in ["user", "all"])) throw new IllegalArgumentException("include must be 'user' or 'all' (got '${args.include}').")
     if (include == "all" && cursor == null) cursor = ""
-    def result = [:]
+    def drivers
     if (include == "all") {
+        def parsed
         try {
-            def responseText = hubInternalGet("/device/drivers")
-            def parsed = responseText ? new groovy.json.JsonSlurper().parseText(responseText) : null
-            if (parsed?.drivers instanceof List) {
-                def projected = []
-                parsed.drivers.each { d ->
-                    if (d?.type == "dep" || d?.category == "Hidden") return
-                    def nm = d?.name?.toString() ?: ""
-                    def bucket = (d?.type == "usr") ? "user" : (nm.startsWith("Virtual") ? "virtual" : "system")
-                    projected << [id: d?.id?.toString(), name: nm, namespace: d?.namespace, bucket: bucket]
-                }
-                result.drivers = projected
-                result.count = projected.size()
-                result.source = "hub_api"
-            } else {
-                result.drivers = []
-                result.count = 0
-                result.rawResponse = responseText?.take(2000)
-                result.source = "hub_api_raw"
-                result.note = "Response was not the expected {drivers:[...]} shape; /device/drivers may differ on your firmware version."
-            }
+            parsed = _codeListJson("/device/drivers")
         } catch (Exception e) {
-            mcpLog("warn", "hub-admin", "hub_list_drivers include=all API call failed: ${e.message}")
-            result.drivers = []
-            result.count = 0
-            result.source = "unavailable"
-            result.note = "Hub internal API unavailable (${e.message}). This may require Hub Security credentials or a firmware update."
+            return _codeListFailure("hub_list_drivers", "driver catalog", e.message)
         }
-        result.include = "all"
+        if (!(parsed instanceof Map) || !(parsed.drivers instanceof List)) return _codeListFailure("hub_list_drivers", "driver catalog", "the answer had no driver list")
+        drivers = []
+        parsed.drivers.each { d ->
+            if (!(d instanceof Map) || d.type == "dep" || d.category == "Hidden") return
+            def nm = d.name?.toString() ?: ""
+            def bucket = (d.type == "usr") ? "user" : (nm.startsWith("Virtual") ? "virtual" : "system")
+            drivers << [id: d.id?.toString(), name: nm, namespace: d.namespace, bucket: bucket]
+        }
     } else {
         try {
-            def responseText = hubInternalGet("/hub2/userDeviceTypes")
-            if (responseText) {
-                try {
-                    def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-                    result.drivers = parsed
-                    result.count = parsed instanceof List ? parsed.size() : 0
-                    result.source = "hub_api"
-                } catch (Exception parseErr) {
-                    result.drivers = []
-                    result.rawResponse = responseText?.take(2000)
-                    result.source = "hub_api_raw"
-                    result.note = "Response was not JSON. This endpoint may return HTML on your firmware version."
-                }
-            } else {
-                result.drivers = []
-                result.note = "Empty response from hub API"
-            }
+            drivers = _codeListJson("/hub2/userDeviceTypes")
         } catch (Exception e) {
-            mcpLog("warn", "hub-admin", "hub_list_drivers API call failed: ${e.message}")
-            result.drivers = []
-            result.count = 0
-            result.source = "unavailable"
-            result.note = "Hub internal API unavailable (${e.message}). This may require Hub Security credentials or a firmware update."
+            return _codeListFailure("hub_list_drivers", "Drivers Code list", e.message)
         }
-        result.include = "user"
+        if (!(drivers instanceof List)) return _codeListFailure("hub_list_drivers", "Drivers Code list", "the answer was not a list")
     }
-    if (args?.nameFilter && result.drivers instanceof List) {
-        result.drivers = _nameFiltered(result.drivers, args.nameFilter)
-        result.count = result.drivers.size()
-    }
-    if (cursor != null && result.drivers instanceof List) {
-        def paged = _paginateList(result.drivers, cursor, 50, "hub_list_drivers")
-        result.total = result.drivers.size()
-        result.drivers = paged.page
-        result.count = paged.page.size()
-        if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
-    }
-    mcpLog("info", "hub-admin", "Listed hub drivers (source: ${result.source})")
-    return result
+    if (args?.nameFilter) drivers = _nameFiltered(drivers, args.nameFilter)
+    return _pagedList([drivers: drivers, count: drivers.size(), include: include], "drivers", cursor, "hub_list_drivers")
 }
 def toolListLibraries(args) {
-    def cursor = args?.cursor
-    def result = [:]
+    def parsed
     try {
-        def responseText = hubInternalGet("/hub2/userLibraries")
-        if (responseText) {
-            try {
-                def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-                if (parsed instanceof List) {
-                    result.libraries = parsed.collect { lib ->
-                        [id: lib.id?.toString(), name: lib.name, namespace: lib.namespace, version: lib.version]
-                    }
-                    result.count = result.libraries.size()
-                    result.source = "hub_api"
-                    def noId = result.libraries.count { it.id == null }
-                    if (noId > 0) {
-                        result.note = "${noId} librar${noId == 1 ? 'y' : 'ies'} returned by the hub had no id and cannot be read via hub_get_source (possible firmware shape change)."
-                    }
-                } else {
-                    result.libraries = []
-                    result.count = 0
-                    result.rawResponse = responseText?.take(2000)
-                    result.source = "hub_api_raw"
-                    result.note = "Response was not a JSON array. This endpoint may return a different shape on your firmware version."
-                }
-            } catch (Exception parseErr) {
-                result.libraries = []
-                result.count = 0
-                result.rawResponse = responseText?.take(2000)
-                result.source = "hub_api_raw"
-                result.note = "Response was not JSON. This endpoint may return HTML on your firmware version."
-            }
-        } else {
-            result.libraries = []
-            result.count = 0
-            result.source = "unavailable"
-            result.note = "Empty response from hub API"
-        }
+        parsed = _codeListJson("/hub2/userLibraries")
     } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "hub_list_libraries API call failed: ${e.message}")
-        result.libraries = []
-        result.count = 0
-        result.source = "unavailable"
-        result.note = "Hub internal API unavailable (${e.message}). This may require Hub Security credentials or a firmware update."
+        return _codeListFailure("hub_list_libraries", "Libraries Code list", e.message)
     }
-    if (cursor != null && result.libraries instanceof List) {
-        def paged = _paginateList(result.libraries, cursor, 50, "hub_list_libraries")
-        result.total = result.libraries.size()
-        result.libraries = paged.page
-        result.count = paged.page.size()
-        if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
+    if (!(parsed instanceof List)) return _codeListFailure("hub_list_libraries", "Libraries Code list", "the answer was not a list")
+    def libraries = parsed.findAll { it instanceof Map }.collect { lib ->
+        def row = [id: lib.id?.toString(), name: lib.name, namespace: lib.namespace, version: lib.version,
+                   usedByAppTypes: lib.usedByAppTypes, usedByDeviceTypes: lib.usedByDeviceTypes]
+        if (lib.containsKey("lastModified")) row.lastModified = lib.lastModified
+        row
     }
-    mcpLog("info", "hub-admin", "Listed hub libraries (source: ${result.source})")
-    return result
-}
-def toolGetItemSource(String type, String idParam, args) {
-    def itemId = args[idParam]
-    if (!itemId) throw new IllegalArgumentException("${idParam} is required")
-    def maxChunkSize = 64000
-    def requestedOffset = args.offset ? args.offset as int : 0
-    def requestedLength = args.length ? Math.min(args.length as int, maxChunkSize) : defaultReadChunkChars()
-    def ajaxPath = (type == "app") ? "/app/ajax/code" : "/driver/ajax/code"
-    Map notFound = [success: false, (idParam): itemId, error: "No ${type} code with ID ${itemId} was found on the hub.".toString(),
-                    note: "Find the ${type} code ID with ${_codeListCall(type)} and call again.".toString()]
-    try {
-        def responseText
-        try { responseText = hubInternalGet(ajaxPath, [id: itemId]) } catch (Exception readError) {
-            if (type == "driver" && _httpStatusOf(readError) == 500) return notFound
-            throw readError
-        }
-        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        if (!parsed.source) {
-            return parsed.id == null ? notFound :
-                [success: false, (idParam): itemId, error: "The hub returned no source for ${type} ID ${itemId}${parsed.name ? " (${parsed.name})" : ''}: it does not share the code of its built-in apps and drivers.".toString(),
-                 note: (type == 'app' ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
-                    "Only user-installed code can be read: hub_list_drivers lists the user drivers.")]
-        }
-        String fullSource = parsed.source
-        def totalLength = fullSource.length()
-        def savedToFile = null
-        if (totalLength > maxChunkSize) {
-            def sourceFileName = "mcp-source-${type}-${itemId}.groovy"
-            try {
-                uploadHubFile(sourceFileName, fullSource.getBytes("UTF-8"))
-                savedToFile = sourceFileName
-                mcpLog("info", "hub-admin", "Saved full ${type} ID ${itemId} source to File Manager: ${sourceFileName} (${totalLength} chars)")
-            } catch (Exception saveErr) {
-                mcpLog("warn", "hub-admin", "Could not save ${type} source to File Manager: ${saveErr.message}")
-            }
-        }
-        def endIndex = Math.min(requestedOffset + requestedLength, totalLength)
-        def chunk = (requestedOffset < totalLength) ? fullSource.substring(requestedOffset, endIndex) : ""
-        def hasMore = endIndex < totalLength
-        mcpLog("info", "hub-admin", "Retrieved ${type} ID ${itemId} source: ${totalLength} chars total, returning offset ${requestedOffset}..${endIndex}${hasMore ? ' (more available)' : ''}")
-        def result = [
-            success: true,
-            (idParam): itemId,
-            source: chunk,
-            version: parsed.version,
-            status: parsed.status,
-            totalLength: totalLength,
-            offset: requestedOffset,
-            chunkLength: chunk.length(),
-            hasMore: hasMore
-        ]
-        if (hasMore) {
-            result.nextOffset = endIndex
-            result.remainingChars = totalLength - endIndex
-            result.hint = "Call again with offset: ${endIndex} to get the next chunk."
-        }
-        if (savedToFile) {
-            result.sourceFile = savedToFile
-            result.sourceFileHint = "Full source saved to File Manager. Use hub_update_${type} with sourceFile: '${savedToFile}' to update without cloud size limits."
-        }
-        return result
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "Failed to get ${type} source", e)
-        return [success: false, error: "Failed to get ${type} source: ${e.message}"]
+    def result = [libraries: libraries, count: libraries.size()]
+    def noId = libraries.count { it.id == null }
+    if (noId > 0) {
+        result.note = "${noId} librar${noId == 1 ? 'y' : 'ies'} returned by the hub had no id and cannot be read with hub_get_source.".toString()
     }
+    return _pagedList(result, "libraries", args?.cursor, "hub_list_libraries")
 }
 String stripAppConfigHtml(value) {
     if (value == null) return null
@@ -16948,16 +16856,70 @@ private Map _appConfigSettingTypes(Integer appId, Map fetched = [:]) {
     return types
 }
 def toolGetSource(args) {
-    def type = args.type
-    if (!(type in ["app", "driver", "library"])) {
-        throw new IllegalArgumentException("type is required and must be one of: app, driver, library")
+    def run = {
+        String type = args?.type?.toString()
+        if (!(type in ["app", "driver", "library"])) throw new IllegalArgumentException("type is required and must be one of: app, driver, library")
+        String id = args?.id?.toString()?.trim()
+        if (!id?.isInteger() || id.toInteger() <= 0) throw new IllegalArgumentException("id must be a positive integer (got '${args?.id}').")
+        id = id.toInteger().toString()
+        int maxChunkSize = 64000
+        int requestedOffset = _intArg(args?.offset, "offset", 0, 0, Integer.MAX_VALUE)
+        int requestedLength = Math.min(_intArg(args?.length, "length", defaultReadChunkChars() as int, 1, Integer.MAX_VALUE), maxChunkSize)
+        String guide = " See ${_codeGuidePointer()}."
+        Map notFound = [success: false, type: type, id: id, error: "No ${type} code with ID ${id} was found on the hub.".toString(),
+                        note: "Find the ${type} code ID with ${_codeListCall(type)} and call again.${guide}".toString()]
+        def parsed
+        try {
+            parsed = type == "library" ? _codeListJson("/library/list/single/data/${id}") : [_codeListJson("/${type}/ajax/code", [id: id])]
+        } catch (Exception e) {
+            if (type == "driver" && _httpStatusOf(e) == 500) return notFound
+            mcpLogError("hub-admin", "hub_get_source could not read ${type} ${id}: ${e.message}", e)
+            return [success: false, type: type, id: id, error: "Could not read ${type} ID ${id} from the hub: ${e.message}.".toString(),
+                    note: "Nothing was read. Retry in a moment; if it keeps failing, check that the ${type}'s code page opens in the hub's web UI.${guide}".toString()]
+        }
+        def rec = (parsed instanceof List && parsed) ? parsed[0] : null
+        if (!(rec instanceof Map) || rec.id == null) return notFound
+        if (!rec.source) {
+            String named = rec.name ? " (${rec.name})" : ""
+            if (type == "library") {
+                return [success: false, type: type, id: id, error: "The hub returned no source for library ID ${id}${named}.".toString(),
+                        note: "Retry; if it stays empty, open the library in the hub's Libraries Code page.${guide}".toString()]
+            }
+            return [success: false, type: type, id: id,
+                    error: "The hub returned no source for ${type} ID ${id}${named}: it does not share the code of its built-in apps and drivers.".toString(),
+                    note: ((type == "app" ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
+                        "Only user-installed code can be read: hub_list_drivers lists the user drivers.") + guide).toString()]
+        }
+        String fullSource = rec.source.toString()
+        int totalLength = fullSource.length()
+        def savedToFile = null
+        def savedToFileError = null
+        if (totalLength > maxChunkSize && requestedOffset == 0) {
+            def sourceFileName = "mcp-source-${type}-${id}.groovy"
+            try {
+                uploadHubFile(sourceFileName, fullSource.getBytes("UTF-8"))
+                savedToFile = sourceFileName
+                mcpLog("info", "hub-admin", "Saved full ${type} ID ${id} source to File Manager: ${sourceFileName} (${totalLength} chars)")
+            } catch (Exception saveErr) {
+                savedToFileError = saveErr.message ?: saveErr.toString()
+                mcpLog("warn", "hub-admin", "Could not save ${type} source to File Manager: ${savedToFileError}")
+            }
+        }
+        Map chunk = _textChunk(fullSource, "source", requestedOffset, requestedLength)
+        mcpLog("info", "hub-admin", "Retrieved ${type} ID ${id} source: ${totalLength} chars total, returning ${chunk.chunkLength} from offset ${chunk.offset}${chunk.hasMore ? ' (more available)' : ''}")
+        def result = [success: true, type: type, id: id, version: rec.version] + chunk
+        if (rec.name) result.name = rec.name
+        if (rec.namespace) result.namespace = rec.namespace
+        if (savedToFile) {
+            result.sourceFile = savedToFile
+            result.sourceFileHint = "Full source saved to File Manager. Use hub_update_${type} with sourceFile: '${savedToFile}' to update without cloud size limits. Only a read at offset 0 rewrites this file; later chunk reads leave it as it is.".toString()
+        }
+        if (savedToFileError) {
+            result.sourceFileError = "Failed to auto-save full source to File Manager: ${savedToFileError}. Use chunked reads (offset/length) to retrieve the full source.".toString()
+        }
+        return result
     }
-    def id = (args.id != null) ? args.id : (type == "app" ? args.appId : (type == "driver" ? args.driverId : args.libraryId))
-    if (type == "library") {
-        return toolGetLibrarySource(args + [libraryId: id])
-    }
-    def idParam = (type == "app") ? "appId" : "driverId"
-    return toolGetItemSource(type, idParam, args + [(idParam): id])
+    return run()
 }
 private String _appInstanceCreateHint(Integer codeAppId, status) {
     switch (status) {
@@ -17240,7 +17202,7 @@ private Map _resolveCodeSource(args) {
     if (args.source) return [code: args.source, mode: "source"]
     throw new IllegalArgumentException("One of 'source' (inline Groovy code), 'sourceFile' (File Manager filename), or 'importUrl' (URL the hub will fetch) is required")
 }
-private String _codeListCall(String type) {
+String _codeListCall(String type) {
     return [app: "hub_list_apps(scope='types')", driver: "hub_list_drivers", library: "hub_list_libraries"][type]
 }
 private Map _codeCreateFailure(String type, String error, String note) {
@@ -17435,29 +17397,57 @@ private void _settleSelfDeploy(confirmedVersion) {
     }
 }
 Map _resolveSavingSelfDeploy(Map lsd) {
-    if (lsd?.status != "saving" || lsd.appId == null) return lsd
-    Integer cur = null
-    Integer started = null
-    try { cur = _itemRowVersion("app", lsd.appId) as Integer } catch (Exception ignored) { cur = null }
-    try { started = lsd.startedVersion as Integer } catch (Exception ignored) { started = null }
-    def done = null
-    if (cur != null && started != null && cur > started) {
-        done = [:] + lsd
+    def settle = {
+        if (lsd?.status != "saving" || lsd.appId == null) return lsd
+        Integer cur = null
+        Integer started = null
+        try { cur = _itemRowVersion("app", lsd.appId) as Integer } catch (Exception ignored) { cur = null }
+        try { started = lsd.startedVersion as Integer } catch (Exception ignored) { started = null }
+        if (cur == null || started == null) return lsd
+        Long at = lsd.at instanceof Number ? lsd.at as Long : null
+        def up = location?.hub?.uptime
+        Long bootAt = up instanceof Number ? now() - (up as long) * 1000L : null
+        boolean restarted = at != null && bootAt != null && bootAt > at
+        String error = null
+        if (cur > started) {
+            if (restarted) {
+                Long savedAt = _appCodeSavedMs(lsd.appId)
+                if (savedAt == null) return lsd
+                if (savedAt > bootAt) error = "Self save did not land: the hub restarted while compiling it. App Code version ${cur} was saved after the restart, by another update."
+            }
+        } else if (restarted) {
+            error = "Self save did not land: the hub restarted while compiling it, and the App Code version is still ${cur}."
+        } else if (at != null && now() - at > 20L * 60L * 1000L) {
+            error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
+        } else {
+            return lsd
+        }
+        def done = [:] + lsd
         done.remove("assumed"); done.remove("status")
-        done.confirmedVersion = cur
-    } else if (cur != null && started != null && lsd.at instanceof Number && now() - (lsd.at as long) > 20L * 60L * 1000L) {
-        done = [:] + lsd
-        done.remove("assumed"); done.remove("status")
-        done.success = false
-        done.error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
+        if (error == null) done.confirmedVersion = cur
+        else { done.success = false; done.error = error.toString() }
+        try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
+        return done
     }
-    if (done == null) return lsd
-    try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
-    return done
+    return settle()
+}
+private Long _appCodeSavedMs(appId) {
+    def read = {
+        try {
+            def rows = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/userAppTypes") ?: "null")
+            def saved = rows instanceof List ? rows.find { it?.id?.toString() == appId.toString() }?.lastModified : null
+            return saved ? Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", saved.toString()).time : null
+        } catch (Exception e) {
+            mcpLog("warn", "hub-admin", "Could not read when app ${appId} was last saved: ${e.message}")
+            return null
+        }
+    }
+    return read()
 }
 private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packageWorkerContext = null) {
     def itemId = args[idParam]
     if (!itemId) throw new IllegalArgumentException("${idParam} is required")
+    _requireJsonBooleans(args, ['resave', 'backup'])
     def modesSet = [args.resave, args.sourceFile, args.source, args.importUrl].count { it }
     if (modesSet == 0) {
         throw new IllegalArgumentException("One of 'source', 'sourceFile', 'importUrl', or 'resave' is required")
@@ -17817,6 +17807,7 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     }
     requireDestructiveConfirm(args.confirm)
     if (!args.appId) throw new IllegalArgumentException("appId is required")
+    if (!args.appId.toString().isInteger()) throw new IllegalArgumentException("appId must be an integer app code id (got '${args.appId}')".toString())
     def hasSourceMode = [args.resave, args.sourceFile, args.source, args.importUrl].count { it } > 0
     def result
     if (hasSourceMode) {
@@ -17825,10 +17816,13 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     } else {
         result = [success: true, appId: args.appId.toString(), message: "OAuth settings updated (no source change)."]
     }
-    def oauthRes = _updateAppOAuth(args.appId, args.oauth)
+    def oauthRes = _updateAppOAuth(args.appId.toString().toInteger(), args.oauth)
     result.oauth = oauthRes
     if (oauthRes.success != true) {
         result.success = false
+        result.remove("message")
+        result.error = (hasSourceMode ? "The source was saved, but the OAuth change failed: ${oauthRes.error}" : oauthRes.error).toString()
+        result.note = [result.note, hasSourceMode ? "Do not send the source again: retry with oauth alone." : null, oauthRes.note].findAll().join(" ")
         if (hasSourceMode) result.partial = true
     }
     return result
@@ -17839,77 +17833,92 @@ private void _validateOAuthArg(oauth) {
     }
     List unknown = ((oauth as Map).keySet().collect { it.toString() } - ['enabled', 'clientId', 'clientSecret', 'refreshSecret']).sort()
     if (unknown) throw new IllegalArgumentException("Unknown oauth field${unknown.size() == 1 ? '' : 's'}: ${unknown.join(', ')}. Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.".toString())
+    _requireJsonBooleans(oauth, ['enabled', 'refreshSecret'], "oauth.")
+    ['clientId', 'clientSecret'].each { k ->
+        if (oauth[k] != null && !(oauth[k] instanceof String)) throw new IllegalArgumentException("oauth.${k} must be a string. Nothing was changed.".toString())
+    }
 }
 private Map _updateAppOAuth(appId, oauth) {
-    boolean isSelf = false
-    def selfInstanceId = app?.id?.toString()
-    if (selfInstanceId != null && appId?.toString() == selfInstanceId) {
-        isSelf = true
-    } else {
-        def selfClassId = _resolveSelfAppClassId()
-        if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
-    }
-    if (isSelf && !settings.enableDeveloperMode) {
-        mcpLog("warn", "hub-admin", "hub_update_app: OAuth change to the MCP server's own app (id=${appId}) BLOCKED -- Developer Mode is off")
-        throw new IllegalArgumentException("hub_update_app refuses to change the MCP server's own OAuth (appId=${appId}) while Developer Mode is off -- its client id/secret back the live /mcp access token and changing them would break this connection. Enable Developer Mode to override.")
-    }
-    boolean enabled = (oauth.enabled != null) ? (oauth.enabled == true) : true
-    boolean refreshSecret = (oauth.refreshSecret == true)
-    String clientId = (oauth.clientId != null) ? oauth.clientId.toString() : null
-    String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
-    if (clientId == null || clientSecret == null) {
-        def cur = _readAppOAuthCreds(appId)
-        if (cur == null) {
-            return [success: false, error: "Could not read the app's current OAuth credentials to preserve them.",
-                    note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass clientId + clientSecret explicitly, or retry."]
-        }
-        if (clientId == null) clientId = cur.clientId?.toString() ?: ""
-        if (clientSecret == null) clientSecret = cur.clientSecret?.toString() ?: ""
-    }
-    try {
-        def respText = hubInternalGet("/app/updateOAuth", [
-            id: appId.toString(),
-            oauthEnabled: enabled,
-            clientId: clientId,
-            clientSecret: clientSecret,
-            refreshSecret: refreshSecret
-        ], 30)
-        def parsed = null
-        boolean unparseable = false
-        if (respText) {
-            try { parsed = new groovy.json.JsonSlurper().parseText(respText) }
-            catch (Exception parseErr) { unparseable = true }
-        }
-        if (parsed instanceof Map) {
-            if (parsed.success == true) {
-                return [success: true, enabled: enabled,
-                        clientId: parsed.clientId ?: (clientId ?: null),
-                        clientSecret: parsed.clientSecret ?: (clientSecret ?: null)]
+    def run = {
+        boolean isSelf = false
+        def selfInstanceId = app?.id?.toString()
+        if (selfInstanceId != null && appId?.toString() == selfInstanceId) {
+            isSelf = true
+        } else {
+            def selfClassId = _resolveSelfAppClassId()
+            if (selfClassId == null && !settings.enableDeveloperMode) {
+                throw new IllegalArgumentException("hub_update_app cannot verify that appId ${appId} is not the MCP server's own app: the server's Apps Code class id could not be resolved. The OAuth settings were not changed. Retry when the app-code list is available.")
             }
-            if (parsed.error || parsed.message) {
-                return [success: false, error: (parsed.error ?: parsed.message)?.toString(), response: respText?.take(300),
-                        note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
+            if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
+        }
+        if (isSelf && !settings.enableDeveloperMode) {
+            mcpLog("warn", "hub-admin", "hub_update_app: OAuth change to the MCP server's own app (id=${appId}) BLOCKED -- Developer Mode is off")
+            throw new IllegalArgumentException("hub_update_app refuses to change the MCP server's own OAuth (appId=${appId}) while Developer Mode is off -- its client id/secret back the live /mcp access token and changing them would break this connection. Enable Developer Mode to override.")
+        }
+        boolean enabled = (oauth.enabled != null) ? (oauth.enabled == true) : true
+        boolean refreshSecret = (oauth.refreshSecret == true)
+        String clientId = (oauth.clientId != null) ? oauth.clientId.toString() : null
+        String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
+        if (clientId == null || clientSecret == null) {
+            def cur = _readAppOAuthCreds(appId)
+            if (cur?.missing) {
+                return [success: false, error: "No app code with ID ${appId} was found on the hub.".toString(),
+                        note: "Find the app code ID with ${_codeListCall("app")} and call again. See ${_codeGuidePointer()}.".toString()]
             }
+            if (cur == null) {
+                return [success: false, error: "Could not read the app's current OAuth credentials to preserve them.",
+                        note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass clientId + clientSecret explicitly, or retry."]
+            }
+            if (clientId == null) clientId = cur.clientId?.toString() ?: ""
+            if (clientSecret == null) clientSecret = cur.clientSecret?.toString() ?: ""
         }
-        if (unparseable) {
-            return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
-                    note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
+        try {
+            def respText = hubInternalGet("/app/updateOAuth", [
+                id: appId.toString(),
+                oauthEnabled: enabled,
+                clientId: clientId,
+                clientSecret: clientSecret,
+                refreshSecret: refreshSecret
+            ], 30)
+            def parsed = null
+            boolean unparseable = false
+            if (respText) {
+                try { parsed = new groovy.json.JsonSlurper().parseText(respText) }
+                catch (Exception parseErr) { unparseable = true }
+            }
+            if (parsed instanceof Map) {
+                if (parsed.success == true) {
+                    return [success: true, enabled: enabled,
+                            clientId: parsed.clientId ?: (clientId ?: null),
+                            clientSecret: parsed.clientSecret ?: (clientSecret ?: null)]
+                }
+                if (parsed.error || parsed.message) {
+                    return [success: false, error: (parsed.error ?: parsed.message)?.toString(), response: respText?.take(300),
+                            note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled. If the hub did not find the app, get its ID from ${_codeListCall("app")}.".toString()]
+                }
+            }
+            if (unparseable) {
+                return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
+                        note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
+            }
+            if (!respText) {
+                return [success: false, error: "/app/updateOAuth returned an empty body",
+                        note: "The request reached the hub but produced no answer, so the change may have landed: check the app's OAuth settings on its code page before retrying."]
+            }
+            return [success: false, error: "/app/updateOAuth did not report success", response: respText?.take(300),
+                    note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "OAuth update failed", e)
+            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id and Hub Security credentials too."]
         }
-        if (!respText) {
-            return [success: false, error: "/app/updateOAuth returned an empty body",
-                    note: "The request reached the hub but produced no answer -- retry; if it persists, check Hub Security credentials."]
-        }
-        return [success: false, error: "/app/updateOAuth did not report success", response: respText?.take(300),
-                note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "OAuth update failed", e)
-        return [success: false, error: "OAuth update failed: ${e.message}", note: "Check the app id and Hub Security credentials."]
     }
+    return run()
 }
 private _readAppOAuthCreds(appId) {
     try {
         def txt = hubInternalGet("/app/list/single/data/${java.net.URLEncoder.encode(appId.toString(), 'UTF-8')}", null, 30)
         def d = txt ? new groovy.json.JsonSlurper().parseText(txt) : null
+        if (d instanceof List && !d) return [missing: true]
         def o = (d instanceof List && d) ? d[0] : (d instanceof Map ? d : null)
         if (!(o instanceof Map)) return null
         return [clientId: o.oauthClientId, clientSecret: o.oauthClientSecret]
@@ -18097,75 +18106,6 @@ def toolDeleteItem(args) {
         return [success: false, error: "${label} deletion failed: ${e.message}".toString(), id: id, type: type]
     }
 }
-def toolGetLibrarySource(args) {
-    def libraryId = args.libraryId
-    if (!libraryId) throw new IllegalArgumentException("libraryId is required")
-    if (!libraryId.toString().isInteger() || libraryId.toString().toInteger() <= 0) throw new IllegalArgumentException("libraryId must be a positive integer (got: '${libraryId}')")
-    def maxChunkSize = 64000
-    def requestedOffset = args.offset ? args.offset as int : 0
-    def requestedLength = args.length ? Math.min(args.length as int, maxChunkSize) : defaultReadChunkChars()
-    try {
-        def responseText = hubInternalGet("/library/list/single/data/${libraryId}")
-        if (!responseText) return [success: false, error: "Empty response from hub for library ${libraryId}"]
-        def parsed
-        try {
-            parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        } catch (Exception parseErr) {
-            return [success: false, error: "Failed to parse library response: ${parseErr.message}"]
-        }
-        if (!(parsed instanceof List) || parsed.isEmpty()) {
-            return [success: false, error: "Library ${libraryId} not found"]
-        }
-        def libraryData = parsed[0]
-        def fullSource = libraryData?.source ?: ""
-        def totalLength = fullSource.length()
-        def savedToFile = null
-        def savedToFileError = null
-        if (totalLength > maxChunkSize) {
-            def sourceFileName = "mcp-source-library-${libraryId}.groovy"
-            try {
-                uploadHubFile(sourceFileName, fullSource.getBytes("UTF-8"))
-                savedToFile = sourceFileName
-                mcpLog("info", "hub-admin", "Saved full library ID ${libraryId} source to File Manager: ${sourceFileName} (${totalLength} chars)")
-            } catch (Exception saveErr) {
-                savedToFileError = saveErr.message ?: saveErr.toString()
-                mcpLog("warn", "hub-admin", "Could not save library source to File Manager: ${savedToFileError}")
-            }
-        }
-        def endIndex = Math.min(requestedOffset + requestedLength, totalLength)
-        def chunk = (requestedOffset < totalLength) ? fullSource.substring(requestedOffset, endIndex) : ""
-        def hasMore = endIndex < totalLength
-        mcpLog("info", "hub-admin", "Retrieved library ID ${libraryId} source: ${totalLength} chars total, returning offset ${requestedOffset}..${endIndex}${hasMore ? ' (more available)' : ''}")
-        def result = [
-            success: true,
-            libraryId: libraryId,
-            source: chunk,
-            version: libraryData?.version,
-            name: libraryData?.name,
-            namespace: libraryData?.namespace,
-            totalLength: totalLength,
-            offset: requestedOffset,
-            chunkLength: chunk.length(),
-            hasMore: hasMore
-        ]
-        if (hasMore) {
-            result.nextOffset = endIndex
-            result.remainingChars = totalLength - endIndex
-            result.hint = "Call again with offset: ${endIndex} to get the next chunk."
-        }
-        if (savedToFile) {
-            result.sourceFile = savedToFile
-            result.sourceFileHint = "Full source saved to File Manager. Use hub_update_library with sourceFile: '${savedToFile}' to update without cloud size limits."
-        }
-        if (savedToFileError) {
-            result.sourceFileError = "Failed to auto-save full source to File Manager: ${savedToFileError}. Use chunked reads (offset/length) to retrieve the full source."
-        }
-        return result
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "Failed to get library source", e)
-        return [success: false, error: "Failed to get library source: ${e.message}"]
-    }
-}
 def toolUpdateLibraryCode(args) {
     requireDestructiveConfirm(args.confirm)
     def libraryId = args.libraryId
@@ -18175,6 +18115,7 @@ def toolUpdateLibraryCode(args) {
     def sourceCode = null
     def sourceMode = null
     def freshVersion = null
+    _requireJsonBooleans(args, ['resave', 'backup'])
     def modesSet = [args.resave, args.sourceFile, args.source, args.importUrl].count { it }
     if (modesSet == 0) {
         throw new IllegalArgumentException("One of 'source', 'sourceFile', 'importUrl', or 'resave' is required")
@@ -18288,17 +18229,14 @@ def toolListInstalledApps(args) {
         throw new IllegalArgumentException("Invalid filter '${filter}'. Must be one of: ${validFilters.join(', ')}")
     }
     try {
-        def responseText = hubInternalGet("/hub2/appsList")
-        if (!responseText) {
-            return [success: false, error: "Empty response from /hub2/appsList", note: "Hub internal API may be transiently unavailable."]
-        }
         def parsed
         try {
-            parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        } catch (Exception parseErr) {
-            return [success: false, error: "Failed to parse /hub2/appsList response: ${parseErr.message}", note: "Hubitat firmware may have changed the endpoint format."]
+            parsed = _codeListJson("/hub2/appsList")
+        } catch (Exception e) {
+            return _codeListFailure("hub_list_apps", "installed apps list", e.message)
         }
-        def apps = parsed?.apps ?: []
+        if (!(parsed instanceof Map) || !(parsed.apps instanceof List)) return _codeListFailure("hub_list_apps", "installed apps list", "the answer had no app list")
+        def apps = parsed.apps
         def flat = []
         def recurse
         recurse = { Map node, parentId ->
@@ -18356,7 +18294,7 @@ def toolListInstalledApps(args) {
         throw e
     } catch (Exception e) {
         mcpLogError("installed-apps", "hub_list_apps failed", e)
-        return [success: false, error: "Failed to list installed apps: ${e.message}", note: "Hub transport error or unexpected /hub2/appsList response shape -- retry; if persistent, inspect the raw response for firmware-side drift."]
+        return [success: false, error: "Failed to list installed apps: ${e.message}", note: "The hub's app list had an unexpected entry. Retry; if it keeps failing, report it with hub_report_issue."]
     }
 }
 def _getAllToolDefinitions_partCodeManagement() {
@@ -18368,9 +18306,9 @@ def _getAllToolDefinitions_partCodeManagement() {
                 type: "object",
                 properties: [
                     scope: [type: "string", enum: ["instances", "types"], description: "What to list. 'instances' (default) = running app instances with parent/child tree; 'types' = installed app-type catalog (community + built-in), each with system/isBuiltIn and menu (Apps/Automations/Integrations tab, null if undeclared).", default: "instances"],
-                    filter: [type: "string", enum: ["all", "builtin", "user", "disabled", "parents", "children"], description: "scope='instances' only: category filter."],
+                    filter: [type: "string", enum: ["all", "builtin", "user", "disabled", "parents", "children"], description: "scope='instances' only (refused with 'types'): category filter."],
                     nameFilter: [type: "string", description: "Name contains (case-insensitive); for scope='instances' the app type too, so 'Button Rule' finds Button Rules, which are named after their button."],
-                    includeHidden: [type: "boolean", description: "scope='instances' only: include hidden apps (typically Hubitat internal). Default: false", default: false],
+                    includeHidden: [type: "boolean", description: "scope='instances' only (refused with 'types'): include hidden apps (typically Hubitat internal). Default: false", default: false],
                     cursor: [type: "string", description: "Opt-in pagination cursor. Omit for unbounded (subject to 99KB guard); pass \"\" for the first page, iterate nextCursor (page size 50)."]
                 ]
             ]
@@ -18389,7 +18327,7 @@ def _getAllToolDefinitions_partCodeManagement() {
         ],
         [
             name: "hub_list_libraries",
-            description: "List all Groovy libraries installed on the hub (id, name, namespace, version). Use this to discover a library's id, then read its source with hub_get_source(type='library', id=N)[[FLAT_TRIM]]; the source is omitted here to keep the list lean[[/FLAT_TRIM]].[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
+            description: "List all Groovy libraries installed on the hub (id, name, namespace, version, and the app and driver types that use each). Use this to discover a library's id, then read its source with hub_get_source(type='library', id=N)[[FLAT_TRIM]]; the source is omitted here to keep the list lean[[/FLAT_TRIM]].[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -18399,14 +18337,14 @@ def _getAllToolDefinitions_partCodeManagement() {
         ],
         [
             name: "hub_get_source",
-            description: "Get the Groovy source of an installed app, driver, or library. Supports chunked reading (offset/length); large sources are auto-saved to the File Manager for use with the matching update tool's sourceFile mode.[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
+            description: "Get the Groovy source of an installed app, driver, or library, with its version. Supports chunked reading (offset/length); large sources are saved to the File Manager on the offset-0 read for the matching update tool's sourceFile mode. Built-in apps and drivers have no readable source.[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     type: [type: "string", enum: ["app", "driver", "library"], description: "What kind of code to read."],
-                    id: [type: "string", description: "App/driver/library ID (positive integer), from hub_list_apps(scope='types') / hub_list_drivers / hub_list_libraries respectively (library id is also in a hub_create_library response or the Hubitat Libraries code page)."],
-                    offset: [type: "integer", description: "Char offset to start reading from. Default: 0"],
-                    length: [type: "integer", description: "Max chars (default 30000, max 64000)."]
+                    id: [type: "string", description: "Code ID (positive integer) from hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries."],
+                    offset: [type: "integer", description: "Char offset to start reading from (0 or more). Default: 0"],
+                    length: [type: "integer", description: "Max chars, 1 or more (default 30000, max 64000)."]
                 ],
                 required: ["type", "id"]
             ]
@@ -18976,7 +18914,7 @@ def toolUpdateMcpSettings(args) {
     }
     def updateCount = updates.size() + (hasDeviceScope ? 1 : 0)
     def settingWord = updateCount == 1 ? "setting" : "settings"
-    def schemaAffectingKeys = ["enableRead", "enableCustomRuleEngine", "useGateways", "enableHubToolNumber", "hubToolNumber"] as Set
+    def schemaAffectingKeys = ["enableRead", "enableCustomRuleEngine", "enableCustomRuleReadOnly", "useGateways", "enableHubToolNumber", "hubToolNumber"] as Set
     def touchedSchemaKey = updates.keySet().any { schemaAffectingKeys.contains(it) }
     def message = "Updated ${updateCount} ${settingWord}."
     if (touchedSchemaKey) {
@@ -19256,6 +19194,7 @@ def toolUpdatePackage(args) {
         throw new IllegalArgumentException("ref is required: a branch, tag, or commit SHA to deploy (e.g. 'main' or a PR head SHA).")
     }
     ref = ref.trim()
+    _requireBooleanOptions(args, ["dryRun"])
     if (args?.dryRun == true) return _updatePackageBody(args as Map, ref, true)
     requireDestructiveConfirm(args?.confirm)
     long startedAt = now()
@@ -19635,7 +19574,7 @@ def _getAllToolDefinitions_partSelfAdmin() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"enableCustomRuleEngine\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key is refused with the list of settings. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]]. backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per native rule edit batch or form workflow. backupEveryRuleWrite (bool, default OFF): take a fresh snapshot before every edit instead of reusing the app's snapshot from the last hour.[[FLAT_TRIM]] backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
+                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"debugLogging\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key is refused with the list of settings. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]]. backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per native rule edit batch or form workflow. backupEveryRuleWrite (bool, default OFF): take a fresh snapshot before every edit instead of reusing the app's snapshot from the last hour.[[FLAT_TRIM]] backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
                     clientToken: [type: "object", description: "Per-client tokens, instead of settings: see hub_get_tool_guide(section='hub_admin_write_system').[[FLAT_TRIM]] {action: list|create|update|rotate|revoke, ...}. Shape: clientId (update/rotate/revoke), label (create), access? {tools: [names]|\"all\", read, write, local, cloud, toolNumber: main|none|0-9}. create and rotate return the new token; a new client starts with every grantable tool on and access narrows it.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED: must be true to confirm the operation"]
                 ],
@@ -21423,7 +21362,7 @@ def toolSearchTools(args) {
     def maxResults = args.maxResults != null ? Math.max(0, args.maxResults as Integer) : 5
     def allDefs = null
     String corpusFp = TOOL_SEARCH_CORPUS_FP
-    if (corpusFp == null) {
+    if (!corpusFp?.startsWith(_toolMetadataKey("corpus") + "=")) {
         allDefs = getAllToolDefinitions()
         corpusFp = toolSearchCorpusFingerprint(allDefs)
         TOOL_SEARCH_CORPUS_FP = corpusFp
@@ -21514,7 +21453,7 @@ def toolSearchCorpusFingerprint(List defs = null) {
     h = _fpField(h, bm25Tokenize(_bm25DocText(
         [name: 'hub_x-1', title: 'A_b', description: 'cd', params: 'ef', hints: 'gh',
          gateway: 'ij'])).join(','))
-    return Long.toString(h)
+    return "${_toolMetadataKey('corpus')}=${h}".toString()
 }
 private String _bm25DocText(entry) {
     return "${entry.name} ${entry.title ?: ''} ${entry.description} ${entry.params ?: ''} ${entry.hints ?: ''}"
@@ -21600,14 +21539,14 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
         return (apiDocs.platformApiPage != null) ? _platformApiPage(apiDocs.platformApiPage.toString(), cursor)
                                                     : _platformApiSearch(apiDocs.platformApiSearch.toString(), cursor)
     }
-    def sections = getToolGuideSections()
+    def sections = _servedGuideSections()
     def subSections = getToolGuideSubSections()
     if (section) {
         def key = section.toLowerCase().replaceAll(/[^a-z_]/, "_")
         if (sections.containsKey(key)) {
             def result = [success: true, section: key]
             if (subSections.containsKey(key)) result.subSections = subSections[key].keySet().toList()
-            return _withGuidePage(result, _guideSectionServed(key, sections[key]), cursor)
+            return _withGuidePage(result, _guideSectionServed(key, sections.get(key)), cursor)
         }
         def sub = guideSubSectionLookup(key)
         if (sub) {
@@ -27522,7 +27461,7 @@ def mainPage() {
             paragraph "<b>Developer Mode</b> exposes self-administration capabilities — tools that let an LLM agent or CI/CD pipeline manage the MCP's own configuration, scope, and operational state without requiring manual UI intervention."
             paragraph "<i>Capability categories under this mode (current + planned):</i>"
             paragraph "<ul>" +
-                      "<li>Configuration management — toggle states, log levels, loop guards, tuning parameters</li>" +
+                      "<li>Configuration management — toggle states, log levels, tuning parameters</li>" +
                       "<li>Device-access scope — add/remove devices from MCP visibility</li>" +
                       "<li>Hub-variable management — true Hub Variables namespace (Settings → Hub Variables)</li>" +
                       "<li>Artifact cleanup — sweep ephemeral CI/test devices, variables, rules</li>" +
@@ -27549,33 +27488,35 @@ def mainPage() {
                 }
             }
         }
-        section("Automation Rules") {
-            def childApps = getChildApps()
-            def ruleCount = childApps?.size() ?: 0
-            def enabledCount = childApps?.count { it.getSetting("ruleEnabled") } ?: 0
-            paragraph "<b>${ruleCount}</b> rules total, <b>${enabledCount}</b> enabled"
-            if (childApps && childApps.size() > 0) {
-                childApps.each { childApp ->
-                    def ruleName = childApp.getSetting("ruleName") ?: "Unnamed Rule"
-                    def isEnabled = childApp.getSetting("ruleEnabled") ?: false
-                    def statusIcon = isEnabled ? "✓" : "○"
-                    def statusText = isEnabled ? "Enabled" : "Disabled"
-                    def ruleData = childApp.getRuleData()
-                    def triggerCount = ruleData?.triggers?.size() ?: 0
-                    def actionCount = ruleData?.actions?.size() ?: 0
-                    def lastRun = ruleData?.lastTriggered ? formatTimestamp(ruleData.lastTriggered) : "Never"
-                    href name: "viewRule_${childApp.id}",
-                         title: "${statusIcon} ${ruleName}",
-                         description: "${statusText} | ${triggerCount} triggers, ${actionCount} actions | Last: ${lastRun}",
-                         url: "/installedapp/configure/${childApp.id}"
+        if (_legacyEngineShown()) {
+            section("Automation Rules") {
+                def childApps = getChildApps()
+                def ruleCount = childApps?.size() ?: 0
+                def enabledCount = childApps?.count { it.getSetting("ruleEnabled") } ?: 0
+                paragraph "<b>${ruleCount}</b> rules total, <b>${enabledCount}</b> enabled"
+                if (childApps && childApps.size() > 0) {
+                    childApps.each { childApp ->
+                        def ruleName = childApp.getSetting("ruleName") ?: "Unnamed Rule"
+                        def isEnabled = childApp.getSetting("ruleEnabled") ?: false
+                        def statusIcon = isEnabled ? "✓" : "○"
+                        def statusText = isEnabled ? "Enabled" : "Disabled"
+                        def ruleData = childApp.getRuleData()
+                        def triggerCount = ruleData?.triggers?.size() ?: 0
+                        def actionCount = ruleData?.actions?.size() ?: 0
+                        def lastRun = ruleData?.lastTriggered ? formatTimestamp(ruleData.lastTriggered) : "Never"
+                        href name: "viewRule_${childApp.id}",
+                             title: "${statusIcon} ${ruleName}",
+                             description: "${statusText} | ${triggerCount} triggers, ${actionCount} actions | Last: ${lastRun}",
+                             url: "/installedapp/configure/${childApp.id}"
+                    }
+                } else {
+                    paragraph "<i>No rules created yet. Add a rule to get started.</i>"
                 }
-            } else {
-                paragraph "<i>No rules created yet. Add a rule to get started.</i>"
+                app(name: "rules", appName: "MCP Rule", namespace: "mcp", title: "+ Add New Rule", multiple: true)
             }
-            app(name: "rules", appName: "MCP Rule", namespace: "mcp", title: "+ Add New Rule", multiple: true)
         }
         section("Settings") {
-            def existingRuleCount = getChildApps()?.size() ?: 0
+            def existingRuleCount = _legacyEngineShown() ? (getChildApps()?.size() ?: 0) : 0
             def customEngineExplicitlyOn = settings.enableCustomRuleEngine == true
             def readEnabled = settings.enableRead != false
             if (existingRuleCount > 0 && !customEngineExplicitlyOn) {
@@ -27586,7 +27527,10 @@ def mainPage() {
                           "For new rule creation, prefer <code>hub_manage_rule_machine</code> hub_set_rule(operation='create') -- those rules are visible in Hubitat's Rule Machine app list and web UI."
             }
             input "enableCustomRuleEngine", "bool", title: "Enable Custom Rule Engine (legacy)",
-                  description: "Controls the legacy MCP-managed rule engine (custom_* tools). OFF + Read master ON = read-only mode: hub_get_custom_rule (list/get/diagnostics modes), hub_update_custom_rule(enabled only), hub_test_custom_rule are visible; create/delete/export/import/clone are hidden. OFF + Read master OFF = all custom_* tools hidden. ON = all custom_* tools shown (full mode). The native Hubitat Rule Machine (governed by the Read/Write masters) is independent of this. Note: Hubitat firmware upgrades may briefly reset Boolean toggles -- verify this stays OFF after each firmware upgrade if you've migrated to native Rule Machine.",
+                  description: "ON = full access to the legacy MCP-managed rule engine: every custom_* tool is shown. OFF (default), with the read-only toggle below also OFF = the server neither shows nor touches the legacy engine; legacy rules already installed keep running. The native Hubitat Rule Machine (governed by the Read/Write masters) is independent of this. Note: Hubitat firmware upgrades may briefly reset Boolean toggles -- verify this stays OFF after each firmware upgrade if you've migrated to native Rule Machine.",
+                  defaultValue: false, submitOnChange: true
+            input "enableCustomRuleReadOnly", "bool", title: "Legacy rule engine: read-only access",
+                  description: "OFF (default) = the legacy engine stays hidden while the toggle above is OFF. ON = your AI can list, inspect and dry-run existing legacy rules (hub_get_custom_rule, hub_test_custom_rule) and switch them on or off (hub_update_custom_rule, enabled only); create/delete/export/import/clone stay hidden. It also shows the engine's variables and captured states, which your AI can change or delete. With the Read master OFF, all custom_* tools stay hidden. No effect while the toggle above is ON.",
                   defaultValue: false, submitOnChange: true
             input "useGateways", "bool", title: "Consolidate tools behind category gateways",
                   description: "When ON (default): tools are organized behind domain-named category gateways so tools/list stays compact for clients that struggle with long tool lists. When OFF: every tool is exposed individually as a top-level MCP tool and hub_search_tools is hidden because its only purpose is finding tools hidden behind gateways. Most LLM clients perform better with the gateway list; turn this off only if your client has its own progressive-disclosure / tool-search layer. Note: other settings (the Read/Write masters, the Custom Rule Engine, and Advanced per-tool/per-gateway overrides) also add or remove entries from tools/list independently of this setting.",
@@ -27597,15 +27541,17 @@ def mainPage() {
                   defaultValue: "error", required: false
             input "debugLogging", "bool", title: "Log MCP request/response traffic", defaultValue: false,
                   description: "Writes the start of every MCP request and response, and each notification, to Hubitat's log viewer, with passwords, codes and tokens hidden where they are recognized. Other debug output follows the MCP Debug Log Level above."
-            input "maxCapturedStates", "number", title: "Max Captured States",
-                  description: "Maximum temporary legacy-rule captures (default: 20); lost on hub restart or app code reload",
-                  defaultValue: 20, range: "1..100", required: false
-            input "loopGuardMax", "number", title: "Loop Guard: Max Executions",
-                  description: "Auto-disable a rule after this many executions within the time window (default: 30)",
-                  defaultValue: 30, range: "5..200", required: false
-            input "loopGuardWindowSec", "number", title: "Loop Guard: Window (seconds)",
-                  description: "Sliding time window for the execution count (default: 60)",
-                  defaultValue: 60, range: "10..300", required: false
+            if (_legacyEngineShown()) {
+                input "maxCapturedStates", "number", title: "Max Captured States",
+                      description: "Maximum temporary legacy-rule captures (default: 20); lost on hub restart or app code reload",
+                      defaultValue: 20, range: "1..100", required: false
+                input "loopGuardMax", "number", title: "Loop Guard: Max Executions",
+                      description: "Auto-disable a rule after this many executions within the time window (default: 30)",
+                      defaultValue: 30, range: "5..200", required: false
+                input "loopGuardWindowSec", "number", title: "Loop Guard: Window (seconds)",
+                      description: "Sliding time window for the execution count (default: 60)",
+                      defaultValue: 60, range: "10..300", required: false
+            }
         }
     }
 }
@@ -27758,7 +27704,7 @@ def clientAccessPage(params) {
         section("Tools") {
             paragraph _wrappedEnumOptionsStyle() + "Pick every tool this client may call."
             input "clientTools_${id}", "enum", title: "Tools this client can call", multiple: true, required: false,
-                  options: _grantableToolOptions(), submitOnChange: true
+                  options: _clientToolOptions(id), submitOnChange: true
             input "clientToolsAll_${id}", "button", title: "Select all tools"
             input "clientToolsNone_${id}", "button", title: "Deselect all tools"
             paragraph "Every tool that could be granted was on when this token was created; untick what this client should not have. A tool added by a later update stays off for this client until you turn it on here. ${_alwaysGrantedToolNames().sort().join(' and ')} are always included, even with Read off: they only serve documentation and search the tools this client can already see. These tools work only with the main token and cannot be granted: ${_ungrantableToolNames().sort().join(', ')}. A client token also cannot read or change this MCP Rule Server app itself."
@@ -27883,10 +27829,16 @@ Map _revokeUntrackedAccessTokens() {
     return left ? [success: false, error: "${left.size()} untracked token(s) are still in the hub's token list. Try again."] : [success: true, revoked: untracked.size()]
 }
 Map _clientAccessView(String id) {
-    return [tools: (_clientAllowedTools(id) - _alwaysGrantedToolNames()).sort(),
+    Map view = [tools: (_clientAllowedTools(id) - _alwaysGrantedToolNames()).sort(),
             read: _clientAllows(id, "clientRead"), write: _clientAllows(id, "clientWrite"),
             local: _clientAllows(id, "clientLocal"), cloud: _clientAllows(id, "clientCloud"),
             toolNumber: (_clientSetting(id, "clientToolNumber") ?: "main").toString()]
+    int kept = _hiddenLegacyGrants(id).size()
+    if (kept) view.note = "${kept} more saved grant(s) are for tools this server does not offer now. A new tools list keeps them; an empty list removes every grant.".toString()
+    return view
+}
+private List _hiddenLegacyGrants(String id) {
+    _legacyEngineShown() ? [] : (_withSavedLegacy(_clientSetting(id, "clientTools"), [:]).keySet() as List)
 }
 Map _clientAccessWrites(String id, Map access) {
     def writes = [:]
@@ -27894,16 +27846,17 @@ Map _clientAccessWrites(String id, Map access) {
     if (unknown) throw new IllegalArgumentException("Unknown clientToken.access keys: ${unknown.sort()}. Allowed: tools, read, write, local, cloud, toolNumber.")
     if (access.containsKey("tools")) {
         def grantable = _grantableToolOptions().keySet()
+        def hiddenGrants = _hiddenLegacyGrants(id)
         def tools = access.tools
         if (tools == "all") {
-            writes["clientTools_${id}".toString()] = [type: "enum", value: grantable as List]
+            writes["clientTools_${id}".toString()] = [type: "enum", value: (grantable as List) + hiddenGrants]
         } else if (tools instanceof Collection) {
             def names = tools.collect { it.toString() }.findAll { !_alwaysGrantedToolNames().contains(it) }
             def mainOnly = names.findAll { _ungrantableToolNames().contains(it) }
             if (mainOnly) throw new IllegalArgumentException("These tools work only with the main token and cannot be granted: ${mainOnly.sort()}.")
-            def bad = names.findAll { !grantable.contains(it) }
+            def bad = names.findAll { !grantable.contains(it) && !hiddenGrants.contains(it) }
             if (bad) throw new IllegalArgumentException("Unknown tool names in clientToken.access.tools: ${bad.sort()}.")
-            writes["clientTools_${id}".toString()] = [type: "enum", value: names.unique()]
+            writes["clientTools_${id}".toString()] = [type: "enum", value: names ? (names + hiddenGrants).unique() : []]
         } else {
             throw new IllegalArgumentException("clientToken.access.tools must be a list of tool names or \"all\".")
         }
@@ -27923,7 +27876,12 @@ Map _clientAccessWrites(String id, Map access) {
     return writes
 }
 private void _selectAllClientTools(String id) {
-    app.updateSetting("clientTools_${id}".toString(), [type: "enum", value: _grantableToolOptions().keySet() as List])
+    app.updateSetting("clientTools_${id}".toString(), [type: "enum", value: _clientToolOptions(id).keySet() as List])
+}
+private Map _clientToolOptions(String id) { _withSavedLegacy(_clientSetting(id, "clientTools"), _grantableToolOptions()) }
+private Map _withSavedLegacy(saved, Map options) {
+    [saved].flatten().each { if (it && _isLegacyEngineTool(it as String) && !options.containsKey(it)) options.put(it as String, it as String) }
+    return options
 }
 private Map _grantableToolOptions() {
     def meta = getToolDisplayMeta()
@@ -27943,7 +27901,7 @@ Set _clientAllowedTools(String id) {
     Set allowed = pickedList.collect { it.toString() } as Set
     allowed.addAll(_alwaysGrantedToolNames())
     allowed.removeAll(_ungrantableToolNames())
-    return allowed
+    return _legacyEngineShown() ? allowed : allowed.findAll { !_isLegacyEngineTool(it as String) } as Set
 }
 private String _clientAccessSummary(String id) {
     def parts = ["${_clientAllowedTools(id).size() - _alwaysGrantedToolNames().size()} tools"]
@@ -28182,7 +28140,7 @@ def buildOverrideOptions() {
     def tools = getAllToolDefinitions()*.name.findAll { !gwConfig.containsKey(it) }.sort().collectEntries { toolName ->
         [(toolName): overrideOptionLabel(toolName, displayMeta[toolName], readOnlyNames.contains(toolName))]
     }
-    return [gateways: gateways, tools: tools]
+    return [gateways: _withSavedLegacy(settings.disabled_gateways, gateways), tools: _withSavedLegacy(settings.disabled_tools, tools)]
 }
 def overrideOptionLabel(String name, Map meta, boolean isReadOnly) {
     def title = meta?.title ?: name
@@ -28427,9 +28385,7 @@ def initialize() {
         createAccessToken()
         log.info "Created access token"
     }
-    if (!state.ruleVariables) {
-        state.ruleVariables = [:]
-    }
+    if (_legacyEngineShown() && !state.ruleVariables) state.ruleVariables = [:]
     try {
         unschedule()
         LOAD_GUARD.remove("seedScheduled")
@@ -28443,7 +28399,7 @@ def initialize() {
     try { unsubscribe() }
     catch (Exception e) { setupComplete = false; mcpLog("warn", "hub-vars", "unsubscribe() of retired variable subscriptions failed: ${e.message} -- retried on the next setup") }
     if (!_refreshHubVarInUseRegistrations()) setupComplete = false
-    if (state.containsKey("capturedDeviceStates") || atomicState.containsKey("capturedDeviceStates")) {
+    if (_legacyEngineShown() && (state.containsKey("capturedDeviceStates") || atomicState.containsKey("capturedDeviceStates"))) {
         countCapturedStates()
     }
     if (setupComplete) {
@@ -29360,7 +29316,7 @@ def _resourceCatalog() {
         ]
     }
     if (!hidden.contains("hub_get_tool_guide")) {
-        getToolGuideSections().each { section, text ->
+        _servedGuideSections().each { section, text ->
             entries << [
                 uri: "${_guideResourceUriPrefix()}${section}".toString(),
                 name: "guide-${section}".toString(),
@@ -29407,13 +29363,13 @@ def handleResourcesRead(msg) {
     }
     if (uri.startsWith(_guideResourceUriPrefix())) {
         def section = uri.substring(_guideResourceUriPrefix().length())
-        def sections = getToolGuideSections()
+        def sections = _servedGuideSections()
         if (sections.containsKey(section)) {
             if (!_guideResourcesEnabled()) {
                 return jsonRpcError(msg.id, -32002, "Resource not available: ${uri} mirrors hub_get_tool_guide and ${_resourceGateCause('hub_get_tool_guide')}.", [uri: uri])
             }
             return jsonRpcResult(msg.id, [
-                contents: [[uri: uri, mimeType: "text/markdown", text: _guideSectionServed(section, sections[section])]],
+                contents: [[uri: uri, mimeType: "text/markdown", text: _guideSectionServed(section, sections.get(section))]],
                 ttlMs: cacheHintTtlMs(), cacheScope: "private"
             ])
         }
@@ -30131,6 +30087,7 @@ private void _requireMaster(String toolName, Map gate) {
 private void _mrtrValidateAccess(outerToolName, leafToolName, Map outerArgs, boolean checkKey = true) {
     String outer = outerToolName?.toString()
     String leaf = leafToolName?.toString()
+    _requireKnownTool(leaf)
     def leafArgs = _mrtrLeafArguments(outer, leaf, outerArgs)
     Map gate = _callGate(leaf, leafArgs)
     _requireMaster(leaf, gate)
@@ -31560,17 +31517,20 @@ def _paginateList(List fullList, cursor, int pageSize, String toolName) {
     int end = Math.min(start + pageSize, fullList.size())
     return [page: fullList.subList(start, end), nextCursor: end < fullList.size() ? end.toString() : null]
 }
+private String _toolMetadataKey(String key) { _legacyEngineShown() ? key : key + ":legacyHidden" }
 private def _toolMetadataGet(String key) {
-    synchronized (TOOL_METADATA_CACHE) { return TOOL_METADATA_CACHE.get(key) }
+    synchronized (TOOL_METADATA_CACHE) { return TOOL_METADATA_CACHE.get(_toolMetadataKey(key)) }
 }
-private def _immutableToolMetadata(value) {
-    if (value instanceof Map) return value.collectEntries { k, v -> [(k): _immutableToolMetadata(v)] }.asImmutable()
-    if (value instanceof Set) return (value.collect { _immutableToolMetadata(it) } as Set).asImmutable()
-    if (value instanceof List) return value.collect { _immutableToolMetadata(it) }.asImmutable()
-    return value
+private def _immutableToolMetadata(value, boolean shown) {
+    def kept = { shown || !_isLegacyEngineTool(it.toString()) }
+    if (value instanceof Map) return value.findAll { k, v -> kept(k) }.collectEntries { k, v -> [(k): _immutableToolMetadata(v, shown)] }.asImmutable()
+    if (value instanceof Set) return (value.findAll(kept).collect { _immutableToolMetadata(it, shown) } as Set).asImmutable()
+    if (value instanceof List) return value.findAll(kept).collect { _immutableToolMetadata(it, shown) }.asImmutable()
+    return value instanceof CharSequence ? _legacyText(value.toString()) : value
 }
-private def _toolMetadataPut(String key, value) {
-    def immutable = _immutableToolMetadata(value)
+private def _toolMetadataPut(String cacheKey, value) {
+    String key = _toolMetadataKey(cacheKey)
+    def immutable = _immutableToolMetadata(value, _legacyEngineShown())
     synchronized (TOOL_METADATA_CACHE) {
         if (!TOOL_METADATA_CACHE.containsKey(key)) TOOL_METADATA_CACHE.put(key, immutable)
         return TOOL_METADATA_CACHE.get(key)
@@ -31619,7 +31579,7 @@ def getGatewayConfig() {
         String getRuleKeywords = "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors"
         def built = [
             hub_manage_custom_rules: [
-                description: "Legacy MCP custom-rule engine (sandbox rules that fire as installed apps but are NOT visible in Hubitat's RM UI): create, read, update, delete, test, export, import, and clone. Write ops (create/delete/export/import/clone) require the Custom Rule Engine toggle ON in MCP settings; when OFF only get/test (and the enabled toggle via update) work. For native Rule Machine rules visible in the hub UI use hub_manage_rule_machine / hub_manage_native_rules_and_apps instead. Read-only views are also in hub_read_rules.",
+                description: "Legacy MCP custom-rule engine (sandbox rules that fire as installed apps but are NOT visible in Hubitat's RM UI): create, read, update, delete, test, export, import, and clone. Write ops (create/delete/export/import/clone) require the Custom Rule Engine toggle ON in MCP settings; with only read-only access ON, only get/test (and the enabled toggle via update) work. For native Rule Machine rules visible in the hub UI use hub_manage_rule_machine / hub_manage_native_rules_and_apps instead. Read-only views are also in hub_read_rules.",
                 tools: ["hub_get_custom_rule", "hub_create_custom_rule", "hub_update_custom_rule", "hub_delete_custom_rule", "hub_test_custom_rule", "hub_export_custom_rule", "hub_import_custom_rule", "hub_clone_custom_rule"],
                 summaries: [
                     hub_get_custom_rule: "List custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
@@ -31643,12 +31603,12 @@ def getGatewayConfig() {
                 ]
             ],
             hub_manage_variables: [
-                description: "Manage hub variables (every type: Number, Decimal, String, Boolean, DateTime), their connector devices, and rule-engine variables. Full read/write CRUD via the Hub Variable API and the hub's Hub Variables page.",
+                description: "Manage hub variables (every type: Number, Decimal, String, Boolean, DateTime), their connector devices[[LEGACY]], and rule-engine variables[[/LEGACY]]. Full read/write CRUD via the Hub Variable API and the hub's Hub Variables page.",
                 tools: ["hub_list_variables", "hub_get_variable", "hub_set_variable", "hub_create_variable", "hub_delete_variable", "hub_create_connector", "hub_delete_connector"],
                 summaries: [
-                    hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
+                    hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing)[[LEGACY]] and rule-engine variables[[/LEGACY]]. Args: type, cursor",
                     hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?",
-                    hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. meshSourceHubId + meshSourceName link a linked variable to another source. Args: name, value | increment | newName (+force?) | meshSourceHubId + meshSourceName (+force?), meshShared?",
+                    hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable.[[LEGACY]] Falls back to rule_engine namespace when no hub var matches.[[/LEGACY]] meshShared shares a hub variable over Hub Mesh. meshSourceHubId + meshSourceName link a linked variable to another source. Args: name, value | increment | newName (+force?) | meshSourceHubId + meshSourceName (+force?), meshShared?",
                     hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form)",
                     hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if apps or rules use it]",
                     hub_create_connector: "Create a virtual-device connector for an existing hub variable. connectorType picks a device type the hub offers for it (Number/Decimal: Dimmer|Variable|Volume|ColorTemp|Humidity|Illuminance; default Variable). Args: name, connectorType?, confirm=true",
@@ -31702,10 +31662,10 @@ def getGatewayConfig() {
                 description: "Read-only inspection of installed apps, drivers, libraries, code bundles, code backups, and HPM packages: list apps (by code type or running instance), list drivers, view Groovy source, list installed bundles, browse code backups, inspect an installed app's config/pages, and list HPM-tracked packages. All operations are read-only; writes live in hub_manage_code.",
                 tools: ["hub_list_apps", "hub_list_drivers", "hub_get_source", "hub_list_libraries", "hub_list_bundles", "hub_list_backups", "hub_get_backup", "hub_get_app_config", "hub_list_hpm_packages"],
                 summaries: [
-                    hub_list_apps: "List installed apps. scope='types' (all app TYPES: community + built-in, each with its menu tab) or 'instances' (running apps with parent/child tree). Args: scope, filter?, nameFilter?, includeHidden?, cursor?",
+                    hub_list_apps: "List installed apps. scope='types' (all app TYPES: community + built-in, each with its menu tab) or 'instances' (running apps with parent/child tree). filter and includeHidden are for 'instances' only. Args: scope, filter?, nameFilter?, includeHidden?, cursor?",
                     hub_list_drivers: "List device driver types. include='user' (default) = user-installed; include='all' = full catalog (system+virtual+user), paged 50 at a time, each id usable with hub_create_device. Args: include?, nameFilter?, cursor?",
-                    hub_get_source: "Get app/driver/library Groovy source with chunked reading. Args: type (app|driver|library), id, offset?, length?",
-                    hub_list_libraries: "List installed Groovy libraries (id, name, namespace, version). Pair with hub_get_source(type='library', id) to read source. Args: cursor?",
+                    hub_get_source: "Get app/driver/library Groovy source with its version, read in chunks. Built-in apps and drivers have none. Args: type (app|driver|library), id, offset?, length?",
+                    hub_list_libraries: "List installed Groovy libraries (id, name, namespace, version, usedByAppTypes, usedByDeviceTypes). Pair with hub_get_source(type='library', id) to read source. Args: cursor?",
                     hub_list_bundles: "List installed code bundles (the Bundle-Manager containers HPM delivers code in; distinct from Libraries Code). Returns id, name, namespace, sourceUrl, the code ids it stored (codeIds) and a contains summary of their names. Find a bundle id for hub_delete_bundle/hub_export_bundle. Args: cursor?",
                     hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
                     hub_get_backup: "Get source from a backup. Args: backupKey",
@@ -31783,7 +31743,7 @@ def getGatewayConfig() {
                 ]
             ],
             hub_manage_diagnostics: [
-                description: "Health monitoring, diagnostics, and radio details: hub metrics, memory history, garbage collection, device health, radio info, and state snapshots. (Z-Wave/Zigbee/Matter radio writes — repair, inclusion, config, reset — live in hub_manage_radio. Custom-rule diagnostics: use hub_get_custom_rule with detailed=true.)",
+                description: "Health monitoring, diagnostics, and radio details: hub metrics, memory history, garbage collection, device health, radio info[[LEGACY]], and state snapshots[[/LEGACY]]. (Z-Wave/Zigbee/Matter radio writes — repair, inclusion, config, reset — live in hub_manage_radio.[[LEGACY]] Custom-rule diagnostics: use hub_get_custom_rule with detailed=true.[[/LEGACY]])",
                 tools: ["hub_get_metrics", "hub_get_memory_history", "hub_call_gc", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states", "hub_delete_captured_state"],
                 summaries: [
                     hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; recordSnapshot=true also persists a snapshot. Args: recordSnapshot, trendPoints",
@@ -31841,7 +31801,7 @@ def getGatewayConfig() {
                 ]
             ],
             hub_read_diagnostics: [
-                description: "Read-only hub health, logs, and diagnostics: the Logs page (log history, runtime stats, cloud calls, location and hub events, jobs, hub actions), the MCP log, hub metrics, free-memory/CPU history, device health (Troubleshooting Center findings, network probes), Z-Wave/Zigbee radio details, and saved state snapshots. All operations are read-only; the matching writes (gc, Z-Wave repair, clear the MCP log, delete a scheduled job, set log level, delete snapshots) live in hub_manage_logs / hub_manage_diagnostics.",
+                description: "Read-only hub health, logs, and diagnostics: the Logs page (log history, runtime stats, cloud calls, location and hub events, jobs, hub actions), the MCP log, hub metrics, free-memory/CPU history, device health (Troubleshooting Center findings, network probes), Z-Wave/Zigbee radio details[[LEGACY]], and saved state snapshots[[/LEGACY]]. All operations are read-only; the matching writes (gc, Z-Wave repair, clear the MCP log, delete a scheduled job, set log level[[LEGACY]], delete snapshots[[/LEGACY]]) live in hub_manage_logs / hub_manage_diagnostics.",
                 tools: ["hub_get_logs", "hub_get_metrics", "hub_get_memory_history", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states"],
                 summaries: [
                     hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
@@ -31861,7 +31821,7 @@ def getGatewayConfig() {
                 ]
             ],
             hub_read_rules: [
-                description: "Read-only inspection of automation rules: list/inspect MCP custom rules (legacy engine), list native Rule Machine rules and Visual Rules + check rule health, and read Visual Rules Builder rules. All operations are read-only; rule writes live in hub_manage_custom_rules, hub_manage_rule_machine, and hub_manage_native_rules_and_apps.",
+                description: "Read-only inspection of automation rules: [[LEGACY]]list/inspect MCP custom rules (legacy engine), [[/LEGACY]]list native Rule Machine rules and Visual Rules + check rule health, and read Visual Rules Builder rules. All operations are read-only; rule writes live in [[LEGACY]]hub_manage_custom_rules, [[/LEGACY]]hub_manage_rule_machine, and hub_manage_native_rules_and_apps.",
                 tools: ["hub_get_custom_rule", "hub_test_custom_rule", "hub_list_rules", "hub_get_rule", "hub_get_visual_rule"],
                 summaries: [
                     hub_get_custom_rule: "List MCP custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
@@ -31915,7 +31875,7 @@ def getGatewayConfig() {
                     hub_update_mcp_settings: "Update one or more of the MCP rule app's own settings (toggles, log level, tuning params, and the device-access scope selectedDevices), or manage per-client access tokens. Args: settings (map of key→value) | clientToken {action, clientId?, label?, access?}, confirm=true. Allowlist-gated; selectedDevices ids validated atomically."
                 ],
                 searchHints: [
-                    hub_update_mcp_settings: "self-admin developer mode per-client access token client token create revoke rotate grant narrow tools toggle setting log level tuning loopGuard maxCapturedStates enableRead enableCustomRuleEngine useGateways gateway mode consolidate flat tools ci automation enableMandatoryBPS best practice acknowledgment gate device access scope authorize selectedDevices grant revoke replace which devices mcp server can see control authorization lockout bypassDeviceAllowlist bypass device allowlist reach every any device on hub ignore selection unlisted device full hub access enableLocalAccess enableCloudAccess local cloud remote LAN endpoint access disable block connection"
+                    hub_update_mcp_settings: "self-admin developer mode per-client access token client token create revoke rotate grant narrow tools toggle setting log level tuning [[LEGACY]]loopGuard maxCapturedStates [[/LEGACY]]enableRead [[LEGACY]]enableCustomRuleEngine [[/LEGACY]]useGateways gateway mode consolidate flat tools ci automation enableMandatoryBPS best practice acknowledgment gate device access scope authorize selectedDevices grant revoke replace which devices mcp server can see control authorization lockout bypassDeviceAllowlist bypass device allowlist reach every any device on hub ignore selection unlisted device full hub access enableLocalAccess enableCloudAccess local cloud remote LAN endpoint access disable block connection"
                 ]
             ],
             hub_read_devices: [
@@ -31964,7 +31924,7 @@ def getGatewayConfig() {
                 description: "Read-only hub-variable inspection: list all variables (with type/connector linkage), get one variable's value + metadata (optionally the apps that reference it and its recent changes). All operations are read-only; variable create/set/delete and connectors live in hub_manage_variables.",
                 tools: ["hub_list_variables", "hub_get_variable"],
                 summaries: [
-                    hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
+                    hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing)[[LEGACY]] and rule-engine variables[[/LEGACY]]. Args: type, cursor",
                     hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?"
                 ],
                 searchHints: [
@@ -32060,7 +32020,30 @@ def getGatewayConfig() {
 }
 def getCustomEngineMode() {
     if (settings.enableCustomRuleEngine == true) return "full"
+    if (!_legacyEngineShown()) return "hidden"
     return (settings.enableRead != false) ? "readonly" : "off"
+}
+boolean _legacyEngineShown() { settings.enableCustomRuleEngine == true || settings.enableCustomRuleReadOnly == true }
+private void _requireKnownTool(String name) {
+    if (_toolCatalogIndexes().names.contains(name) || getGatewayConfig().containsKey(name)) return
+    throw new IllegalArgumentException("Unknown tool: ${_externalToolName(name)}")
+}
+String _legacyText(String text) {
+    if (text == null || !text.contains('[[LEGACY]]')) return text
+    return text.replaceAll(_legacyEngineShown() ? /\[\[\/?LEGACY\]\]/ : /(?s)\[\[LEGACY\]\].*?\[\[\/LEGACY\]\]/, '')
+}
+Map _servedGuideSections() {
+    Map sections = getToolGuideSections()
+    if (!_legacyEngineShown()) sections.remove("rules")
+    return sections.collectEntries { key, text -> [(key): _legacyText(text)] }
+}
+private List _withoutLegacyTools(List defs) {
+    List kept = defs.findAll { !_isLegacyEngineTool(it.name as String) }
+    kept.each {
+        if (it.name == "hub_get_logs" || it.name == "hub_report_issue") it.inputSchema.properties.remove("ruleId")
+        if (it.name == "hub_get_tool_guide") it.inputSchema.properties.section.enum -= "rules"
+    }
+    return kept
 }
 def getEffectiveDisabledTools() {
     def out = [] as Set
@@ -32199,7 +32182,7 @@ def getToolDisplayMeta() {
         hub_read_diagnostics: [title: "Read Diagnostics", summary: "Read-only diagnostics: logs, performance, memory, radios, device health."],
         hub_read_files: [title: "Read Files", summary: "Read-only File Manager access: list and read files."],
         hub_read_rooms: [title: "Read Rooms", summary: "Read-only room queries: list rooms and room details."],
-        hub_read_rules: [title: "Read Rules", summary: "Read-only rule introspection: custom rules, Rule Machine rules, Visual Rules, rule health."],
+        hub_read_rules: [title: "Read Rules", summary: "Read-only rule introspection: [[LEGACY]]custom rules, [[/LEGACY]]Rule Machine rules, Visual Rules, rule health."],
         hub_read_variables: [title: "Read Variables", summary: "Read-only hub-variable queries: list variables and get one."],
         hub_read_dashboards: [title: "Read Dashboards", summary: "Read-only queries for Easy and legacy Hubitat® Dashboards: list and view config."],
         hub_manage_custom_rules: [title: "Manage Custom Rules", summary: "Create, update, delete, test, export, import, and clone custom-engine rules."],
@@ -32210,7 +32193,7 @@ def getToolDisplayMeta() {
         hub_manage_backup: [title: "Manage Backups", summary: "List, restore, and delete hub-database backups, and restore code backups (create + schedule is the core hub_create_backup)."],
         hub_manage_code: [title: "Manage Code", summary: "Install, update, and delete apps, drivers, libraries, and code bundles."],
         hub_manage_logs: [title: "Manage Logs", summary: "Read hub logs and performance stats; clear MCP debug logs and set log level."],
-        hub_manage_diagnostics: [title: "Manage Diagnostics", summary: "Diagnostics plus maintenance actions: GC and state snapshots."],
+        hub_manage_diagnostics: [title: "Manage Diagnostics", summary: "Diagnostics plus maintenance actions: GC[[LEGACY]] and state snapshots[[/LEGACY]]."],
         hub_manage_radio: [title: "Manage Radio", summary: "Configure and operate the Z-Wave, Zigbee, and Matter radios: repair, inclusion, exclusion, channels."],
         hub_manage_files: [title: "Manage Files", summary: "List, read, write, and delete File Manager files."],
         hub_manage_rule_machine: [title: "Manage Rule Machine", summary: "Author, trigger, pause, inspect, and delete Visual Rules Builder and Rule Machine rules."],
@@ -32333,7 +32316,7 @@ def _stripLibraryMarkers(String s) {
 }
 def stripFlatTrim(String text, boolean dropContent) {
     if (text == null) return null
-    text = _stripLibraryMarkers(text)
+    text = _legacyText(_stripLibraryMarkers(text))
     if (!text.contains('[[')) return text
     if (dropContent) {
         return text
@@ -32470,7 +32453,8 @@ private Map _withWriteRecoveryHint(Map tool, boolean modern) {
     return tool + [description: "${tool.description ?: ''}\n\n${_writeRecoveryHint(modern)}".toString()]
 }
 def getAllToolDefinitions() {
-    return _getAllToolDefinitions_partNativeDocuments() + _getAllToolDefinitions_partNativeRM() + _getAllToolDefinitions_partRooms() + _getAllToolDefinitions_partBundles() + _getAllToolDefinitions_partVisualRules() + _getAllToolDefinitions_partDiscovery() + _getAllToolDefinitions_partAppCloner() + _getAllToolDefinitions_partSelfAdmin() + _getAllToolDefinitions_partHpm() + _getAllToolDefinitions_partCodeManagement() + _getAllToolDefinitions_partCustomRules() + _getAllToolDefinitions_partVariables() + _getAllToolDefinitions_partVirtualDevices() + _getAllToolDefinitions_partDevices() + _getAllToolDefinitions_partSystem() + _getAllToolDefinitions_partDiagnostics() + _getAllToolDefinitions_partDebugLogging() + _getAllToolDefinitions_partItemBackups() + _getAllToolDefinitions_partFiles() + _getAllToolDefinitions_partDashboards()
+    List defs = _getAllToolDefinitions_partNativeDocuments() + _getAllToolDefinitions_partNativeRM() + _getAllToolDefinitions_partRooms() + _getAllToolDefinitions_partBundles() + _getAllToolDefinitions_partVisualRules() + _getAllToolDefinitions_partDiscovery() + _getAllToolDefinitions_partAppCloner() + _getAllToolDefinitions_partSelfAdmin() + _getAllToolDefinitions_partHpm() + _getAllToolDefinitions_partCodeManagement() + _getAllToolDefinitions_partCustomRules() + _getAllToolDefinitions_partVariables() + _getAllToolDefinitions_partVirtualDevices() + _getAllToolDefinitions_partDevices() + _getAllToolDefinitions_partSystem() + _getAllToolDefinitions_partDiagnostics() + _getAllToolDefinitions_partDebugLogging() + _getAllToolDefinitions_partItemBackups() + _getAllToolDefinitions_partFiles() + _getAllToolDefinitions_partDashboards()
+    return _legacyEngineShown() ? defs : _withoutLegacyTools(defs)
 }
 private Map _toolCatalogIndexes() {
     def cached = _toolMetadataGet("catalogIndexes")
@@ -32485,7 +32469,7 @@ private Map _toolCatalogIndexes() {
         names << name
         def req = tool?.inputSchema?.required
         if (req instanceof List && !req.isEmpty()) required.put(name, req.collect { it as String })
-        if (!_argCheckFrozen(name)) argNames.put(name, ((tool?.inputSchema?.properties ?: [:]) as Map).keySet().collect { it as String })
+        if (!_isLegacyEngineTool(name)) argNames.put(name, ((tool?.inputSchema?.properties ?: [:]) as Map).keySet().collect { it as String })
         def entryProps = tool?.inputSchema?.properties?.updates?.items?.properties
         if (entryProps instanceof Map) updateEntryArgs.put(name, entryProps.keySet().collect { it as String })
         def installProps = tool?.inputSchema?.properties?.installs?.items?.properties
@@ -32497,12 +32481,12 @@ private Map _toolCatalogIndexes() {
 def requiredParamsByTool() {
     return _toolCatalogIndexes().required
 }
-private boolean _argCheckFrozen(String name) {
+private boolean _isLegacyEngineTool(String name) {
     return name.endsWith("_custom_rule") || name in ["hub_manage_custom_rules", "hub_list_captured_states", "hub_delete_captured_state"]
 }
 def _rejectUnknownArgs(toolName, args) {
     def allowed = _toolCatalogIndexes().argNames[toolName as String]
-    if (allowed == null && getGatewayConfig().containsKey(toolName as String) && !_argCheckFrozen(toolName as String)) allowed = ["tool", "args"]
+    if (allowed == null && getGatewayConfig().containsKey(toolName as String) && !_isLegacyEngineTool(toolName as String)) allowed = ["tool", "args"]
     if (allowed == null || !(args instanceof Map)) return
     def unknown = (args as Map).keySet().collect { it as String }.findAll {
         !allowed.contains(it) && it != "bestPracticeKey" && !it.startsWith("__")
@@ -32529,6 +32513,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
         finally { loadLimiterRetryActive = false }
     }
     return { wrapped ->
+        _requireKnownTool(toolName as String)
         if (args instanceof Map && args.containsKey("opToken")) {
             throw new IllegalArgumentException("opToken was removed: slow writes now continue automatically via standard MCP requestState, which also provides the idempotent replay opToken used to. Remove the opToken argument and update your client's tool catalog. See hub_get_tool_guide(section='slow_ops').")
         }
@@ -32614,7 +32599,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
             case "hub_import_custom_rule": return toolImportRule(args)
             case "hub_clone_custom_rule": return toolCloneRule(args)
             case "hub_update_firmware": return toolUpdateFirmware(args)
-            case "hub_list_apps": return (args?.scope == "types") ? toolListHubApps(args) : toolListInstalledApps(args)
+            case "hub_list_apps": return toolListApps(args)
             case "hub_list_drivers": return toolListHubDrivers(args)
             case "hub_list_libraries": return toolListLibraries(args)
             case "hub_get_radio_details": return toolGetRadioDetails(args)
@@ -32713,7 +32698,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
                     def subTools = (getGatewayConfig()[toolName]?.tools ?: []).findAll { visibleNames.contains(it) }
                     def hint = subTools
                         ? "Call the underlying tool directly: ${subTools.collect(this.&_externalToolName).join(', ')}. Refresh tools/list to see the flat catalog."
-                        : "All sub-tools of this gateway are also disabled by other server toggles (Read/Write masters or Custom Rule Engine). Enable those toggles or refresh tools/list."
+                        : "All sub-tools of this gateway are also disabled by other server toggles (such as the Read/Write masters). Enable those toggles or refresh tools/list."
                     return [
                         isError: true,
                         error: "Gateway tool '${_externalToolName(toolName as String)}' is disabled — useGateways is OFF in this server's preferences.",
@@ -33366,7 +33351,7 @@ def getHubSecurityCookie() {
     }
     return cookie
 }
-private Integer _httpStatusOf(Exception e) {
+Integer _httpStatusOf(Exception e) {
     def resp = null
     try { resp = e.response } catch (Exception ignore) { resp = null }
     try { return resp?.status as Integer } catch (Exception ignore) { return null }
@@ -34540,11 +34525,13 @@ private List _debugLogSnapshot(Map buffer) {
 }
 def getDebugLogReadResult(Map args = [:]) {
     try {
-        return _getDebugLogHistoryResult(args)
+        def result = _getDebugLogHistoryResult(args)
+        return result.entries ? result + [entries: _withoutHiddenRuleRows(result.entries)] : result
     } catch (Exception e) {
         return [entries: null, retryable: true, error: "MCP log history unavailable: ${e.message ?: e.class.simpleName}".toString()]
     }
 }
+List _withoutHiddenRuleRows(List rows) { _legacyEngineShown() ? rows : rows.findAll { it.component != "rule" } }
 def clearDebugLogEntries() {
     def buffer = initDebugLogs()
     synchronized (buffer) {
@@ -35708,7 +35695,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "6.1.4"
+    return "6.2.0"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -35914,13 +35901,13 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_set_zwave -> hub_admin_write_radios
 - hub_create_room -> rooms
 - hub_update_room -> rooms
-- hub_clone_custom_rule -> rules
+[[LEGACY]]- hub_clone_custom_rule -> rules
 - hub_create_custom_rule -> rules
 - hub_delete_custom_rule -> rules
 - hub_export_custom_rule -> rules
 - hub_import_custom_rule -> rules
 - hub_update_custom_rule -> rules
-- hub_set_native_app -> set_native_app_reference
+[[/LEGACY]]- hub_set_native_app -> set_native_app_reference
 - hub_set_rule -> set_rule_reference
 - hub_update_device -> update_device
 - hub_manage_virtual_device -> virtual_devices
@@ -35932,10 +35919,10 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
 ### Write-tool best practices
 
-- Rules: prefer native Rule Machine (hub_set_rule(operation='create') / hub_set_rule(operation='update')) over the
-  legacy custom_* MCP rule engine for new automation work -- the custom engine is legacy and
-  closed to new feature work.
-- Devices: resolve the exact target with hub_list_devices before acting; device IDs compare as
+- Rules: make new automations in native Rule Machine (hub_set_rule(operation='create') /
+  hub_set_rule(operation='update')) or Visual Rules (hub_set_visual_rule).
+[[LEGACY]]  The custom_* MCP rule engine is legacy and closed to new feature work.
+[[/LEGACY]]- Devices: resolve the exact target with hub_list_devices before acting; device IDs compare as
   strings, and a wrong device could control a critical system (HVAC, locks, security).
 - Destructive writes: create a backup with hub_create_backup within 24h and pass confirm=true;
   destructive tools refuse otherwise.''',
@@ -35943,7 +35930,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
 **Gateways.** With the default "Consolidate tools behind category gateways" setting ON, most tools sit behind domain gateways. Call a gateway with no arguments to get the schemas of its visible sub-tools, then call it with `tool='<name>'` and `args={...}` to run one. `hub_read_*` gateways contain only read-only tools; `hub_manage_*` gateways contain at least one write, and a read tool may appear in both kinds. `hub_manage_virtual_device` and `hub_manage_mode` are direct tools, not gateways. `hub_search_tools` finds any tool by natural-language query. A gateway call is permission-checked per sub-tool, exactly like a direct call.
 
-**Flat mode.** With that setting OFF, `tools/list` lists every tool individually and `hub_search_tools` is hidden. A cached call to a gateway name then returns an error naming the sub-tools to call directly. The Read/Write masters, the legacy Custom Rule Engine toggle, Developer Mode and the Advanced per-tool overrides also add or remove `tools/list` entries, so the visible catalog differs per install. After any of these change, the client may need to reconnect.
+**Flat mode.** With that setting OFF, `tools/list` lists every tool individually and `hub_search_tools` is hidden. A cached call to a gateway name then returns an error naming the sub-tools to call directly. The Read/Write masters, [[LEGACY]]the legacy Custom Rule Engine toggle, [[/LEGACY]]Developer Mode and the Advanced per-tool overrides also add or remove `tools/list` entries, so the visible catalog differs per install. After any of these change, the client may need to reconnect.
 
 **Hub API documentation.** `hub_get_tool_guide(platformApiSearch='<words>')` searches the hub's own Groovy API reference (firmware 2.5.2+, Settings > For Developers > API documentation) and returns ranked class and method matches with signatures, 25 per page (follow `nextCursor`). `hub_get_tool_guide(platformApiPage='<pageId>')` returns one class with every method's full description, 40 per page (fewer when long descriptions would pass ~60 KB; a description past 20,000 characters is cut and flagged `descriptionTruncated`). Use it when writing or reviewing app and driver code. The docs do not mark which methods the sandbox restricts to system apps, so test a method from a user app before relying on it.
 
@@ -36046,10 +36033,10 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 ### hub_update_app (modify existing app code, and/or enable/configure OAuth)
 
 - **Self-update guard rationale:** the tool refuses to overwrite the MCP server's own app source or OAuth unless Developer Mode is on because a bad self-update bricks the MCP loop — the server app's own OAuth backs the live `/mcp` token.
-- **A self-update does not wait for the compile.** The save POST is given 20 s; the hub finishes the compile on its own (a 2.6 MB parent takes minutes, past the platform's 300 s request cap). The result then carries `status: "saving"` with `assumed: true`, and `hub_get_info.lastSelfDeploy` settles it: `status` disappears and `confirmedVersion` appears once the App Code version passes `startedVersion`; a record still saving after 20 minutes becomes `success: false`. Do not resend the update while it is saving.
+- **A self-update does not wait for the compile.** The save POST is given 20 s; the hub finishes the compile on its own (a 2.6 MB parent takes minutes, past the platform's 300 s request cap). The result then carries `status: "saving"` with `assumed: true`, and `hub_get_info.lastSelfDeploy` settles it: `status` disappears and `confirmedVersion` appears once the App Code version passes `startedVersion`; a record still saving after 20 minutes becomes `success: false`. If the hub restarts during the compile, the save is lost: the record becomes `success: false`, even when another update lands afterwards. Do not resend the update while it is saving.
 - **`backup`** (default true): the current source is backed up to File Manager before the save (`hub_list_backups` scope=source). Pass `backup: false` to skip it. `importUrl` mode never takes one: the item's history lives where that URL is published. Same on hub_update_driver and hub_update_library.
 - **`triggerUpdated`:** OPTIONAL post-save lifecycle refresh. Set it to the running instance appId to fire `updated()` so subscriptions, schedules and atomicState re-initialize. UI Save does NOT fire `updated()`, so this is opt-in only. It submits the instance's mainPage Done form, re-sending every input from its live settings; if those cannot be read the submit is refused so device selections are not cleared. A protected instance requires Developer Mode. On a refusal or failure the new code stays deployed: `success:true, partial:true, updatedFired:false` plus `repairHints`.
-- **`oauth` param shape:** `{enabled (bool, default true), clientId?, clientSecret?, refreshSecret? (bool, regenerate the secret)}`; any other key is refused. Omit `clientId`/`clientSecret` to preserve current values; if they are unreadable the tool refuses (`success:false`) rather than blanking them. Resulting credentials return under `result.oauth`.
+- **`oauth` param shape:** `{enabled (bool, default true), clientId?, clientSecret?, refreshSecret? (bool, regenerate the secret)}`; any other key, a quoted flag such as `"true"` or a non-string credential is refused. Omit `clientId`/`clientSecret` to preserve current values; if they are unreadable the tool refuses (`success:false`) rather than blanking them. Resulting credentials return under `result.oauth`.
 - **OAuth leg:** works alone (no source mode needed) or together with a source update. If the source saved but the OAuth leg failed, the result is `success:false, partial:true`. The app's source must declare OAuth (an `oauth` block in `definition` plus `mappings`) before OAuth can be enabled.
 
 ### hub_create_app / hub_create_driver / hub_create_library (install new code; instantiate installed app code)
@@ -36078,7 +36065,7 @@ Every save carries the version, and the hub refuses one that is no longer curren
 
 Overlapping saves of one item can instead fail with a collision answer: `java.sql.SQLException: Failed to update device type` for a driver, or an error that is only the compile path (`./appTargetDir/user_app_<namespace>_<name>_<id>.groovy`) for an app. These carry `retryable:true` (bulk entries too) and the source was not rejected. Wait a moment, re-read, then retry, and send saves of one item one at a time. Every other failure keeps the syntax-error note.
 
-Every tool except the frozen custom-rule tools rejects arguments outside its schema, and a gateway rejects anything beside `tool` and `args`, so a misspelled or misplaced lock fails instead of being dropped.
+Every tool [[LEGACY]]except the frozen custom-rule tools [[/LEGACY]]rejects arguments outside its schema, and a gateway rejects anything beside `tool` and `args`, so a misspelled or misplaced lock fails instead of being dropped.
 
 Use it when a read-modify-write spans turns, or when another agent may edit the same code. The source backup is still taken on a conflict. It is not taken in importUrl mode (the item's history lives where that URL is published); inline source and sourceFile updates keep it.
 
@@ -36086,8 +36073,9 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 ### hub_update_app / hub_update_driver / hub_update_library — source modes and large sources
 
-- Exactly one source mode per call: `importUrl` (the hub fetches the file itself; cheapest on context), `sourceFile` (a File Manager file), inline `source` (stubs only), or `resave` (recompile the current source unchanged, entirely on-hub).
-- `hub_get_source` returns 30000 characters per call by default (`length` up to 64000); follow `nextOffset` while `hasMore`. A longer source is also saved whole to File Manager as `mcp-source-<app|driver|library>-<id>.groovy` and returned as `sourceFile`, ready for the update tools' `sourceFile` mode.
+- Exactly one source mode per call: `importUrl` (the hub fetches the file itself; cheapest on context), `sourceFile` (a File Manager file), inline `source` (stubs only), or `resave` (recompile the current source unchanged, entirely on-hub). `resave` and `backup` must be JSON booleans; a quoted `"false"` is refused.
+- `hub_get_source(type, id)` returns the code's `version` with the source, plus `name` for an app and `name` and `namespace` for a library. The hub does not share the source of its built-in apps and drivers, so those return success:false. An ID the hub does not have returns success:false naming the list tool to find it.
+- `hub_get_source` returns 30000 characters per call by default (`length` up to 64000; a larger one is cut to that); follow `nextOffset` while `hasMore`. Offsets count UTF-16 units, so most emoji take two; a pair that a chunk boundary falls in goes whole to the chunk it starts in, so `offset` and `chunkLength` can differ by one from what you asked. A source over 64000 characters is also saved whole to File Manager as `mcp-source-<app|driver|library>-<id>.groovy` and returned as `sourceFile`, ready for the update tools' `sourceFile` mode; when that save fails, `sourceFileError` says why and the source is still returned in chunks. Only the read at offset 0 writes that file, so an edit made to it survives later chunk reads. `offset` must be an integer of 0 or more and `length` one of 1 or more (whole numbers sent as decimals, like 3.0, are accepted); anything else is refused before the hub is read. An offset past the end returns an empty chunk.
 
 
 ### hub_call_device_command
@@ -36211,7 +36199,7 @@ If the hub's Devices page cannot be read while validating a `replace` or `add`, 
 
 A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on.
 
-**Schema refresh / reconnect.** Changing `enableRead`, `enableCustomRuleEngine`, `useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
+**Schema refresh / reconnect.** Changing `enableRead`, [[LEGACY]]`enableCustomRuleEngine`, `enableCustomRuleReadOnly`, [[/LEGACY]]`useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
 
 **Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful write is logged at WARN for audit. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings. A key that is not a setting on those pages is refused with the list of settings.
 
@@ -36282,7 +36270,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 ### hub_update_mcp_settings — bypassDeviceAllowlist (DANGEROUS escape hatch)
 
-`bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. On firmware older than 2.5.0, native device operations use the MCP app's Hub Security credentials when Hub Security is enabled. On 2.5.0 and later no credentials are involved -- an app's loopback requests are exempt from the hub login. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Swap and replace both verify a bypass-only id against native metadata before any native request. The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.
+`bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. On firmware older than 2.5.0, native device operations use the MCP app's Hub Security credentials when Hub Security is enabled. On 2.5.0 and later no credentials are involved -- an app's loopback requests are exempt from the hub login. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Swap and replace both verify a bypass-only id against native metadata before any native request.[[LEGACY]] The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.[[/LEGACY]]
 
 **selectedDevices** is the MCP device-access scope. Pass {"mode":"replace"|"add"|"remove", "ids":[<device id strings>], "allowEmpty":<bool>} -- or a bare array as shorthand for replace ({"selectedDevices":["42","108"]} == {mode:"replace", ids:["42","108"]}). 'replace' sets the authorized set to exactly ids; 'add' unions ids with the current set (safest for "grant one device" -- no need to re-enumerate the whole list); 'remove' subtracts ids. For replace/add every id is validated against the full hub device list (discover ids via hub_list_devices(scope='all'), each carries an mcpAuthorized flag) -- one unknown id rejects the whole batch and nothing is written; 'remove' does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty the scope unless allowEmpty:true.
 
@@ -36438,7 +36426,7 @@ NOTE: this section describes the LEGACY custom MCP rule engine (custom_* tools).
 
 ### hub_get_custom_rule
 
-Read-only inspect of an existing custom rule. It stays usable when the Custom Rule Engine toggle is OFF (read-only mode): you can still list and inspect existing custom rules, while create/modify/delete are hidden.
+Read-only inspect of an existing custom rule. It stays usable in read-only mode (the Custom Rule Engine toggle OFF and "Legacy rule engine: read-only access" ON; with both OFF every legacy tool is hidden): you can still list and inspect existing custom rules, while create/modify/delete are hidden.
 
 If a custom-rule tool that takes a rule id (get, export, clone, update, delete, test) is given the id of a Hubitat built-in rule app (Rule Machine, Room Lighting, Basic Rules, Visual Rules Builder), its "Rule not found" error names the app type and points at the native tool: hub_get_app_config to read it, hub_set_rule to modify a Rule Machine rule, hub_set_visual_rule a Visual Rule and hub_set_native_app the others, hub_delete_native_app to delete it, and, for Rule Machine only, hub_call_rule to run it. The hint is best-effort: if the hub's app list can't be read, you get a plain "Rule not found".
 
@@ -36458,7 +36446,7 @@ Updates an existing MCP custom-engine rule in place; only the fields you supply 
 - Replacing `triggers`/`conditions`/`actions` overwrites that whole array -- it is **not** a merge. If you only want to tweak part of a rule, get the current rule via `hub_get_custom_rule` first, then send back the full modified array.
 - For the trigger/condition/action structure, see the Triggers / Conditions / Actions reference above in this same section (Rule Structure Reference).
 - Verify changes after updating.
-- **Read-only mode (Custom Rule Engine toggle OFF):** only the `enabled` field is accepted. Structural changes (`triggers`, `conditions`, `actions`, `name`) require the toggle to be ON.
+- **Read-only mode (Custom Rule Engine toggle OFF, "Legacy rule engine: read-only access" ON):** only the `enabled` field is accepted. Structural changes (`triggers`, `conditions`, `actions`, `name`) require the toggle to be ON.
 
 ### hub_test_custom_rule
 
@@ -36510,10 +36498,10 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 - With `backupBeforeRuleEdits` enabled (default), hub_set_rule takes one fresh snapshot before an update batch and one before a native rule form workflow. Subsequent submissions in that workflow reuse its snapshot. Snapshot failure prevents the edit. Creating a new rule or navigating its parent does not have a previous child rule to restore.
 - hub_set_native_app updates and form workflows on other classic apps take one baseline snapshot first while `backupBeforeRuleEdits` is on, reused for the same app for one hour unless `backupEveryRuleWrite` is on, which takes a fresh snapshot before every edit. Its creates take none; a button_rule create takes one of its Button Controller.
 - Password-typed settings and credential-named text or number settings are not stored in pre-write snapshots, whatever Hide passwords and credentials says: the snapshot lists them in `redactedSettings`, and their values read `***redacted (password)***` where the stored configure page's titles, descriptions, paragraphs, text and links print them, and in another app's stored state, event subscriptions and scheduled jobs (a value under four characters only where it stands as a whole word). A Rule Machine rule's or Button Rule's setting names come from the app, so only a password type leaves one out; an older snapshot that lists `valToken.<n>` (a Token action's position) in `redactedSettings` does not hold it, so restoring a deleted rule with that action returns `success: false` and keeps the copy (`importedAppId`), disabled, for the position to be set again with hub_set_rule(operation:'form'). Restore replays settings, so a non-secret setting whose value repeats a password keeps it; a Rule Machine or Button Rule's state and its App Cloner export (whose secret settings are still nulled) are not text-masked. This masking is best effort: it does not cover an app that prints, stores or defaults its own password in other places. A restore leaves a live password unchanged (`passwordsKept`); an app recreated by restore needs them re-entered in the native UI (`passwordsToReenter`); when the restored app's settings cannot be read to confirm them, they are listed in `passwordsUnverified`.
-- hub_delete_custom_rule auto-backs up to File Manager as mcp_rule_backup_<name>_<timestamp>.json
+[[LEGACY]]- hub_delete_custom_rule auto-backs up to File Manager as mcp_rule_backup_<name>_<timestamp>.json
 - Restore via: hub_read_file → hub_import_custom_rule
 - Skip backup: set testRule=true when creating/updating
-
+[[/LEGACY]]
 ### hub_create_backup
 
 Also sets the hub's automatic-backup schedule. Pass a `schedule` object {hour 0-23, minute 0-59, localBackupFrequency, cloudBackupFrequency (days; enum 0,1,2,3,5,7,14,21,28; 0=off)}. `scheduleOnly=true` (with a schedule) sets the schedule only and creates no backup. Omitted schedule fields are read-merged (keep their current value). If cloud backup is or stays enabled you MUST pass `cloudBackupPassword` (the hub does not expose it for read-back), or pass `cloudBackupFrequency=0` to disable cloud backup -- otherwise the call is refused (a wholesale write would blank the password).
@@ -36558,11 +36546,11 @@ Files download from http://<hub IP>/local/<filename> (`downloadUrlBase` in hub_l
 - hub_read_file, hub_write_file and hub_delete_file act on root files only: a name with `/` is refused, and a folder name is refused as a folder ("is a folder, not a file").
 
 **Chunked reading:**
-- `offset` (character offset, 0 or more) and `length` (1-60000, default 30000); follow `nextOffset` while `hasMore` is true. Whole numbers sent as decimals (3.0) are accepted. Each chunk downloads the whole file on the hub, so a larger `length` means fewer downloads, but quotes, backslashes, newlines and non-ASCII characters cost several bytes each on the wire once JSON-escaped. On `responseTooLarge`, call again at the same `offset` with a smaller `length`.
+- `offset` (character offset, 0 or more) and `length` (1-60000, default 30000); follow `nextOffset` while `hasMore` is true. Offsets count UTF-16 units, so most emoji take two; a pair that a chunk boundary falls in goes whole to the chunk it starts in, so `offset` and `chunkLength` can differ by one from what you asked. Whole numbers sent as decimals (3.0) are accepted. Each chunk downloads the whole file on the hub, so a larger `length` means fewer downloads, but quotes, backslashes, newlines and non-ASCII characters cost several bytes each on the wire once JSON-escaped. On `responseTooLarge`, call again at the same `offset` with a smaller `length`.
 
 **Errors and retries:** every failure is an error result (`isError: true`, `success: false`). A successful result that is too large to send is not a failure: it comes back as a `responseTooLarge` envelope with a `suggestion` and no `isError` (an oversized error result keeps `isError: true`); for hub_read_file, follow Chunked reading above (same `offset`, smaller `length`). Reading or deleting a root file that does not exist says "does not exist in File Manager" and changes nothing. Writing a file's current content again writes nothing (`unchanged: true`), so a retried write is safe. A delete retried after a dropped response reports "does not exist" when the first call already deleted it, so check its backup copy with hub_list_files(filter: '<base>_backup_'). A write whose current content cannot be read is refused rather than overwritten, since its backup copy could not be taken. Retry once the read recovers, write under a new name, or save the current content from `directDownload`, then upload the new content over the file in Settings > File Manager (downloading the file does not make a retried write succeed). A delete of a listed file whose content cannot be read (unless the load limiter refused the download, which refuses the delete) still goes ahead with no backup copy and a `warning`: refusing would leave no way to remove a corrupt file, while a write has a new name as its workaround. If the listing also fails while a delete checks a file it could not download, the delete goes ahead with a `warning` that existence could not be checked and the file may not have existed (the hub's delete does not fail on a missing name). If the listing fails and the backup index is not loaded yet, the delete is refused before anything changes; retry once File Manager answers. Send writes and deletes of the same file one at a time.
 
-**Backup copies:** hub_write_file (when it overwrites different content) and hub_delete_file first copy the file to `<name>_backup_<yyyyMMdd-HHmmss-SSS><ext>` (older copies use `<yyyyMMdd-HHmmss>`). hub_delete_file takes none for a file that is itself a backup (a name containing `_backup_` or starting `mcp-backup-`, `mcp-rm-backup-` or `mcp-prerestore-`). If that copy cannot be written, hub_write_file writes nothing and returns `success: false`; hub_delete_file deletes anyway with a `warning`. After the write or delete succeeds, the newest 5 copies of each file name are kept; older copies of that same name are deleted and listed in `removedOldBackups`. A failed listing or delete leaves them and adds `pruneWarning`. To recover a text file, read its copy with hub_read_file (every chunk, following `nextOffset`) and write it back with hub_write_file; for a binary file, download `backupDownload` and upload it in Settings > File Manager.
+**Backup copies:** hub_write_file (when it overwrites different content) and hub_delete_file first copy the file to `<name>_backup_<yyyyMMdd-HHmmss-SSS><ext>` (older copies use `<yyyyMMdd-HHmmss>`). hub_delete_file takes none for a file that is itself a backup (a name ending `_backup_<timestamp><ext>` as above, or a name the server gives its own backups: `mcp-backup-<type>-<id>.groovy`, `mcp-prerestore-<type>-<id>.groovy`, `mcp-rm-backup-<ruleId>-<timestamp>.json`, `mcp_rule_backup_<name>_<timestamp>.json`, `mcp-backup-index.json` or `mcp-backup-index.corrupt-<timestamp>.json`; the first three can also carry `-<uuid>` before the extension). If that copy cannot be written, hub_write_file writes nothing and returns `success: false`; hub_delete_file deletes anyway with a `warning`. After the write or delete succeeds, the newest 5 copies of each file name are kept; older copies of that same name are deleted and listed in `removedOldBackups`. A failed listing or delete leaves them and adds `pruneWarning`. To recover a text file, read its copy with hub_read_file (every chunk, following `nextOffset`) and write it back with hub_write_file; for a binary file, download `backupDownload` and upload it in Settings > File Manager.
 
 ### hub_list_files
 
@@ -36606,8 +36594,8 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
-- 50: `hub_list_apps` (pages the filtered set), `hub_list_drivers`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, `hub_get_custom_rule` (list mode), `hub_list_captured_states`, `hub_list_backups` (scope=source, newest first), `hub_list_devices` in `format='context'` when `limit` is unset (the other formats are unpaged until a `cursor` or a positive `limit` is given), and `hub_get_device_health` (Troubleshooting Center findings, via `troubleshootingCursor`).
-- 100: `hub_list_variables` (hubVariables; ruleVariables stay whole), `hub_list_files`, `hub_list_rooms`, `hub_get_device` (relationships.appsUsing, via `dependentsCursor`), `hub_get_logs` (50 per tab when several are listed), and `hub_get_memory_history`.
+- 50: `hub_list_apps` (pages the filtered set), `hub_list_drivers`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, [[LEGACY]]`hub_get_custom_rule` (list mode), `hub_list_captured_states`, [[/LEGACY]]`hub_list_backups` (scope=source, newest first), `hub_list_devices` in `format='context'` when `limit` is unset (the other formats are unpaged until a `cursor` or a positive `limit` is given), and `hub_get_device_health` (Troubleshooting Center findings, via `troubleshootingCursor`).
+- 100: `hub_list_variables` (hubVariables[[LEGACY]]; ruleVariables stay whole[[/LEGACY]]), `hub_list_files`, `hub_list_rooms`, `hub_get_device` (relationships.appsUsing, via `dependentsCursor`), `hub_get_logs` (50 per tab when several are listed), and `hub_get_memory_history`.
 - `hub_get_device` and `hub_get_tool_guide` page oversized responses automatically.
 
 ### hub_get_radio_details (read-only Z-Wave/Zigbee/Matter radio surface)
@@ -36654,12 +36642,12 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - limit caps the most-recent entries returned (default 100); limit=0 returns all (the hub may hold thousands of rows)
 - Cursor mode pages within the limit-filtered entries; with limit=0 + cursor it pages the FULL ring buffer (every history row, not just a limit-filtered window). Pass "" for the first page and iterate nextCursor (page size 100)
 
-**hub_list_captured_states (list saved device-state snapshots):**
+[[LEGACY]]**hub_list_captured_states (list saved device-state snapshots):**
 - Storage limit is configurable (default 20; `maxCapturedStates` setting). When the store is full, the oldest snapshot is auto-deleted to make room for a new capture.
 - The response reports `maxLimit` (the retention cap) and, when near/at the cap, a `warning` field: "Approaching limit" within 4 slots of the cap, "At maximum capacity" once full (the next capture will evict the oldest).
 - **Cursor pagination:** page size 50. Omit the cursor for an unbounded list; for paging pass an empty string for the first page and iterate `nextCursor`.
 
-**hub_call_gc (force JVM garbage collection):**
+[[/LEGACY]]**hub_call_gc (force JVM garbage collection):**
 - Returns free memory before and after GC in KB (`beforeFreeMemoryKB`, `afterFreeMemoryKB`).
 - Reports the reclaimed amount as `deltaKB` plus a `memoryReclaimed` boolean (true when free memory increased); both are present only when both readings succeeded.
 
@@ -36667,7 +36655,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 With the opt-in advanced setting "Keep recent errors for bug reports" (off by default), reports include up to ten recent server errors kept in app state (they survive native log rollover), in a section ahead of the native log history. With it off, reports read errors from the native log history only. On a bug report with no `failingTool`, the newest retained error inside the report's log window that names a tool supplies it for the title and the prefilled form field only; the result marks it `failingToolSource: "retained_error"`, and the log scope stays whatever the caller passed. Privacy controls also apply to retained errors; hub_delete_logs(mode='mcp') clears them.
 
-Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param; a native Rule Machine rule/app goes in the `nativeAppId` param. They are different engines -- do not cross them (each scopes the report's logs to its own engine).
+Rule routing: [[LEGACY]]a legacy custom MCP rule-engine rule id goes in the `ruleId` param; [[/LEGACY]]a native Rule Machine rule/app goes in the `nativeAppId` param.[[LEGACY]] They are different engines -- do not cross them (each scopes the report's logs to its own engine).[[/LEGACY]]
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
@@ -36677,7 +36665,7 @@ Issue-type routing: `issueType` picks the GitHub issue template behind `submitUr
 
 **Formatting the prose fields.** Put stack traces, JSON or tables in `expected`, `actual` or `stepsToReproduce` inside ``` fences, or indent every line -- an unfenced, unindented line over 100 characters is re-wrapped at word boundaries and a pasted payload loses its shape. Line breaks in `title` become spaces, as an issue title is one line.
 
-**Log scoping.** `includeUnrelatedRecentLogs` defaults to false and only ever matters once the report is scoped: with no `failingTool`, `ruleId` or `nativeAppId` set, nothing is scoped out and the flag is a no-op.
+**Log scoping.** `includeUnrelatedRecentLogs` defaults to false and only ever matters once the report is scoped: with no `failingTool`[[LEGACY]], `ruleId`[[/LEGACY]] or `nativeAppId` set, nothing is scoped out and the flag is a no-op.
 
 **What the report already carries.** The server reads the client name/version this very request declared and the protocol version it states (both visible in `hub_get_info.mcpClient`), whether the request came over the cloud relay or the LAN, and a snapshot of the app's toggles (read/write masters, developer mode, per-tool overrides, local and cloud access, Origin enforcement, time budgets), the number of protected apps, the limits of a per-client token (its name in private mode only) and the hub's uptime, free memory, database size and safe mode. Hub Security is reported as a boolean only.
 
@@ -36746,7 +36734,8 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
 ### hub_read_apps_code — installed-app reads
 
 - **hub_list_apps(scope='instances')** lists every installed app, disabled ones included, as a flat tree with `parentId` pointers. Built-in apps have `user=false`, user-installed apps `user=true`. A hidden parent is left out and its children move up to the nearest visible ancestor. `filter`: `builtin`, `user`, `disabled`, `parents` (apps with children, such as Rule Machine), `children` (individual rules and scenes). `appTypeId` is the type's code-class id, the same id as its scope='types' row, `hub_get_source(type='app', id)` and the hub's /app/editor/<id> page, or null when the hub omits it. Some built-in child types (Rule-5.1) are missing from scope='types'; for those, the parent's appTypeId names the parent app. A retired app type carries `deprecated: true`.
-- **hub_list_apps(scope='types')** lists community types (Apps Code, first) and built-in types. Each row adds `system`/`isBuiltIn` (true for built-in) and `menu`, the Apps/Automations/Integrations tab the type declares, null when it declares none or for a community type outside the hub's apps catalog (a child-app template). If the catalog read fails, community types still list, with `menu` null, no built-ins and a note.
+- **hub_list_apps(scope='types')** lists community types (Apps Code, first) and built-in types. Each row adds `system`/`isBuiltIn` (true for built-in) and `menu`, the Apps/Automations/Integrations tab the type declares, null when it declares none or for a community type outside the hub's apps catalog (a child-app template). If the catalog read fails, community types still list, with `menu` null, no built-ins and a note. `filter` and `includeHidden` apply to scope='instances' only: scope='types' refuses any `filter` and `includeHidden=true`. When the Apps Code list itself cannot be read the call returns success:false; nothing is listed from elsewhere.
+- **hub_list_libraries** rows carry `usedByAppTypes` and `usedByDeviceTypes` as the hub's Libraries Code page shows them: text naming the app and driver types that include the library, empty when none do. `lastModified` is when its code was last saved. Read its source with hub_get_source(type='library', id).
 - **hub_get_app_config** renders one page as opening it in the UI does, which runs the app's page code.
   - The page's links are in `page.hrefs`: `{page, title}` for a sub-page, `{url, title}` for an external link, with the summary the page prints under a link as `description`. A sub-page's own links are in its `page.hrefs` (Room Lighting's optionsOnPage is linked from onMeansPage). A linked page's inputs are not in `sections`: read them with `pageName`.
   - `controls` are the page's buttons and links as hub_set_rule(operation='form') (Rule Machine) or hub_set_native_app(operation='form') returns them; activate one there by passing its controlId as a step's activate value after opening the same page.
@@ -36828,6 +36817,7 @@ For BACKUP enumeration and restore, use the unified **hub_list_backups** (in hub
 
 - For `include='all'`, each entry is tagged `bucket=system|virtual|user`.
 - `include='all'` always pages, 50 per page: a call without a cursor returns the first page with `total`, and `nextCursor` while more follow; pass each `nextCursor` back until it is absent. Use `nameFilter` to find one driver without walking the pages; it filters the whole catalog before paging. `include='user'` returns the whole list unless a cursor is given.
+- A driver list the hub does not return, or returns in an unexpected shape, gives success:false with a note; retry rather than reading an empty list as "no drivers".
 - For an `include='all'` entry, its **id** is the driver-type id to pass to `hub_create_device`, while `hub_manage_virtual_device(customDriver={namespace, name})` takes that same entry's **namespace + name** (not the id).
 
 
@@ -36910,16 +36900,16 @@ When the hub cannot complete a write, the result is `success:false` with `error`
 
 ### hub_get_variable
 
-The returned `source` field says which one matched (the hub-variable namespace is searched first, then rule-engine variables). For hub variables it also returns metadata: `type`, plus `deviceId`/`attribute` when a connector is linked. A plain get makes no hub request.
+The returned `source` field says which one matched[[LEGACY]] (the hub-variable namespace is searched first, then rule-engine variables)[[/LEGACY]]. For hub variables it also returns metadata: `type`, plus `deviceId`/`attribute` when a connector is linked. A plain get makes no hub request.
 
 **`includeDependents=true` — which apps reference a HUB variable, plus its details.** Opt-in (off by default) because it reads the hub's Hub Variables page; that one read also adds the same connector and Hub Mesh fields as `hub_list_variables` (`connectorType`/`connectorLabel`, `meshShared`, `linked`/`sourceHubName`), or `detailsError` when the page cannot be read. Run it before renaming or deleting a hub variable to see what would break — the same registry that gates `hub_delete_variable`'s reference-safety refusal (deleting anyway needs `force=true`).
 
 - **Source:** the hub's own in-use registry, read from the Hub Variables page's data: each variable lists the apps that use it directly and the apps that use its connector device. The read changes nothing.
 - **Result:** `appsUsing` is an array of `{id, label}` (the installed-app id and its user-visible label, e.g. `{"id":"21","label":"MyRule"}`), plus `count` and `coverageNote`. `appsUsing` also includes apps that use the variable's connector device (each app once), and `connectorAppsUsing` lists those connector users on their own. The full list is returned (no separate cursor on this tool); consumer lists for one variable are small.
-- **Empty vs unknown:** `appsUsing:[]`, `count:0` means no app currently references the hub variable. `includeDependents` applies only to hub variables; it is ignored for a rule-engine variable (no hub in-use registry), so no `appsUsing` field appears. If the registry cannot be read, the response carries `dependentsError`/`dependentsNote` rather than a misleading empty list — the whole call still succeeds.
+- **Empty vs unknown:** `appsUsing:[]`, `count:0` means no app currently references the hub variable. [[LEGACY]]`includeDependents` applies only to hub variables; it is ignored for a rule-engine variable (no hub in-use registry), so no `appsUsing` field appears. [[/LEGACY]]If the registry cannot be read, the response carries `dependentsError`/`dependentsNote` rather than a misleading empty list — the whole call still succeeds.
 - **Coverage caveat:** only apps that register Hub Variable use with the hub appear (Rule Machine, Room Lighting, Thermostat Scheduler, and other registering apps — what the page shows in orange). Apps that never register their use, such as webCoRE pistons, are not covered; `coverageNote` says so.
 
-**`includeHistory=true` — the hub variable's recent changes.** Opt-in. Returns `history`: `{events, count, hoursBack}`, the same `variable:<name>` rows `hub_list_device_events(attribute='variable:<name>')` returns for its default window (the last 24 hours, up to 100 rows, newest first; `truncated:true` when more matched). When long values would not fit the response, the oldest rows are left out: `truncated:true`, `count` is the rows kept, and `historyNote` says how to read the rest. For another window or more rows, use `hub_list_device_events` as below. A failed read returns `historyError`/`historyNote` and the call still succeeds. Ignored for a rule-engine variable.
+**`includeHistory=true` — the hub variable's recent changes.** Opt-in. Returns `history`: `{events, count, hoursBack}`, the same `variable:<name>` rows `hub_list_device_events(attribute='variable:<name>')` returns for its default window (the last 24 hours, up to 100 rows, newest first; `truncated:true` when more matched). When long values would not fit the response, the oldest rows are left out: `truncated:true`, `count` is the rows kept, and `historyNote` says how to read the rest. For another window or more rows, use `hub_list_device_events` as below. A failed read returns `historyError`/`historyNote` and the call still succeeds.[[LEGACY]] Ignored for a rule-engine variable.[[/LEGACY]]
 
 ### When a hub variable changed
 
@@ -36929,7 +36919,7 @@ The hub records each hub-variable change as a location event named `variable:<na
 
 For an existing hub variable the tool sends the value to the hub's Hub Variables page, which checks it against the variable's type and refuses it when it does not fit: the result is `success:false` with the hub's reason in `error` (for example "The value does not match the variable type.", followed by what a Number, Decimal or Boolean takes) and nothing is changed. The value is text, a number, or `true`/`false`; the tool itself refuses null, a JSON object or a JSON array before anything is sent (a DateTime also takes a `{date, time}` map). The hub stores the text as sent, so the tool sends one canonical form: Number a whole number in the 64-bit (Java Long) range (`"+7"` is sent as `7`, and `5.0` or `"5.0"` as `5`, as `hub_create_variable` does; a fraction is refused by the hub), Decimal plain digits (`1e3` as `1000`, `0.0000001` as is; the exponent form only when the plain digits would exceed the hub's 1024-character limit), Boolean `true`/`false` in any case, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind.
 
-The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the tool sent, in the variable's type as `hub_get_variable` returns it: a Number or Decimal is a JSON number and a Boolean a JSON boolean (`"+7"` comes back as `7`), a String or DateTime the stored text. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. Setting a linked variable (one a peer hub shares over Hub Mesh) also changes it on its source hub: the hub passes the value on. While this hub cannot reach the source hub the write is refused, because the source's value would replace it later. This hub takes about half a minute to notice a lost hub, and the tool does not read the source hub, so check there if it may have just gone offline. A name that is not a hub variable is stored as a rule-engine variable.
+The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the tool sent, in the variable's type as `hub_get_variable` returns it: a Number or Decimal is a JSON number and a Boolean a JSON boolean (`"+7"` comes back as `7`), a String or DateTime the stored text. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. Setting a linked variable (one a peer hub shares over Hub Mesh) also changes it on its source hub: the hub passes the value on. While this hub cannot reach the source hub the write is refused, because the source's value would replace it later. This hub takes about half a minute to notice a lost hub, and the tool does not read the source hub, so check there if it may have just gone offline.[[LEGACY]] A name that is not a hub variable is stored as a rule-engine variable.[[/LEGACY]]
 
 ### hub_set_variable: increment
 
@@ -36937,11 +36927,11 @@ The write carries the stored text the tool read just before it; if another write
 
 ### hub_set_variable: newName
 
-`newName` renames a hub variable. Send it alone (not with `value`, `increment`, `meshShared` or a new mesh source; `force` may go with it); a rule-engine variable cannot be renamed. The hub keeps the value and the connector (its label follows the new name), and repoints each Rule Machine rule's triggers, conditions, set-variable actions and `%name%` text to the new name. It does not move a running rule's subscription, which stays on `variable:<old name>` until the rule's Done runs again, so the tool first reads which apps use the variable directly (what `hub_get_variable(includeDependents=true)` lists; apps that use only its connector device are unaffected, since the device keeps its id) and, after the rename, presses Done once on each running or paused Rule Machine rule among them, then checks that it no longer subscribes to `variable:<old name>`, subscribes to `variable:<new name>` if the old name was one of its triggers, and is still running or paused as before. A paused rule stays paused. A stopped rule is left alone: Done would start it, and Start subscribes to the new name. When an app that is not a Rule Machine rule uses the variable (a Button Rule, the Hub Mesh app of a shared variable, any other app), or an app's status page or the list of apps cannot be read, the rename is refused and nothing is changed, naming those apps; pass `force=true` to rename anyway (their handling of a rename is not verified). A rename is always refused when `newName` is the current name (a case-only change is allowed) or when an app that uses the variable is in Protected apps; `force` does not override protection. The hub checks the new name and refuses a bad one or one already in use, with its reason in `error`. When the outcome is unknown, check both names with hub_get_variable: if only the new name exists, the rename landed, so do not rename again; open each rule in `rulesPendingDone` and press Done so it listens on the new name. If the old name still exists, retry the rename. The tool does not refuse a rename of a linked variable; the hub's own rename decides. The result carries `name` (the new name), `previousName`, and, when not empty, `rulesUpdated` (rules whose Done ran and moved the subscription), `rulesStopped` (stopped rules left alone) and `appsNotUpdated` (other apps, only with `force`), each as `[{id, label}]`. When a rule's Done is rejected or fails, or afterwards its subscriptions cannot be read, it still subscribes to the old name, or a rule triggered by the variable does not subscribe to the new name, the result is `success:false` with `renamed:true` and `rulesNotUpdated` (`[{id, label, reason}]`): the variable WAS renamed, so do not rename it again; open each listed rule and press Done (or Stop, then Start). Done is never sent twice. Change events from before the rename stay under `variable:<old name>`; later ones are under the new name. A rename that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists the old name): reopen a form in progress once the rename's call returns. A rename made any other way (the hub's own UI, another app) drops nothing.
+`newName` renames a hub variable. Send it alone (not with `value`, `increment`, `meshShared` or a new mesh source; `force` may go with it)[[LEGACY]]; a rule-engine variable cannot be renamed[[/LEGACY]]. The hub keeps the value and the connector (its label follows the new name), and repoints each Rule Machine rule's triggers, conditions, set-variable actions and `%name%` text to the new name. It does not move a running rule's subscription, which stays on `variable:<old name>` until the rule's Done runs again, so the tool first reads which apps use the variable directly (what `hub_get_variable(includeDependents=true)` lists; apps that use only its connector device are unaffected, since the device keeps its id) and, after the rename, presses Done once on each running or paused Rule Machine rule among them, then checks that it no longer subscribes to `variable:<old name>`, subscribes to `variable:<new name>` if the old name was one of its triggers, and is still running or paused as before. A paused rule stays paused. A stopped rule is left alone: Done would start it, and Start subscribes to the new name. When an app that is not a Rule Machine rule uses the variable (a Button Rule, the Hub Mesh app of a shared variable, any other app), or an app's status page or the list of apps cannot be read, the rename is refused and nothing is changed, naming those apps; pass `force=true` to rename anyway (their handling of a rename is not verified). A rename is always refused when `newName` is the current name (a case-only change is allowed) or when an app that uses the variable is in Protected apps; `force` does not override protection. The hub checks the new name and refuses a bad one or one already in use, with its reason in `error`. When the outcome is unknown, check both names with hub_get_variable: if only the new name exists, the rename landed, so do not rename again; open each rule in `rulesPendingDone` and press Done so it listens on the new name. If the old name still exists, retry the rename. The tool does not refuse a rename of a linked variable; the hub's own rename decides. The result carries `name` (the new name), `previousName`, and, when not empty, `rulesUpdated` (rules whose Done ran and moved the subscription), `rulesStopped` (stopped rules left alone) and `appsNotUpdated` (other apps, only with `force`), each as `[{id, label}]`. When a rule's Done is rejected or fails, or afterwards its subscriptions cannot be read, it still subscribes to the old name, or a rule triggered by the variable does not subscribe to the new name, the result is `success:false` with `renamed:true` and `rulesNotUpdated` (`[{id, label, reason}]`): the variable WAS renamed, so do not rename it again; open each listed rule and press Done (or Stop, then Start). Done is never sent twice. Change events from before the rename stay under `variable:<old name>`; later ones are under the new name. A rename that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists the old name): reopen a form in progress once the rename's call returns. A rename made any other way (the hub's own UI, another app) drops nothing.
 
 ### hub_list_variables
 
-`type` (Number, Decimal, String, Boolean, DateTime) lists only hub variables of that type; rule-engine variables are left out of a filtered listing.
+`type` (Number, Decimal, String, Boolean, DateTime) lists only hub variables of that type[[LEGACY]]; rule-engine variables are left out of a filtered listing[[/LEGACY]].
 
 Each hub variable row carries `name`, `value`, `type`, `deviceId`/`attribute` (its connector device, null without one) and `source:"hub"`, plus from the Hub Variables page:
 - `connectorType` and `connectorLabel` when a connector exists;
@@ -36994,13 +36984,13 @@ The read-back must show the requested kind. "DateTime kinds" above shows how the
 
 Useful for sweeping orphaned `BAT_E2E_*` artifacts after CI runs, removing stale lease variables, or general cleanup.
 
-DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h. Detects whether the name is a hub variable or a rule_engine variable. Deleting a hub variable also deletes its connector device when one exists (`connectorDeleted` in the response), and a rule-engine variable of the same name if there is one (`ruleEngineCopyDeleted:true`; otherwise `false`), so the name is gone from both stores. A hub variable delete that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists it): reopen a form in progress once the delete's call returns. A delete made any other way (the hub's own UI, another app) drops nothing.
+DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h.[[LEGACY]] Detects whether the name is a hub variable or a rule_engine variable.[[/LEGACY]] Deleting a hub variable also deletes its connector device when one exists (`connectorDeleted` in the response)[[LEGACY]], and a rule-engine variable of the same name if there is one (`ruleEngineCopyDeleted:true`; otherwise `false`), so the name is gone from both stores[[/LEGACY]]. A hub variable delete that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists it): reopen a form in progress once the delete's call returns. A delete made any other way (the hub's own UI, another app) drops nothing.
 
 **Why the reference-safety refusal matters:** deleting a variable something still uses silently breaks it — null lookups → false conditions, and a literal `%varname%` left in substitutions. Without `force=true` the tool refuses when:
 - the hub's own in-use registry marks a hub variable as used (what Settings → Hub Variables shows in orange; Rule Machine and other registering apps appear there). This includes apps that use the variable's connector device, and the refusal names each app as `label (id=N)`;
 - that registry cannot be read, since unknown is not the same as unused. The refusal includes the reason, and a forced delete returns it in `platformInUseError`;
-- one of this server's child rules names the variable, quoted or as a `%name%` substitution.
-
+[[LEGACY]]- one of this server's child rules names the variable, quoted or as a `%name%` substitution.
+[[/LEGACY]]
 Apps that never register their use, such as webCoRE pistons, cannot be seen by any of these checks; the response's `coverageNote` says so and `platformInUse` reports what the registry said. Pass `force=true` to proceed anyway after acknowledging the breakage.
 
 Deleting a Hub Mesh **linked variable** (a local copy of a peer's shared variable) is an UNLINK — see the "Hub Mesh: sharing and linking hub variables" subsection below. There the generic in-use refusal is relaxed (a clean one unlinks without `force`); `force=true` is needed when a real local app uses it OR when that use can't be confirmed (`inUseByApps` true or unreadable), not when `inUseByApps` is confirmed false, unless an app uses its connector device or that use cannot be read.
@@ -37021,7 +37011,7 @@ The hub reports which apps use the connector device. Without `force=true` the to
 
 Hub Mesh shares hub variables between Hubitat hubs on the same LAN (not the Z-Wave/Zigbee radio mesh). The variable operations, folded into the existing tools:
 
-- **Share / unshare** one of THIS hub's variables into the mesh: `hub_set_variable(name, meshShared=true|false)`. `meshShared` may stand alone or accompany a `value` write. It applies only to HUB variables — a rule_engine-only name is rejected. The result reports `meshShared` and `meshShareConfirmed` (null when the `sharedHubVariables` read-back is unavailable).
+- **Share / unshare** one of THIS hub's variables into the mesh: `hub_set_variable(name, meshShared=true|false)`. `meshShared` may stand alone or accompany a `value` write. [[LEGACY]]It applies only to HUB variables — a rule_engine-only name is rejected.[[/LEGACY]] The result reports `meshShared` and `meshShareConfirmed` (null when the `sharedHubVariables` read-back is unavailable).
 - **Link** a variable a PEER hub shares onto this hub: `hub_create_variable(meshSourceHubId, meshSourceName, confirm=true)` — the pair comes from `hub_get_hub_mesh` `availableLinkedHubVariables[]` (`hubId` + `name`), and is mutually exclusive with the create forms (`name`/`type`/`value` or `variables`). The `createLinkedHubVar` GET returns 200 with an empty body even when nothing links, so the tool reads mesh state back and keys on the source: if the variable links (its name appears in `localLinkedHubVariables[]`, or its `availableLinkedHubVariables[]` row flips `linkedLocally:true`) you get `success`; if it stays present with `linkedLocally:false` (a confirmed silent no-op) you get a `success:false` FAILURE, NOT a soft warning; only an unreadable mesh list is a warn-not-fail. A no-op is usually transient — Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates and a link briefly no-ops during that window before clearing itself — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `hubList[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
 - **Link to another source**: `hub_set_variable(name, meshSourceHubId, meshSourceName)` on a variable that is already linked, with the new source's pair from `availableLinkedHubVariables[]`. Send it alone. The tool reads the link back; the result's `name` is the linked variable's local name afterwards, and `previousSourceName` / `previousSourceHubId` the old source. The hub also renames the variable to `"<source> on <peerName>"` (`previousName` is the old name), so the call works like `newName` for the apps that use it: the same `rulesUpdated` / `rulesStopped` / `rulesNotUpdated` / `appsNotUpdated` lists, the same refusals for other kinds of apps (`force=true` overrides) and for Protected apps (nothing overrides), and the same dropped form pages. It is refused, with nothing sent, when a variable already has the new name, because the hub would delete that variable. This includes the variable itself, as when a replacement hub has the old hub's name and the same source: rename it with `newName` first, then link it under that name.
 - **Write to a linked variable**: `value` and `increment` go to the source on the peer, and the result carries `linked:true`. A `note` says when the peer no longer lists the source: if it was deleted, only this hub's copy changed; if it was only unshared, the value still reaches it. A source deleted in the last few seconds may still be listed, so the note can be missing then. While the source hub is unreachable the write is refused.
@@ -37055,19 +37045,18 @@ Write op. `type` selects the kind: `easy` (default) or `legacy`.
 
 **Pre-flight:** 1) verify the `deviceIds` exist with `hub_list_devices` (for a copy, verify `sourceId` with `hub_list_dashboards`); 2) tell the user what will be created.
 
-- **Easy** — needs >=1 device. The tile toggles (`showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile`, `showTutorial`) default off; `showEdit` and `showNavigation` default on, the hub's own default; theme defaults to `legacy` (the theme name, unrelated to the dashboard kind). The hub's create turns `showEdit` and `showNavigation` on whatever it is sent, so when either is set to `false` the create is followed by an update that turns it off; the result lists them in `offAfterCreate`. If that update fails, the result is still `success: true` with the new `id` and a warning naming the two settings; set them with `hub_update_dashboard`.
+- **Easy** — needs >=1 device. The tile toggles (`showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile`, `showTutorial`) default off; `showEdit` and `showNavigation` default on, the hub's own default; theme defaults to `legacy` (the theme name, unrelated to the dashboard kind). The hub's create turns `showEdit` and `showNavigation` on whatever it is sent, so when either is set to `false` the create is followed by an update that turns it off; the result lists them in `offAfterCreate`. If that update fails, the result is still `success: true` with the new `id` and a warning naming the settings; set them with `hub_update_dashboard`.
 
-  **`options` (optional config object):**
+  **`options` (optional config object; a null value counts as omitted, and an unknown key or a toggle that is not true or false is refused before anything is written):**
   - `showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile` (bool)
   - `showEdit`, `showNavigation`, `showTutorial` (bool)
-  - `navigationSelection`
+  - `navigationSelection` — dashboard ids, as an array or comma-separated; anything else is refused. `0` shows the Home button. An id that is not a dashboard is not shown, and a warning names it when the hub's dashboard list can be read. The hub's create ignores this one, so the create is followed by an update that sets it
   - `theme` — one of `legacy` | `light` | `dark` | `auto`
-  - `dashboardPin`
-  - `hsmPin`
+  - `dashboardPin`, `hsmPin` — exactly 4 digits, or `""` for no PIN; anything else is refused, because the PIN prompt takes no other length. On an update, leave out a stored PIN of another length to keep it
   - `localOnly` (bool) — the "Local access only" setting; left as the hub's default when omitted on create
 - **Legacy** (`type: "legacy"`) — creates the dashboard with an EMPTY layout (no tiles). `name` is required; `deviceIds` is OPTIONAL and sets the dashboard's authorized-device list (NOT tiles). The `options` arg is REJECTED (Easy-only) — a legacy dashboard's look lives in its layout, set via `hub_update_dashboard` after creation. Requires the built-in "Hubitat® Dashboard" app (installed automatically through Add Built-In App when missing).
 - **MCP device selection:** while Bypass Device Allowlist is off, every id in `deviceIds` must be a device selected in the MCP app's device list (or a device this app created); otherwise the call is refused before anything is written, naming the ids. A copy is checked the same way against the source's devices. Select the devices, or turn on Bypass Device Allowlist.
-- **Copy** (`sourceId`) — copies an existing dashboard by value; the source is never touched. An Easy copy takes the source's devices and config (PINs and `localOnly` included; `showEdit` / `showNavigation` that are off are set by the follow-up update described above, and take the default when the source's value can't be read); when the hub's dashboard list is unreadable the source's theme can't be read, so the copy gets the default theme and the result carries a warning. A legacy copy is a new legacy dashboard with the same authorized devices, then the source's layout saved into it. Only `name` may accompany `sourceId` (default `"<source name> (copy)"`); `type`, `deviceIds` and `options` are rejected — change the copy afterwards with `hub_update_dashboard`. The result carries the new `id` and the `sourceId`; a legacy copy whose layout could not be written returns `success: false` with the new `id`, so the layout can be re-applied.
+- **Copy** (`sourceId`) — copies an existing dashboard by value; the source is never touched. An Easy copy takes the source's devices and config (PINs and `localOnly` included; `navigationSelection`, and `showEdit` / `showNavigation` that are off, are set by the follow-up update described above; the two switches take the default when the source's value can't be read); when the hub's dashboard list is unreadable the source's theme can't be read, so the copy gets the default theme and the result carries a warning. A legacy copy is a new legacy dashboard with the same authorized devices, then the source's layout saved into it; a warning names any layout field except the tiles that the copy did not take, such as its HSM and mode PINs. Only `name` may accompany `sourceId` (default `"<source name> (copy)"`); `type`, `deviceIds` and `options` are rejected — change the copy afterwards with `hub_update_dashboard`. The result carries the new `id` and the `sourceId`; a legacy copy whose layout could not be written returns `success: false` with the new `id`, so the layout can be re-applied.
 
 ### hub_update_dashboard
 
@@ -37076,8 +37065,8 @@ Update by id; the behavior depends on the dashboard's kind.
 **Pre-flight:** 1) read the dashboard with `hub_get_dashboard` to confirm the target id and its current config (an Easy update is wholesale); 2) tell the user what will change.
 
 **Easy Dashboard** — wholesale config replace:
-- **Read `hub_get_dashboard` first** and pass the FULL config back; this is a wholesale replace, not a partial patch. `name` and `deviceIds` (>=1) are required; any omitted field reverts to its default (see `hub_create_dashboard`), except an omitted PIN or `localOnly`, which is read and re-sent (the result flags `pinPreserveFailed` / `localOnlyPreserveFailed` when it could not be read). Pass `dashboardPin: ""` or `hsmPin: ""` to clear a PIN.
-- `options`: same keys as `hub_create_dashboard.options`. Every config field goes inside `options`; only `name` and `deviceIds` are top level.
+- **Read `hub_get_dashboard` first** and pass the FULL config back; this is a wholesale replace, not a partial patch. `name` and `deviceIds` (>=1) are required; any omitted field reverts to its default (see `hub_create_dashboard`), except an omitted PIN or `localOnly`, which is read and re-sent (the result flags `pinPreserveFailed` / `localOnlyPreserveFailed` when it could not be read). A null counts as omitted. Pass `dashboardPin: ""` or `hsmPin: ""` to clear a PIN.
+- `options`: same keys as `hub_create_dashboard.options` except `showTutorial`, which only a create uses and an update refuses. Every config field goes inside `options`; only `name` and `deviceIds` are top level.
 - Passing any legacy-only arg (`layout`, `setOptions`, `addTiles`, `updateTiles`, `removeTileIds`) at an Easy Dashboard is rejected.
 
 **Legacy Hubitat® Dashboard** — edit the label, devices, and/or layout:
@@ -37096,7 +37085,8 @@ Update by id; the behavior depends on the dashboard's kind.
 - **One at a time:** send dashboard updates one at a time. An update reads the dashboard and then saves it, so a change made on the hub's Dashboards page between the read and the save is overwritten.
 
 **Legacy layout shape:**
-- Top-level fields: `cols`, `rows`, `colWidth`, `rowHeight`, `gridGap`, `bgColor`, `iconSize`, `fontSize`, `customColors`, `roundedCorners`, `hideLabels`, and `tiles`. `setOptions` merges any of the top-level fields (the `tiles` and `name` keys are rejected there).
+- Top-level fields: every field in the `layout` `hub_get_dashboard` returns (`cols`, `rows`, `colWidth`, `rowHeight`, `gridGap`, `bgColor`, `fontSize`, `customColors`, `roundedCorners` and others), and these, which a new dashboard does not hold until they are set: `iconSize`, `hideLabels`, `hideIconText`, `hideTextShadow`, `hideEvents`, `hide3dot`, `goBack`, `dateFormat`, `background`, `customCSS`. `setOptions` merges any of them and refuses any other key before the save; `tiles` and `name` are refused there too. `layout` refuses an unknown top-level key the same way, or warns that the keys were not checked when the current layout can't be read.
+- A layout save does not store `hsmPin`, `modesPin`, `lanRefresh`, `readOnly` or `tempScale`: changing one returns `success: false` naming it, with the other layout fields sent stored; the returned `layout` shows the tiles as saved. `tempScale` follows the hub's temperature scale; set the others with `hub_set_native_app(operation='update', appId=<dashboardId, as a number>, args={fields: {...}}, confirm=true)`, whose fields are `hsmPin` and `modesPin` (the PIN itself, not the hash a layout holds), `lanRefresh`, and `dbReadOnly` for `readOnly`. The PINs read masked while Hide passwords and credentials is on: send them back as they are in a layout, but never to `hub_set_native_app`, which refuses a masked value; send it the real PIN or omit the field.
 - Each tile: `id` (integer, auto-assigned on add: one above the highest existing id, 0 on an empty layout), `template`, `device` (a device id), `col`, `row` (1-indexed, top-left cell is col 1 / row 1), `colSpan`, `rowSpan` (default 1), and the optional keys the hub's tile editor saves: `templateExtra`, `globalVar` (the hub variable a `global-variable` tile shows), `linkName` (a `links` tile's caption), `bgImage`, `hideUnit`, `refreshInterval`. `addTiles` requires `template`, `col`, and `row`; an `addTiles`/`updateTiles` key outside this list is rejected.
 - **Device authorization:** a tile's `device` must be in the dashboard's authorized `deviceIds` or the tile renders empty. Adds/updates referencing an unauthorized device still apply but surface a warning; authorize it via `deviceIds`.
 - Tile `template` names: acceleration, attribute, battery, bulb, bulb-color, buttons, carbon-dioxide, carbon-monoxide, clock, clock-analog, clock-date, contact, dashboard, date, dimmer, door, door-control, energy, fan, garage, garage-control, generic, global-variable, hsm, humidity, illuminance, images, level-step, level-vertical, links, lock, mode, momentary, motion, multi, music-player, outlet, power, presence, relay, scene, shades, shock, smoke, switches, temperature, texttile, thermostat, valve, variable-bool, variable-date, variable-decimal, variable-number, variable-string, variable-time, video-player, volume, water, weather, window.
@@ -37226,6 +37216,38 @@ def guideSectionBlocks(text) {
 }
 def guidePageChars() { 90000 }
 def defaultReadChunkChars() { 30000 }
+Map _textChunk(String text, String key, int offset, int length) {
+    Closure chunk = {
+        int total = text.length()
+        def (start, end) = [offset, (offset as long) + length].collect { at ->
+            int index = (int) Math.min(at as long, total as long)
+            if (index <= 0 || index >= total) return index
+            int before = (int) text.charAt(index - 1), after = (int) text.charAt(index)
+            before >= 0xD800 && before <= 0xDBFF && after >= 0xDC00 && after <= 0xDFFF ? index + 1 : index
+        }
+        Map result = [totalLength: total, offset: Math.max(start, offset), chunkLength: end - start, hasMore: end < total]
+        result.put(key, text.substring(start, end))
+        if (end < total) result += [nextOffset: end, remainingChars: total - end, hint: "Call again with offset: ${end} to get the next chunk.".toString()]
+        result
+    }
+    return chunk()
+}
+int _intArg(v, String key, int defaultValue, int min, int max) {
+    if (v == null) return defaultValue
+    String t = (v instanceof Number || v instanceof CharSequence) ? v.toString().trim() : ""
+    String outOfRange = "${key} must be an integer from ${min} to ${max}; got ${v}."
+    if (v instanceof Number && !t.isLong() && t.isBigDecimal()) {
+        BigDecimal d = new BigDecimal(t)
+        if (d.compareTo(new BigDecimal(min)) < 0 || d.compareTo(new BigDecimal(max)) > 0) {
+            throw new IllegalArgumentException(outOfRange)
+        }
+        if (d.signum() == 0 || d.stripTrailingZeros().scale() <= 0) t = d.toBigInteger().toString()
+    }
+    if (!t.isLong() || t.toLong() < min || t.toLong() > max) {
+        throw new IllegalArgumentException(outOfRange)
+    }
+    return t.toInteger()
+}
 def fullGuidePageChars() { defaultReadChunkChars() }
 def paginateGuideContent(content, cursor, int pageChars = guidePageChars()) {
     String text = (content ?: '').toString()
@@ -37254,7 +37276,7 @@ def guideSubSectionLookup(subKey) {
     def parentKey = registry.keySet().find { registry[it].containsKey(subKey) }
     if (!parentKey) return null
     def prefixes = registry[parentKey][subKey]
-    def blocks = guideSectionBlocks(getToolGuideSections()[parentKey])
+    def blocks = guideSectionBlocks(_servedGuideSections()[parentKey])
     def mine = []
     blocks.eachWithIndex { block, idx ->
         if (idx == 0) {
