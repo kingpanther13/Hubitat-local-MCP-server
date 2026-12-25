@@ -1,9 +1,9 @@
 name: Hub E2E (ephemeral test hub) request
 
 # Requests the disposable test hub for a PR's run of hub-e2e-ephemeral.yml (docs/ephemeral-hub-e2e.md).
-# pull_request_target supplies the secrets, so this workflow checks out and runs base code only and
-# never decrypts: the session goes to the test run's public key. PR code runs only in that test run,
-# or with EPHEMERAL_RUN_SUITE inside the provider's credential-less environment.
+# pull_request_target supplies the secrets, so this workflow checks out and runs base code only. PR code
+# runs only on the hub host or its stand-in, the provider, in a sandbox without credentials or a network,
+# and in the test run.
 
 on:
   pull_request_target:
@@ -11,11 +11,6 @@ on:
 
 permissions:
   contents: read
-
-# Keep this and the kind matrix in lockstep with hub-e2e-ephemeral.yml. EPHEMERAL_RUN_SUITE 'false'
-# hands the hub to the test run.
-env:
-  EPHEMERAL_RUN_SUITE: 'true'
 
 concurrency:
   group: hub-e2e-ephemeral-request-${{ github.event.pull_request.number }}
@@ -45,7 +40,7 @@ jobs:
       - id: decide
         shell: bash
         env:
-          CONFIGURED: ${{ secrets.PRIVATE_CI_TOKEN != '' && secrets.SOFTWARE_HUB_PROVIDER != '' }}
+          CONFIGURED: ${{ secrets.EPHEMERAL_HUB_KEY != '' || secrets.PRIVATE_CI_TOKEN != '' && secrets.SOFTWARE_HUB_PROVIDER != '' }}
           DEPENDENCY_SKIP: ${{ steps.lane.outputs.dependency_skip }}
           EPHEMERAL_RELEVANT: ${{ steps.lane.outputs.ephemeral_relevant }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -164,11 +159,13 @@ jobs:
       matrix:
         kind: [jvm]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 140
+    env:
+      HOST: ${{ secrets.EPHEMERAL_HUB_KEY != '' }}
     permissions:
-      contents: read
+      contents: write   # the request ref, refs/ci-runner/*
       actions: read
-      statuses: write   # the provider's verdict for this head
+      statuses: write   # the host's verdict for this head
     steps:
       # Base ref only: nothing from the PR head is executed here.
       - uses: actions/checkout@v7
@@ -185,8 +182,41 @@ jobs:
           PUBLIC_SHA: ${{ needs.gate.outputs.sha }}
           HUB_KIND: ${{ matrix.kind }}
         run: bash .github/scripts/request_ephemeral_hub.sh consumer "$PUBLIC_SHA" "$RUNNER_TEMP/pub"
-      - name: Dispatch the hub and fetch its results or encrypted session
+      # The hub host finds this request through a git ref, runs the suite next to a hub and answers in this
+      # job's mailbox. It ends a run whose mailbox goes silent, so this job stays until the results are here.
+      # A host that drops off during a run is waited for, and a run it lost is asked for again. Only when it
+      # does not take a request, fails twice or brings nothing within the hour do both steps end without a
+      # result, and the provider runs the suite instead.
+      - name: Ask for a hub
+        id: ask
+        if: env.HOST == 'true'
+        continue-on-error: true
+        env:
+          EPHEMERAL_HUB_KEY: ${{ secrets.EPHEMERAL_HUB_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PUBLIC_SHA: ${{ needs.gate.outputs.sha }}
+          PUBLIC_REPO: ${{ needs.gate.outputs.repo }}
+          CONSUMER: ${{ steps.consumer.outputs.run_id }}/${{ steps.consumer.outputs.attempt }}
+        run: >-
+          python3 .github/scripts/ephemeral_hub_mailbox.py open --mailbox "$RUNNER_TEMP/mailbox"
+          --revision "$PUBLIC_SHA" --source-repository "$PUBLIC_REPO" --consumer "$CONSUMER"
+      - name: Wait for the results
+        id: results
+        if: steps.ask.outcome == 'success'
+        continue-on-error: true
+        env:
+          EPHEMERAL_HUB_KEY: ${{ secrets.EPHEMERAL_HUB_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ephemeral_hub_mailbox.py wait --mailbox "$RUNNER_TEMP/mailbox" --results "$RUNNER_TEMP/hub"
+      # Also ends the hub when this job is cancelled.
+      - name: End the request
+        if: ${{ always() && steps.ask.outcome != 'skipped' && steps.ask.outcome != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ephemeral_hub_mailbox.py finish --mailbox "$RUNNER_TEMP/mailbox"
+      - name: Dispatch the provider instead
         id: hub
+        if: steps.results.outputs.passed == ''
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_CI_TOKEN }}
           PROVIDER: ${{ secrets.SOFTWARE_HUB_PROVIDER }}
@@ -194,39 +224,27 @@ jobs:
           PUBLIC_REPO: ${{ needs.gate.outputs.repo }}
           CONSUMER_RUN_ID: ${{ steps.consumer.outputs.run_id }}
           HUB_KIND: ${{ matrix.kind }}
-          RUN_SUITE: ${{ env.EPHEMERAL_RUN_SUITE }}
+          RUN_SUITE: 'true'
         run: bash .github/scripts/request_ephemeral_hub.sh hub "$RUNNER_TEMP/pub/session-pub.pem" "$RUNNER_TEMP/hub"
-      # Scrubbed by the provider and by the script.
+      # Scrubbed by whoever ran the suite.
       - uses: actions/upload-artifact@v7
-        if: env.EPHEMERAL_RUN_SUITE == 'true'
         with:
           name: ephemeral-hub-results-${{ steps.consumer.outputs.run_id }}-${{ steps.consumer.outputs.attempt }}-${{ matrix.kind }}
           path: ${{ runner.temp }}/hub/
           retention-days: 1
           if-no-files-found: error
           overwrite: true
-      # Still encrypted to the test run's key, so the public artifact reveals nothing.
-      - uses: actions/upload-artifact@v7
-        if: env.EPHEMERAL_RUN_SUITE != 'true'
-        with:
-          name: ephemeral-hub-session-${{ steps.consumer.outputs.run_id }}-${{ steps.consumer.outputs.attempt }}-${{ matrix.kind }}
-          path: |
-            ${{ runner.temp }}/hub/session.key.enc
-            ${{ runner.temp }}/hub/session.json.enc
-          retention-days: 1
-          if-no-files-found: error
-          overwrite: true
-      # The trusted result: the provider run's own conclusion, posted from base code, which the
-      # PR-controlled test workflow cannot change. With no provider run (the hub step failed, or an
-      # earlier step did and it never ran) the verdict is failure, so the head gets one whenever
-      # this job runs.
-      - name: Post the provider's verdict
-        if: ${{ !cancelled() && env.EPHEMERAL_RUN_SUITE == 'true' }}
+      # The trusted result: the host's own answer or the provider run's own conclusion, posted from base
+      # code, which the PR-controlled test workflow cannot change. With neither the verdict is failure, so
+      # the head gets one whenever this job runs.
+      - name: Post the verdict
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_CI_TOKEN }}
           STATUS_TOKEN: ${{ github.token }}
           PROVIDER: ${{ secrets.SOFTWARE_HUB_PROVIDER }}
           PUBLIC_SHA: ${{ needs.gate.outputs.sha }}
+          PASSED: ${{ steps.results.outputs.passed }}
           PROVIDER_RUN: ${{ steps.hub.outputs.provider_run }}
           HUB_KIND: ${{ matrix.kind }}
         run: bash .github/scripts/request_ephemeral_hub.sh verdict "$PROVIDER_RUN"

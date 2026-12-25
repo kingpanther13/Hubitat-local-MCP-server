@@ -79,6 +79,77 @@ class ClientTokensSpec extends ToolSpecBase {
         !granted.contains('hub_update_package')
     }
 
+    def "a legacy tool granted to a client stays a picker option while the engine is hidden, and Select all keeps it"() {
+        given: 'the page saves only the values it offers'
+        stateMap.clientTokens = ['1': [label: 'Alpha', token: 'client-a']]
+        settingsMap.clientTools_1 = ['hub_get_custom_rule', 'hub_list_rules']
+
+        when:
+        def options = script._clientToolOptions('1')
+        script.appButtonHandler('clientToolsAll_1')
+
+        then:
+        options.containsKey('hub_get_custom_rule')
+        !options.containsKey('hub_test_custom_rule')
+        def saved = (sharedAppStub.settingsStore['clientTools_1'] as Map).value
+        saved.contains('hub_get_custom_rule')
+        saved.contains('hub_list_modes')
+    }
+
+    @spock.lang.Unroll
+    def "an API access change to #tools keeps a hidden legacy grant: #kept"() {
+        given:
+        stateMap.clientTokens = ['1': [label: 'Alpha', token: 'client-a']]
+        settingsMap.clientTools_1 = ['hub_get_custom_rule', 'hub_list_rules']
+
+        when:
+        manage([action: 'update', clientId: '1', access: [tools: tools]])
+
+        then:
+        def saved = (sharedAppStub.settingsStore['clientTools_1'] as Map).value as List
+        saved.contains('hub_get_custom_rule') == kept
+        saved.contains('hub_list_modes') == (tools as boolean)
+        saved.size() == saved.toSet().size()
+
+        where:
+        tools                                     | kept
+        ['hub_list_modes']                        | true
+        ['hub_list_modes', 'hub_get_custom_rule'] | true
+        'all'                                     | true
+        []                                        | false
+    }
+
+    @spock.lang.Unroll
+    def "a client's access says how many saved grants it cannot show (shown=#shown)"() {
+        given:
+        settingsMap.enableCustomRuleReadOnly = shown
+        settingsMap.clientTools_1 = ['hub_get_custom_rule', 'hub_list_rules']
+
+        when:
+        def view = script._clientAccessView('1')
+
+        then:
+        view.tools == (shown ? ['hub_get_custom_rule', 'hub_list_rules'] : ['hub_list_rules'])
+        shown ? view.note == null : view.note.startsWith('1 more saved grant')
+        !(view.note ?: '').contains('custom')
+
+        where:
+        shown << [true, false]
+    }
+
+    def "with the legacy engine shown an API list without a legacy tool removes it"() {
+        given:
+        settingsMap.enableCustomRuleReadOnly = true
+        stateMap.clientTokens = ['1': [label: 'Alpha', token: 'client-a']]
+        settingsMap.clientTools_1 = ['hub_get_custom_rule', 'hub_list_rules']
+
+        when:
+        manage([action: 'update', clientId: '1', access: [tools: ['hub_list_modes']]])
+
+        then:
+        (sharedAppStub.settingsStore['clientTools_1'] as Map).value == ['hub_list_modes']
+    }
+
     def "Select all and Deselect all set or clear only that client's tools"() {
         given:
         stateMap.clientTokens = ['1': [label: 'Alpha', token: 'client-a'], '2': [label: 'Beta', token: 'client-b']]
