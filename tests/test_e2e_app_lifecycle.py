@@ -40,6 +40,10 @@ class AppCodeClient:
         tool, args = arguments["tool"], arguments["args"]
         self.calls.append((tool, deepcopy(args)))
         self.counts[tool] = self.counts.get(tool, 0) + 1
+        for key in {"hub_create_app": ["codeAppId"], "hub_update_app": ["appId"]}.get(tool, []):
+            if key in args and not 0 < int(args[key]) <= 2**31 - 1:
+                # The server refuses an id past the int range, which would wrap onto another app.
+                raise et.McpToolError(tool, f"{key} must be an integer within the hub's id range (got a number outside the hub's id range).")
         if tool == "hub_create_app":
             unknown = sorted(set(args) - CREATE_APP_ARGS)
             if unknown:
@@ -161,7 +165,7 @@ def runner_for(client):
 
 
 @pytest.mark.parametrize("method,restore_count,update_count", [
-    ("test_update_app_code_lifecycle", 0, 10),
+    ("test_update_app_code_lifecycle", 0, 11),
     ("test_app_code_backup_restore_lifecycle", 4, 1),
 ])
 def test_app_lifecycle_scenarios_are_independent_and_clean_up(method, restore_count, update_count):
@@ -180,6 +184,8 @@ def test_update_scenario_refuses_unknown_code_id_missing_file_and_unknown_delete
     runner_for(client).test_update_app_code_lifecycle()
     creates = [args for tool, args in client.calls if tool == "hub_create_app"]
     assert {"codeAppId": 2147483000, "confirm": True} in creates
+    assert {"codeAppId": 2**32 + 2147483000, "confirm": True} in creates
+    assert any(tool == "hub_update_app" and args["appId"] == 2**32 + 2147483000 for tool, args in client.calls)
     assert any(a.get("sourceFile", "").startswith("BAT_E2E_missing_") for a in creates)
     deletes = [args for tool, args in client.calls if tool == "hub_delete_item"]
     assert any("id" in a and "itemId" in a for a in deletes)
