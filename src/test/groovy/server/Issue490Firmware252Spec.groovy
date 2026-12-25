@@ -853,6 +853,26 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.error.contains('Remote Admin')
     }
 
+    // Answers hubs gave on 2.5.3.161: an abort with no update running, and a hub that does not
+    // support the Zigbee firmware update.
+    def "a refused firmware abort and a refused Zigbee firmware update surface the hub's message"() {
+        given:
+        enableWrite()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [success: false, message: 'Failed to abort firmware update: Cannot invoke method getDataValue() on null object'] }
+        hubGet.register('/hub/zigbee/updateFirmware/latest') { p -> '{"message":"Zigbee firmware updates are supported on C-8 Pro hubs only","success":false}' }
+
+        when:
+        def ab = script.toolCallDestructiveOps([target: 'zwave', action: 'device_firmware_abort', nodeId: '5', confirm: true])
+        def zf = script.toolCallDestructiveOps([target: 'zigbee', action: 'zigbee_firmware', confirm: true])
+
+        then:
+        ab.success == false
+        ab.error == 'Abort failed: Failed to abort firmware update: Cannot invoke method getDataValue() on null object'
+        zf.success == false
+        zf.error == 'The hub did not update the Zigbee firmware: Zigbee firmware updates are supported on C-8 Pro hubs only'
+        zf.response.success == false
+    }
+
     // ---------------- Matter ----------------
 
     def "pair sends the 2.5.2 network-credentials request with the hub's stored Wi-Fi by default"() {

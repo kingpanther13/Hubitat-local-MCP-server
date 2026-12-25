@@ -43,7 +43,7 @@ reviews:
   path_filters:
     # Verbatim upstream MCP schemas (provenance in their README); nothing in them is ours to review.
     - "!src/test/resources/mcp-schema/**/schema.json"
-    # Hubitat's own UI scripts and authoring guide, kept verbatim as a reference. The folder's README is ours.
+    # Hubitat's own UI scripts and authoring guide, kept as a reference. The folder's README is ours.
     - "!resources/hub2-source/**/*.js"
     - "!resources/hub2-source/vrb2-authoring-guide.md"
   path_instructions: []

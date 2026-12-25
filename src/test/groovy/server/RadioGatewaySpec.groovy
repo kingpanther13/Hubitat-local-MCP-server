@@ -267,8 +267,8 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.warning?.toLowerCase()?.contains('unresponsive')
     }
 
-    // Answers as a hub gave them: Z-Wave a bare boolean (false on a hub with no Z-Wave radio),
-    // Zigbee and Matter {success}.
+    // Answers hubs gave on 2.5.3.161: Z-Wave true with the radio on and false on a hub with no
+    // Z-Wave radio; Zigbee and Matter {"success":true}.
     def "hub_call_destructive_ops reset #target reports the hub's answer #answer"() {
         given:
         enableWrite()   // recent backup so requireDestructiveConfirm passes
@@ -278,14 +278,47 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         r.success == ok
         r.target == target
-        ok ? r.warning.toLowerCase().contains('irreversible') : r.error == "The hub reported that the ${target} reset failed."
+        r.response == new JsonSlurper().parseText(answer)
+        if (ok) {
+            assert r.warning.toLowerCase().contains('irreversible')
+        } else {
+            assert r.error == "The hub reported that the ${target} reset failed."
+            assert r.note == "hub_get_radio_details(radio='${target}') shows whether the radio is enabled and which devices are still paired."
+            assert !r.containsKey('message') && !r.containsKey('warning')
+        }
         where:
-        target   | path                   | answer              | ok
-        'zwave'  | '/hub/zwave/resetJson' | 'true'              | true
-        'zwave'  | '/hub/zwave/resetJson' | 'false'             | false
-        'zigbee' | '/hub/zigbee/reset'    | '{"success":true}'  | true
-        'matter' | '/hub/matter/reset'    | '{"success":true}'  | true
-        'matter' | '/hub/matter/reset'    | '{"success":false}' | false
+        target   | path                   | answer             | ok
+        'zwave'  | '/hub/zwave/resetJson' | 'true'             | true
+        'zwave'  | '/hub/zwave/resetJson' | 'false'            | false
+        'zigbee' | '/hub/zigbee/reset'    | '{"success":true}' | true
+        'matter' | '/hub/matter/reset'    | '{"success":true}' | true
+    }
+
+    def "hub_call_destructive_ops reset refuses an unknown target before any hub call"() {
+        given:
+        enableWrite()
+        when:
+        script.toolCallDestructiveOps([target: 'bogus', action: 'reset', confirm: true])
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('zwave, zigbee, or matter')
+        hubGet.calls.isEmpty()
+    }
+
+    def "a Z-Wave reset the hub answers false to is an isError result through dispatch (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        hubGet.register('/hub/zwave/resetJson') { p -> 'false' }
+        when:
+        def response = mcpDriver.callTool('hub_call_destructive_ops', [target: 'zwave', action: 'reset', confirm: true])
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).success == false
+        mcpDriver.parseInner(response).response == false
+        where:
+        useGateways << [true, false]
     }
 
     // ---- target=network (disconnect) + target=cloud (disable/enable) ----

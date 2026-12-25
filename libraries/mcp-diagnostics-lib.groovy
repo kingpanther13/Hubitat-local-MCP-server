@@ -2706,6 +2706,7 @@ def toolCallDestructiveOps(args) {
                 def answer = _radioGet(path)
                 // The hub answers true/false (Z-Wave) or {success} (Zigbee, Matter).
                 if (!(answer == true || (answer instanceof Map && answer.success == true))) {
+                    mcpLog("warn", "hub-admin", "${radio} radio reset via MCP: the hub answered ${answer}")
                     return [success: false, target: radio, action: action, error: "The hub reported that the ${radio} reset failed.",
                             note: "hub_get_radio_details(radio='${radio}') shows whether the radio is enabled and which devices are still paired.", response: answer]
                 }
@@ -2729,6 +2730,9 @@ def toolCallDestructiveOps(args) {
                 if (radio != "zwave") throw new IllegalArgumentException("device_firmware_abort is Z-Wave only.")
                 if (args.nodeId == null) throw new IllegalArgumentException("device_firmware_abort requires nodeId.")
                 resp = _radioPost("/hub/zwave/deviceFirmware/abort", groovy.json.JsonOutput.toJson([nodeId: args.nodeId]))
+                if (_radioRefused(resp, true)) {
+                    return [success: false, target: radio, action: action, error: "Abort failed: ${_radioReason(resp)}", response: resp]
+                }
                 return [success: true, target: radio, action: action, message: "Z-Wave device firmware update aborted for node ${args.nodeId}.", response: resp]
             case "device_firmware_start_available":
                 if (radio != "zwave") throw new IllegalArgumentException("device_firmware_start_available is Z-Wave only.")
@@ -2789,6 +2793,9 @@ def toolCallDestructiveOps(args) {
             case "zigbee_firmware":
                 if (radio != "zigbee") throw new IllegalArgumentException("zigbee_firmware is Zigbee only.")
                 resp = _radioGet("/hub/zigbee/updateFirmware/latest")
+                if (_radioRefused(resp, true)) {
+                    return [success: false, target: radio, action: action, error: "The hub did not update the Zigbee firmware: ${_radioReason(resp)}", response: resp]
+                }
                 return [success: true, target: radio, action: action,
                         message: "Zigbee radio firmware update to latest started.",
                         warning: "Do NOT power-cycle the hub during the flash; interruption can brick the radio.", response: resp]
@@ -2830,7 +2837,7 @@ private _destructiveNetworkOp(String action) {
 }
 
 // target=cloud: disable or enable the hub's cloud controller. Disabling severs Alexa/Google, cloud
-// dashboards, firmware updates, and subscription features. GET endpoints that no hub page calls.
+// dashboards, firmware updates, and subscription features. GET endpoints from vue-hub2-settings.min.js.
 private _destructiveCloudOp(String action) {
     def path
     switch (action) {
