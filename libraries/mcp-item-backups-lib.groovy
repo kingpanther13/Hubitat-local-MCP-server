@@ -592,7 +592,7 @@ private Map _restoreRuleSnapshotFile(Map args) {
 // ==================== Hub-DB (whole-hub database) backup tools — issue #259 item #1 ====================
 // These manage the WHOLE-HUB database backup (settings/devices/automations/state), a DIFFERENT domain
 // from the source-code item backups above. Wire format reverse-engineered from resources/hub2-source
-// (vue-hub2.min.js): list = GET /hub2/localBackups (array) and GET /hub2/cloudBackups?force= ({backups:[]});
+// (vue-hub2-backup-restore.min.js): list = GET /hub2/localBackups (array) and GET /hub2/cloudBackups?force= ({backups:[]});
 // restore = GET /hub2/restoreLocalBackup?fileName= and GET /hub2/restoreCloudBackup?fileName=<path>&restorePassword=<pwd>&t=<ms>
 // (BOTH reboot the hub); delete = GET /hub2/deleteLocalBackup?fileName= and GET /hub2/deleteCloudBackup?path=;
 // schedule = POST /hub2/updateBackupSchedule. hub_uploaded and the full-restore paths multipart-upload the
@@ -1285,7 +1285,7 @@ private Map _restoreLocalFullBackup(String fileName, Map opts) {
 
 // Hub-DB restore. BOTH reboot the hub. Confirm-gated by the caller (toolRestoreItemBackup). A full
 // local backup goes to the download/upload/restoreFullLocalBackup flow instead (_restoreLocalFullBackup).
-// Wire format verified against vue-hub2.min.js:
+// Wire format verified against vue-hub2-backup-restore.min.js:
 //   local: GET /hub2/restoreLocalBackup?fileName=<name>
 //   cloud: GET /hub2/restoreCloudBackup?fileName=<path>&restorePassword=<pwd>&restoreZb=&restoreZw=&restoreFiles=&deleteExistingFiles=&t=<ms>
 // Cloud restores the DATABASE only by default (radios/files NOT restored) -- the safe minimal default.

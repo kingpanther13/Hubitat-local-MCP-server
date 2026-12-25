@@ -85,15 +85,15 @@ Read [docs/testing.md](docs/testing.md) before writing a spec or an e2e test. It
 - Live-verify every review finding before acting on it, including a claim that a comment or docstring is inaccurate. A finding that has not been verified live means nothing yet, and one that cannot be verified or reproduced is probably not a real finding: say so and push back instead of changing code for it.
 - Never claim tests, lint or CI are green without a fresh run on the current head.
 
-Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before editing a workflow, an e2e script or the watchdog. A mistake there can expose the test hub's credentials or leave the required gate unreported. A pending `Full e2e (runs with label)` status is the gate waiting for a label. Only the owner or collaborators can add labels. A collaborator may add `e2e:full`; the owner decides whether a release is `release:patch`, `release:minor` or `release:major`. Full physical e2e labels should only be applied after all other CI is green and bot reviews have been settled.
+Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before editing a workflow, an e2e script or the watchdog. A mistake there can expose the test hub's credentials or leave the required gate unreported. A pending `Full e2e (runs with label)` status is the gate waiting for a label. Only the owner or collaborators can add labels. A collaborator may add `e2e:full`; the owner decides whether a release is `release:patch`, `release:minor` or `release:major`. Apply full physical e2e labels only after all other CI is green and bot findings are answered.
 
 ## PR workflow
 
 - Use `.github/pull_request_template.md` and keep every section.
 - The title starts with `feat:`, `fix:`, `chore:`, `refactor:`, `docs:`, `test:` or `ci:`, matching the ticked Type of change box. `build:` is reserved for Dependabot.
 - `## Release Notes` bullets are what users see in the update prompt, so write them for users. Leave the section blank when nothing is user-facing; never write "None".
-- Open the PR as a draft. Only its author marks it ready.
-- A collaborator opens PRs from a branch in this repo, not a fork, so that they can be stacked. Throwaway test runs before the PR is opened stay on the fork ([how](docs/testing.md#fast-lanes-on-a-fork-before-a-pr)). An outside contributor working from a fork keeps to one PR.
+- Open the PR as a draft. Mark it ready only at its author's explicit direction.
+- A collaborator opens PRs from a branch in this repo, not a fork, so they can be stacked. Throwaway test runs before the PR is opened stay on the fork ([how](docs/testing.md#fast-lanes-on-a-fork-before-a-pr)). An outside contributor working from a fork keeps to one PR.
 
 ## One issue, one PR
 

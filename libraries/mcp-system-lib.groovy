@@ -805,9 +805,9 @@ private _validateNetworkArgs(network) {
 
 // Apply the network config legs in order (ip mode -> ethernet autoneg -> wifi), appending each that
 // succeeds to `applied`. Returns null on full success, else the {success:false, error, applied, note} result.
-// Like the hub's Settings > Network page, the IP-mode and Wi-Fi legs answer 200 with an empty body on
-// success and with the error text otherwise; ethernetMode is judged by its HTTP status. The new values are
-// not read back: check with hub_get_info(includeNetwork=true).
+// As the hub's own page reads them (resources/hub2-source/vue-hub2-network-settings.min.js), the IP-mode
+// and Wi-Fi legs answer 200 with an empty body on success and with the error text otherwise; ethernetMode
+// is judged by its HTTP status. The new values are not read back: check with hub_get_info(includeNetwork=true).
 private Map _applyNetworkConfig(Map network, List applied) {
     def legs = []
     if (network.ipMode?.toString() == "static") {
@@ -869,7 +869,7 @@ private _validateCoordinate(String key, Map args, Number lo, Number hi) {
 
 // ---------------------------------------------------------------------------
 // Hub Mesh (hub-to-hub device/variable sharing). Endpoints RE'd from the Vue
-// Hub Mesh page in resources/hub2-source/vue-hub2.min.js, except the always-fetch
+// Hub Mesh page in resources/hub2-source/vue-hub2-hub-mesh.min.js, except the always-fetch
 // routes, which are on no hub page -- see that folder's README endpoint inventory.
 // NOT the Z-Wave/Zigbee radio mesh.
 // ---------------------------------------------------------------------------
@@ -1391,7 +1391,7 @@ def toolGetHsmStatus() {
 // folds in, and the read counterpart of hub_set_system_settings(network:...). Reads GET
 // /hub2/networkConfiguration (the JSON the Settings -> Network page loads via
 // reloadNetworkConfiguration()/processNetworkConfiguration(); field names RE'd from
-// resources/hub2-source/vue-hub2.min.js, see that folder's README endpoint inventory). SECURITY: the
+// resources/hub2-source/vue-hub2-network-settings.min.js, see that folder's README endpoint inventory). SECURITY: the
 // endpoint returns the joined WiFi SSID (wifiNetwork) but NEVER the password/psk, and this helper
 // projects an explicit allowlist of fields -- a psk-like key would be dropped even if a future firmware
 // added one. The current LAN address is deliberately omitted: hub_get_info already reports it as localIP.
