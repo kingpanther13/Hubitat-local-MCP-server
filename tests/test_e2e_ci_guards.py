@@ -332,6 +332,26 @@ def test_ephemeral_gate_skips_cleanly_and_resolves_the_tested_head(case, files, 
         assert expected in (tmp_path / "unavailable" / "reason.txt").read_text()
 
 
+def test_every_script_the_physical_e2e_job_runs_is_hub_relevant():
+    """A script the e2e job runs from the PR checkout, or one it sources, is on the path list, or a change to it skips e2e."""
+    rules = json.loads((ROOT / ".github/scripts/hub_relevant_paths.json").read_text())
+    listed = set(rules["both"] + rules["physical"])
+    workflow = (ROOT / ".github/workflows/hub-e2e.yml").read_text()
+    job = workflow[workflow.index("\n  e2e:\n"):]
+    todo = set(re.findall(r"\.github/scripts/[\w.-]+", job))
+    seen = set()
+    while todo:
+        path = todo.pop()
+        seen.add(path)
+        if path.endswith(".sh"):
+            text = (ROOT / path).read_text()
+            for name in re.findall(r'^\s*(?:source|\.)\s+"\$\(dirname [^)]*\)/([\w.-]+)"', text, re.M):
+                if ".github/scripts/" + name not in seen:
+                    todo.add(".github/scripts/" + name)
+    assert ".github/scripts/mcp_modern.sh" in seen and ".github/scripts/mcp_watchdog_lib.sh" in seen
+    assert sorted(seen - listed) == []
+
+
 def test_hub_lanes_share_one_path_list_and_agree_per_file(tmp_path):
     """hub_relevant_paths.json is the only path list; each consumer gives every file the same verdict."""
     rules = json.loads((ROOT / ".github/scripts/hub_relevant_paths.json").read_text())

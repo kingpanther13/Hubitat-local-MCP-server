@@ -20,6 +20,8 @@
     ".github/workflows/hub-e2e.yml",
     ".github/scripts/lease_acquire.sh",
     ".github/scripts/lease_release.sh",
+    ".github/scripts/mcp_modern.sh",
+    ".github/scripts/mcp_probe_hub.sh",
     ".github/scripts/mcp_setup_env.sh",
     ".github/scripts/mcp_validate_package_tool.sh",
     ".github/scripts/mcp_watchdog_lib.sh",
