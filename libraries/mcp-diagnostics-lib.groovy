@@ -1862,14 +1862,14 @@ def toolGetHubPerformance(args) {
                 mcpLogError("monitoring", "Failed to read performance CSV", e)
             }
         }
-        String saveError = recordSnapshot && historyError ? "The snapshot was not saved, so the history file is unchanged. ${historyError}".toString() : null
+        String saveError = historyError ?"The snapshot was not saved, so the history file is unchanged. ${historyError}".toString() : null
 
         // Record current snapshot to CSV
         if (recordSnapshot && !historyError) {
             def csvRow = "${now()},${current.freeMemoryKB},${current.internalTempC},${current.databaseSizeMB},${current.uptimeSeconds}"
             // Trim to 500 rows (rolling window)
             List updated = history + csvRow
-            if (updated.size() > 500) updated = updated.drop(updated.size() - 500)
+            if (updated.size() > 500) updated = updated.take(500)
 
             // Write back to File Manager
             def csvContent = csvHeader + "\n" + updated.join("\n") + "\n"
@@ -1970,7 +1970,7 @@ def toolGetHubPerformance(args) {
                     } else result.tableRowCountsNote = "The hub's table list names no tables."
                 }
             } catch (Exception e) {
-                result.tableRowCountsNote = "The hub's table list could not be read: ${e.message ?: e.class.simpleName}".toString()
+                result.tableRowCountsNote = "x"
                 mcpLog("warn", "monitoring", "getTableRowCounts unreadable: ${e.message}")
             }
         }
