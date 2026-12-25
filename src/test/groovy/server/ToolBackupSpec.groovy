@@ -438,7 +438,7 @@ class ToolBackupSpec extends ToolSpecBase {
     def "hub_create_backup refuses #label before any hub call"() {
         given:
         enableWrite()
-        settingsMap.enableDeveloperMode = true
+        settingsMap.enableDeveloperMode = developerMode
 
         when:
         script.toolCreateHubBackup([confirm: true, schedule: [hour: 3]] + args)
@@ -458,6 +458,9 @@ class ToolBackupSpec extends ToolSpecBase {
         'mockEpoch without mock'       | [mockEpoch: 1234000000000L]           | 'mockEpoch applies only with mock=true.'
         'a fractional mockEpoch'       | [mock: true, mockEpoch: 1.5]         | 'mockEpoch must be a whole number of epoch milliseconds.'
         'a mockEpoch that is no number' | [mock: true, mockEpoch: 'yesterday'] | 'mockEpoch must be a whole number of epoch milliseconds.'
+        'a mock without Developer Mode' | [mock: true]                         | 'hub_create_backup mock=true requires Developer Mode (it satisfies the destructive-confirm gate WITHOUT a real backup -- test environments only).'
+
+        developerMode = label != 'a mock without Developer Mode'
     }
 
     // ---------- hub_create_backup cloud=true ----------
