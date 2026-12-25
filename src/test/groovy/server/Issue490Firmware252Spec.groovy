@@ -1654,6 +1654,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     @Unroll
     def "hub_list_variables type filter keeps one hub type and drops rule-engine variables (type=#type)"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = true
         stateMap.ruleVariables = [r: 1]
         script.metaClass.getAllGlobalVars = { -> [n: [type: 'integer', value: 1], s: [type: 'string', value: 'x']] }
@@ -2059,18 +2060,23 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'short read'            | false         | [[name: 'b.lzf', size: 4L]]                    | false          | ([1, 2] as byte[])  || 'incomplete file'
     }
 
-    def "local_backup_import needs confirm before anything is fetched"() {
+    @spock.lang.Unroll
+    def "#args.action needs a real confirm before anything is fetched (confirm=#confirm)"() {
         given:
         def fetched = []
         script.metaClass._fetchBytesFromUrl = { String url, long cap -> fetched << url; 'NVM'.getBytes('UTF-8') }
 
         when:
-        script.toolCallZwave([action: 'local_backup_import', backupUrl: 'https://h/x/net.tar.gz'])
+        script.toolCallZwave(args + [confirm: confirm])
 
         then:
         def e = thrown(IllegalArgumentException)
         e.message.contains('confirm')
         fetched.isEmpty()
+
+        where:
+        [args, confirm] << [[[action: 'local_backup_import', backupUrl: 'https://h/x/net.tar.gz'],
+                             [action: 'local_backup_download', jobId: 'job-9']], [null, 'false']].combinations()
     }
 
     def "Matter pair reads the hub's node answer: #label"() {

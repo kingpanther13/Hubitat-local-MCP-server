@@ -756,7 +756,7 @@ private Map _logsModeArgs() {
         scheduledJobs: shared + ["deviceId", "appId"],
         runningJobs: shared + ["deviceId", "appId"],
         hubActions: shared + ["deviceId", "appId"],
-        mcp: ["level", "component", "ruleId", "pattern", "patterns", "patternMode", "limit", "cursor"],
+        mcp: ["level", "component"] + (_legacyEngineShown() ? ["ruleId"] : []) + ["pattern", "patterns", "patternMode", "limit", "cursor"],
         status: []
     ]
 }

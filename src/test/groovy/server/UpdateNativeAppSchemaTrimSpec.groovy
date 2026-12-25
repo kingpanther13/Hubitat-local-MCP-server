@@ -193,7 +193,7 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         expect:
         script.toolGetToolGuide('set_rule_reference').content.contains('not every capability-specific variant is supported')
         script.toolGetToolGuide('set_rule_reference').content.contains('unsupported')
-        script.getToolGuideSections().containsKey('set_rule_reference')
+        script._servedGuideSections().containsKey('set_rule_reference')
     }
 
     def "stripFlatTrim strips include-library line markers on every description surface (issue #342)"() {
@@ -334,7 +334,7 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
 
     def "schema description pointers resolve to existing hub_get_tool_guide sections"() {
         given:
-        def validSections = (script.getToolGuideSections().keySet() as Set) +
+        def validSections = (script._servedGuideSections().keySet() as Set) +
             (script.getToolGuideSubSections().values().collectMany { it.keySet().toList() } as Set)
         def pattern = ~/hub_get_tool_guide\(section\s*=\s*['"]([a-z_]+)['"]\)/
         def pointers = [] as Set
@@ -358,7 +358,7 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         given: 'the advertised section enum on hub_get_tool_guide, and the served section + sub-section maps'
         def guideDef = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }
         def enumKeys = (guideDef.inputSchema.properties.section.enum as List) as Set
-        def sectionKeys = script.getToolGuideSections().keySet() as Set
+        def sectionKeys = script._servedGuideSections().keySet() as Set
         // Issue #392: the enum also advertises the sub-keys of the four oversized sections; both
         // resolve through the same `section` parameter, so both belong in this lockstep check.
         def subSectionKeys = script.getToolGuideSubSections().values().collectMany { it.keySet() } as Set
