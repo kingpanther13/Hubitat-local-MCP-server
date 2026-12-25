@@ -3055,6 +3055,27 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'mqttPsw'               | true
         'APIkey'                | true
         'PASSwd'                | true
+        // network, signing and auth-header keys; "pw" and "jwt" only as the whole name
+        'wifiKey'               | true
+        'wpaKey'                | true
+        'wepKey'                | true
+        'presharedKey'          | true
+        'networkKey'            | true
+        'hmacKey'               | true
+        's2Key'                 | true
+        'zwaveS2Key'            | true
+        'authHeader'            | true
+        'authorizationHeader'   | true
+        'basicAuth'             | true
+        'pw'                    | true
+        'jwt'                   | true
+        'class2Key'             | false
+        'networkKeyType'        | false
+        'authorizationHeaderName' | false
+        'authMode'              | false
+        'pwmPin'                | false
+        'power'                 | false
+        'jwtExpiry'             | false
         'sortKey'               | false
         'hubSecurityCookieExpiry' | false
         'sessionCount'          | false

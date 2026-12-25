@@ -935,7 +935,7 @@ private String _bugReportScrubSecrets(String text) {
         def field = src =~ /\G(?:[^\s"',;]|[,;](?!${nextField}))++/
         // The [start, end] to hide in the value at `from`, or null to keep it. `json`: the name was quoted.
         def valueSpan = { String name, int from, String sep, boolean json ->
-            def ending = name =~ /(?i)(?:(authorization)|(cookies?)|codes?|pins?)\z/
+            def ending = name =~ /(?i)(?:(authorization|(?:basic|digest)[._ -]?auth)|(cookies?)|codes?|pins?)\z/
             boolean ends = ending.find()
             boolean cookies = ends && ending.group(2) != null
             boolean header = cookies || (ends && ending.group(1) != null)
@@ -975,10 +975,14 @@ private String _bugReportScrubSecrets(String text) {
         List spans = []
         // key=, sig= and auth= are ordinary words elsewhere, so they count only right before the value. A plain key=status stays.
         def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
-        // A device attribute is a {name, dataType, value} row, so the name to judge is a value itself, before or after the one to hide.
+        // A device attribute or setting is a {name, dataType, value} row, so the name to judge is a value itself, before or after
+        // the one to hide. A JSON row's keys are double-quoted; a single-quoted or Groovy-map ([name:x, value:y]) row's are not.
         String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
+        String looseGap = /(?:\\*+')?+[^{}]{0,256}?(?<![\w.-])\\*+'?+/
         def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
         def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
+        def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
+        def looseName = src =~ /\G${looseGap}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
         // Two words count as one name before code, pin or key: "lock code: 1234".
         def atom = src =~ /\G[^\s,()\[\]{}"'\\]++/
         def key = src =~ /(?<![\w.-])((?:\w++[ \t]++(?=(?:codes?|pins?|keys?)\b))?+[\w.-]++)(\\*+["']?+)(\s*+(?::=|=>(?=[\s"'\\])|[:=])\s*+)/
@@ -996,13 +1000,22 @@ private String _bugReportScrubSecrets(String text) {
                 if (sep != "=" || flag.find(pos)) continue
             }
             def span = null
-            if (json && name == "name" && rowValue.find(pos) && secret(rowValue.group(1))) {
+            // A quoted key reads the JSON form first; only a key that is not double-quoted reads the loose form.
+            boolean loose = !key.group(2).contains('"')
+            def row = name != "name" ? null : json && rowValue.find(pos) ? rowValue : loose && looseValue.find(pos) ? looseValue : null
+            if (row != null && secret(row.group(1))) {
                 // pos stays, as another secret may sit between the name and the value.
-                def rowSpan = valueSpan(rowValue.group(1), rowValue.end(), ":", true)
+                def rowSpan = valueSpan(row.group(1), row.end(), ":", true)
                 if (rowSpan != null) spans << rowSpan
-            } else if (json && name in ["value", "currentValue"]) {
+            } else if (name in ["value", "currentValue"]) {
                 span = quoted(pos, true) ?: (atom.find(pos) ? [pos, atom.end()] : null)
-                if (span == null || !rowName.find(span[1]) || !secret(rowName.group(1))) span = null
+                row = span == null ? null : json && rowName.find(span[1]) ? rowName : loose && looseName.find(span[1]) ? looseName : null
+                if (row == null || !secret(row.group(1))) span = null
+                // After a loose row pos stays: the value may itself be the key of a JSON row (value: "value":"x").
+                if (span != null && row.is(looseName)) {
+                    spans << span
+                    span = null
+                }
             } else if (secret(name)) {
                 span = valueSpan(name, pos, sep, json)
             } else if (sep == "=") {
@@ -1014,7 +1027,7 @@ private String _bugReportScrubSecrets(String text) {
             }
             if (span != null) {
                 spans << span
-                pos = Math.max(pos, span[1])
+                // pos stays: a name inside the hidden value may own a value that runs past it.
             }
         }
         // A lock's setCode takes the code as its second argument, in a call, a log line or a command's parameters.
@@ -1029,14 +1042,18 @@ private String _bugReportScrubSecrets(String text) {
                 if (span != null && (!commandLast || isSetCode.find(span[1]))) spans << span
             }
         }
+        // A scheme word with no header name needs a credential's shape: "Token expired at midnight" is prose. Found in the
+        // original text, so a value glued to it (password:x]Bearer) does not hide the word and leave the token.
+        def schemed = src =~ /(?i)\b(?:Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])([A-Za-z0-9._~+\/=-]{16,})/
+        // Each search starts inside the last token, which may hold the next scheme word ("Token a=b=Bearer xyz").
+        for (int at = 0; schemed.find(at); at = schemed.start(1)) spans << [schemed.start(1), schemed.end(1)]
         StringBuilder out = new StringBuilder()
         int done = 0
         spans.sort { it[0] }.each { span ->
             if (span[0] >= done) out.append(src.substring(done, span[0])).append("<redacted>")
             done = Math.max(done, span[1])
         }
-        // A scheme word with no header name needs a credential's shape: "Token expired at midnight" is prose.
-        return out.append(src.substring(done)).toString().replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
+        return out.append(src.substring(done)).toString()
     }.call(null)
 }
 

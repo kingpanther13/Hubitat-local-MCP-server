@@ -2760,6 +2760,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '/x?APIkey=swordfish12&b=1'                                      | '/x?APIkey=<redacted>&b=1'
         '"PASSwd":"swordfish"'                                           | '"PASSwd":"<redacted>"'
         'proxyAuthorization: Basic dXNlcjpwYXNz'                         | 'proxyAuthorization: Basic <redacted>'
+        'basicAuth: dXNlcjpwYXNz'                                        | 'basicAuth: <redacted>'
         'hub_key=swordfish'                                              | 'hub_key=<redacted>'
         '{"apiKeys":["swordfish","hunter"],"battery":90}'                | '{"apiKeys":<redacted>,"battery":90}'
         '{"clientTokens":{"1":"swordfish"},"battery":90}'                | '{"clientTokens":<redacted>,"battery":90}'
@@ -2768,6 +2769,16 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{user: bob, password: apple}'                                   | '{user: bob, password: <redacted>}'
         'failed with password: admin, then retried'                      | 'failed with password: <redacted>, then retried'
         '{"name":"userCode","password":"swordfish","value":"4857"}'      | '{"name":"userCode","password":"<redacted>","value":"<redacted>"}'
+        // A setting row printed as a Groovy map or with single quotes, either way round.
+        '[[name:wifiPassword, type:password, value:fakeRow1x]]'          | '[[name:wifiPassword, type:password, value:<redacted>]]'
+        '[name:apiKey, value:fakeRow2key]'                               | '[name:apiKey, value:<redacted>]'
+        "{'name': 'password', 'value': 'fakeRow3x'}"                     | "{'name': 'password', 'value': '<redacted>'}"
+        "[{'name':'apiKey','dataType':'STRING','value':'fakeRow4key'}]"  | "[{'name':'apiKey','dataType':'STRING','value':'<redacted>'}]"
+        '[value:fakeRow5x, name:password]'                               | '[value:<redacted>, name:password]'
+        // A value glued to a scheme word does not take the word and leave the token.
+        'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'
+        '[name:wifiPassword, value:fakeGlue2]Bearer abcdefghijklmnop123' | '[name:wifiPassword, value:<redacted> <redacted>'
+        'Token abc=ABCDEFGHIJKLMNOP0123=Bearer abcdefghijklmnop123'      | 'Token <redacted> <redacted>'
     }
 
     @Unroll
@@ -2784,9 +2795,24 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'mqttPass'        | true
         'encryption_key'  | true
         'access_token'    | true
+        'wifiKey'         | true
+        'zwaveS2Key'      | true
+        'authHeader'      | true
+        'pw'              | true
+        'jwt'             | true
         'ledPin'          | false
         'statusCode'      | false
         'deviceKey'       | false
+    }
+
+    @Unroll
+    def "a row whose name is no secret stays readable: #text"() {
+        expect:
+        script._bugReportScrubSecrets(text) == text
+
+        where:
+        text << ['[[name:color, value:blue], [name:level, value:50]]', '[name:switch, value:on, unit:null]', "{'name':'battery','value':'90'}",
+                 '{"name":"lock","dataType":"ENUM","values":["locked","unlocked"],"currentValue":"locked"}', 'the name: battery has value: 90']
     }
 
     @Unroll
