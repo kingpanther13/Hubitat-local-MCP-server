@@ -45,7 +45,7 @@ Use [`.github/pull_request_template.md`](.github/pull_request_template.md) and k
 - **Testing** — how you verified the change, including the live test on a physical hub (or a note asking a maintainer to run it).
 - **Checklist** — every item of the linked issue (or of the part this PR claims, for an issue that takes several PRs), unit tests, sandbox lint, `./gradlew test`, the live test on a physical hub, tested BAT revision and results or an explicit pending-execution note, doc updates.
 
-Open the PR as a draft (`gh pr create --draft`). The author flips it to ready-for-review when it is ready. Before marking a PR ready or requesting a review, verify and answer every bot finding already posted and resolve its thread: nothing is left open or unaddressed. An AI agent should never flip it without the explicit approval of the author.
+Open the PR as a draft (`gh pr create --draft`). It is flipped to ready-for-review at the explicit direction of its author, who does not have to click the button themselves: an AI agent flips it when the author says so, and never without that. Before marking a PR ready or requesting a review, verify and answer every bot finding already posted and resolve its thread: nothing is left open or unaddressed.
 
 ### One issue, one PR
 
