@@ -1342,19 +1342,46 @@ class ToolImportUrlSpec extends ToolSpecBase {
     // -------- installAsUserApp validation edge cases --------
 
     @spock.lang.Unroll
-    def "hub_create_app installAsUserApp rejects invalid value (#value)"() {
+    def "hub_create_app refuses codeAppId #value and creates nothing (useGateways=#useGateways)"() {
         given:
+        settingsMap.useGateways = useGateways
         enableWrite()
+        def creates = []
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
+            creates << path
+            [status: 302, location: '/installedapp/configure/9999/mainPage', data: '']
+        }
 
         when:
-        script.toolCreateApp([codeAppId: value, confirm: true])
+        def response = mcpDriver.callTool('hub_create_app', [codeAppId: value, confirm: true])
 
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('positive integer')
+        then: 'a number past the int range must not wrap to another app (4294967301 to 5)'
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('positive integer')
+        creates.isEmpty()
 
         where:
-        value << [0, -5, 'not-a-number']
+        [value, useGateways] << [[0, -5, 'not-a-number', 5.7, 4294967301L, '4294967301'], [true, false]].combinations()
+    }
+
+    @spock.lang.Unroll
+    def "#tool refuses #idKey #value before the backup and the save"() {
+        given:
+        enableWrite()
+        def writes = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> writes << path; [success: true] }
+        script.metaClass.backupItemSource = { String type, String itemId -> writes << 'backup'; [version: 5, fileName: 'b.json'] }
+
+        when:
+        def response = mcpDriver.callTool(tool, [(idKey): value, source: 'new', confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("${idKey} must be an integer")
+        writes.isEmpty()
+
+        where:
+        [[tool, idKey], value] << [[['hub_update_app', 'appId'], ['hub_update_driver', 'driverId']], ['abc', 5.7, 4294967301L]].combinations()
     }
 
     def "hub_create_app installAsUserApp coerces stringified integer"() {

@@ -1422,15 +1422,9 @@ def toolCreateApp(args) {
                 "to create the running instance."
             )
         }
-        def codeAppId
-        try { codeAppId = args.codeAppId as Integer }
-        catch (Exception e) {
-            throw new IllegalArgumentException("codeAppId must be a positive integer (got '${args.codeAppId}')")
-        }
-        // Range-check here so _createUserAppInstance keeps its "always returns an envelope, never
-        // throws" contract.
-        if (codeAppId == null || codeAppId < 1) {
-            throw new IllegalArgumentException("codeAppId must be a positive integer (got '${args.codeAppId}')")
+        Integer codeAppId = _exactIntId(args.codeAppId)
+        if (codeAppId == null) {
+            throw new IllegalArgumentException("codeAppId must be a positive integer within the hub's id range (got ${_idShown(args.codeAppId)}). Nothing was created.".toString())
         }
         return _createUserAppInstance(codeAppId)
     }
@@ -1554,11 +1548,9 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
 
     // Validate id shape up front: bad args are caller-recoverable and belong on the
     // IllegalArgumentException path, not in a runtime-failure envelope from the POST.
-    def itemIdInt
-    try {
-        itemIdInt = itemId as Integer
-    } catch (NumberFormatException | ClassCastException idErr) {
-        throw new IllegalArgumentException("${idParam} must be an integer ${type} code id (got '${itemId}')")
+    Integer itemIdInt = _exactIntId(itemId)
+    if (itemIdInt == null) {
+        throw new IllegalArgumentException("${idParam} must be an integer ${type} code id within the hub's id range (got ${_idShown(itemId)}). Nothing was changed.".toString())
     }
 
     // Self-update guard: blocks overwriting our own app source unless Developer Mode is on.

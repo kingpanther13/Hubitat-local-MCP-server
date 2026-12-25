@@ -13985,6 +13985,10 @@ def updated() {}
                 "tool": "hub_create_app", "args": {"codeAppId": 2147483000, "confirm": True}})
             assert "exist in Apps Code" in str(no_class.get("error")), \
                 f"creating an instance of an Apps Code id that does not exist was not refused: {no_class}"
+            # Past the hub's id range: refused, never wrapped onto another app's id.
+            for tool, bad in (("hub_create_app", {"codeAppId": 2**32 + 2147483000}),
+                              ("hub_update_app", {"appId": 2**32 + 2147483000, "source": "// never saved"})):
+                self._assert_code_call_refused(tool, {**bad, "confirm": True}, "within the hub's id range")
             missing_file = f"BAT_E2E_missing_{time.time_ns()}.groovy"
             self._assert_code_call_refused("hub_create_app", {
                 "sourceFile": missing_file, "confirm": True}, f"Source file '{missing_file}' not found in File Manager")
