@@ -45,7 +45,7 @@ Use [`.github/pull_request_template.md`](.github/pull_request_template.md) and k
 - **Testing** — how you verified the change, including the live test on a physical hub (or a note asking a maintainer to run it).
 - **Checklist** — every item of the linked issue (or of the part this PR claims, for an issue that takes several PRs), unit tests, sandbox lint, `./gradlew test`, the live test on a physical hub, tested BAT revision and results or an explicit pending-execution note, doc updates.
 
-Open the PR as a draft (`gh pr create --draft`). The author flips it to ready-for-review when it is ready. An AI agent should never flip it without the explicit approval of the author.
+Open the PR as a draft (`gh pr create --draft`). The author flips it to ready-for-review when it is ready. Before marking a PR ready or requesting a review, verify and answer every bot finding already posted and resolve its thread: nothing is left open or unaddressed. An AI agent should never flip it without the explicit approval of the author.
 
 ### One issue, one PR
 
@@ -113,7 +113,7 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 
 ### PR review flow
 
-- CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)).
+- CodeRabbit reviews a PR following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)). It is limited in how often it reviews, so a push may get no review. Hitting that limit is no reason to wait for it: getting the PR ready for human review matters more. Ask for another pass with `@coderabbitai review` only when one is really wanted.
 - All reviews have been done with AI assistance and as such are likely to contain errors, please live verify everything before fixing. Pushback is OK and expected. This covers the maintainers' reviews as well as CodeRabbit's.
 - A review finding counts only once it has been verified live, and that includes a claim that a comment or docstring is wrong. Reproduce a finding on a hub before changing code for it. If it cannot be verified or reproduced, it is probably not a real finding: say so in the thread.
 - Every real finding is expected to be fixed in the PR, including the custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) and small problems you come across along the way, inside your diff or outside it (the [Boy Scout rule](AGENTS.md#boy-scout-rule-and-scope)). A purely cosmetic finding may be dropped. Expect a "Request changes" review while findings stand; which state to post is the reviewer's call.
