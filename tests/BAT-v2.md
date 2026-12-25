@@ -1131,6 +1131,8 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 ### T59c — hub_delete_logs device runtime statistics
 
+> **Run only on a test hub.** The hub has one reset for all devices, so this zeroes every device's busy-time counters, not only a test device's.
+
 ```json
 {
   "test_prompt": "Start the hub's per-device busy-time statistics over from zero, then show me that they restarted. Leave the per-app statistics alone."
