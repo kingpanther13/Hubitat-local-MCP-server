@@ -460,7 +460,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    // ---------- network config (independent confirm-gated legs; param names RE'd from vue-hub2.min.js) ----------
+    // ---------- network config (independent confirm-gated legs; param names RE'd from vue-hub2-network-settings.min.js) ----------
 
     def "network DHCP fires GET /hub/advanced/switchToDhcp with nameserver+useDNSFallover and no /location/update POST"() {
         given:
