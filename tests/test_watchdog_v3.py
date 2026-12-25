@@ -703,7 +703,8 @@ def test_a_real_leftover_suite_gets_sigint_and_runs_its_own_cleanup(module, monk
     script.parent.mkdir()
     ready, cleaned = tmp_path / "ready", tmp_path / "cleaned"
     script.write_text(
-        "import sys, time\n"
+        # A shell's background job starts with SIGINT ignored, and the stand-in would inherit that.
+        "import signal, sys, time\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
         f"try:\n    open({str(ready)!r}, 'w').close()\n    time.sleep(60)\n"
         f"except KeyboardInterrupt:\n    open({str(cleaned)!r}, 'w').close(); sys.exit(130)\n")
     monkeypatch.setattr(module, "TEST_PROCESS_RE", re.escape(str(script)))
