@@ -3471,6 +3471,18 @@ class TestRunner:
                                           "node_ping needs the legacy Z-Wave stack")
             elif zw_data.get("enabled") is True:
                 assert "failedNodes" in status, f"the legacy stack's includeStatus is missing failedNodes: {sorted(status)}"
+        # The hub answers "Done" for any node number, so a node its list lacks gets nodeError instead.
+        nodes = zw_data.get("nodes") if isinstance(zw_data, dict) else None
+        if isinstance(nodes, list) and not any(isinstance(n, dict) and str(n.get("nodeId")) == "3999" for n in nodes):
+            unlisted = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": "3999"})
+            # A slow details read falls back to the SDK basics, with no node list to check against.
+            if isinstance(unlisted.get("zwaveData"), dict):
+                assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
+                    f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
+        # Z-Wave JS-only actions are refused on the legacy stack before anything is sent.
+        if isinstance(zw_data, dict) and zw_data.get("zwaveJS") is False:
+            self._expect_tool_refusal("hub_call_zwave", {"action": "reinterview", "nodeId": "3999"},
+                                      "reinterview needs the Z-Wave JS stack; this hub runs the legacy stack.")
         if "error" in topo and _zwave_radio_offline(result):
             assert _radio_unavailable_error(topo["error"]), \
                 f"offline Z-Wave radio's route fetch failed with something other than unavailable: {topo['error']}"
@@ -3819,14 +3831,6 @@ class TestRunner:
         # Read flags must be JSON booleans: the text "false" used to switch the extra on.
         self._expect_tool_refusal("hub_get_radio_details", {"radio": "zwave", "includeTopology": "false"},
                                   "includeTopology must be a boolean (true or false), got: 'false'")
-        # The hub answers "Done" for any node number, so a node its list lacks gets nodeError instead.
-        nodes = (details.get("zwaveData") or {}).get("nodes") if isinstance(details.get("zwaveData"), dict) else None
-        if isinstance(nodes, list) and not any(isinstance(n, dict) and str(n.get("nodeId")) == "3999" for n in nodes):
-            unlisted = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": "3999"})
-            # A slow details read falls back to the SDK basics, with no node list to check against.
-            if isinstance(unlisted.get("zwaveData"), dict):
-                assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
-                    f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
         # Argument checks that refuse before any hub call. The firmware legs carry confirm=false, so a
         # regressed check still stops at the confirm gate.
         self._expect_tool_refusal("hub_get_radio_details", {"radio": "zwave", "nodeId": "abc"},
@@ -3841,10 +3845,6 @@ class TestRunner:
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_start_available",
                                                                "nodeId": "1", "updateId": [1], "confirm": False},
                                   "updateId must be text or a number")
-        # Z-Wave JS-only actions are refused on the legacy stack before anything is sent.
-        if isinstance(details.get("zwaveData"), dict) and details["zwaveData"].get("zwaveJS") is False:
-            self._expect_tool_refusal("hub_call_zwave", {"action": "reinterview", "nodeId": "3999"},
-                                      "reinterview needs the Z-Wave JS stack; this hub runs the legacy stack.")
 
     @test("diagnostics")
     def test_set_zigbee_enabled_idempotent(self) -> None:
