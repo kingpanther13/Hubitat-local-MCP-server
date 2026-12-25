@@ -11547,7 +11547,7 @@ def convertParamElements(List params, List declaredTypes = []) {
     }
 }
 def toolGetDeviceEvents(deviceId, limit) {
-    int capped = Math.min((limit == null ? 10 : limit) as int, 500)
+    int capped = Math.min((limit == null ? 10 : limit) as double, 500) as int
     _requireDeviceToolAccess(deviceId)
     def full = _fetchDeviceFullJson(deviceId)
     if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
@@ -11793,7 +11793,7 @@ def toolGetDeviceHistory(args) {
         }
         hoursBack = args.hoursBack
     }
-    int limit = Math.min((args.limit ?: 100) as int, 500)
+    int limit = Math.min((args.limit ?: 100) as double, 500) as int
     def attributeFilter = args.attribute
     def (sinceDate, sinceMode, effectiveHoursBack, sinceEcho) = _resolveSinceWindow(args, hoursBack)
     Date untilDate = null
@@ -12665,7 +12665,7 @@ def _isDeviceReadShapedCall(toolName, args) {
 private Map _mqttImportFields() {
     return [ha: ['sourceIds', 'labelsBySourceId'],
             zigbee: ['rootTopic', 'label', 'capabilities'],
-            tasmota: ['rootTopic', 'commandPrefix', 'relayCount', 'label', 'capabilities'],
+            tasmota: ['rootTopic', 'label', 'capabilities'],
             manual: ['deviceId', 'rootTopic', 'label', 'capabilities', 'stateMappings', 'stateValueMappings', 'commandMappings', 'commandPayloads']]
 }
 private Object _mqttGetJson(String path, Map query = null) {
@@ -12768,7 +12768,7 @@ private Map _createDeviceMqtt(Map args) {
                 (type in types ? " Valid keys for type ${type}: ${allowed.join(', ')}." : " Set type first: ${types.join(', ')}."))
         }
         if (!(type in types)) throw new IllegalArgumentException("mqttImport.type must be one of ${types.join(', ')}.")
-        def notText = ['sourceKey', 'label', 'rootTopic', 'commandPrefix'].findAll { m.get(it) != null && !(m.get(it) instanceof String) }
+        def notText = ['sourceKey', 'label', 'rootTopic'].findAll { m.get(it) != null && !(m.get(it) instanceof String) }
         if (notText) throw new IllegalArgumentException("mqttImport ${notText.join(', ')} must be text.")
         Map current = null
         if (m.deviceId != null) {
@@ -12798,18 +12798,13 @@ private Map _createDeviceMqtt(Map args) {
             payload.labelsBySourceId = (m.labelsBySourceId ?: [:]).collectEntries { k, v -> [(k.toString()): v] }
         } else {
             def missing = ['rootTopic', 'label'].findAll { !m.get(it)?.toString()?.trim() }
-            if (type == 'tasmota') missing += ['commandPrefix', 'relayCount'].findAll { m.get(it) == null || !m.get(it).toString().trim() }
             if (!(m.capabilities instanceof List) || !m.capabilities) missing << 'capabilities'
             if (missing) throw new IllegalArgumentException("mqttImport for type ${type} needs ${missing.join(', ')}. capabilities is a non-empty list of names from mqttRead={}'s capabilities.")
-            if (type == 'tasmota' && !m.relayCount.toString().isInteger()) {
-                throw new IllegalArgumentException("mqttImport.relayCount must be a whole number.")
-            }
             if (type == 'manual') {
                 def bad = ['stateMappings', 'stateValueMappings', 'commandMappings', 'commandPayloads'].findAll { m.get(it) != null && !(m.get(it) instanceof Map) }
                 if (bad) throw new IllegalArgumentException("mqttImport ${bad.join(', ')} must be objects.")
             }
             ((_mqttImportFields()[type] as List) - 'deviceId').each { f -> if (m.get(f) != null) payload.put(f, m.get(f)) }
-            if (type == 'tasmota') payload.relayCount = m.relayCount.toString().toInteger()
             if (current) payload.deviceId = current.deviceId
             if (type == 'manual') ['stateMappings', 'stateValueMappings', 'commandMappings', 'commandPayloads'].each { if (payload.get(it) == null) payload.put(it, [:]) }
         }
@@ -12823,6 +12818,7 @@ private Map _createDeviceMqtt(Map args) {
                 def undetected = (type == 'ha' ? payload.sourceIds : [payload.rootTopic.toString()]) -
                     d.devices.findAll { it instanceof Map }.collect { (type == 'ha' ? it.sourceId : it.rootTopic)?.toString() }
                 if (undetected) throw new IllegalArgumentException("mqttImport.${type == 'ha' ? 'sourceIds' : 'rootTopic'} is not a detected device on this connection: ${undetected.join(', ')}. Copy it from mqttRead={type:'${type}', sourceKey}. Nothing was imported.")
+                if (type == 'tasmota') payload += d.devices.find { it instanceof Map && it.rootTopic?.toString() == payload.rootTopic }.subMap(['commandPrefix', 'relayCount'])
                 d.devices.findAll { it instanceof Map && (it.imported == true || _isCreatedDeviceId(it.deviceId)) }.each {
                     already.put(type == 'ha' ? it.sourceId?.toString() : it.rootTopic?.toString(), it.deviceId?.toString())
                 }
@@ -13691,7 +13687,7 @@ Pre-flight: backup <24h (hub_create_backup) + user OK.""",
                         deviceId: [type: "string"],
                         cursor: [type: "string", description: "Page cursor[[FLAT_TRIM]]: \"\" first, then nextCursor (page size 50)[[/FLAT_TRIM]]."]
                     ]],
-                    mqttImport: [type: "object", description: "Import MQTT devices: {type, sourceKey} plus the type's fields, from mqttRead.[[FLAT_TRIM]] ha: sourceIds, labelsBySourceId?; zigbee: rootTopic, label, capabilities; tasmota: those + commandPrefix, relayCount; manual: rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?; add deviceId to change an existing manual import.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_devices')."],
+                    mqttImport: [type: "object", description: "Import MQTT devices: {type, sourceKey} plus the type's fields, from mqttRead.[[FLAT_TRIM]] ha: sourceIds, labelsBySourceId?; zigbee and tasmota: rootTopic, label, capabilities; manual: rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?; add deviceId to change an existing manual import.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_devices')."],
                     confirm: [type: "boolean", description: "REQUIRED to create or import (omit for mqttRead): must be true."]
                 ]
             ]
@@ -13807,11 +13803,11 @@ Creates a device from a driver TYPE id (the `id` from `hub_list_drivers(include=
 
 **MQTT import** (the hub's MQTT device import, for a broker connection already set up on the hub):
 - `mqttRead: {}` (read-only, no `confirm`): `connections` ([{sourceKey, alias, brokerUri, connected}]; a login removed from brokerUri adds `redacted: true`) and the hub's `capabilities` ([{name, attributes, commands, attributeDetails, ...}]); an import's `capabilities` takes the `name` values.
-- `mqttRead: {type, sourceKey}` with type `ha`, `zigbee` or `tasmota`: that connection's detected `devices` as the hub lists them (ha rows carry `sourceId`; zigbee and tasmota rows carry `rootTopic`, a suggested `label` and `capabilities`, tasmota also `commandPrefix` and `relayCount`). Type `manual` returns the connection's `topics`. A row with `imported: true` is already a device. Both carry `total` and page 50 at a time; for the next page call `mqttRead: {type, sourceKey, cursor: <nextCursor>}`. An unknown sourceKey is refused with the hub's sourceKeys.
+- `mqttRead: {type, sourceKey}` with type `ha`, `zigbee` or `tasmota`: that connection's detected `devices` as the hub lists them (ha rows carry `sourceId`; zigbee and tasmota rows carry `rootTopic`, a suggested `label` and `capabilities`). Type `manual` returns the connection's `topics`. A row with `imported: true` is already a device. Both carry `total` and page 50 at a time; for the next page call `mqttRead: {type, sourceKey, cursor: <nextCursor>}`. An unknown sourceKey is refused with the hub's sourceKeys.
 - `mqttRead: {type:'manual', deviceId}`: one manually imported device's topics and mappings as `device`.
-- `mqttImport` (needs `confirm: true`) creates devices from those rows: `{type:'ha', sourceKey, sourceIds:[...], labelsBySourceId?:{sourceId: label}}`; `{type:'zigbee', sourceKey, rootTopic, label, capabilities:[...]}`; `{type:'tasmota', sourceKey, rootTopic, commandPrefix, relayCount, label, capabilities}`; `{type:'manual', sourceKey, rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?}`, where the hub needs a state mapping for an attribute of every capability and a command mapping for every command (topic to attribute, topic to {payload: value}, command to topic, command to payload; `stateValueMappings` runs the opposite way to the {value: payload} `defaultValueMappings` in the hub's capabilities). An unknown key is refused, and so is a `sourceIds` or `rootTopic` value that `mqttRead` does not list (`manual` takes any topic). The result gives `deviceId` (ha: `devices` [{sourceId, deviceId}] and `deviceIds`); the hub's `error` comes back as `success: false`, and an ha import that leaves some sourceIds out lists them in `failedSourceIds`. A row already imported is not counted as new and does not join this server's device selection: ha lists those in `alreadyImported` ([{sourceId, deviceId}]) and sends nothing when all were; a zigbee or tasmota rootTopic is not sent again (the hub would make a second device) and the result says `alreadyImported: true` with its `deviceId`.
+- `mqttImport` (needs `confirm: true`) creates devices from those rows: `{type:'ha', sourceKey, sourceIds:[...], labelsBySourceId?:{sourceId: label}}`; `{type:'zigbee' or 'tasmota', sourceKey, rootTopic, label, capabilities:[...]}`; `{type:'manual', sourceKey, rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?}`, where the hub needs a state mapping for an attribute of every capability and a command mapping for every command (topic to attribute, topic to {payload: value}, command to topic, command to payload; `stateValueMappings` runs the opposite way to the {value: payload} `defaultValueMappings` in the hub's capabilities). An unknown key is refused, and so is a `sourceIds` or `rootTopic` value that `mqttRead` does not list (`manual` takes any topic). The result gives `deviceId` (ha: `devices` [{sourceId, deviceId}] and `deviceIds`); the hub's `error` comes back as `success: false`, and an ha import that leaves some sourceIds out lists them in `failedSourceIds`. A row already imported is not counted as new and does not join this server's device selection: ha lists those in `alreadyImported` ([{sourceId, deviceId}]) and sends nothing when all were; a zigbee or tasmota rootTopic is not sent again (the hub would make a second device) and the result says `alreadyImported: true` with its `deviceId`.
 - To change a manually imported device, send `mqttImport: {type:'manual', deviceId, ...}` with only the fields to change; the device keeps its id. A mapping object you send replaces the whole current one.
-- Imported devices join this server's device selection, as other created devices do.
+- Imported devices join this server's device selection, as other created devices do; `warnings` names any that could not be added, which the user then adds in the app's device picker.
 '''
 }
 def toolManageVirtualDevice(args) {
