@@ -488,7 +488,14 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: source.length(),
                     at: now()
                 ]
-                if (success && parsed == null) stash.assumed = true
+                if (success && parsed == null) {
+                    stash.assumed = true
+                    if (currentVersion != null) {
+                        stash.status = "saving"
+                        stash.startedVersion = currentVersion
+                        stash.appId = entry.id.toString()
+                    }
+                }
                 atomicState.lastSelfDeploy = stash
             } catch (Exception stashErr) {
                 mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")

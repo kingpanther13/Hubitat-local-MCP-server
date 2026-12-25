@@ -4056,6 +4056,11 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         and: 'the lastSelfDeploy stash records the restore outcome for a follow-up read'
         atomicStateMap.lastSelfDeploy?.success == true
         atomicStateMap.lastSelfDeploy.assumed == true
+
+        and: 'the record can be settled against the App Code row, like an update'
+        atomicStateMap.lastSelfDeploy.status == 'saving'
+        atomicStateMap.lastSelfDeploy.startedVersion == 9
+        atomicStateMap.lastSelfDeploy.appId != null
         atomicStateMap.lastSelfDeploy.sourceMode == 'restore'
         atomicStateMap.lastSelfDeploy.error == null
     }
