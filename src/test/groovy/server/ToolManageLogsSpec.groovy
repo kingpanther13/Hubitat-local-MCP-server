@@ -9,7 +9,7 @@ import support.TestLocation
 import support.ToolSpecBase
 
 /**
- * Spec for the hub_manage_logs gateway tools (libraries/mcp-diagnostics-lib.groovy, mcp-debug-logging-lib.groovy):
+ * Spec for the hub_manage_logs gateway tools (libraries/mcp-diagnostics-lib.groovy, mcp-debug-logging-lib.groovy; hub_list_device_events in mcp-devices-lib.groovy):
  *
  * - toolGetHubLogs         -> hub_get_logs          (additional coverage beyond ToolGetHubLogsSpec)
  * - toolGetHubLogs         -> hub_get_logs (Logs page tabs: events, stats, jobs, hub actions)
@@ -35,6 +35,11 @@ import support.ToolSpecBase
  * with level/source/limit/empty-response/deviceId/appId/truncation cases.
  */
 class ToolManageLogsSpec extends ToolSpecBase {
+
+    def setup() {
+        // App 974 is the one installed app the appId cases read.
+        script.metaClass.getAppByAppId = { Long id -> id == 974L ? [id: id] : null }
+    }
 
     private void nativeDeviceEvents(TestDevice device, Closure rows) {
         hubGet.register("/device/fullJson/${device.id}") {
@@ -1152,7 +1157,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.appId == 974
         !result.containsKey('device')
         !result.containsKey('deviceId')
-        result.hoursBack == 6
+        !result.containsKey('truncated')
 
         and: 'relative mode is labelled and does not echo a since'
         result.sinceMode == 'relative'
@@ -1204,11 +1209,13 @@ class ToolManageLogsSpec extends ToolSpecBase {
         when:
         def result = script.toolGetDeviceHistory([appId: 974, attribute: 'switch', limit: 3])
 
-        then: 'limit is enforced while collecting (before the response is built)'
+        then: 'limit is enforced while collecting, and the result counts the matches it left out'
         result.count == 3
         result.events.size() == 3
         result.events.every { it.name == 'switch' }
         result.attributeFilter == 'switch'
+        result.truncated == true
+        result.matchedCount == 5
     }
 
     def "hub_list_device_events returns an error map when /installedapp/eventsJson fetch fails"() {
@@ -1238,6 +1245,35 @@ class ToolManageLogsSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('numeric')
+    }
+
+    def "hub_list_device_events refuses an appId with no installed app before reading events"() {
+        // No endpoint registered: the hub answers an empty list for such an id, which would read as no events.
+        when:
+        script.toolGetDeviceHistory([appId: 975])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('No app with id 975 is installed')
+        ex.message.contains("hub_list_apps(scope:'instances')")
+        !hubGet.calls.any { it.path.startsWith('/installedapp/eventsJson') }
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_device_events via dispatch refuses an appId with no installed app (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_list_device_events', [appId: 975])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('No app with id 975 is installed')
+
+        where:
+        useGateways << [true, false]
     }
 
     @spock.lang.Unroll
@@ -1280,6 +1316,45 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
         where:
         useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_device_events via dispatch refuses limit #limit before any read (#route)"() {
+        given: 'no endpoint registered: a read would fail on the unstubbed path instead'
+        settingsMap.useGateways = false
+
+        when:
+        def response = mcpDriver.callTool('hub_list_device_events', args + [limit: limit])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('limit must be a whole number of at least 1')
+        hubGet.calls.empty
+
+        where:
+        route      | args                      | limit
+        'recent'   | [deviceId: '42']          | 0
+        'recent'   | [deviceId: '42']          | -5
+        'recent'   | [deviceId: '42']          | 1.5
+        'recent'   | [deviceId: '42']          | 'abc'
+        'window'   | [deviceId: '42', hoursBack: 1] | 0
+        'location' | [hoursBack: 1]            | -5
+        'app'      | [appId: 974]              | 2.5
+    }
+
+    def "hub_list_device_events reads a whole-valued decimal limit as that number"() {
+        given:
+        hubGet.register('/installedapp/eventsJson/974') { params ->
+            JsonOutput.toJson((1..3).collect { [name: 'pushed', value: "${it}".toString(), date: '2009-02-13T22:00:00.000+0000'] })
+        }
+
+        when:
+        def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_list_device_events', [appId: 974, limit: 2.0]))
+
+        then:
+        inner.count == 2
+        inner.truncated == true
     }
 
     def "hub_list_device_events returns events for a selected device"() {

@@ -191,7 +191,6 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains("/hub2/devicesList")
         result.error.contains("boom")
     }

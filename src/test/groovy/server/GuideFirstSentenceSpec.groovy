@@ -142,15 +142,14 @@ class GuideFirstSentenceSpec extends ToolSpecBase {
         description.contains('acknowledgment key')
     }
 
-    // Served guide content, not the sentence: the virtual-device table must name what the tool accepts.
-    def "the served virtual_devices guide table names exactly the supported device types"() {
+    // Served guide content, not the sentence: the virtual-device types come from the hub, so the
+    // guide must not carry a hand-written table of them that can go stale.
+    def "the served virtual_devices guide points to the hub's driver list instead of a fixed table"() {
         when:
-        def rows = script._servedGuideSections().virtual_devices.readLines()
-            .findAll { it.startsWith('| Virtual ') }
-            .collect { it.split(/\|/)[1].trim() }
+        def guide = script._servedGuideSections().virtual_devices
 
         then:
-        rows as Set == script.getSupportedVirtualDeviceTypes() as Set
-        rows.size() == script.getSupportedVirtualDeviceTypes().size()
+        !guide.readLines().any { it.startsWith('| Virtual ') }
+        guide.contains("an unknown name is refused with the hub's full list")
     }
 }

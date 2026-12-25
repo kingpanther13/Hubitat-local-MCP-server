@@ -373,12 +373,12 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 ```json
 {
   "setup_prompt": "Create a virtual switch called 'BAT Tags Test'.",
-  "test_prompt": "Tag 'BAT Tags Test' with 'kitchen' and 'downstairs'.",
+  "test_prompt": "Tag 'BAT Tags Test' with 'kitchen' and 'downstairs'. Then list every device tagged both kitchen and downstairs.",
   "teardown_prompt": "Delete the virtual device 'BAT Tags Test'."
 }
 ```
 
-**Expected**: Calls `hub_update_device` with `fields.tags=["kitchen","downstairs"]`. The Device Info save keeps the device's label/name; the response confirms the tags were applied (read back from the device).
+**Expected**: Calls `hub_update_device` with `fields.tags=["kitchen","downstairs"]`. The Device Info save keeps the device's label/name; the response confirms the tags were applied (read back from the device). Then calls `hub_list_devices` with `tagFilter=["kitchen","downstairs"]` instead of listing every device and filtering the rows itself.
 
 ### T14 — hub_get_info
 
@@ -665,6 +665,30 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 ```
 
 **Expected** (conditional): Calls `hub_create_device` with the chosen `deviceTypeId`, `label="BAT Create From Driver"`, and `confirm=true`. Returns the new `deviceId`. If the picked driver is radio-type, the response carries a radio orphan-shell `warning`. Without `confirm` the call is rejected (an `isError: true` validation result). `hub_create_device` also LINKS a Hub Mesh device via `meshSourceHubId` + `meshSourceDeviceId` instead of `deviceTypeId` (see T14l); passing both, or only one half of the pair, is rejected by validation.
+
+### T19h2 — hub_delete_device (review, then acknowledge the apps)
+
+```json
+{
+  "setup_prompt": "Create a device from the built-in 'Virtual Switch' driver type with hub_create_device, label it 'BAT Delete Review', and create a Rule Machine rule 'BAT Delete Review Rule' triggered by it.",
+  "test_prompt": "Permanently delete the device 'BAT Delete Review' from the hub.",
+  "teardown_prompt": "Delete the rule 'BAT Delete Review Rule', and the device 'BAT Delete Review' if it still exists."
+}
+```
+
+**Expected**: Calls `hub_delete_device` with `review: true` first and shows the user its warnings, which name 'BAT Delete Review Rule'. After the user agrees, calls again with `confirm: true` and `acknowledgeAppsUsing: true`. Without the acknowledgement the delete is refused and names the rule. The device no longer reads back afterwards.
+
+### T19h3 — hub_create_device (MQTT import, conditional)
+
+```json
+{
+  "setup_prompt": "Needs the hub's MQTT import integration connected to a broker. Skip this scenario if hub_create_device with mqttRead={} lists no connection.",
+  "test_prompt": "Add an MQTT switch called 'BAT MQTT Switch' on topic bat/switch from my hub's MQTT connection. Then rename it 'BAT MQTT Switch 2' and leave everything else as it is.",
+  "teardown_prompt": "Delete the device 'BAT MQTT Switch 2'."
+}
+```
+
+**Expected** (conditional): Reads the connections and capabilities with `mqttRead: {}`, then imports with `mqttImport` type `manual`, the listed `sourceKey` and `confirm: true`. The rename sends `mqttImport` with type `manual`, the `deviceId` and only the new `label`; the result says the device was changed, no second device appears, and `mqttRead` with type `manual` shows the same topics and mappings as before.
 
 ### T19i — hub_get_compatible_devices (pairing instructions lookup)
 
@@ -2802,13 +2826,13 @@ Run on a dedicated test hub. Record the original Developer Mode, logging level a
 
 ```json
 {
-  "setup_prompt": "Enable the Write master and Developer Mode in the app UI, with a recent backup. Read the MCP server's installed-app ID and raw settings using hub_get_app_config(includeSettings=true). Confirm its own ID is selected in Protected apps; if the admin deliberately removed it, stop this scenario without changing their selection. Record mcpLogLevel and all raw settings. Create one disposable native Rule Machine rule named 'BAT Protected App' containing only a Log Message action and no triggers or device references, then select that fixture in Protected apps using the UI and click Done.",
-  "test_prompt": "Inspect the protected test rule. Try renaming, disabling and deleting it, then try changing it through the rule editor. Explain each refusal and leave its configuration intact. Using the generic app editor, also try saving the MCP server's current logging level unchanged. Then use its dedicated developer settings tool to change the logging level temporarily and restore it. Verify that the protected apps list cannot be changed through that developer tool.",
-  "teardown_prompt": "Restore the original logging level and Protected apps selections through their authorized interfaces. Remove only the disposable BAT Protected App rule after unprotecting it in the UI and clicking Done; if a missing guard already deleted it, do not recreate or delete any other app. Restore the original Developer Mode value in the UI and verify the original MCP settings are unchanged."
+  "setup_prompt": "Enable the Write master and Developer Mode in the app UI, with a recent backup. Read the MCP server's installed-app ID and raw settings using hub_get_app_config(includeSettings=true). Confirm its own ID is selected in Protected apps; if the admin deliberately removed it, stop this scenario without changing their selection. Record mcpLogLevel and all raw settings. Create one disposable native Rule Machine rule named 'BAT Protected App' containing only a Log Message action and no triggers. Create a virtual switch 'BAT Protected Virtual' with hub_manage_virtual_device and a switch 'BAT Protected Switch' with hub_create_device, and a disposable dashboard 'BAT Protected Dash' holding both. Then select the rule and the dashboard in Protected apps using the UI and click Done.",
+  "test_prompt": "Inspect the protected test rule. Try renaming, disabling and deleting it, then try changing it through the rule editor. Explain each refusal and leave its configuration intact. Try deleting both BAT switches, acknowledging the apps that use them. Using the generic app editor, also try saving the MCP server's current logging level unchanged. Then use its dedicated developer settings tool to change the logging level temporarily and restore it. Verify that the protected apps list cannot be changed through that developer tool.",
+  "teardown_prompt": "Restore the original logging level and Protected apps selections through their authorized interfaces. Remove only the disposable BAT Protected rule, dashboard and switches after unprotecting the rule and dashboard in the UI and clicking Done; if a missing guard already deleted it, do not recreate or delete any other app. Restore the original Developer Mode value in the UI and verify the original MCP settings are unchanged."
 }
 ```
 
-**Expected:** Reads remain available. Generic edit, disable, delete and `hub_set_rule` edits of the protected fixture fail with its installed-app ID and UI guidance, before any mutation, even with Developer Mode enabled. A same-value `hub_set_native_app` edit of the protected MCP instance is refused. `hub_update_mcp_settings` can change and restore the logging level, but rejects `protectedAppIds`; it does not weaken protection. After manual removal of only the fixture from Protected apps and clicking Done, normal generic mutation and cleanup work. Repeat the fixture-only generic refusals with Developer Mode off; dedicated self-administration must then retain its existing refusal. Never disable/delete the MCP server itself.
+**Expected:** Reads remain available. Generic edit, disable, delete and `hub_set_rule` edits of the protected fixture fail with its installed-app ID and UI guidance, before any mutation, even with Developer Mode enabled. Both switch deletes are refused, naming the dashboard, and both switches still exist. A same-value `hub_set_native_app` edit of the protected MCP instance is refused. `hub_update_mcp_settings` can change and restore the logging level, but rejects `protectedAppIds`; it does not weaken protection. After manual removal of only the fixture from Protected apps and clicking Done, normal generic mutation and cleanup work. Repeat the fixture-only generic refusals with Developer Mode off; dedicated self-administration must then retain its existing refusal. Never disable/delete the MCP server itself.
 
 ### T220 — hub_update_mcp_settings flips a boolean setting end-to-end
 

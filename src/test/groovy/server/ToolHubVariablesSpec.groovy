@@ -2281,6 +2281,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.error.contains('did not take')
         result.error.contains('availableLinkedHubVariables still shows linkedLocally=false')
         !result.note.contains('MAY have applied')
+        !result.containsKey('outcomeUnknown')
         and: 'the note leads with the transient re-establish/retry guidance, with the peer-token store as the persistent-cause fallback'
         result.note.toLowerCase().contains('retry')
         result.note.toLowerCase().contains('re-establish')
@@ -2321,6 +2322,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.error.contains('linking the shared variable')
         result.error.contains('Hub API 500')
         result.note.contains('MAY have applied')
+        result.outcomeUnknown == true
         result.note.contains('hub_get_hub_mesh')
     }
 
@@ -2343,6 +2345,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.error.contains('Hub API 500; ')
         result.error.contains('still shows linkedLocally=false')
         result.note.contains('MAY have applied')
+        result.outcomeUnknown == true
     }
 
     def "hub_create_variable mesh link rejects mixing with a create field"() {

@@ -9,6 +9,10 @@ import support.TestDevice
 import support.ToolSpecBase
 
 class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
+    def setupSpec() {
+        appExecutor.getApp() >> new support.TestChildApp(id: 1L, label: 'MCP')
+    }
+
     Map models = [:]
     List writes = []
     List deletions = []
@@ -20,6 +24,8 @@ class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
 
     def setup() {
         stateMap.lastBackupTimestamp = 1234567890000L
+        // Live /device/drivers shape: built-in virtual drivers are type "sys" rows named "Virtual ...".
+        hubGet.register('/device/drivers') { JsonOutput.toJson([drivers: [[id: 101, name: 'Virtual Switch', namespace: 'hubitat', type: 'sys']]]) }
         def self = this
         wireLifecycle({ Object... args ->
             if (args.length == 1 && args[0] == 'list') return self.childDevicesList
@@ -316,6 +322,155 @@ class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
         result.deviceLabel == 'Native label'
         hubGet.calls.any { it.path == '/device/fullJson/77' }
         writes.empty
+    }
+
+    @Unroll
+    def 'virtual delete reports a failure through dispatch when #scenario'() {
+        given:
+        owned('77')
+        def self = this
+        wireLifecycle({ Object... args ->
+            if (args.length == 1 && args[0] == 'list') return self.childDevicesList
+            if (thrown) throw new RuntimeException(thrown)
+        })
+
+        when:
+        def response = mcpDriver.callTool('hub_manage_virtual_device', [action: 'delete', deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        response.result.isError == true
+        def result = mcpDriver.parseInner(response)
+        result.success == false
+        result.error.contains(error)
+        result.note.contains("scope='owned'")
+        !result.containsKey('message')
+
+        where:
+        scenario                  | thrown          || error
+        'the hub refuses'         | 'device in use' || 'Failed to delete virtual device: device in use'
+        'the device still exists' | null            || 'still exists'
+    }
+
+    @Unroll
+    def 'virtual delete with another app on Protected apps: #scenario'() {
+        given:
+        owned('77')
+        atomicStateMap.protectedAppsPolicy = [ids: ['4002']]
+        models['77'].appsUsing = pageRows
+        models['77'].appsUsingCount = pageRows.size()
+        script.metaClass.getAppsUsingDevice = { Long id ->
+            if (lookupFails) throw new IOException('offline')
+            platformRows
+        }
+
+        when:
+        def response = mcpDriver.callTool('hub_manage_virtual_device', [action: 'delete', deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        def result = mcpDriver.parseInner(response)
+        result.success == !error
+        (response.result.isError == true) == (error != null)
+        deletions == (error ? [] : ['mcp-77'])
+        error ? result.error.contains(error) && result.note : true
+        result.appsUsing == (error ? null : [[id: '50', label: 'Hall']])
+
+        where:
+        scenario                               | pageRows                       | platformRows                   | lookupFails || error
+        'used by it, on the device page'       | [[id: 4002, name: 'Den']]      | []                             | false       || 'used by Den (app 4002), on Protected apps'
+        'used by it, only in the app lookup'   | []                             | [[id: 4002, name: 'Den']]      | false       || 'used by Den (app 4002), on Protected apps'
+        'used by another app only'             | [[id: 50, name: 'Hall']]       | []                             | false       || null
+        'the app lookup fails'                 | []                             | []                             | true        || 'Could not check whether an app on Protected apps uses device 77'
+    }
+
+    @Unroll
+    def 'virtual delete with another app protected is refused when #scenario'() {
+        given:
+        owned('77')
+        atomicStateMap.protectedAppsPolicy = [ids: ['4002']]
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+        if (scenario == 'the device page is unreadable') hubGet.register('/device/fullJson/77') { throw new IOException('offline') }
+        else models['77'].appsUsing = 'x'
+
+        when:
+        def result = script.toolDeleteVirtualDevice([deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('Could not check whether an app on Protected apps uses device 77')
+        deletions.empty
+
+        where:
+        scenario << ['the device page is unreadable', 'the page lists its apps in an unknown shape']
+    }
+
+    def 'virtual delete names the apps the device was in, leaving out this server'() {
+        given:
+        owned('77')
+        models['77'].appsUsing = [[id: 50, name: 'Rule-5.1', trueLabel: '<b>Hall</b>'], [id: 1, name: 'MCP Rule Server']]
+        models['77'].appsUsingCount = 2
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def result = script.toolDeleteVirtualDevice([deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        result.success == true
+        result.appsUsing == [[id: '50', label: 'Hall']]
+        result.warnings == ['The hub removed the device from 1 app(s) that used it; check appsUsing.']
+    }
+
+    @Unroll
+    def 'virtual delete counts an app using a child device (protected #isProtected)'() {
+        given:
+        owned('77')
+        atomicStateMap.protectedAppsPolicy = [ids: isProtected ? ['50'] : []]
+        models['77'].childDevices = ['77': [[id: 78, label: 'Outlet 1']]]
+        hubGet.register('/device/fullJson/78') { p ->
+            groovy.json.JsonOutput.toJson([device: [id: 78, name: 'Outlet 1'], appsUsing: [[id: 50, name: 'Hall']], appsUsingCount: 1])
+        }
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def result = script.toolDeleteVirtualDevice([deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        result.success == !isProtected
+        deletions == (isProtected ? [] : ['mcp-77'])
+        isProtected ? result.error.contains('used by Hall (app 50), through child device 78, on Protected apps')
+            : result.appsUsing == [[id: '50', label: 'Hall', childDeviceId: '78']] && result.warnings.any { it == 'The hub also deleted its 1 child device(s): Outlet 1 (78).' }
+
+        where:
+        isProtected << [false, true]
+    }
+
+    def 'virtual delete does not report a dashboard the hub made itself'() {
+        given:
+        owned('77')
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 3, name: 'All Devices']] }
+        hubGet.register('/hub2/appsList') { p -> '{"apps":[{"data":{"id":3,"name":"All Devices","hidden":true},"children":[]}]}' }
+
+        when:
+        def result = script.toolDeleteVirtualDevice([deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        result.success == true
+        !result.containsKey('appsUsing')
+        !result.containsKey('warnings')
+    }
+
+    def 'virtual delete says so when the apps using the device cannot be checked'() {
+        given:
+        owned('77')
+        script.metaClass.getAppsUsingDevice = { Long id -> throw new IOException('offline') }
+
+        when:
+        def result = script.toolDeleteVirtualDevice([deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        result.success == true
+        !result.containsKey('appsUsing')
+        result.warnings.size() == 1
+        result.warnings[0].contains('Could not check every app')
     }
 
     @Unroll

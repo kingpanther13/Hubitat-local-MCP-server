@@ -3399,6 +3399,21 @@ class ToolDashboardSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/installedapp/configure/json/412' }
     }
 
+    def "Easy update works on a dashboard whose last device was deleted, which the hub stores as a null list"() {
+        given:
+        enableWrite()
+        selectOnly([100])
+        hubGet.register('/installedapp/configure/json/412') { params -> '{"app":{"label":"Den"},"settings":{"devicesPicked":null}}' }
+        hubGet.register('/dashboard/update') { params -> '{"success":true,"id":412}' }
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Den', deviceIds: ['100']])
+
+        then:
+        r.success == true
+        hubGet.calls.find { it.path == '/dashboard/update' }.params.deviceIds == '100'
+    }
+
     def "Easy update with the bypass off and an unreadable current device list fails without a write"() {
         given:
         enableWrite()

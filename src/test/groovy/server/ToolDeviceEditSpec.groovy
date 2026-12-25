@@ -10,7 +10,8 @@ import support.ToolSpecBase
  *
  *   - hub_update_device  -> toolUpdateDevice  : enabled, tags and dispatch coverage (the full write
  *                                               contract lives in ToolDeviceConfigurationWriteSpec)
- *   - hub_create_device  -> toolCreateDevice  : instantiate a device from a driver-type id
+ *   - hub_create_device  -> toolCreateDevice  : create from a driver-type id, link a Hub Mesh device,
+ *                                               or read and import MQTT devices
  *   - hub_get_compatible_devices -> toolGetCompatibleDevices : Hubitat's static compat catalog
  *
  * Every feature has a direct-call (unit) variant AND a dispatch-envelope variant
@@ -479,6 +480,8 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         hubGet.register(path) {
             if (failure == 'transport loss') throw new RuntimeException('connection dropped after request')
             if (failure == 'non-JSON response') return '<html>Proxy error</html>'
+            if (failure == 'empty reply') return ''
+            if (failure == 'device id 0') return '{"deviceId":0}'
             if (failure == 'possible created ID') return '{"success":false,"deviceId":777,"errorMessage":"Driver not found"}'
             return '{"success":false,"errorMessage":"Driver not found"}'
         }
@@ -488,10 +491,11 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then:
         result.success == false
+        (result.outcomeUnknown == true) == (failure in ['transport loss', 'non-JSON response', 'empty reply'])
         hubGet.calls*.key == ['/device/drivers', path]
 
         where:
-        [driverType, failure] << [['sys', 'usr'], ['transport loss', 'non-JSON response', 'possible created ID', 'explicit refusal']].combinations()
+        [driverType, failure] << [['sys', 'usr'], ['transport loss', 'non-JSON response', 'empty reply', 'device id 0', 'possible created ID', 'explicit refusal']].combinations()
     }
 
     def "toolCreateDevice does not retry after an ambiguous primary create exception"() {
@@ -505,7 +509,8 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.contains('Hub call failed')
+        result.outcomeUnknown == true
+        result.note.contains("hub_list_devices(scope='all')")
         !hubGet.calls.any { it.path == '/device/createVirtual' }
     }
 
@@ -533,8 +538,8 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then: 'the non-JSON body is caught and returned as the structured runtime-error shape'
         result.success == false
-        result.error.contains('Hub call failed')
-        result.note.contains('hub_list_drivers')
+        result.outcomeUnknown == true
+        result.error.contains('lost or unreadable')
         !hubGet.calls.any { it.path == '/device/createVirtual' }
     }
 
@@ -606,6 +611,702 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         response.error == null
         response.result.isError == true
         mcpDriver.parseInner(response).error.contains('Write tools are disabled')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: hub_create_device sends no create when the driver catalog #scenario"() {
+        given:
+        hubGet.register('/device/drivers') { if (catalog == null) throw new RuntimeException('timed out'); catalog }
+
+        when:
+        def response = mcpDriver.callTool('hub_create_device', [deviceTypeId: typeId, confirm: true])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.startsWith(error)
+        inner.error.endsWith('no device create request sent.')
+        inner.note.contains("hub_list_drivers(include='all'")
+        !hubGet.calls.any { it.path.startsWith('/device/createVirtual') || it.path.startsWith('/device/sysDriverByIdJson') }
+
+        where:
+        scenario               | catalog                                  | typeId      || error
+        'lacks the id'         | '{"drivers":[{"id":500,"type":"sys"}]}'  | '999999999' || 'Could not resolve one supported native driver type for 999999999; no device create request sent.'
+        'is unreadable'        | '<html>login</html>'                     | '500'       || 'Hub call failed reading the driver catalog ('
+        'has no drivers list'  | '{"drivers":null}'                       | '500'       || 'The native driver catalog is unavailable or invalid; no device create request sent.'
+        'read fails'           | null                                     | '500'       || 'Hub call failed reading the driver catalog ('
+    }
+
+    @spock.lang.Unroll
+    def "toolCreateDevice fails when the hub answers success without a real device id (#reply)"() {
+        given:
+        hubGet.register('/device/sysDriverByIdJson/500') { params -> reply }
+
+        when:
+        def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('created nothing')
+        !hubGet.calls.any { it.path.startsWith('/device/fullJson') }
+
+        where:
+        reply << ['{"success":true,"deviceId":0}', '{"success":true}', '{"success":true,"deviceId":null}']
+    }
+
+    // ============================================================
+    // hub_create_device -- MQTT read and import
+    // ============================================================
+
+    private static final String MQTT_SOURCES = '[{"sourceKey":"s1","alias":"Broker","brokerUri":"tcp://user:pw@10.0.0.9:1883","connected":true}]'
+
+    private List stubMqtt(Object reply) {
+        hubGet.register('/device/mqttImport/sourcesJson') { params -> MQTT_SOURCES }
+        hubGet.register('/device/mqttImport/capabilitiesJson') { params -> '[{"name":"Switch","attributes":["switch"],"commands":["off","on"],"attributeDetails":[{"name":"switch","values":["on","off"],"defaultValueMappings":{"on":"ON","off":"OFF"}}],"optionalAttributes":[],"optionalAttributeDetails":[]}]' }
+        ['ha', 'zigbee', 'tasmota'].each { t -> hubGet.register("/device/mqttImport/${t}/detectedDevicesJson") { params -> '{"sourceKey":"s1","devices":[{"sourceId":"b","rootTopic":"u","commandPrefix":"cmnd/u","relayCount":1},{"sourceId":"a","rootTopic":"t","commandPrefix":"cmnd/t","relayCount":2}]}' } }
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420, boolean isRetry = false ->
+            posts << [path: path, body: new groovy.json.JsonSlurper().parseText(body)]
+            if (reply instanceof Exception) throw reply
+            reply
+        }
+        return posts
+    }
+
+    def "mqttRead lists the hub's connections and capabilities, without broker credentials"() {
+        given:
+        stubMqtt(null)
+
+        when:
+        def result = script.toolCreateDevice([mqttRead: [:]])
+
+        then:
+        result.success == true
+        result.connections == [[sourceKey: 's1', alias: 'Broker', brokerUri: 'tcp://10.0.0.9:1883', connected: true, redacted: true]]
+        result.capabilities*.name == ['Switch']
+        result.capabilities[0].attributeDetails[0].defaultValueMappings == [on: 'ON', off: 'OFF']
+    }
+
+    def "mqttRead marks only a connection whose broker login was removed as redacted"() {
+        given:
+        stubMqtt(null)
+        hubGet.register('/device/mqttImport/sourcesJson') { params -> '[{"sourceKey":"s2","alias":"Plain","brokerUri":"tcp://10.0.0.9:1883","connected":false}]' }
+
+        when:
+        def result = script.toolCreateDevice([mqttRead: [:]])
+
+        then:
+        result.connections == [[sourceKey: 's2', alias: 'Plain', brokerUri: 'tcp://10.0.0.9:1883', connected: false]]
+    }
+
+    @spock.lang.Unroll
+    def "mqttRead {} fails, naming the list, when the hub's #list read is not a list: #reply"() {
+        given:
+        stubMqtt(null)
+        hubGet.register("/device/mqttImport/${list}") { params -> reply }
+
+        when:
+        def result = script.toolCreateDevice([mqttRead: [:]])
+
+        then:
+        result.success == false
+        result.error == "Could not read the hub's MQTT import data: ${error}"
+
+        where:
+        list                | reply                          || error
+        'capabilitiesJson'  | '{}'                           || 'the hub returned no MQTT capability list'
+        'capabilitiesJson'  | ''                             || 'the hub returned no MQTT capability list'
+        'capabilitiesJson'  | '{"error":"Integration off"}'  || 'the hub replied: Integration off'
+        'sourcesJson'       | '{"error":"Integration off"}'  || 'the hub replied: Integration off'
+    }
+
+    def "mqttRead says so when the hub has no MQTT connection"() {
+        given:
+        stubMqtt(null)
+        hubGet.register('/device/mqttImport/sourcesJson') { params -> '[]' }
+
+        when:
+        def result = script.toolCreateDevice([mqttRead: [:]])
+
+        then:
+        result.success == true
+        result.connections == []
+        result.note.contains('no MQTT connection')
+    }
+
+    def "mqttRead returns one connection's detected devices, or topics for manual"() {
+        given:
+        stubMqtt(null)
+        hubGet.register('/device/mqttImport/zigbee/detectedDevicesJson') { params -> '{"sourceKey":"s1","devices":[{"rootTopic":"z/plug"}]}' }
+        hubGet.register('/device/mqttImport/manual/sourceTopicsJson') { params -> '{"topics":["a/b"]}' }
+
+        expect:
+        script.toolCreateDevice([mqttRead: [type: 'zigbee', sourceKey: 's1']]).devices == [[rootTopic: 'z/plug']]
+        script.toolCreateDevice([mqttRead: [type: 'manual', sourceKey: 's1']]).topics == ['a/b']
+        hubGet.calls.findAll { it.params?.sourceKey == 's1' }.size() == 2
+    }
+
+    def "mqttRead pages a long detected-device list by default, with cursor for the next page"() {
+        given:
+        stubMqtt(null)
+        def rows = (1..60).collect { [rootTopic: "z/${it}".toString()] }
+        hubGet.register('/device/mqttImport/zigbee/detectedDevicesJson') { params -> groovy.json.JsonOutput.toJson([devices: rows]) }
+
+        when: 'the first call names no cursor'
+        def first = script.toolCreateDevice([mqttRead: [type: 'zigbee', sourceKey: 's1']])
+        def second = script.toolCreateDevice([mqttRead: [type: 'zigbee', sourceKey: 's1', cursor: first.nextCursor]])
+
+        then:
+        first.devices.size() == 50
+        first.nextCursor == '50'
+        first.total == 60
+        second.devices*.rootTopic == rows[50..59]*.rootTopic
+        !second.containsKey('nextCursor')
+    }
+
+    @spock.lang.Unroll
+    def "MQTT arguments are checked before anything is created: #fragment"() {
+        given:
+        def posts = stubMqtt([success: true, deviceId: 9])
+
+        when:
+        script.toolCreateDevice(args)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains(fragment)
+        posts.isEmpty()
+
+        where:
+        args                                                                                  || fragment
+        [mqttRead: [type: 'ha', sourceKey: 'nope']]                                            || "Unknown MQTT sourceKey 'nope'. This hub's connections: s1."
+        [mqttRead: [typo: 1]]                                                                  || 'mqttRead has unknown keys: typo'
+        [mqttRead: [cursor: '']]                                                               || 'cursor needs type and sourceKey'
+        [mqttRead: [type: 'ha']]                                                               || 'both type and sourceKey'
+        [mqttRead: [:], confirm: true]                                                         || 'takes no confirm'
+        [mqttRead: [:], mqttImport: [:]]                                                       || 'not both'
+        [mqttRead: [:], label: 'x']                                                            || 'label cannot be combined with mqttRead'
+        [mqttRead: [type: 'ha', deviceId: '9']]                                                 || 'mqttRead.deviceId goes with type manual only'
+        [mqttRead: [type: 'manual', sourceKey: 's1', deviceId: '9']]                           || 'mqttRead.deviceId goes with type manual only'
+        [mqttImport: [type: 'manual', deviceId: '9', label: 'L']]                              || 'confirm=true is required to change'
+        [mqttImport: [type: 'zigbee', deviceId: '9'], confirm: true]                           || 'mqttImport has unknown keys: deviceId'
+        [mqttImport: [type: 'ha', rootTopc: 'x'], confirm: true]                               || 'mqttImport has unknown keys: rootTopc'
+        [mqttImport: [type: 'bad'], confirm: true]                                             || 'mqttImport.type must be one of'
+        [mqttImport: [type: 'ha', sourceKey: 's1'], confirm: true]                             || 'sourceIds is required'
+        [mqttImport: [type: 'zigbee', sourceKey: 's1', label: 'L'], confirm: true]             || 'needs rootTopic, capabilities'
+        [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a']]]                          || 'confirm=true is required'
+        [mqttImport: [type: 'ha', sourceKey: 'nope', sourceIds: ['a']], confirm: true]         || "Unknown MQTT sourceKey 'nope'"
+        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'other', relayCount: 1, label: 'L', capabilities: ['Switch']], confirm: true] || 'mqttImport has unknown keys: commandPrefix, relayCount'
+        [mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: 't', label: [a: 1], capabilities: ['Switch']], confirm: true]  || 'mqttImport label must be text.'
+        [mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: ['t'], label: 'L', capabilities: ['Switch']], confirm: true]  || 'mqttImport rootTopic must be text.'
+        [mqttImport: [type: 'ha', sourceKey: 7, sourceIds: ['a']], confirm: true]               || 'mqttImport sourceKey must be text.'
+        [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a'], labelsBySourceId: [a: 5]], confirm: true] || 'labelsBySourceId must be an object of sourceId to label text.'
+        [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a'], labelsBySourceId: 'a'], confirm: true]    || 'labelsBySourceId must be an object of sourceId to label text.'
+        [mqttImport: 'x', confirm: true]                                                       || 'mqttImport must be an object'
+        [mqttImport: [rootTopic: 't'], confirm: true]                                          || 'Set type first: ha, zigbee, tasmota, manual.'
+        [mqttImport: [type: 'zigbee', rootTopic: 't', label: 'L', capabilities: ['Switch']], confirm: true] || 'mqttImport.sourceKey is required'
+        [mqttImport: [type: 'manual', sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch'], stateMappings: 'x'], confirm: true] || 'mqttImport stateMappings must be objects.'
+        [mqttRead: 'x']                                                                        || 'mqttRead must be an object'
+    }
+
+    def "mqttImport ha posts the hub's payload and reports the created ids"() {
+        given:
+        def posts = stubMqtt([success: true, devices: [[sourceId: 'a', deviceId: 41]], error: null])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a'], labelsBySourceId: [a: 'Lamp']], confirm: true])
+
+        then:
+        result.success == true
+        result.deviceIds == ['41']
+        result.devices == [[sourceId: 'a', deviceId: '41']]
+        posts == [[path: '/device/mqttImport/ha/importDevices', body: [sourceKey: 's1', sourceIds: ['a'], labelsBySourceId: [a: 'Lamp']]]]
+    }
+
+    def "mqttImport ha refuses a label for a sourceId it was not asked to import"() {
+        given:
+        def posts = stubMqtt([success: true, devices: [[sourceId: 'a', deviceId: 41]], error: null])
+
+        when:
+        script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a'], labelsBySourceId: [A: 'Lamp']], confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('not in sourceIds: A')
+        posts.isEmpty()
+    }
+
+    def "mqttImport ha names the sourceIds the hub did not import"() {
+        given:
+        stubMqtt([success: true, devices: [[sourceId: 'a', deviceId: 41], [sourceId: 'b', deviceId: 0]], error: null])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == false
+        result.partial == true
+        result.failedSourceIds == ['b']
+        result.devices == [[sourceId: 'a', deviceId: '41']]
+    }
+
+    @spock.lang.Unroll
+    def "mqttImport #type posts to the hub's saveDevice with its own fields"() {
+        given:
+        def posts = stubMqtt([success: true, deviceId: 42, error: null])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: type, sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch']] + extra, confirm: true])
+
+        then:
+        result.success == true
+        result.deviceId == '42'
+        posts[0].path == "/device/mqttImport/${type}/saveDevice"
+        posts[0].body == [sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch']] + sent
+
+        where:
+        type      | extra                                  || sent
+        'zigbee'  | [:]                                    || [:]
+        'tasmota' | [:]                                    || [commandPrefix: 'cmnd/t', relayCount: 2]
+        'manual'  | [stateMappings: ['t/s': 'switch']]       || [stateMappings: ['t/s': 'switch'], stateValueMappings: [:], commandMappings: [:], commandPayloads: [:]]
+    }
+
+    @spock.lang.Unroll
+    def "mqttImport reports #reply as a failure, never a success"() {
+        given:
+        stubMqtt(reply)
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch']], confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains(error)
+        result.outcomeUnknown == unknown
+
+        where:
+        reply                                                    || error                | unknown
+        [success: false, deviceId: null, error: 'Topic in use']  || 'Topic in use'       | null
+        [success: true, deviceId: 0]                             || 'created no device'  | null
+        null                                                     || 'not readable'       | true
+        new RuntimeException('timed out')                        || 'timed out'          | true
+    }
+
+    private static final Map MANUAL = [deviceId: 77, sourceKey: 's1', rootTopic: 't', label: 'Old', capabilities: ['Switch'],
+        stateMappings: ['t/s': 'switch'], stateValueMappings: ['t/s': [ON: 'on']], commandMappings: [on: 't/c'], commandPayloads: [on: 'ON']]
+
+    private List stubManual(Object reply, List authorized = ['77']) {
+        def posts = stubMqtt(reply)
+        settingsMap.selectedDevices = authorized.collect { new TestDevice(id: it as int) }
+        hubGet.register('/device/mqttImport/manual/manualDeviceJson') { params -> params.deviceId == '77' ? groovy.json.JsonOutput.toJson(MANUAL) : '{"error":"Manual MQTT device not found"}' }
+        return posts
+    }
+
+    def "mqttRead returns a manual import's current definition"() {
+        given:
+        stubManual(null)
+
+        when:
+        def result = script.toolCreateDevice([mqttRead: [type: 'manual', deviceId: '77']])
+
+        then:
+        result.success == true
+        result.device == MANUAL
+    }
+
+    def "mqttImport with deviceId changes the named fields, keeps the rest and creates nothing"() {
+        given:
+        def posts = stubManual([success: true, deviceId: 77, error: null])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '77', stateMappings: ['t/new': 'switch']], confirm: true])
+
+        then:
+        result.success == true
+        result.message == 'Changed device 77.'
+        posts == [[path: '/device/mqttImport/manual/saveDevice', body: MANUAL + [stateMappings: ['t/new': 'switch']]]]
+        !appStub.settingsStore.containsKey('selectedDevices')
+    }
+
+    def "a manual MQTT edit keeps a field sent as null and clears one sent as an empty object"() {
+        given:
+        def posts = stubManual([success: true, deviceId: 77, error: null])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '77', stateMappings: null, commandPayloads: [:]], confirm: true])
+
+        then:
+        result.success == true
+        posts == [[path: '/device/mqttImport/manual/saveDevice', body: MANUAL + [commandPayloads: [:]]]]
+    }
+
+    def "a manual MQTT edit carrying a masked value is refused before the hub is read or written"() {
+        given:
+        def posts = stubManual([success: true, deviceId: 77, error: null])
+
+        when:
+        script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '77', commandPayloads: [on: '***redacted (access token)***']], confirm: true])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('mqttImport contains a redaction marker')
+        posts.isEmpty()
+        !hubGet.calls.any { it.path == '/device/mqttImport/manual/manualDeviceJson' }
+    }
+
+    @spock.lang.Unroll
+    def "a manual MQTT edit answered with #reply is a failure"() {
+        given:
+        stubManual(reply)
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '77', label: 'New'], confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains(error)
+        result.outcomeUnknown == unknown
+        !unknown || (result.error.contains('was changed is unknown') && result.note.contains("mqttRead={type:'manual', deviceId}"))
+        !appStub.settingsStore.containsKey('selectedDevices')
+
+        where:
+        reply                                      || error          | unknown
+        new RuntimeException('timed out')          || 'timed out'    | true
+        [success: false, error: 'Topic in use']    || 'Topic in use' | null
+        [success: true, deviceId: 0]               || 'did not change the device' | null
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: mqttImport creates the device and adds it to the selection (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.selectedDevices = [new TestDevice(id: 5)]
+        def posts = stubMqtt([success: true, deviceId: 42, error: null])
+
+        when:
+        def response = mcpDriver.callTool('hub_create_device', [mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch']], confirm: true])
+
+        then:
+        !response.result.isError
+        mcpDriver.parseInner(response).deviceId == '42'
+        posts*.path == ['/device/mqttImport/zigbee/saveDevice']
+        appStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['5', '42']]
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "a manual MQTT edit of #scenario is refused and posts nothing"() {
+        given:
+        def posts = stubManual([success: true, deviceId: 78], ['77', '78'])
+
+        when:
+        script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: id, label: 'New'], confirm: true])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains(error)
+        posts.isEmpty()
+
+        where:
+        scenario                         | id   || error
+        'a device that is not an import' | '78' || 'is not a manually imported MQTT device'
+        'a device outside the selection' | '79' || 'Device not found: 79'
+    }
+
+    def "mqttRead of a manual device outside the selection is refused before the hub is read"() {
+        given:
+        stubManual(null)
+
+        when:
+        script.toolCreateDevice([mqttRead: [type: 'manual', deviceId: '79']])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == 'Device not found: 79'
+        !hubGet.calls.any { it.path == '/device/mqttImport/manual/manualDeviceJson' }
+    }
+
+    @spock.lang.Unroll
+    def "a manual MQTT device the hub cannot be read for is a run-time failure, not a bad id: #reply"() {
+        given:
+        def posts = stubManual([success: true, deviceId: 78], ['77', '78'])
+        hubGet.register('/device/mqttImport/manual/manualDeviceJson') { params -> reply }
+
+        when:
+        def read = script.toolCreateDevice([mqttRead: [type: 'manual', deviceId: '78']])
+        def edit = script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '78', label: 'New'], confirm: true])
+
+        then:
+        read.success == false
+        read.error == "Could not read MQTT device 78 (${reason})."
+        edit.success == false
+        edit.error == "Could not read MQTT device 78 (${reason}); nothing was changed."
+        posts.isEmpty()
+
+        where:
+        reply                     || reason
+        ''                        || 'empty reply'
+        '[]'                      || 'unexpected reply'
+        '{"error":"DB locked"}'   || 'the hub replied: DB locked'
+    }
+
+    def "a manual MQTT device read that names no device is a bad id"() {
+        given:
+        def posts = stubManual([success: true, deviceId: 78], ['77', '78'])
+        hubGet.register('/device/mqttImport/manual/manualDeviceJson') { params -> '{}' }
+
+        when:
+        script.toolCreateDevice([mqttRead: [type: 'manual', deviceId: '78']])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('mqttRead.deviceId 78 is not a manually imported MQTT device')
+        posts.isEmpty()
+    }
+
+    def "mqttImport ha does not count or select a row the hub had already imported"() {
+        given:
+        def posts = stubMqtt([success: true, devices: [[sourceId: 'a', deviceId: 41], [sourceId: 'b', deviceId: 43]], error: null])
+        hubGet.register('/device/mqttImport/ha/detectedDevicesJson') { params ->
+            '{"sourceKey":"s1","devices":[{"sourceId":"a","imported":true,"deviceId":41},{"sourceId":"b","imported":false,"deviceId":null}]}'
+        }
+        settingsMap.selectedDevices = [new TestDevice(id: 5)]
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == true
+        result.message == 'Imported 1 device(s); 1 was already imported.'
+        result.devices == [[sourceId: 'b', deviceId: '43']]
+        result.deviceIds == ['43']
+        result.alreadyImported == [[sourceId: 'a', deviceId: '41']]
+        appStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['5', '43']]
+        posts.size() == 1
+    }
+
+    def "mqttImport ha sends nothing when every requested row was already imported"() {
+        given:
+        def posts = stubMqtt([success: true, devices: [[sourceId: 'a', deviceId: 41]], error: null])
+        hubGet.register('/device/mqttImport/ha/detectedDevicesJson') { params -> '{"sourceKey":"s1","devices":[{"sourceId":"a","imported":true,"deviceId":41}]}' }
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a']], confirm: true])
+
+        then:
+        result.success == true
+        result.message == 'Nothing imported: every row was already imported.'
+        result.alreadyImported == [[sourceId: 'a', deviceId: '41']]
+        posts.isEmpty()
+        !appStub.settingsStore.containsKey('selectedDevices')
+    }
+
+    @spock.lang.Unroll
+    def "mqttImport #type sends nothing for a rootTopic the hub already imported"() {
+        given:
+        def posts = stubMqtt([success: true, deviceId: 42, error: null])
+        hubGet.register("/device/mqttImport/${type}/detectedDevicesJson") { params -> '{"sourceKey":"s1","devices":[{"rootTopic":"t","imported":true,"deviceId":41}]}' }
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: type, sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch']] + extra, confirm: true])
+
+        then:
+        result.success == true
+        result.alreadyImported == true
+        result.deviceId == '41'
+        result.message == 'Nothing imported: t was already imported as device 41.'
+        posts.isEmpty()
+        !appStub.settingsStore.containsKey('selectedDevices')
+
+        where:
+        type      | extra
+        'zigbee'  | [:]
+        'tasmota' | [:]
+    }
+
+    def "mqttImport creates nothing when the detected-device read fails"() {
+        given:
+        def posts = stubMqtt([success: true, deviceId: 42])
+        hubGet.register('/device/mqttImport/zigbee/detectedDevicesJson') { params -> '{"error":"Integration off"}' }
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch']], confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('the hub replied: Integration off')
+        result.error.contains('nothing was created or changed')
+        posts.isEmpty()
+    }
+
+    def "mqttImport ha adds every imported device to the selection in one write"() {
+        given: 'settings do not show an updateSetting made in the same call'
+        stubMqtt([success: true, devices: [[sourceId: 'a', deviceId: 41], [sourceId: 'b', deviceId: 43]], error: null])
+        settingsMap.selectedDevices = [new TestDevice(id: 5)]
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == true
+        appStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['5', '41', '43']]
+    }
+
+    def "mqttImport ha that creates nothing is a plain failure with the hub's reason"() {
+        given:
+        stubMqtt([success: false, devices: [], error: 'Integration off'])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == false
+        result.error == 'Integration off'
+        result.partial == null
+        result.devices == null
+        result.failedSourceIds == ['a', 'b']
+    }
+
+    def "mqttImport ha names every created device the selection write missed"() {
+        given:
+        stubMqtt([success: true, devices: [[sourceId: 'a', deviceId: 41], [sourceId: 'b', deviceId: 43]], error: null])
+        settingsMap.selectedDevices = [new TestDevice(id: 5)]
+        appStub.updateSettingFailure = new IllegalStateException('settings locked')
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == true
+        result.deviceIds == ['41', '43']
+        result.warnings.any { it.contains('41') && it.contains('43') && it.contains('settings locked') }
+    }
+
+    @spock.lang.Unroll
+    def "mqttImport #type refuses a row the hub has not detected before anything is sent (#wanted)"() {
+        given: 'the hub makes a dead device for an unknown rootTopic, and half-imports an ha list with an unknown sourceId'
+        def posts = stubMqtt([success: true, deviceId: 42, devices: [], error: null])
+
+        when:
+        script.toolCreateDevice([mqttImport: [type: type, sourceKey: 's1'] + args, confirm: true])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("is not a detected device on this connection: ${wanted}.")
+        e.message.contains('Nothing was imported.')
+        posts.isEmpty()
+
+        where:
+        type      | args                                                                                                || wanted
+        'zigbee'  | [rootTopic: 'typo', label: 'L', capabilities: ['Switch']]                                          || 'typo'
+        'zigbee'  | [rootTopic: ' t ', label: 'L', capabilities: ['Switch']]                                           || ' t '
+        'tasmota' | [rootTopic: 'typo', label: 'L', capabilities: ['Switch']]                                          || 'typo'
+        'ha'      | [sourceIds: ['a', 'bogus']]                                                                         || 'bogus'
+    }
+
+    def "mqttImport ha that fails does not list an already imported row as failed"() {
+        given:
+        stubMqtt([success: false, devices: null, error: 'b is no longer available'])
+        hubGet.register('/device/mqttImport/ha/detectedDevicesJson') { params ->
+            '{"sourceKey":"s1","devices":[{"sourceId":"a","imported":true,"deviceId":41},{"sourceId":"b","imported":false}]}'
+        }
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a', 'b']], confirm: true])
+
+        then:
+        result.success == false
+        result.alreadyImported == [[sourceId: 'a', deviceId: '41']]
+        result.failedSourceIds == ['b']
+    }
+
+    def "mqttImport ha says so when the hub reports failure but created every device"() {
+        given:
+        stubMqtt([success: false, devices: [[sourceId: 'a', deviceId: 41]], error: null])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a']], confirm: true])
+
+        then:
+        result.success == false
+        result.partial == true
+        result.failedSourceIds == null
+        result.note.contains('do not re-send')
+    }
+
+    @spock.lang.Unroll
+    def "mqttRead reports a failed or shapeless hub read as a failure: #reply"() {
+        given:
+        stubMqtt(null)
+        hubGet.register('/device/mqttImport/zigbee/detectedDevicesJson') { params -> if (reply == null) throw new RuntimeException('timed out'); reply }
+
+        when:
+        def result = script.toolCreateDevice([mqttRead: [type: 'zigbee', sourceKey: 's1']])
+
+        then:
+        result.success == false
+        result.error.contains('Could not read')
+        result.error.contains(reply == '{"error":"x"}' ? 'the hub replied: x' : '')
+
+        where:
+        reply << [null, '', '{"error":"x"}']
+    }
+
+    def "mqttImport creates nothing when the connection list cannot be read"() {
+        given:
+        def posts = stubMqtt([success: true, deviceId: 42])
+        hubGet.register('/device/mqttImport/sourcesJson') { params -> throw new RuntimeException('connection refused') }
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a']], confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('nothing was created or changed')
+        posts.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: mqttRead needs only the Read master, mqttImport the Write master (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.enableWrite = false
+        def posts = stubMqtt([success: true, deviceId: 42])
+
+        when:
+        def read = mcpDriver.callTool('hub_create_device', [mqttRead: [:]])
+        def write = mcpDriver.callTool('hub_create_device', [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a']], confirm: true])
+        def mixed = mcpDriver.callTool('hub_create_device', [mqttRead: [:], confirm: true])
+
+        then:
+        !read.result.isError
+        mcpDriver.parseInner(read).connections*.sourceKey == ['s1']
+        [write, mixed].every { it.result.isError && mcpDriver.parseInner(it).error.contains('Write tools are disabled') }
+        posts.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: an unknown MQTT sourceKey is an isError result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        stubMqtt(null)
+
+        when:
+        def response = mcpDriver.callTool('hub_create_device', [mqttRead: [type: 'ha', sourceKey: 'nope']])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("Unknown MQTT sourceKey 'nope'")
 
         where:
         useGateways << [true, false]
@@ -716,6 +1417,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then:
         result.success == false
+        !result.containsKey('outcomeUnknown')
         result.error.contains('did not take')
         result.error.contains('availableLinkedDevices still shows linkedLocally=false')
         !result.note.contains('MAY have applied')
@@ -758,6 +1460,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         result.error.contains('linking the shared device')
         result.error.contains('Hub API 500')
         result.note.contains('MAY have applied')
+        result.outcomeUnknown == true
         result.note.contains('hub_get_hub_mesh')
     }
 
@@ -780,6 +1483,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         result.error.contains('Hub API 500; ')
         result.error.contains('still shows linkedLocally=false')
         result.note.contains('MAY have applied')
+        result.outcomeUnknown == true
     }
 
     def "toolCreateDevice rejects mixing deviceTypeId with the meshSource pair"() {
@@ -1057,6 +1761,42 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         and: 'summary mode flags hasInstructions but omits the instruction text'
         result.devices[0].containsKey('hasInstructions')
         !result.devices[0].containsKey('joinInstructions')
+    }
+
+    def "toolGetCompatibleDevices returns the hub-support, integration and alliance fields"() {
+        given:
+        hubGet.register('/hub/compatibleDevices') { params ->
+            '[{"brand":"Acme","name":"Bridge","id":"9","supportedHubs":["C-7"],"integrationAppName":"Acme Link","appTypeId":12,"zwaveAllianceId":"3456"}]'
+        }
+
+        when:
+        def device = script.toolGetCompatibleDevices([:]).devices[0]
+
+        then:
+        device.supportedHubs == ['C-7']
+        device.integrationAppName == 'Acme Link'
+        device.appTypeId == 12
+        device.zwaveAllianceId == '3456'
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: an empty catalog is an error about cloud access, not a filter miss (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        hubGet.register('/hub/compatibleDevices') { params -> '[]' }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_compatible_devices', [brand: 'aeotec'])
+
+        then:
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.contains('needs cloud access')
+        !inner.toString().contains('Loosen')
+
+        where:
+        useGateways << [true, false]
     }
 
     def "toolGetCompatibleDevices includeInstructions strips HTML from the instruction fields"() {

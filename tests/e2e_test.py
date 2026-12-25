@@ -3296,6 +3296,14 @@ class TestRunner:
         assert isinstance(fut, dict) and fut.get("count") == 0 and fut.get("events") == [], \
             f"future since should yield an empty list, not: {fut}"
 
+        # A limit below 1 or not a whole number is refused, not read as the default.
+        for bad in (0, 1.5):
+            self._expect_tool_refusal("hub_list_device_events", {"deviceId": dev_id, "limit": bad},
+                                      "limit must be a whole number of at least 1")
+        # An appId with no installed app is refused: the hub's own answer is an empty list.
+        self._expect_tool_refusal("hub_list_device_events", {"appId": 999999999, "hoursBack": 1},
+                                  "No app with id 999999999 is installed")
+
         # Location mode also carries the hub's own events (reboots, low memory, startup), each row
         # tagged with its kind; the hub events read must not fail.
         loc = self.client.call_tool("hub_list_device_events", {"hoursBack": 168, "limit": 50})
@@ -3371,6 +3379,14 @@ class TestRunner:
             bm = _bookmark_from(hist.get("events", []))
         assert bm is not None, \
             f"scaffold {dev_id} lacked two distinct event timestamps after native command seeding"
+        # A limit that leaves events out says so, in a window and in the recent-events read.
+        for window in ({"hoursBack": 168}, {}):
+            cut = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "limit": 1, **window})
+            assert cut.get("count") == 1 and cut.get("truncated") is True and cut.get("matchedCount", 0) >= 2, \
+                f"limit 1 must report the events it left out ({window}): {cut}"
+            # A limit past the int range reads as the 500 cap, not as the 1 it wraps to.
+            huge = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "limit": 4294967297, **window})
+            assert huge.get("count", 0) >= 2, f"a huge limit must read up to 500 events ({window}): {huge}"
         bookmark_ms, bookmark = bm
 
         # Round-trip: feed the recorded date string straight back as `since`. The window
@@ -5063,6 +5079,23 @@ class TestRunner:
             assert any(c.get("property") == "tags" for c in (result.get("changes") or [])), \
                 f"tags change not recorded: {result}"
             assert preserved_form_fields() == form_before, "Tags edit changed an unrequested native form field"
+
+            def tagged(tag_filter):
+                listed = self.client.call_tool("hub_list_devices", {
+                    "labelFilter": f"{PREFIX}Tags_Edit", "tagFilter": tag_filter, "format": "ids"})
+                return [str(i) for i in listed.get("deviceIds", [])]
+            for hit in ("KITCH", ["down", "kitchen"]):
+                assert tagged(hit) == [str(dev_id)], f"tagFilter {hit!r} missed the tagged device"
+            for miss in ("stairs", ["kitchen", "upstairs"]):
+                assert tagged(miss) == [], f"tagFilter {miss!r} matched: only the start of a tag counts, and every entry"
+            for bad, needle in (({"tagFilter": 7}, "tagFilter must be"),
+                                ({"tagFilter": "kitchen", "scope": "all"}, "tags need scope")):
+                try:
+                    self.client.call_tool("hub_list_devices", bad)
+                except McpError as exc:
+                    assert needle in str(exc), f"refusal of {bad} did not say why: {exc}"
+                else:
+                    raise AssertionError(f"hub_list_devices accepted {bad}")
             # The wholesale form must not have blanked the label.
             dev = self.client.call_tool("hub_get_device", {"deviceId": dev_id})
             assert f"{PREFIX}Tags_Edit" in (dev.get("label") or dev.get("name") or ""), \
@@ -5110,6 +5143,10 @@ class TestRunner:
             raise AssertionError("hub_create_device created a device without confirm")
         except (McpToolError, McpError):
             pass
+        # A driver-type id the catalog does not list is refused before any create request.
+        self._expect_tool_refusal("hub_manage_devices", {
+            "tool": "hub_create_device", "args": {"deviceTypeId": "999999999", "label": f"{PREFIX}NeverCreated", "confirm": True}},
+            "Could not resolve one supported native driver type for 999999999; no device create request sent.")
         count_before = self.client.call_tool("hub_get_info", {}).get("mcpDeviceCount")
         created = self.client.call_tool("hub_manage_devices", {
             "tool": "hub_create_device",
@@ -5137,29 +5174,201 @@ class TestRunner:
                 f"warnings={created.get('warnings')!r}")
             assert not [w for w in (created.get("warnings") or []) if "label" in str(w).lower()], \
                 f"hub_create_device warned about the label: {created.get('warnings')!r}"
+
+            # review returns the delete warnings and deletes nothing; the delete is then proved by
+            # the device being gone, and a second delete says the id does not exist.
+            review = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": new_id, "review": True}})
+            assert review.get("review") is True and review.get("radio") is None and not review.get("blocked"), review
+            # Every app check ran; with no app counted, the delete needs no acknowledgement.
+            assert not [w for w in review.get("warnings") or [] if "COULD NOT CHECK" in str(w)], review
+            if review.get("appsUsingCount") == 0:
+                assert "acknowledgeAppsUsing" not in str(review.get("note")), review
+            self._expect_tool_refusal("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": new_id, "review": True, "confirm": True}},
+                "review deletes nothing")
+            for key in ("review", "acknowledgeAppsUsing"):
+                self._expect_tool_refusal("hub_manage_destructive_ops", {
+                    "tool": "hub_delete_device", "args": {"deviceId": new_id, key: "true", "confirm": True}},
+                    f"{key} must be true or false")
+            deleted = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device",
+                "args": {"deviceId": new_id, "confirm": True,
+                         **({"acknowledgeAppsUsing": True} if review.get("appsUsingCount") else {})}})
+            assert deleted.get("success") is True and deleted.get("deletedVia") == "forceDelete", deleted
+            gone_id, new_id = new_id, ""
+            missing = self.client.call_tool_failure("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": gone_id, "confirm": True}})
+            assert "does not exist on the hub" in str(missing.get("error")), missing
         finally:
-            # Created via the catalog path (a real device, not an MCP child) -- delete by id
-            # through hub_delete_device. Best-effort: the confirm gate needs a recent backup,
-            # so a failure here just leaves a labeled artifact for the teardown purge.
-            try:
-                self.client.call_tool("hub_manage_destructive_ops", {
-                    "tool": "hub_delete_device", "args": {"deviceId": new_id, "confirm": True},
-                })
-            except Exception as exc:
-                print(f"    [WARN] create-from-driver cleanup failed (delete {new_id}): {exc}")
+            # A failure here just leaves a labeled artifact for the teardown purge.
+            if new_id:
+                try:
+                    self.client.call_tool("hub_manage_destructive_ops", {
+                        "tool": "hub_delete_device",
+                        "args": {"deviceId": new_id, "confirm": True, "acknowledgeAppsUsing": True},
+                    })
+                except Exception as exc:
+                    print(f"    [WARN] create-from-driver cleanup failed (delete {new_id}): {exc}")
+
+    CHILD_OWNER_APP: ClassVar[str] = """definition(name: "Deadman Test Target Child Owner", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code that owns one child device and uses one switch", category: "Utility",
+    iconUrl: "", iconX2Url: "")
+
+preferences {
+    page(name: "mainPage", title: "Owner", install: true, uninstall: true) {
+        section { input "sw", "capability.switch", title: "Switch", multiple: true, required: false }
+    }
+}
+
+def installed() { addChildDevice("hubitat", "Virtual Switch", "BAT_E2E_child_${app.id}", [name: "BAT_E2E_Owned_Child_${app.id}"]) }
+def updated() {}
+"""
+
+    @test("devices")
+    def test_delete_devices_an_app_owns_or_uses(self) -> None:
+        # Another app's child goes through the hub's parent-app route, deleting one of this server's virtual
+        # devices names the app it was in, and an app using a device's child counts as using the device,
+        # because the hub deletes the child too.
+        made: dict = {}
+        dni = driver_id = parent_id = ""
+        try:
+            app_id = self._create_throwaway_app(self.CHILD_OWNER_APP, made)
+            child_name = f"BAT_E2E_Owned_Child_{app_id}"
+            listed = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": child_name})
+            assert len(listed.get("devices") or []) == 1, f"the throwaway app made no child device: {listed}"
+            child_id = str(listed["devices"][0]["id"])
+
+            switch_id = self._create_virtual_switch_device(f"{PREFIX}Used_Switch")
+            dni = self._last_created_dni
+            assert switch_id and dni, "creating the virtual switch failed"
+            self.created_device_dnis.append(dni)
+            driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
+                f'metadata {{ definition(name: "Deadman Test Target Parent-{time.time_ns()}", namespace: "mcptest", author: "ci") {{ capability "Actuator" }} }}\n'
+                f'def installed() {{ addChildDevice("hubitat", "Virtual Switch", "BAT_E2E_part_${{device.id}}", [label: "{PREFIX}Part_${{device.id}}"]) }}\n'}})
+            driver_id = str(driver.get("driverId") or "")
+            assert driver_id, f"creating the parent driver failed: {driver}"
+            parent_id = str(self.client.call_tool("hub_manage_devices", {"tool": "hub_create_device", "args": {
+                "deviceTypeId": driver_id, "label": f"{PREFIX}Parent", "confirm": True}}).get("deviceId") or "")
+            part = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": f"{PREFIX}Part_{parent_id}"})
+            assert parent_id and len(part.get("devices") or []) == 1, f"the parent device made no child: {part}"
+            part_id = str(part["devices"][0]["id"])
+
+            used = self._native_app("update", {"fields": {"sw": [switch_id, part_id]}}, app_id)
+            assert used.get("success") is True, f"giving the throwaway app its switches failed: {used}"
+
+            destroy = {"tool": "hub_delete_device", "args": {"deviceId": parent_id, "confirm": True}}
+            refused = self.client.call_tool_failure("hub_manage_destructive_ops", destroy)
+            assert f"through child device {part_id}" in str(refused.get("error")), refused
+            destroy["args"]["acknowledgeAppsUsing"] = True
+            cascaded = self.client.call_tool("hub_manage_destructive_ops", destroy)
+            assert cascaded.get("success") is True, cascaded
+            parent_id = ""
+            assert any("HAS 1 CHILD DEVICE(S)" in str(w) for w in cascaded.get("warnings") or []), cascaded
+            left = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": f"{PREFIX}Part_"})
+            assert part_id not in [str(d.get("id")) for d in left.get("devices") or []], left
+
+            deleted = self.client.call_tool("hub_manage_virtual_device", {
+                "action": "delete", "deviceNetworkId": dni, "confirm": True})
+            assert deleted.get("success") is True, deleted
+            self.created_device_dnis.remove(dni)
+            assert str(app_id) in [row.get("id") for row in deleted.get("appsUsing") or []], deleted
+            assert any("removed the device from" in str(w) for w in deleted.get("warnings") or []), deleted
+
+            gone = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": child_id, "confirm": True, "acknowledgeAppsUsing": True}})
+            assert gone.get("success") is True and gone.get("deletedVia") == "parentApp" \
+                and gone.get("deleteStatus") == "success", gone
+        finally:
+            self._delete_throwaway_app(made)
+            for tool, args in (
+                ("hub_delete_device", {"deviceId": parent_id, "confirm": True, "acknowledgeAppsUsing": True} if parent_id else None),
+                ("hub_delete_item", {"type": "driver", "itemId": driver_id, "confirm": True} if driver_id else None),
+            ):
+                if args:
+                    try:
+                        self.client.call_tool(tool, args)
+                    except (McpError, McpToolError, requests.RequestException) as exc:
+                        print(f"  [WARN] parent device cleanup: {tool} failed: {exc}")
+
+    @test("devices")
+    def test_create_device_mqtt_read_and_refusals(self) -> None:
+        # The hub answers a detected-devices read for any sourceKey, so the tool checks the key against
+        # the hub's own connection list. Nothing here creates a device or needs an MQTT broker.
+        listed = self.client.call_tool("hub_manage_devices", {"tool": "hub_create_device", "args": {"mqttRead": {}}})
+        assert listed.get("success") is True and isinstance(listed.get("connections"), list), listed
+        assert listed.get("capabilities"), f"the hub's MQTT capability list is empty: {listed}"
+        bogus = f"{PREFIX}no_such_source"
+        for args, needle in (
+            ({"mqttRead": {"type": "ha", "sourceKey": bogus}}, "Unknown MQTT sourceKey"),
+            ({"mqttRead": {"typo": 1}}, "mqttRead has unknown keys: typo"),
+            ({"mqttRead": {"cursor": ""}}, "mqttRead.cursor needs type and sourceKey"),
+            ({"mqttRead": {}, "confirm": True}, "takes no confirm"),
+            ({"mqttRead": {}, "mqttImport": {}}, "not both"),
+            ({"mqttRead": {}, "label": "x"}, "label cannot be combined with mqttRead"),
+            ({"mqttRead": {"type": "ha"}}, "both type and sourceKey"),
+            ({"mqttRead": {"type": "bad", "sourceKey": bogus}}, "mqttRead.type must be one of"),
+            ({"mqttRead": {"type": "ha", "deviceId": "1"}}, "mqttRead.deviceId goes with type manual only"),
+            ({"mqttRead": {"type": "manual", "deviceId": self.get_test_switch_id()}}, "is not a manually imported MQTT device"),
+            ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(), "label": "x"}, "confirm": True},
+             "is not a manually imported MQTT device"),
+            ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(),
+                             "commandPayloads": {"on": "***redacted (access token)***"}}, "confirm": True},
+             "mqttImport contains a redaction marker"),
+            ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "label": "x"}, "confirm": True},
+             "needs rootTopic, capabilities"),
+            ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": "c",
+                             "relayCount": 1, "label": "x", "capabilities": ["Switch"]}, "confirm": True},
+             "mqttImport has unknown keys: commandPrefix, relayCount"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": {"y": "z"}},
+              "confirm": True}, "not in sourceIds: y"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"]}}, "confirm=true is required"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"]}, "confirm": True},
+             "Unknown MQTT sourceKey"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "rootTopic": "x"}, "confirm": True},
+             "mqttImport has unknown keys: rootTopic"),
+            ({"mqttImport": "x", "confirm": True}, "mqttImport must be an object"),
+            ({"mqttImport": {"type": "bad", "sourceKey": bogus}, "confirm": True}, "mqttImport.type must be one of"),
+            ({"mqttImport": {"rootTopic": "x"}, "confirm": True}, "Set type first"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus}, "confirm": True}, "mqttImport.sourceIds is required"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": "x"}, "confirm": True},
+             "labelsBySourceId must be an object"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": {"x": 5}}, "confirm": True},
+             "labelsBySourceId must be an object of sourceId to label text"),
+            ({"mqttImport": {"type": "manual", "sourceKey": bogus, "rootTopic": "t", "label": "x", "capabilities": ["Switch"],
+                             "stateMappings": "x"}, "confirm": True}, "mqttImport stateMappings must be objects"),
+            ({"mqttImport": {"type": "zigbee", "rootTopic": "t", "label": "x", "capabilities": ["Switch"]}, "confirm": True},
+             "mqttImport.sourceKey is required"),
+            ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(), "label": "x"}},
+             "confirm=true is required to change an MQTT device"),
+            ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "rootTopic": ["t"], "label": "x", "capabilities": ["Switch"]},
+              "confirm": True}, "mqttImport rootTopic must be text"),
+            ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "rootTopic": "t", "label": {"a": 1}, "capabilities": ["Switch"]},
+              "confirm": True}, "mqttImport label must be text"),
+            ({"mqttImport": {"type": "ha", "sourceKey": 7, "sourceIds": ["x"]}, "confirm": True}, "mqttImport sourceKey must be text"),
+            ({"mqttRead": "x"}, "mqttRead must be an object"),
+        ):
+            self._expect_tool_refusal("hub_manage_devices", {"tool": "hub_create_device", "args": args}, needle)
 
     @test("devices")
     def test_get_compatible_devices_lookup(self) -> None:
         # Intent: look up pairing instructions for a brand in Hubitat's compatible-device
         # catalog. Read-only reference -- these are NOT the user's installed devices.
-        result = self.client.call_tool("hub_read_devices", {
-            "tool": "hub_get_compatible_devices",
-            "args": {"query": "switch", "includeInstructions": True},
-        })
+        try:
+            result = self.client.call_tool("hub_read_devices", {
+                "tool": "hub_get_compatible_devices",
+                "args": {"query": "switch", "includeInstructions": True},
+            })
+        except McpToolError as exc:
+            # A hub without cloud access has an empty catalog, and the tool must say that.
+            assert "needs cloud access" in str(exc), exc
+            assert not self.client.is_cloud, f"the hub is reached through the cloud, yet its catalog is empty: {exc}"
+            raise SkipTest("the compatible-device catalog needs cloud access") from exc
         assert result.get("success") is True, f"compatible-devices lookup failed: {result}"
         assert isinstance(result.get("devices"), list), f"no devices list: {result}"
         if result.get("devices"):
             row = result["devices"][0]
+            assert {"supportedHubs", "integrationAppName", "appTypeId", "zwaveAllianceId"} <= set(row), row
             # includeInstructions=true projects the HTML-stripped instruction fields.
             assert "joinInstructions" in row or "factoryResetInstructions" in row, \
                 f"includeInstructions row missing instruction fields: {row}"
@@ -5192,6 +5401,20 @@ class TestRunner:
             str(d.get("deviceNetworkId", d.get("dni", ""))) == str(dni)
             for d in devices
         )
+
+    @test("virtual_device_lifecycle")
+    def test_virtual_device_type_refusals(self) -> None:
+        # The accepted types are the hub's own built-in virtual drivers, so a refusal lists them.
+        base = {"action": "create", "deviceLabel": f"{PREFIX}NeverCreated", "confirm": True}
+        refusal = self._expect_tool_refusal("hub_manage_virtual_device", {**base, "deviceType": "Virtual Nonsense"},
+                                            "Unsupported device type: 'Virtual Nonsense'")
+        assert "Virtual Switch" in refusal and "Nothing was created" in refusal, refusal
+        self._expect_tool_refusal("hub_manage_virtual_device", {
+            **base, "customDriver": {"name": "X", "namespace": "y", "nmae": "z"}}, "customDriver has an unknown key: nmae")
+        for bad, needle in (({"deviceLabel": "   "}, "deviceLabel must be a non-blank string"),
+                            ({"deviceNetworkId": 12345}, "deviceNetworkId must be a non-blank string (got: 12345 (number))")):
+            self._expect_tool_refusal("hub_manage_virtual_device", {**base, "deviceType": "Virtual Switch", **bad}, needle)
+        self._expect_tool_refusal("hub_manage_virtual_device", base, "Either deviceType or customDriver is required")
 
     @test("virtual_device_lifecycle")
     def test_virtual_switch_fixture_identity_is_run_unique(self) -> None:
@@ -5632,6 +5855,26 @@ class TestRunner:
             raise AssertionError("a batch entry with no deviceId should have been rejected")
         except (McpToolError, McpError):
             pass  # expected -- IllegalArgumentException renders as an isError validation result
+        # An unknown key is named, ahead of any missing field, and fires nothing either.
+        for args, needle in (
+            ({"commands": [{"deviceId": sw_a, "command": "off"}, {"deviceID": sw_a, "command": "off"}]},
+             "commands[1] has an unknown key: deviceID"),
+            ({"deviceId": sw_a, "command": "off",
+              "waitFor": {"attribute": "switch", "expectedValue": "off", "timeoutMS": 1000}}, "timeoutMS"),
+            # Parameters that are not an array are refused, never sent as text or dropped.
+            ({"deviceId": sw_a, "command": "off", "parameters": 0}, "parameters must be an array when present (got: 0 (number))"),
+            ({"deviceId": sw_a, "command": "off", "parameters": {"level": 50}}, "parameters must be an array when present"),
+            ({"deviceId": sw_a, "command": "off",
+              "waitFor": {"attribute": "switch", "expectedValue": "off", "stableForMs": 3000000000}},
+             "waitFor.stableForMs must be a number between 0 and 30000"),
+            # A masked value copied out of a result is refused in both forms.
+            ({"commands": [{"deviceId": sw_a, "command": "off"},
+                           {"deviceId": sw_a, "command": "off", "parameters": ["***redacted (access token)***"]}]},
+             "commands[1].parameters contains a redaction marker"),
+            ({"deviceId": sw_a, "command": "off", "parameters": ["***redacted (password)***"]},
+             "parameters contains a redaction marker"),
+        ):
+            self._expect_tool_refusal("hub_call_device_command", args, needle)
 
         after = _poll_on()
 
@@ -14496,6 +14739,10 @@ def updated() {}
                 before = {d: self.client.call_tool("hub_read_devices", {
                     "tool": "hub_get_device", "args": {"deviceId": d, "mode": "configuration",
                                                        "fields": ["label", "deviceNetworkId"]}}) for d in (src, tgt)}
+                self._expect_tool_refusal("hub_manage_devices", {
+                    "tool": "hub_call_device_swap",
+                    "args": {"fromDeviceId": src, "toDeviceId": tgt, "review": "true", "confirm": True}},
+                    "review must be true or false")
                 # review: true swaps nothing and needs no confirm. Both fixtures are Virtual Switches,
                 # so neither side loses a function.
                 review = self.client.call_tool("hub_manage_devices", {
@@ -14543,13 +14790,26 @@ def updated() {}
                 trig = next((v for k, v in cfg.items() if str(k) == "tDev1"), None)
                 assert isinstance(trig, dict) and src in {str(k) for k in trig}, \
                     f"the rule's trigger left device {src}: {trig!r}"
+                # A device an app uses is not deleted without acknowledgeAppsUsing; the refusal names the app.
+                in_use = self.client.call_tool_failure("hub_manage_destructive_ops", {
+                    "tool": "hub_delete_device", "args": {"deviceId": src, "confirm": True}})
+                assert "acknowledgeAppsUsing" in str(in_use.get("note")), in_use
+                assert str(app_id) in {str(a.get("id")) for a in in_use.get("appsUsing") or []}, in_use
+                still = self.client.call_tool("hub_read_devices", {"tool": "hub_get_device", "args": {"deviceId": src}})
+                assert str(still.get("id")) == src, f"a refused delete removed device {src}: {still}"
+                acked = self.client.call_tool("hub_manage_destructive_ops", {
+                    "tool": "hub_delete_device",
+                    "args": {"deviceId": src, "confirm": True, "acknowledgeAppsUsing": True}})
+                assert acked.get("success") is True, f"an acknowledged delete of an in-use device failed: {acked}"
+                made.remove(src)
             finally:
                 self._delete_native(app_id)
         finally:
             for dev in made:
                 try:
                     self.client.call_tool("hub_manage_destructive_ops", {
-                        "tool": "hub_delete_device", "args": {"deviceId": dev, "confirm": True}})
+                        "tool": "hub_delete_device",
+                        "args": {"deviceId": dev, "confirm": True, "acknowledgeAppsUsing": True}})
                 except Exception as exc:  # the BAT_E2E_ purge reclaims a leftover
                     print(f"    [CLEANUP] swap fixture {dev} not deleted: {exc}")
 
@@ -14566,6 +14826,11 @@ def updated() {}
             })
             assert "eligible devices" in result.get("error", ""), result
             assert result.get("notEligible") == [id_a, id_b], result
+            # The same children are refused by hub_delete_device, which names the tool that deletes them.
+            child = self.client.call_tool_failure("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": id_a, "confirm": True}})
+            assert "belongs to this MCP server" in str(child.get("error")), child
+            assert "hub_manage_virtual_device" in str(child.get("note")), child
             print(f"    DEVICE_SWAP ok -- child-device fixtures {id_a}, {id_b} refused as ineligible")
         finally:
             for dni in (dni_a, dni_b):
@@ -14590,6 +14855,12 @@ def updated() {}
         # array without mutating anything, so the persistent scaffold switch (an MCP child
         # device, like any fixture this suite can create) serves.
         dev_id = self.get_test_switch_id()
+        # The text "true" is not listOptions: it must not fall through to a real replace. An unknown
+        # newDeviceId keeps this harmless if that guard ever breaks.
+        self._expect_tool_refusal("hub_manage_devices", {
+            "tool": "hub_call_device_replace",
+            "args": {"oldDeviceId": dev_id, "newDeviceId": "999999999", "listOptions": "true", "confirm": True}},
+            "listOptions must be true or false")
         result = self.client.call_tool_result("hub_manage_devices", {
             "tool": "hub_call_device_replace",
             "args": {"oldDeviceId": dev_id, "listOptions": True},
@@ -19889,9 +20160,9 @@ def updated() {}
 
     def _dashboard_selection_boundary_checks(self, unauth: str, auth: str) -> None:
         """With the bypass off, a dashboard update may keep an unselected device but not add or drop
-        one, a copy may not carry one, and a dashboard with no devices takes a selected one. Makes its
-        fixtures with the bypass on, runs the checks with it off, leaves it off, and deletes the
-        fixtures."""
+        one, a copy may not carry one, and a dashboard with no devices, never picked or since deleted,
+        takes a selected one. Makes most fixtures with the bypass on, runs the checks with it off,
+        leaves it off, and deletes the fixtures."""
         suffix = _run_artifact_suffix()
         made: list[str] = []
         try:
@@ -19926,6 +20197,31 @@ def updated() {}
                 "dashboardId": empty, "deviceIds": [auth]}})
             assert added.get("success") is True, f"a selected device could not be added to an empty dashboard: {added}"
             assert devices(empty) == [auth], f"the selected device did not reach dashboard {empty}"
+
+            # An Easy Dashboard whose only device is deleted: the hub then stores a null device list.
+            only = self._create_virtual_switch_device(f"{PREFIX}Dashboard_Only_{suffix}")
+            only_dni = self._last_created_dni
+            assert only and only_dni, "could not create the only-device fixture"
+            self.created_device_dnis.append(only_dni)
+            ids_before = self._dashboard_ids()
+            emptied_name = f"{PREFIX}Dashboard_Emptied_{suffix}"
+            ew = self._soft_write(
+                lambda: self.client.call_tool("hub_manage_dashboards", {"tool": "hub_create_dashboard", "args": {
+                    "name": emptied_name, "deviceIds": [only]}}),
+                lambda: self._find_dashboard_id_by_name(emptied_name, ids_before),
+                f"create {emptied_name}",
+            )
+            emptied = str(ew["evidence"] if ew["relayDropped"] else ew["response"].get("id") or "")
+            assert emptied and emptied != "None", f"creating {emptied_name} failed: {ew}"
+            self.created_dashboard_ids.append(emptied)
+            made.append(emptied)
+            self.client.call_tool("hub_manage_virtual_device", {"action": "delete", "deviceNetworkId": only_dni, "confirm": True})
+            self.created_device_dnis.remove(only_dni)
+            assert devices(emptied) == [], f"dashboard {emptied} still lists the deleted device"
+            refilled = self.client.call_tool("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
+                "dashboardId": emptied, "name": emptied_name, "deviceIds": [auth]}})
+            assert refilled.get("success") is True, f"a dashboard emptied by a device delete could not be updated: {refilled}"
+            assert devices(emptied) == [auth], f"the selected device did not reach dashboard {emptied}"
 
             ids_before = self._dashboard_ids()
             copy_refusal = self._expect_tool_refusal("hub_manage_dashboards", {"tool": "hub_create_dashboard", "args": {
@@ -20092,7 +20388,7 @@ def updated() {}
             for dev in made:
                 try:
                     self.client.call_tool("hub_manage_destructive_ops", {"tool": "hub_delete_device", "args": {
-                        "deviceId": dev, "confirm": True}})
+                        "deviceId": dev, "confirm": True, "acknowledgeAppsUsing": True}})
                 except Exception as exc:
                     self._fixture_reset_failures.append(f"room stale-device check: deleting device {dev} failed: {exc}")
             if kept_dni in self.created_device_dnis:
@@ -20773,7 +21069,7 @@ def updated() {}
         (a heading + substance), proving the best-practice content is actually served, not just named."""
         sections = ["device_authorization", "update_device", "virtual_devices", "builtin_app_tools",
                     "set_rule_reference", "set_native_app_reference", "visual_rule_reference", "hub_admin_write",
-                    "backup", "file_manager", "bundles", "best_practice_reference"]
+                    "hub_admin_write_devices", "backup", "file_manager", "bundles", "best_practice_reference"]
         for sec in sections:
             res = self.client.call_tool("hub_get_tool_guide", {"section": sec})
             assert isinstance(res, dict) and res.get("success") is True, f"guide section {sec} not reachable: {res}"
@@ -22507,9 +22803,10 @@ _IPV4 = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _ephemeral_literals: set[str] = set()
 
 
-# The ephemeral test hub has no watchdog and may report its Z-Wave radio offline; only these
-# documented skips pass there. Every other skip, and every skip on the physical hub, still fails.
-EPHEMERAL_ACCEPTED_SKIPS = ("WATCHDOG_URL/HUBITAT_APP_ID not set", "Z-Wave radio offline on this hub")
+# The ephemeral test hub has no watchdog or cloud access and may report its Z-Wave radio offline; only
+# these documented skips pass there. Every other skip, and every skip on the physical hub, still fails.
+EPHEMERAL_ACCEPTED_SKIPS = ("WATCHDOG_URL/HUBITAT_APP_ID not set", "Z-Wave radio offline on this hub",
+                            "the compatible-device catalog needs cloud access")
 
 
 def accepted_skip(message: str) -> bool:

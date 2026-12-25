@@ -351,8 +351,8 @@ private Map _dashboardConfigFromApp(String id) {
         }
         if (s.containsKey("navigationSelection")) out.navigationSelection = _dashboardNavSelectionCsv(s.navigationSelection)
         if (s.containsKey("localOnly")) out.localOnly = s.localOnly?.toString() == "true"
-        // No devicesPicked key means no devices; a devicesPicked that is not a map is unreadable.
-        if (!s.containsKey("devicesPicked")) out.deviceIds = []
+        // No devicesPicked, or null once its last device is deleted, means no devices; any other non-map is unreadable.
+        if (s.devicesPicked == null) out.deviceIds = []
         else if (s.devicesPicked instanceof Map) out.deviceIds = s.devicesPicked.keySet().collect { it.toString() }
         // app-config returns "" for an unset PIN ("null" and "None" are treated as unset too).
         if (_dashboardRealValue(s.dashboardPin)) out.dashboardPin = s.dashboardPin

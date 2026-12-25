@@ -102,6 +102,13 @@ def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
         assert params["name"] == "hub_read_devices"
         args = params["arguments"]["args"]
         calls.append(args)
+        limit = args.get("limit")
+        if limit is not None and (limit < 1 or limit != int(limit)):
+            return _raw_tool_body({"success": False, "error":
+                                   f"limit must be a whole number of at least 1 (got: {limit})"}, is_error=True)
+        if args.get("appId") == 999999999:
+            return _raw_tool_body({"success": False, "error":
+                                   "No app with id 999999999 is installed"}, is_error=True)
         if "deviceId" not in args:
             return _raw_tool_body({"source": "location", "count": 1,
                                    "events": [{"name": "systemStart", "kind": "hub", "date": dates[0]}]})
@@ -132,6 +139,8 @@ def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
             result["since"] = since if isinstance(since, str) else dates[0]
         else:
             result["hoursBack"] = args.get("hoursBack", 24)
+        if limit is not None and len(rows) > limit:
+            result.update(events=rows[-limit:], count=limit, truncated=True, matchedCount=len(rows))
         return _raw_tool_body(result)
 
     client._send = send
@@ -3979,6 +3988,7 @@ def test_radio_unavailable_error_accepts_only_503_or_unavailable(error, unavaila
 @pytest.mark.parametrize("lane, message, expected", [
     ("ephemeral", "WATCHDOG_URL/HUBITAT_APP_ID not set", True),
     ("ephemeral", "Z-Wave radio offline on this hub", True),
+    ("ephemeral", "the compatible-device catalog needs cloud access", True),
     ("ephemeral", "some other reason", False),
     ("", "WATCHDOG_URL/HUBITAT_APP_ID not set", False),
 ])

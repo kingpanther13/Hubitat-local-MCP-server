@@ -204,14 +204,41 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         posts.empty
     }
 
-    @spock.lang.Unroll
-    def "only a boolean true review skips confirm: review=#review"() {
+    def "a non-Boolean review is refused even with confirm, before the hub is read"() {
+        given:
+        enableWriteWithBackup()
+
+        when:
+        script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', review: 'true', confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('review must be true or false')
+        hubGet.calls.empty
+        posts.empty
+    }
+
+    def "hub_call_device_replace refuses a non-Boolean listOptions even with confirm, before the hub is read"() {
+        given:
+        enableWriteWithBackup()
+
+        when:
+        script.toolCallDeviceReplace([oldDeviceId: '101', newDeviceId: '202', listOptions: 'true', confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('listOptions must be true or false. Nothing was replaced.')
+        hubGet.calls.empty
+        posts.empty
+    }
+
+    def "review: false does not skip confirm"() {
         given:
         registerDevices()
         hubGet.register(PATH) { params -> reviewJson() }
 
         when:
-        script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', review: review])
+        script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', review: false])
 
         then:
         def ex = thrown(IllegalArgumentException)
@@ -219,9 +246,6 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         ex.message.endsWith('Or pass review: true to preview the swap without changing anything.')
         hubGet.calls.empty
         posts.empty
-
-        where:
-        review << [false, 'true']
     }
 
     @spock.lang.Unroll
@@ -722,7 +746,9 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('Device replace failed')
+        result.note.contains('reply was lost or was an error')
         result.note.contains('hub_get_device')   // tells the caller how to verify whether it committed
+        result.outcomeUnknown == true
     }
 
     def "device replace apply: an unparseable hub response is not greened"() {
@@ -738,6 +764,7 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('did not report success')
         result.response                            // raw body echoed for debugging
+        result.outcomeUnknown == true
     }
 
     def "device replace apply without a recent backup throws BACKUP REQUIRED"() {
