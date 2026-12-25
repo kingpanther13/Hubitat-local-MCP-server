@@ -4554,6 +4554,33 @@ class MrtrContinuationSpec extends ToolSpecBase {
         rows*.error == ['hub_call_rule is disabled in Advanced settings', 'refused after 1 slice(s) had run', 'appId must be numeric']
     }
 
+    def "a refusal stored after committed slices is partial in recentWrites and the write log, and one before any slice is not"() {
+        given:
+        long t = script.now()
+        Map late = [__workerValidation: 'hub_call_rule is disabled in Advanced settings']
+        script._mrtrAttachLedger(late, [rounds: 2, leafTool: 'hub_call_rule', aggregate: [results: [[ruleId: 97]]]], true)
+        Map early = [__workerValidation: 'ruleId must be numeric']
+        script._mrtrAttachLedger(early, [rounds: 0, leafTool: 'hub_call_rule'], true)
+        Map resumed = script._mrtrFailureWithLedger([rounds: 1, leafTool: 'hub_call_rule', aggregate: [results: [[ruleId: 97]]]],
+            'hub_call_rule', 'hub_call_rule is disabled in Advanced settings', true) as Map
+        seedMrtrRecords([
+            'mrtr-term-late-01': [status: 'terminal', terminalIsError: true, leafTool: 'hub_call_rule', rounds: 2,
+                terminalResult: late, startedAt: t, updatedAt: t + 2L, expiresAt: t + 60000L],
+            'mrtr-term-early-1': [status: 'terminal', terminalIsError: true, leafTool: 'hub_call_rule', rounds: 0,
+                terminalResult: early, startedAt: t, updatedAt: t + 1L, expiresAt: t + 60000L]])
+
+        when:
+        List rows = script._mrtrRecentOperations() as List
+
+        then:
+        rows*.partial == [true, null]
+        rows*.error == ['hub_call_rule is disabled in Advanced settings', 'ruleId must be numeric']
+        script._writeOutcome(late).outcome == 'partial'
+        script._writeOutcome(early).outcome == 'failed'
+        resumed.partial == true
+        script._writeOutcome(resumed).outcome == 'partial'
+    }
+
     def "recentWrites keeps a short error whole"() {
         given:
         seedMrtrRecords([s1: [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1L, updatedAt: 2L,

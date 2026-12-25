@@ -2842,6 +2842,7 @@ class TestRunner:
                 self.client.call_tool("hub_read_rooms", {"tool": "hub_list_rooms", "args": bad})
                 raise AssertionError(f"hub_read_rooms(args={bad!r}) should be refused (-32602)")
             except McpError as e:
+                assert (e.rpc_error or {}).get("code") == -32602, f"args={bad!r} should be a -32602 refusal: {e}"
                 assert f"Gateway arg 'args' must be a JSON object of the tool's arguments; got {kind}." in str(e), \
                     f"wrong refusal for args={bad!r}: {e}"
 

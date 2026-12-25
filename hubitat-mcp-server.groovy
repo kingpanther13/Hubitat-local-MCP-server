@@ -3279,6 +3279,8 @@ private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refu
 
 // refused: the slice was turned away before it ran, so its stored tail is exactly what never ran.
 private void _mrtrAttachLedger(Map failure, Map rec, boolean refused = false) {
+    // Committed earlier slices stay applied, so the failure is partial.
+    if (rec instanceof Map && ((rec.rounds ?: 0) as Integer) > 0) failure.partial = true
     if (!(rec instanceof Map && rec.aggregate instanceof Map && !rec.aggregate.isEmpty())) return
     failure.aggregate = _mrtrCopyMap(rec.aggregate as Map)
     List tailKey = [hub_call_device_command: ["commands", "remainingCommands"], hub_call_rule: ["ruleId", "remainingRuleIds"],
@@ -3458,7 +3460,7 @@ private Map _writeOutcome(result) {
     try {
         if (!(result instanceof Map)) return [outcome: "completed"]
         Map r = result as Map
-        if (r.__workerValidation != null) return [outcome: "failed", error: "validation refused the call"]
+        if (r.__workerValidation != null) return [outcome: r.partial == true ? "partial" : "failed", error: "validation refused the call"]
         if (r.status?.toString() == "in_progress") {
             return r.requestId != null ? [outcome: "accepted"]
                 : [outcome: "partial", error: "paused with remaining work in the result"]
@@ -5063,6 +5065,7 @@ def _mrtrRecentOperations(int limit = 10) {
                 if (result.containsKey(it)) row.put(it, result.get(it))
             }
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
+            if (result.partial == true) row.partial = true
             // A refusal the worker's own argument checks made carries only its message.
             if (result.__workerValidation != null) row.putAll([success: false, error: result.__workerValidation.toString()])
         } else if (status == "abandoned") {
