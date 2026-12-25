@@ -3988,6 +3988,7 @@ def test_radio_unavailable_error_accepts_only_503_or_unavailable(error, unavaila
 @pytest.mark.parametrize("lane, message, expected", [
     ("ephemeral", "WATCHDOG_URL/HUBITAT_APP_ID not set", True),
     ("ephemeral", "Z-Wave radio offline on this hub", True),
+    ("ephemeral", "the compatible-device catalog needs cloud access", True),
     ("ephemeral", "some other reason", False),
     ("", "WATCHDOG_URL/HUBITAT_APP_ID not set", False),
 ])

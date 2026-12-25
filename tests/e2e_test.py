@@ -22808,9 +22808,10 @@ _IPV4 = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _ephemeral_literals: set[str] = set()
 
 
-# The ephemeral test hub has no watchdog and may report its Z-Wave radio offline; only these
-# documented skips pass there. Every other skip, and every skip on the physical hub, still fails.
-EPHEMERAL_ACCEPTED_SKIPS = ("WATCHDOG_URL/HUBITAT_APP_ID not set", "Z-Wave radio offline on this hub")
+# The ephemeral test hub has no watchdog or cloud access and may report its Z-Wave radio offline; only
+# these documented skips pass there. Every other skip, and every skip on the physical hub, still fails.
+EPHEMERAL_ACCEPTED_SKIPS = ("WATCHDOG_URL/HUBITAT_APP_ID not set", "Z-Wave radio offline on this hub",
+                            "the compatible-device catalog needs cloud access")
 
 
 def accepted_skip(message: str) -> bool:
