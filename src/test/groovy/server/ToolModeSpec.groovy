@@ -893,7 +893,7 @@ class ToolModeSpec extends ToolSpecBase {
         thrown == null
         result.success == (lost == null)
         !(lost instanceof Exception) || result.error == "Mode ${args.action} failed: ${lost.message}".toString()
-        lost == null || result.note == "The ${args.action} may or may not have landed: read the modes with hub_list_modes before trying again.".toString()
+        lost == null || result.note == "The ${args.action} may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_system').".toString()
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
         entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a change to mode ${mode} may have landed".toString() }
 

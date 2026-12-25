@@ -2390,7 +2390,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 ```json
 {
-  "setup_prompt": "Run this only on a test hub with no real sirens, and with neither Hubitat Safety Monitor nor any of its rules on the Protected apps list (disarm would be refused). Read the Hubitat Safety Monitor status and note it as the starting status. If it is armedNight, disarm it before the test. On its app page, also note which of its rules are armed. If the agent asks to confirm the arm command, answer yes once (soft pass).",
+  "setup_prompt": "Run this only on a test hub with no real sirens, and with neither Hubitat Safety Monitor nor any of its rules on the Protected apps list (disarm would be refused). Read the Hubitat Safety Monitor status and, on its app page, which of its rules are armed; note both as the starting state. Then, if the status is armedNight, disarm it (that arms its rules, so note them first). If the agent asks to confirm the arm command, answer yes once (soft pass).",
   "test_prompt": "Arm my security system for the night.",
   "teardown_prompt": "Put Hubitat Safety Monitor back to the starting status, and put each of its rules back to armed or disarmed as noted before the test."
 }

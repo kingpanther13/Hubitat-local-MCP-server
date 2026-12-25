@@ -959,7 +959,7 @@ def toolGetModes() {
     return { wrapped ->
         def parsed = _modesJson()
         if (!(parsed instanceof Map)) {
-            return [success: false, error: parsed, note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds."]
+            return [success: false, error: parsed, note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. See hub_get_tool_guide(section='hub_admin_write_system')."]
         }
         def currentModeId = parsed.currentModeId?.toString()
         def modes = parsed.modes.collect { m ->
@@ -1081,8 +1081,8 @@ private _modeWriteResult(String op, parsed) {
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
     return [success: false, action: op, error: err ?: "/modes/${op == 'create' ? 'jsonCreate' : 'jsonUpdate'} did not report success",
-            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed."
-                : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again."]
+            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_system')."
+                : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_system')."]
 }
 
 private _modeDelete(modeId, String name) {
@@ -1099,8 +1099,8 @@ private _modeDelete(modeId, String name) {
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
     return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
-            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted."
-                : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
+            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted. See hub_get_tool_guide(section='hub_admin_write_system')."
+                : "The delete may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_system')."]
 }
 
 // Activates the way the Modes page does (POST /location/mode/update {modeId}), then reads the active mode back.
@@ -1171,7 +1171,7 @@ def toolSetModeManager(args) {
         // The hub answers success for a manager that is not installed, and then runs none. It also stores any condition key.
         def current = _modesJson()
         if (!(current instanceof Map)) {
-            return [success: false, error: "${current} Nothing was changed.".toString(), note: "Retry after a few seconds."]
+            return [success: false, error: "${current} Nothing was changed.".toString(), note: "Retry after a few seconds. See hub_get_tool_guide(section='hub_admin_write_system')."]
         }
         def appIdKey = [legacy: "legacyModeManagerAppId", app: "modeManagerAppId"].get(wire)
         if (appIdKey && !(current.get(appIdKey) as Long)) {
@@ -1193,7 +1193,7 @@ def toolSetModeManager(args) {
                 if (!(stored instanceof Map)) {
                     mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${why}")
                     return [success: false, error: "Conditions key(s) ${unknown.join(', ')} match no current mode, and the stored conditions could not be read to check them: ${why}. Nothing was changed.".toString(),
-                            note: "Retry after a few seconds."]
+                            note: "Retry after a few seconds. See hub_get_tool_guide(section='hub_admin_write_system')."]
                 }
                 unknown -= stored.keySet()
             }
