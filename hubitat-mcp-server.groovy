@@ -5606,7 +5606,7 @@ private boolean _appConfigSecretName(name) {
         List words = spaced.toLowerCase().replaceAll(/wi[^a-z]*+fi/, "wifi").split(/[^a-z]+/).findAll { part -> part }
         Set metadata = ["count", "counter", "cnt", "expiry", "expires", "expire", "expired", "expiration", "time",
                         "timestamp", "date", "length", "len", "type", "enabled", "enable", "set", "required", "url",
-                        "uri", "endpoint", "timeout", "interval", "mode", "policy", "hint", "label", "name", "user", "username"] as Set
+                        "uri", "endpoint", "timeout", "interval", "mode", "policy", "hint", "label", "name"] as Set
         Set keyQualifiers = ["api", "access", "private", "auth", "client", "secret", "encryption", "signing", "shared",
                              "wifi", "wpa", "wep", "preshared", "network", "hmac"] as Set
         Set pinQualifiers = ["lock", "user", "access", "pass", "disarm", "arm", "alarm", "security", "unlock", "auth", "entry", "keypad", "door",
@@ -5630,7 +5630,7 @@ private boolean _appConfigSecretName(name) {
                 // A session cookie or bearer string is a live login ("hubSecurityCookie", "sessionId", "bearerAuth").
                 w.endsWith("cookie") || w.endsWith("cookies") || w == "session" || w == "sessions" || w.startsWith("bearer") ||
                 // An auth header or Basic auth string is a login too ("authHeader", "authorizationHeader", "basicAuth").
-                (w in ["auth", "authorization"] && next in ["header", "headers"]) || (w == "auth" && prev in ["basic", "digest"]) ||
+                (w in ["auth", "authorization"] && next in ["header", "headers"]) || (w == "auth" && prev in ["basic", "digest"] && !(next in ["user", "username"])) ||
                 // "pass" alone is a password only as the final word ("mqttPass") or split from its
                 // own suffix ("passWord"); "passThrough", "passMode", and "byPass" are not.
                 (w == "pass" && prev != "by" && (next == null || next in ["word", "phrase", "code", "key"])) ||
