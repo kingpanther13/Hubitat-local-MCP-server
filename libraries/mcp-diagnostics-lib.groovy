@@ -1476,7 +1476,9 @@ private Map _deleteHubLogData(String mode) {
 // of it, floored at 2 s (so the call can overrun by up to that) and capped at 10 s; otherwise unbudgetedS.
 private int _budgetedRequestTimeoutS(long t0, int unbudgetedS) {
     long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()
-    return budget > 0L ? Math.max(2L, Math.min(10L, (budget - (now() - t0)).intdiv(1000L))) as int : unbudgetedS
+    int timeoutS = budget > 0L ? Math.max(0L, Math.min(10L, (budget - (now() - t0)).intdiv(1000L))) as int : unbudgetedS
+    mcpLog("warn", "monitoring", "TESTBUILD budgeted timeout: ${timeoutS}s (budget ${budget}ms, elapsed ${now() - t0}ms, worker ${mrtrWorkerSliceStartedAt != null})")
+    return timeoutS
 }
 
 // mode='appRuntimeStats': zero every app's App Stats busy counter (the limiter compares this app's

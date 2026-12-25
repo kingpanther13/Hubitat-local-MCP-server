@@ -3536,7 +3536,7 @@ def _lanBudgetMs() {
 // Positive budgets have a 6000 ms floor on both transports so eight Logs-page observation
 // slices cover the native fetch timeout. Zero (off) passes through unchanged.
 private long _flooredBudgetMs(long configuredMs) {
-    return configuredMs > 0L ? Math.max(6000L, configuredMs) : configuredMs
+    return configuredMs > 0L ? Math.max(1000L, configuredMs) : configuredMs
 }
 
 def _maxConcurrentWrites() {
