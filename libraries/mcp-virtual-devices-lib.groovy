@@ -22,7 +22,11 @@ def toolManageVirtualDevice(args) {
             if (!hasDeviceType && !hasCustomDriver) {
                 throw new IllegalArgumentException("Either deviceType or customDriver is required for action='create'. deviceType is the name of one of the hub's built-in Virtual drivers, e.g. 'Virtual Switch' (an unknown name lists them all). For user-installed drivers use customDriver={namespace, name}.")
             }
-            if (!args.deviceLabel) throw new IllegalArgumentException("deviceLabel is required for action='create'.")
+            if (args.deviceLabel == null) throw new IllegalArgumentException("deviceLabel is required for action='create'.")
+            // An empty deviceNetworkId counts as omitted.
+            [deviceLabel: args.deviceLabel, deviceNetworkId: args.deviceNetworkId == '' ? null : args.deviceNetworkId].each { key, value ->
+                if (value != null && !(value instanceof String && value.trim())) throw new IllegalArgumentException("${key} must be a non-blank string (got: ${_describeValueForError(value)}). Nothing was created.")
+            }
             return toolCreateVirtualDevice(args)
         case "delete":
             if (!args.deviceNetworkId) throw new IllegalArgumentException("deviceNetworkId is required for action='delete'. Use hub_list_devices(scope='owned') to find the DNI.")
@@ -85,8 +89,6 @@ def toolCreateVirtualDevice(args) {
 
     def deviceLabel = args.deviceLabel
     def dni = args.deviceNetworkId
-
-    if (!deviceLabel) throw new IllegalArgumentException("deviceLabel is required")  // defensive; dispatch already validated
 
     def spec
     try {

@@ -1608,6 +1608,39 @@ class ToolDeviceBasicsSpec extends ToolSpecBase {
         'numeric command' | [deviceId: '10', command: 7]                            || 'command is required and must be a non-empty string (got: 7 (number))'
     }
 
+    @spock.lang.Unroll
+    def "a single command refuses parameters that are not an array before anything is sent (#shown, useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        childDevicesList << switchDevice(10, 'Lamp A')
+        childDevicesList.each { registerNativeCommandDevice(it) }
+
+        when:
+        script.toolSendCommand('10', 'on', value)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "parameters must be an array when present (got: ${shown}). Nothing was sent."
+
+        when:
+        def response = useGateways ?
+            mcpDriver.callTool('hub_manage_devices', [tool: 'hub_call_device_command', args: [deviceId: '10', command: 'on', parameters: value]]) :
+            mcpDriver.callTool('hub_call_device_command', [deviceId: '10', command: 'on', parameters: value])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("parameters must be an array when present (got: ${shown})")
+        nativeWrites.isEmpty()
+
+        where:
+        value       | shown                  | useGateways
+        50          | '50 (number)'          | true
+        0           | '0 (number)'           | false
+        [level: 50] | '[level:50] (object)'  | true
+        [level: 50] | '[level:50] (object)'  | false
+        false       | 'false (boolean)'      | true
+    }
+
     def "batch entries carry no state key while the single-device form still returns one"() {
         given:
         def a = switchDevice(10, 'Lamp A')

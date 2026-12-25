@@ -270,6 +270,28 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    @spock.lang.Unroll
+    def "create refuses a #key that is not a non-blank string before anything is created (#value, useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_manage_virtual_device',
+            [action: 'create', deviceType: 'Virtual Switch', deviceLabel: 'Porch', confirm: true] + [(key): value])
+
+        then: 'an addChildDevice call would fail on the unset factory with another message'
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("${key} must be a non-blank string (got: ")
+
+        where:
+        key               | value   | useGateways
+        'deviceLabel'     | '   '   | true
+        'deviceLabel'     | ['x']   | false
+        'deviceNetworkId' | 12345   | true
+        'deviceNetworkId' | '  '    | false
+    }
+
     // -------- customDriver shape validation --------
 
     def "create with customDriver not a Map throws"() {

@@ -5413,6 +5413,9 @@ def updated() {}
         assert "Virtual Switch" in refusal and "Nothing was created" in refusal, refusal
         self._expect_tool_refusal("hub_manage_virtual_device", {
             **base, "customDriver": {"name": "X", "namespace": "y", "nmae": "z"}}, "customDriver has an unknown key: nmae")
+        for bad, needle in (({"deviceLabel": "   "}, "deviceLabel must be a non-blank string"),
+                            ({"deviceNetworkId": 12345}, "deviceNetworkId must be a non-blank string (got: 12345 (number))")):
+            self._expect_tool_refusal("hub_manage_virtual_device", {**base, "deviceType": "Virtual Switch", **bad}, needle)
         self._expect_tool_refusal("hub_manage_virtual_device", base, "Either deviceType or customDriver is required")
 
     @test("virtual_device_lifecycle")
@@ -5860,6 +5863,9 @@ def updated() {}
              "commands[1] has an unknown key: deviceID"),
             ({"deviceId": sw_a, "command": "off",
               "waitFor": {"attribute": "switch", "expectedValue": "off", "timeoutMS": 1000}}, "timeoutMS"),
+            # Parameters that are not an array are refused, never sent as text or dropped.
+            ({"deviceId": sw_a, "command": "off", "parameters": 0}, "parameters must be an array when present (got: 0 (number))"),
+            ({"deviceId": sw_a, "command": "off", "parameters": {"level": 50}}, "parameters must be an array when present"),
             # A masked value copied out of a result is refused in both forms.
             ({"commands": [{"deviceId": sw_a, "command": "off"},
                            {"deviceId": sw_a, "command": "off", "parameters": ["***redacted (access token)***"]}]},

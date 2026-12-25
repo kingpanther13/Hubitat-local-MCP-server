@@ -1843,7 +1843,7 @@ def toolSendCommand(deviceId, command, parameters, waitFor = null, commands = nu
         throw new IllegalArgumentException("deviceId must be a non-empty string or integral number (got: ${_describeValueForError(deviceId)})")
     }
     deviceId = canonicalId
-    _refuseMaskedParameters(parameters, "parameters")
+    _checkCommandParameters(parameters, "parameters")
 
     _requireDeviceToolAccess(deviceId)
     def fullJson = _fetchDeviceFullJson(deviceId)
@@ -1928,8 +1928,13 @@ private _canonicalDeviceIdArg(value) {
     return null
 }
 
-// Checked as JSON text so a marker inside a nested object (a color map) is found too.
-private void _refuseMaskedParameters(parameters, String where) {
+// A String is let through: normalizeCommandParams repairs the shape the hub's JSON parser produces
+// when a nested object defeats it. The marker is looked for in JSON text, so one inside a nested
+// object (a color map) is found too.
+private void _checkCommandParameters(parameters, String where) {
+    if (parameters != null && !(parameters instanceof List) && !(parameters instanceof String)) {
+        throw new IllegalArgumentException("${where} must be an array when present (got: ${_describeValueForError(parameters)}). Nothing was sent.")
+    }
     if (parameters != null && _isRedactionMarker(groovy.json.JsonOutput.toJson(parameters))) {
         throw new IllegalArgumentException("${where} contains a redaction marker from a masked result, not the real value. Nothing was sent. Send the real value, or ask the user for it.")
     }
@@ -1974,12 +1979,7 @@ private _sendCommandBatch(commands, reqT0 = null) {
         if (!(entry.command instanceof String) || !entry.command.trim()) {
             throw new IllegalArgumentException("commands[${i}].command is required and must be a non-empty string (got: ${_describeValueForError(entry.command)})")
         }
-        // A String parameters value is passed straight through: normalizeCommandParams repairs the
-        // shape the hub's JSON parser produces when a nested object defeats it.
-        if (entry.parameters != null && !(entry.parameters instanceof List) && !(entry.parameters instanceof String)) {
-            throw new IllegalArgumentException("commands[${i}].parameters must be an array when present (got: ${_describeValueForError(entry.parameters)})")
-        }
-        _refuseMaskedParameters(entry.parameters, "commands[${i}].parameters")
+        _checkCommandParameters(entry.parameters, "commands[${i}].parameters")
         entryDeviceIds << id
     }
 
