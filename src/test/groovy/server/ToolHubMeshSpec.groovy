@@ -15,7 +15,7 @@ import groovy.json.JsonSlurper
  *
  * Hub Mesh is Hubitat's hub-to-hub device/variable sharing between hubs on the same LAN --
  * NOT the Z-Wave/Zigbee radio mesh. Wire format RE'd from the Vue Hub Mesh page in
- * resources/hub2-source/vue-hub2.min.js, except the always-fetch routes, which are on no hub
+ * resources/hub2-source/vue-hub2-hub-mesh.min.js, except the always-fetch routes, which are on no hub
  * page (all catalogued in that folder's README):
  *
  *   READ:  GET /hub2/hubMeshJson -> {hubList, hubMeshToken, hubMeshEnabled, fullRefreshInterval,
