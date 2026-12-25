@@ -8,6 +8,10 @@ import support.TestHub
 import support.TestLocation
 import support.ToolSpecBase
 
+/**
+ * Spec for toolGenerateBugReport (libraries/mcp-debug-logging-lib.groovy), served as hub_report_issue:
+ * the report it builds, and its privacy filter _bugReportScrubSecrets.
+ */
 class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     @Shared private TestLocation sharedLocation = new TestLocation()
@@ -2775,9 +2779,19 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         "{'name': 'password', 'value': 'fakeRow3x'}"                     | "{'name': 'password', 'value': '<redacted>'}"
         "[{'name':'apiKey','dataType':'STRING','value':'fakeRow4key'}]"  | "[{'name':'apiKey','dataType':'STRING','value':'<redacted>'}]"
         '[value:fakeRow5x, name:password]'                               | '[value:<redacted>, name:password]'
+        // A Groovy map's value is the whole entry, letters only or with spaces.
+        '[name:wifiKey, type:text, value:sunshinehouse]'                 | '[name:wifiKey, type:text, value:<redacted>]'
+        '[name:wifiPassword, value:correct horse battery]'               | '[name:wifiPassword, value:<redacted>]'
+        '[value:my secret phrase, name:password]'                        | '[value:<redacted>, name:password]'
+        '[name:apiKey, currentValue:abc, unit:null]'                     | '[name:apiKey, currentValue:<redacted>, unit:null]'
+        '[[name:color, value:blue], [name:wifiKey, value:abcdefgh]]'     | '[[name:color, value:blue], [name:wifiKey, value:<redacted>]]'
+        'pw: swordfish'                                                  | 'pw: <redacted>'
+        'wifiKey: sunshinehouse'                                         | 'wifiKey: <redacted>'
+        "[name:wifiKey, values:[a, b], value:abcdefgh]"                  | "[name:wifiKey, values:[a, b], value:<redacted>]"
+        "{'name':'apiKey','values':['a','b'],'value':'fakeRow6key'}"     | "{'name':'apiKey','values':['a','b'],'value':'<redacted>'}"
         // A value glued to a scheme word does not take the word and leave the token.
         'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'
-        '[name:wifiPassword, value:fakeGlue2]Bearer abcdefghijklmnop123' | '[name:wifiPassword, value:<redacted> <redacted>'
+        '[name:wifiPassword, value:fakeGlue2]Bearer abcdefghijklmnop123' | '[name:wifiPassword, value:<redacted>]Bearer <redacted>'
         'Token abc=ABCDEFGHIJKLMNOP0123=Bearer abcdefghijklmnop123'      | 'Token <redacted> <redacted>'
     }
 
@@ -2800,6 +2814,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'authHeader'      | true
         'pw'              | true
         'jwt'             | true
+        'wiFiKey'         | true
+        'mqttPw'          | true
+        'basicAuthUsername' | false
         'ledPin'          | false
         'statusCode'      | false
         'deviceKey'       | false

@@ -5579,7 +5579,8 @@ private boolean _appConfigEmptyValue(value) {
 
 // Credential-shaped setting names. The name is split into lowercase words at camelCase, acronym,
 // digit, and punctuation boundaries ("HPMPassword" -> hpm|password, "api_key2" -> api|key), and
-// each word is tested on its own, so substrings inside unrelated words do not match: "bypass",
+// each word is tested on its own (an S2 key is matched on the whole name),
+// so substrings inside unrelated words do not match: "bypass",
 // "passThrough", "compass", "tokenizer", "secretary" are not secrets. A hit is ignored when the
 // next word marks metadata ABOUT the secret ("passwordSet", "tokenCount", "tokenExpiry").
 private boolean _appConfigSecretName(name) {
@@ -5595,16 +5596,17 @@ private boolean _appConfigSecretName(name) {
         if (!(lower.contains("pass") || lower.contains("pwd") || lower.contains("secret") || lower.contains("token") ||
               lower.contains("key") || lower.contains("credential") || lower.contains("psk") || lower.contains("pin") || lower.contains("code") ||
               lower.contains("psw") || lower.contains("cookie") || lower.contains("session") || lower.contains("bearer") || lower.contains("auth") ||
-              lower == "pw" || lower == "jwt")) return false
+              lower.contains("pw") || lower.contains("jwt"))) return false
         // The word split below misreads mixed capitals ("APIkey" as "AP Ikey").
-        // "pw" and "jwt" are too short to look for inside a longer name. A Z-Wave S2 key keeps its digit ("zwaveS2Key").
-        if (lower ==~ /.*(?:(?:api|access|secret|private)key|passw(?:or)?d)|pw|jwt/) return true
+        if (lower ==~ /.*(?:(?:api|access|secret|private)key|passw(?:or)?d)/) return true
         String spaced = raw.replaceAll(/([a-z0-9])([A-Z])/, '$1 $2').replaceAll(/([A-Z]+)([A-Z][a-z])/, '$1 $2')
+        // The word split drops digits, so a Z-Wave S2 key ("zwaveS2Key") is matched before it.
         if (spaced.toLowerCase() ==~ /(?:.*[^a-z])?s2[ _.-]?keys?/) return true
-        List words = spaced.toLowerCase().split(/[^a-z]+/).findAll { part -> part }
+        // "WiFi" splits in two.
+        List words = spaced.toLowerCase().replaceAll(/wi[^a-z]*+fi/, "wifi").split(/[^a-z]+/).findAll { part -> part }
         Set metadata = ["count", "counter", "cnt", "expiry", "expires", "expire", "expired", "expiration", "time",
                         "timestamp", "date", "length", "len", "type", "enabled", "enable", "set", "required", "url",
-                        "uri", "endpoint", "timeout", "interval", "mode", "policy", "hint", "label", "name"] as Set
+                        "uri", "endpoint", "timeout", "interval", "mode", "policy", "hint", "label", "name", "user", "username"] as Set
         Set keyQualifiers = ["api", "access", "private", "auth", "client", "secret", "encryption", "signing", "shared",
                              "wifi", "wpa", "wep", "preshared", "network", "hmac"] as Set
         Set pinQualifiers = ["lock", "user", "access", "pass", "disarm", "arm", "alarm", "security", "unlock", "auth", "entry", "keypad", "door",
@@ -5624,7 +5626,7 @@ private boolean _appConfigSecretName(name) {
             boolean hit = w.contains("password") || w.contains("passwd") || w.contains("passphrase") ||
                 w.contains("passcode") || w.contains("pwd") || w.contains("apikey") || w.contains("privatekey") ||
                 w.contains("accesskey") || (w.contains("secret") && !w.startsWith("secretar")) ||
-                w.endsWith("token") || w.endsWith("tokens") || w.startsWith("credential") || w == "psk" || w == "psw" ||
+                w.endsWith("token") || w.endsWith("tokens") || w.startsWith("credential") || w in ["psk", "psw", "pw", "jwt"] ||
                 // A session cookie or bearer string is a live login ("hubSecurityCookie", "sessionId", "bearerAuth").
                 w.endsWith("cookie") || w.endsWith("cookies") || w == "session" || w == "sessions" || w.startsWith("bearer") ||
                 // An auth header or Basic auth string is a login too ("authHeader", "authorizationHeader", "basicAuth").

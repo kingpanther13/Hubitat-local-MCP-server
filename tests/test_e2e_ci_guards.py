@@ -208,18 +208,22 @@ def test_run_gate_status_reads_only_a_decided_gate(available, lane, expected_sta
     assert gate.count('echo "available=false" >> "$GITHUB_OUTPUT"\n            echo "lane=no-secret"') == 2
 
 
-@pytest.mark.parametrize("pr_input, resolved, labels, expected", [
-    ("", "", "", ("c" * 40, "success")),            # plain dispatch: the dispatched ref is what ran
-    ("7", "b" * 40, "", ("b" * 40, "success")),     # pr_number: the PR head the install resolved
-    ("7", "", "", ("d" * 40, "success")),           # pr_number + skip_install: the PR head, read live
-    ("7", "b" * 40, "e2e:skip", ("b" * 40, "pending")),
-    ("7x", "", "", None),                           # refused before any post
+@pytest.mark.parametrize("pr_input, resolved, labels, lane, skip_install, expected", [
+    ("", "", "", "full", "", ("c" * 40, "success")),            # plain dispatch: the dispatched ref is what ran
+    ("7", "b" * 40, "", "full", "", ("b" * 40, "success")),     # pr_number: the PR head the install resolved
+    ("7", "b" * 40, "e2e:skip", "full", "", ("b" * 40, "pending")),
+    # skip_install tested the code already on the hub, and a one-off ran a few tests: neither speaks for the PR.
+    ("7", "", "", "full", "true", ("c" * 40, "success")),
+    ("7", "b" * 40, "", "oneoff", "", ("c" * 40, "pending")),
+    ("7", "", "", "full", "", None),                            # no resolved head: nothing posted, no live read
+    ("7x", "", "", "full", "", None),                           # refused before any post
 ])
-def test_dispatch_gate_status_lands_on_the_tested_pr_head(pr_input, resolved, labels, expected, tmp_path):
+def test_dispatch_gate_status_lands_on_the_tested_pr_head(pr_input, resolved, labels, lane, skip_install, expected,
+                                                          tmp_path):
     workflow = (ROOT / ".github/workflows/hub-e2e.yml").read_text()
     step = workflow.split("      - name: Post e2e gate status\n", 1)[1].split("\n      - ", 1)[0]
     command = textwrap.dedent(step.split("        run: |\n", 1)[1])
-    values = {"steps.gate.outputs.available": "true", "steps.gate.outputs.lane": "full",
+    values = {"steps.gate.outputs.available": "true", "steps.gate.outputs.lane": lane,
               "steps.run_e2e.outcome": "success", "github.sha": "c" * 40, "github.repository": "owner/repo"}
     command = re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: values.get(m.group(1), ""), command)
     posted = tmp_path / "posted"
@@ -232,7 +236,8 @@ def test_dispatch_gate_status_lands_on_the_tested_pr_head(pr_input, resolved, la
 }}
 ''' + command
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True,
-                            env={**os.environ, "PR_INPUT": pr_input, "PR_HEAD_SHA_RESOLVED": resolved})
+                            env={**os.environ, "PR_INPUT": pr_input, "PR_HEAD_SHA_RESOLVED": resolved,
+                                 "SKIP_INSTALL": skip_install})
     if expected is None:
         assert result.returncode != 0 and not posted.exists()
         return

@@ -16680,6 +16680,7 @@ def updated() {}
             "wifiKey=fakeNk3x next80\nauthHeader: fakeNk4x next81\njwt=fakeNk5x next82\nbasicAuth: fakeNk6 next83\n"
             "Token abc=ABCDEFGHIJKLMNOP0123=Bearer fakeTok7abcdefghij1 next84\n"
             "[name:switch, value:on] authMode=away next85\n"
+            "[name:wifiKey, type:text, value:fakerowlettersonly words] next86\nmqttPw: fakerowpw next87\n"
             'lockCodes:{"1":{"name":"A","code":"fakeRv10"},"2":{"code":"fakeRv11",\n'
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
             r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
@@ -16827,7 +16828,7 @@ def updated() {}
                          '"mqttPass":"<redacted>","ledPin":"D2"} next75', "lockCodes:<redacted>",
                          "value:<redacted>] next78", "'value': '<redacted>'} next79", "wifiKey=<redacted> next80",
                          "authHeader: <redacted> next81", "jwt=<redacted> next82", "basicAuth: <redacted> next83",
-                         "Token <redacted> <redacted> next84"):
+                         "Token <redacted> <redacted> next84", "value:<redacted>] next86", "mqttPw: <redacted> next87"):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high",
                      "statusCode: 404", "if (token == null) next33",
@@ -16859,7 +16860,7 @@ def updated() {}
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
                        "4839215", "4839216", "4839217", "4839218",
                        "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme", "fakeCmf", "fakeCmg", "fakeCmh",
-                       "fakeCmi", "4839219", "fakeRv", "fakeRow", "fakeNk", "fakeTok7"):
+                       "fakeCmi", "4839219", "fakeRv", "fakeRow", "fakeNk", "fakeTok7", "fakerow"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

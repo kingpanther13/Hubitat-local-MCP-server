@@ -1016,24 +1016,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_INPUT: ${{ inputs.pr_number }}
+          SKIP_INSTALL: ${{ inputs.skip_install }}
         run: |
           SHA="${{ github.event.pull_request.head.sha }}"
           PR="${{ github.event.pull_request.number }}"
+          AVAIL="${{ steps.gate.outputs.available }}"
+          LANE="${{ steps.gate.outputs.lane }}"
           if [ -z "$PR" ] && [ -n "${PR_INPUT:-}" ]; then
-            # A dispatch with pr_number tested the PR head, not the dispatched ref. skip_install resolves no head.
             if ! printf '%s' "$PR_INPUT" | grep -qE '^[0-9]+$'; then
               echo "::error::pr_number must be numeric; gate status not posted."; exit 1
             fi
-            PR="$PR_INPUT"
-            SHA="${PR_HEAD_SHA_RESOLVED:-}"
-            [ -z "$SHA" ] && SHA="$(gh api "repos/${{ github.repository }}/pulls/$PR" --jq '.head.sha' || true)"
-            if ! printf '%s' "$SHA" | grep -qE '^[0-9a-f]{40}$'; then
-              echo "::error::could not resolve the head of PR $PR; gate status not posted."; exit 1
+            # Only a full run that installed the PR head speaks for the PR, on the head that install resolved.
+            # A skip_install or one-off dispatch tested other code or fewer tests: it posts on its own commit.
+            if [ "$LANE" = "full" ] && [ "${SKIP_INSTALL:-}" != "true" ]; then
+              PR="$PR_INPUT"
+              SHA="${PR_HEAD_SHA_RESOLVED:-}"
+              if ! printf '%s' "$SHA" | grep -qE '^[0-9a-f]{40}$'; then
+                echo "::error::the install resolved no head of PR $PR; gate status not posted."; exit 1
+              fi
+            else
+              echo "::notice::this dispatch did not run the full suite on PR $PR_INPUT's head; its status goes on the dispatched commit."
             fi
           fi
           [ -z "$SHA" ] && SHA="${{ github.sha }}"
-          AVAIL="${{ steps.gate.outputs.available }}"
-          LANE="${{ steps.gate.outputs.lane }}"
           SKIPPED=false; LABELS_OK=true
           if [ "$LANE" = "skipped" ]; then
             SKIPPED=true
