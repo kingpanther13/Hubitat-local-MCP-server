@@ -2317,7 +2317,7 @@ Configuration and lifecycle tools for the hub's radios. Radio reset, firmware fl
 ### hub_set_zigbee (configure the Zigbee radio: enable/disable, channel/power, radio settings, per-device ping)
 
 - Idempotent config, one operation per call; read current values first with hub_get_radio_details(radio='zigbee'). Disabling the radio strands every Zigbee device and is confirm-gated (confirm=true + backup <24h).
-- `channel` and `powerLevel` are whole numbers from the hub's own lists, `channels` and `powerLevels` in hub_get_radio_details(radio='zigbee') zigbeeData; when those lists can be read and are not empty, another value is refused before anything is sent (otherwise the values are sent unchecked).
+- `channel` and `powerLevel` are whole numbers from the hub's own lists, `channels` and `powerLevels` in hub_get_radio_details(radio='zigbee') zigbeeData; when those lists cannot be read the call is refused and nothing is sent; when they are not empty, another value is refused before anything is sent (an empty list sends the values unchecked).
 - **Channel changes** can drop devices that do not follow the new channel (they may need re-pairing); a channel/power update returns a `warning` describing the disruption.
 - **pingDevice** `{deviceId, enabled}` toggles keep-alive ping for one authorized device (deviceId is the numeric Hubitat device ID); with the allowlist bypass on, an unselected device is accepted too.
 - **Radio settings** (rebuildOnReboot / pingInactive) MERGE over current values -- an unspecified flag is preserved, so pass only the flag you intend to change.
@@ -2475,8 +2475,13 @@ def toolSetZigbee(args) {
             def value = args[name]
             if (!(value instanceof Integer || value instanceof Long)) throw new IllegalArgumentException("${name} must be a whole number, got: ${_radioEcho(value)}")
         }
-        // The hub lists the values it accepts (its Zigbee page offers only these); an unreadable list sends as before.
+        // The hub lists the values it accepts (its Zigbee page offers only these). A failed read refuses: an
+        // unchecked channel change can drop devices. An empty list still sends unchecked.
         def offered = _radioGetSafe("/hub/zigbeeDetails/json")
+        if (!(offered instanceof Map) || offered.error) {
+            return [success: false, radio: "zigbee", error: "The hub's Zigbee channel and power lists could not be read: ${offered instanceof Map ? offered.error : 'no details returned'}",
+                    note: "Nothing was sent. Retry; if it keeps failing, check hub_get_radio_details(radio='zigbee')."]
+        }
         for (String name in ["channel", "powerLevel"]) {
             def list = offered instanceof Map ? offered.get(name + "s") : null
             if (list instanceof List && list && !list.any { it?.toString() == args[name].toString() }) {

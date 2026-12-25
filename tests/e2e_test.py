@@ -3876,7 +3876,7 @@ class TestRunner:
                                   "channel must be a whole number, got: 'abc'")
         zdata = details.get("zigbeeData") if isinstance(details.get("zigbeeData"), dict) else {}
         channels, powers = zdata.get("channels"), zdata.get("powerLevels")
-        # Only when the hub lists both and lacks 27: an unreadable list would send the write.
+        # Only when the hub lists both and lacks 27; if the setter's own read fails it refuses, so nothing is sent.
         if isinstance(channels, list) and channels and 27 not in channels and isinstance(powers, list) and powers:
             self._expect_tool_refusal("hub_set_zigbee", {"channel": 27, "powerLevel": powers[0]},
                                       "The hub does not offer channel 27")

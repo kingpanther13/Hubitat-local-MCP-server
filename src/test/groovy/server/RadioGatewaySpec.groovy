@@ -1100,6 +1100,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "updateChannelAndPower passes channel + powerLevel as a query map"() {
         given:
         enableWrite()
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channels: [20], powerLevels: [8]]) }
         hubGet.register('/hub/zigbee/updateChannelAndPower') { p -> 'ok' }
 
         when:
@@ -1549,6 +1550,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         settingsMap.selectedDevices = [new TestDevice(id: 42)]
         hubGet.register('/device/fullJson/42') { JsonOutput.toJson([device: [id: 42]]) }
         hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, region: 'US', secureJoin: 1, longRangeChannel: 2]) }
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channels: [20], powerLevels: [8]]) }
         hubGet.register(path) { p -> reply }
 
         when:
@@ -1574,6 +1576,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "#label that gets no answer in time leaves the outcome unknown"() {
         given:
         hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, region: 'US', secureJoin: 1, longRangeChannel: 2]) }
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channels: [20], powerLevels: [8]]) }
         hubGet.register(path) { p -> throw new RuntimeException('Read timed out') }
 
         when:
@@ -3465,9 +3468,24 @@ class RadioGatewaySpec extends ToolSpecBase {
         hubGet.calls*.key.contains('/hub/zigbee/updateChannelAndPower?channel=25&powerLevel=12')
     }
 
-    def "hub_set_zigbee sends channel and powerLevel as before when the hub's lists cannot be read"() {
+    def "hub_set_zigbee refuses channel and powerLevel, sending nothing, when the hub's lists cannot be read"() {
         given:
         hubGet.register('/hub/zigbeeDetails/json') { p -> throw new FakeHttpException(500) }
+        hubGet.register('/hub/zigbee/updateChannelAndPower') { p -> 'ok' }
+
+        when:
+        def r = script.toolSetZigbee([channel: 27, powerLevel: 9])
+
+        then:
+        r.success == false
+        r.error.startsWith("The hub's Zigbee channel and power lists could not be read: ")
+        r.note.startsWith('Nothing was sent.')
+        !hubGet.calls.any { it.path == '/hub/zigbee/updateChannelAndPower' }
+    }
+
+    def "hub_set_zigbee sends channel and powerLevel unchecked when the hub's lists are empty"() {
+        given:
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([channel: 20, channels: [], powerLevels: []]) }
         hubGet.register('/hub/zigbee/updateChannelAndPower') { p -> 'ok' }
 
         when:
