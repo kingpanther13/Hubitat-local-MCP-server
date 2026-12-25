@@ -213,6 +213,31 @@ class ToolUpdatePackageSpec extends ToolSpecBase {
         ex.message.contains('ref is required')
     }
 
+    def "dryRun sent as #dryRun is refused, never run as a real deploy"() {
+        given:
+        enableDev()
+
+        when:
+        script.toolUpdatePackage([ref: 'main', dryRun: dryRun, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "dryRun must be true or false (got '${dryRun}')".toString()
+        atomicStateMap.packageDeployInFlight == null
+        runInCalls.isEmpty()
+
+        when:
+        def response = mcpDriver.callTool('hub_update_package', [ref: 'main', dryRun: dryRun, confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('dryRun must be true or false')
+        runInCalls.isEmpty()
+
+        where:
+        dryRun << ['true', 'false', 1]
+    }
+
     def "real run (non-dryRun) without confirm fails the backup/confirm gate before any write"() {
         given:
         enableDev()

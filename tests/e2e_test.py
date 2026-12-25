@@ -19563,6 +19563,8 @@ def updated() {}
         recompiles the running server mid-call (issue #237), which is exactly what the watchdog exists
         to drive; only the no-write dryRun is safe to exercise here.
         """
+        # dryRun sent as text is refused; confirm is left out so this call can never start a deploy.
+        self._expect_tool_refusal("hub_update_package", {"ref": "main", "dryRun": "true"}, "dryRun must be true or false")
         result = self.client.call_tool("hub_update_package", {"ref": "main", "dryRun": True})
         assert result.get("success") is True, f"dry-run did not succeed: {result}"
         assert result.get("dryRun") is True, f"dryRun flag not echoed: {result}"
