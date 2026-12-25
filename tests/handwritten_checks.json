@@ -2,6 +2,7 @@
  "hubitat-mcp-server.groovy": {
   "_appConfigIsSecretSetting | (t in [\"bool\", \"boolean\", \"enum\", \"mode\", \"time\", \"date\", \"button\", \"href\", \"hub\", \"icon\", \"color\"]": "copies-hub",
   "_appConfigQualifiedSuffix | (suffix in [\"pincodes\", \"pincode\", \"pins\", \"pin\", \"codes\", \"code\"]": "arg",
+  "_appConfigSecretName | !(next in [\"user\", \"username\"]": "arg",
   "_appConfigSecretName | (w in [\"auth\", \"authorization\"]": "arg",
   "_appConfigSecretName | (w in [\"code\", \"codes\"]": "arg",
   "_appConfigSecretName | (w in [\"pin\", \"pins\", \"pincode\", \"pincodes\"]": "arg",
