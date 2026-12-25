@@ -126,7 +126,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_update_mcp_settings',
             'hub_delete_captured_state',
             'hub_delete_logs',
-            'hub_create_backup', 'hub_call_gc',
+            'hub_create_backup',
             'hub_reboot', 'hub_shutdown', 'hub_delete_device',
             'hub_set_zwave', 'hub_set_zigbee',
             'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
@@ -179,7 +179,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_manage_code',          // install/update/delete code
             'hub_manage_devices',            // hub_call_device_command, hub_call_device_swap, hub_update_device
             'hub_manage_logs',               // hub_delete_logs, hub_set_log_level
-            'hub_manage_diagnostics',        // hub_call_gc, hub_delete_captured_state
+            'hub_manage_diagnostics',        // hub_delete_captured_state
             'hub_manage_radio',              // hub_set_zwave/zigbee, hub_call_zwave/zigbee/matter
             'hub_manage_files',              // hub_write_file, hub_delete_file
             'hub_manage_native_rules_and_apps', // create/update/delete/run native rules
@@ -269,7 +269,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
     def "gateway aggregation survives toggle-driven sub-tool hiding"() {
         // Smoke-tests the end-to-end path: the Write master OFF feeds getHiddenToolNames(),
         // which also filters gateway sub-tools. hub_manage_diagnostics is a mixed gateway --
-        // with every write sub-tool (hub_call_gc, hub_delete_captured_state)
+        // with its write sub-tool (hub_delete_captured_state)
         // hidden, its surviving read sub-tools relabel the gateway to read-only. The gateway
         // still appears (it keeps reads), proving the aggregation re-derives the label from the
         // visible sub-tools rather than the static config.
@@ -351,7 +351,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             // hub_set_variable(increment) adds again on a retry; a hub restore reboots again.
             'hub_set_variable', 'hub_restore_backup',
             'hub_create_backup',
-            'hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_call_gc',
+            'hub_reboot', 'hub_shutdown', 'hub_update_firmware',
             'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
             'hub_manage_virtual_device', 'hub_manage_mode',
             'hub_set_system_settings',
@@ -529,7 +529,6 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_delete_logs', 'hub_set_log_level',
             'hub_create_backup',
             'hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_delete_device',
-            'hub_call_gc',
             'hub_set_zwave', 'hub_set_zigbee',
             'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
             'hub_manage_virtual_device', 'hub_update_device', 'hub_create_device',

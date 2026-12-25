@@ -17506,19 +17506,6 @@ def updated() {}
             f"activeAlerts must list the hub's alerts: {redact_hub_payload(alerts, 'activeAlerts')}"
 
     @test("system_tools")
-    def test_force_garbage_collection(self) -> None:
-        result = self.client.call_tool("hub_manage_diagnostics", {
-            "tool": "hub_call_gc",
-        })
-        assert isinstance(result, dict), f"hub_call_gc returned {type(result)}"
-        assert "beforeFreeMemoryKB" in result, "Missing 'beforeFreeMemoryKB'"
-        assert "afterFreeMemoryKB" in result, "Missing 'afterFreeMemoryKB'"
-        assert "summary" in result, "Missing 'summary'"
-        # deltaKB should exist if both memory reads succeeded
-        if result["beforeFreeMemoryKB"] is not None and result["afterFreeMemoryKB"] is not None:
-            assert "deltaKB" in result, "Missing 'deltaKB'"
-
-    @test("system_tools")
     def test_get_memory_history_with_limit(self) -> None:
         """Verify limit parameter works (v0.9.0 fix for response-too-large)."""
         result = self.client.call_tool("hub_manage_diagnostics", {

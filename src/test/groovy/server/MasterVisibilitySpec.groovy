@@ -106,7 +106,7 @@ class MasterVisibilitySpec extends ToolSpecBase {
         served.collectEntries { key, text -> [(key): legacyWordsIn(text)] }.findAll { it.value } == [:]
         script.toolGetToolGuide('rules').success == false
         !script._resourceCatalog()*.uri.contains('hubitat://guide/rules')
-        script.guideSubSectionLookup('performance_diagnostics').content.contains('hub_call_gc')
+        script.guideSubSectionLookup('performance_diagnostics').content.contains('hub_get_metrics')
     }
 
     @spock.lang.Unroll
@@ -213,7 +213,7 @@ class MasterVisibilitySpec extends ToolSpecBase {
 
     def "a deny saved on a legacy name stays a picker option while the engine is hidden"() {
         given: 'the page saves only values it offers'
-        settingsMap.disabled_tools = ['hub_delete_custom_rule', 'hub_call_gc']
+        settingsMap.disabled_tools = ['hub_delete_custom_rule', 'hub_set_log_level']
         settingsMap.disabled_gateways = ['hub_manage_custom_rules']
 
         when:

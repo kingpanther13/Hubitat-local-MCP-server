@@ -15,7 +15,6 @@ import support.ToolSpecBase
  *
  * - toolGetHubPerformance   -> hub_get_metrics
  * - toolGetMemoryHistory    -> hub_get_memory_history
- * - toolForceGarbageCollection -> hub_call_gc
  * - toolDeviceHealthCheck   -> hub_get_device_health (incl. the Troubleshooting Center:
  *                              includeTroubleshooting, resolvedSinceHours; a call with no
  *                              option is refused, and the removed staleHours, includeHealthy
@@ -819,85 +818,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.entries == []
         result.summary.message.contains('No memory history')
         result.activeAlerts == [[key: 'HUB_LOW_MEMORY', message: 'Hub is low on memory']]
-    }
-
-    // -------- toolForceGarbageCollection --------
-
-    def "hub_call_gc throws when the Write master is disabled"() {
-        given: 'hub_call_gc is a write (not in getReadOnlyToolNames), so the Write master gates it'
-        settingsMap.enableWrite = false
-
-        when:
-        script.executeTool('hub_call_gc', [:])
-
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('Write tools are disabled')
-    }
-
-    def "hub_call_gc triggers GC and reports before/after"() {
-        given: 'two freeOSMemory reads pre + post, one forceGC between. pauseExecution is a no-op on the AppExecutor mock.'
-        settingsMap.enableRead = true
-        def beforeAfter = ['90000', '120000']
-        def idx = 0
-        hubGet.register('/hub/advanced/freeOSMemory') { params -> beforeAfter[idx++] }
-        def gcCalled = false
-        hubGet.register('/hub/forceGC') { params -> gcCalled = true; '' }
-
-        when:
-        def result = script.toolForceGarbageCollection([:])
-
-        then: 'both memory reads fired (tool must probe before AND after), and GC was triggered between'
-        idx == 2
-        gcCalled
-        result.beforeFreeMemoryKB == 90000
-        result.afterFreeMemoryKB == 120000
-        result.deltaKB == 30000
-        result.memoryReclaimed == true
-        result.summary.contains('90000KB → 120000KB')
-        result.summary.contains('+30000KB')
-    }
-
-    @spock.lang.Unroll
-    def "hub_call_gc via dispatch triggers GC and reports before/after (useGateways=#useGateways)"() {
-        given:
-        settingsMap.useGateways = useGateways
-        settingsMap.enableRead = true
-        def beforeAfter = ['90000', '120000']
-        def idx = 0
-        hubGet.register('/hub/advanced/freeOSMemory') { params -> beforeAfter[idx++] }
-        hubGet.register('/hub/forceGC') { params -> '' }
-
-        when:
-        def response = mcpDriver.callTool('hub_call_gc', [:])
-
-        then:
-        response.error == null
-        !response.result.isError
-        def inner = mcpDriver.parseInner(response)
-        idx == 2
-        inner.beforeFreeMemoryKB == 90000
-        inner.afterFreeMemoryKB == 120000
-        inner.deltaKB == 30000
-        inner.memoryReclaimed == true
-
-        where:
-        useGateways << [true, false]
-    }
-
-    def "hub_call_gc reports 'could not read' summary when memory probes fail"() {
-        given:
-        settingsMap.enableRead = true
-        hubGet.register('/hub/advanced/freeOSMemory') { params -> 'not a number' }
-        hubGet.register('/hub/forceGC') { params -> '' }
-
-        when:
-        def result = script.toolForceGarbageCollection([:])
-
-        then:
-        result.beforeFreeMemoryKB == null
-        result.afterFreeMemoryKB == null
-        result.summary.contains('could not read memory values')
     }
 
     // -------- toolDeviceHealthCheck --------

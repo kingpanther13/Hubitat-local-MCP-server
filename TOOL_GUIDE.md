@@ -973,10 +973,6 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - The response reports `maxLimit` (the retention cap) and, when near/at the cap, a `warning` field: "Approaching limit" within 4 slots of the cap, "At maximum capacity" once full (the next capture will evict the oldest).
 - **Cursor pagination:** page size 50. Omit the cursor for an unbounded list; for paging pass an empty string for the first page and iterate `nextCursor`.
 
-**hub_call_gc (force JVM garbage collection):**
-- Returns free memory before and after GC in KB (`beforeFreeMemoryKB`, `afterFreeMemoryKB`).
-- Reports the reclaimed amount as `deltaKB` plus a `memoryReclaimed` boolean (true when free memory increased); both are present only when both readings succeeded.
-
 ### hub_get_logs
 
 - `mode` is one Logs page tab or a list of them: locationEvents holds mode, HSM and variable changes, hubEvents reboots, backups and low memory. A list takes only arguments every listed tab accepts, and pageSize, which there also sets the MCP log's limit (50 rows per tab without it).

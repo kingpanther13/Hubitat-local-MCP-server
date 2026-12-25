@@ -1,4 +1,4 @@
-library(name: "McpDiagnosticsLib", namespace: "mcp", author: "kingpanther13", description: "Diagnostics + maintenance tool implementations (hub logs/performance/jobs/metrics/memory/radio/device-health/GC/Z-Wave repair/captured states) for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
+library(name: "McpDiagnosticsLib", namespace: "mcp", author: "kingpanther13", description: "Diagnostics + maintenance tool implementations (hub logs/performance/jobs/metrics/memory/radio/device-health/Z-Wave repair/captured states) for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
 // Radio-details dispatch helper. Extracted from the executeTool switch so the
 // case body is a plain method call: a bare `{ ... }` block right after a
@@ -2059,48 +2059,6 @@ def toolGetMemoryHistory(args) {
     return result
 }
 
-def toolForceGarbageCollection(args) {
-
-    // Read free memory before GC
-    def beforeKB = null
-    try {
-        beforeKB = hubInternalGet("/hub/advanced/freeOSMemory")?.trim() as Integer
-    } catch (Exception e) {
-        beforeKB = null
-    }
-
-    // Trigger garbage collection
-    hubInternalGet("/hub/forceGC")
-
-    // Brief pause to let GC complete
-    pauseExecution(1000)
-
-    // Read free memory after GC
-    def afterKB = null
-    try {
-        afterKB = hubInternalGet("/hub/advanced/freeOSMemory")?.trim() as Integer
-    } catch (Exception e) {
-        afterKB = null
-    }
-
-    def result = [
-        beforeFreeMemoryKB: beforeKB,
-        afterFreeMemoryKB: afterKB,
-        timestamp: formatTimestamp(now())
-    ]
-
-    if (beforeKB != null && afterKB != null) {
-        result.deltaKB = afterKB - beforeKB
-        result.memoryReclaimed = result.deltaKB > 0
-        result.summary = "GC complete: ${beforeKB}KB → ${afterKB}KB (${result.deltaKB > 0 ? '+' : ''}${result.deltaKB}KB)"
-    } else {
-        result.summary = "GC triggered but could not read memory values for comparison"
-    }
-
-    mcpLog("info", "server", "Forced GC: before=${beforeKB}KB, after=${afterKB}KB")
-    return result
-}
-
 // GET /hub/reliability/checkins is the Troubleshooting Center's only read; its other endpoints
 // (snooze, exclude, settings save, device test) change the hub and stay in the hub UI.
 private Map _troubleshootingCenter(Number resolvedSinceHours = null) {
@@ -3460,14 +3418,6 @@ def _getAllToolDefinitions_partDiagnostics() {
             ]
         ],
         [
-            name: "hub_call_gc",
-            description: "Force JVM garbage collection to reclaim memory. Non-destructive but may cause a brief pause.[[FLAT_TRIM]] Requires the Write master.[[/FLAT_TRIM]]",
-            inputSchema: [
-                type: "object",
-                properties: [:]
-            ]
-        ],
-        [
             name: "hub_set_zwave",
             description: "Configure the Z-Wave radio[[FLAT_TRIM]]: enable/disable it, set region and long-range channel, or switch between the legacy and Z-Wave JS stacks (reboots the hub)[[/FLAT_TRIM]]. Read current values with hub_get_radio_details(radio='zwave').[[FLAT_TRIM]] Requires Write master.[[/FLAT_TRIM]]",
             inputSchema: [
@@ -3646,7 +3596,6 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_delete_logs: [title: "Delete Logs", summary: "Clear the MCP log or the hub's past logs, delete scheduled jobs, or reset app or device runtime statistics."],
         hub_get_metrics: [title: "Get Hub Metrics", summary: "Hub metrics with CSV trend history."],
         hub_get_memory_history: [title: "Get Memory History", summary: "Free-memory and CPU-load history with summary stats."],
-        hub_call_gc: [title: "Force Garbage Collection", summary: "Force JVM garbage collection and report freed memory."],
         hub_get_device_health: [title: "Get Device Health", summary: "Read Troubleshooting Center findings, ping LAN hosts or the gateway, run traceroute/speedtest, or blink the hub LED."],
         hub_get_radio_details: [title: "Get Radio Details", summary: "Radio details, topology, node state, status, channel scan, SmartStart, firmware, Zigbee activity, Z-Wave backup jobs."],
         hub_set_zwave: [title: "Set Z-Wave Radio", summary: "Enable/disable the Z-Wave radio, set region and long-range channel, or switch to or from Z-Wave JS."],

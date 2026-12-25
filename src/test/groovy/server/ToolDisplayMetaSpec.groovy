@@ -144,21 +144,21 @@ class ToolDisplayMetaSpec extends ToolSpecBase {
         settingsMap.enableCustomRuleEngine = true
         (scriptStaticField('TOOL_SEARCH_INDEX') as Map).clear()
         Map meta = script.getToolDisplayMeta()
-        script.metaClass.getToolDisplayMeta = { -> meta + [hub_call_gc: (meta.hub_call_gc as Map) + [title: 'Force Garbage Collection Quokka']] }
+        script.metaClass.getToolDisplayMeta = { -> meta + [hub_call_destructive_ops: (meta.hub_call_destructive_ops as Map) + [title: 'Destructive Hub Ops Quokka']] }
 
         when: 'a query phrased like the friendly name, not the bare name'
-        def result = script.toolSearchTools([query: 'force garbage collection', maxResults: 5])
+        def result = script.toolSearchTools([query: 'destructive hub ops', maxResults: 5])
 
         then: 'the corpus was enriched with titles and the arcane bare name ranks'
         (scriptStaticField('TOOL_SEARCH_INDEX') as Map).corpus.every { it.title }
-        result.results*.tool.contains('hub_call_gc')
+        result.results*.tool.contains('hub_call_destructive_ops')
 
         and: 'results surface the friendly title alongside the bare name'
-        result.results.find { it.tool == 'hub_call_gc' }.title == 'Force Garbage Collection Quokka'
+        result.results.find { it.tool == 'hub_call_destructive_ops' }.title == 'Destructive Hub Ops Quokka'
 
         and: 'the TITLE itself is tokenized into the BM25 doc: "quokka" is only in the title'
         def corpus = (scriptStaticField('TOOL_SEARCH_INDEX') as Map).corpus
-        def idx = corpus.findIndexOf { it.name == 'hub_call_gc' }
+        def idx = corpus.findIndexOf { it.name == 'hub_call_destructive_ops' }
         idx >= 0
         (scriptStaticField('TOOL_SEARCH_INDEX') as Map).tokens[idx].contains('quokka')
     }
