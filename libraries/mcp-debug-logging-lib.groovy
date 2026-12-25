@@ -1025,7 +1025,7 @@ private String _bugReportScrubSecrets(String text) {
             }
             // pos stays: a name inside the hidden value may own a value that runs past it. A list or object holds its names.
             if (span != null) spans << span
-            if (span != null && "{[".contains(src.substring(span[0], span[0] + 1))) pos = Math.max(pos, span[1])
+            if (span != null && (src.startsWith("{", span[0]) || src.startsWith("[", span[0]))) pos = Math.max(pos, span[1])
         }
         // A lock's setCode takes the code as its second argument, in a call, a log line or a command's parameters.
         String second = /[\[(]\s*+[^,\[\]{}()\r\n]{0,32}+,\s*+/

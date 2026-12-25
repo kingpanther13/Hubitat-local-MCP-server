@@ -2788,6 +2788,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'pw: swordfish'                                                  | 'pw: <redacted>'
         'wifiKey: sunshinehouse'                                         | 'wifiKey: <redacted>'
         "[name:wifiKey, values:[a, b], value:abcdefgh]"                  | "[name:wifiKey, values:[a, b], value:<redacted>]"
+        'password:'                                                      | 'password:'
         "{'name':'apiKey','values':['a','b'],'value':'fakeRow6key'}"     | "{'name':'apiKey','values':['a','b'],'value':'<redacted>'}"
         // A value glued to a scheme word does not take the word and leave the token.
         'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'
