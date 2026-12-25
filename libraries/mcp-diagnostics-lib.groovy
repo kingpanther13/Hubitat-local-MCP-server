@@ -731,8 +731,8 @@ private Date _logsTimeArg(String name, value) {
     }
     def stamp = s =~ /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(\.\d{1,3})?(.*)$/
     if (!stamp.matches()) throw new IllegalArgumentException("Cannot parse ${name}='${s}': ${formats}")
-    // toDateTime cannot do this: probed live on 2.5.3.161, it throws on a time without a zone, which is how
-    // past rows give theirs, and rolls '2026-02-30' into March.
+    // toDateTime cannot do this (probed live on 2.5.3.161): it throws on a time without a zone, the form of a
+    // past row's time that callers pass back, and rolls '2026-02-30' into March.
     def strict = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
     strict.setLenient(false)
     String zone = stamp.group(4)
@@ -1307,7 +1307,7 @@ def toolDeleteLogs(args) {
     Map owner = ownerMatch.matches() ? [type: ownerMatch.group(1) == "dev" ? "device" : "app", id: ownerMatch.group(2) as Integer] : null
     if (owner) _requireJobOwnerAccess(owner.type as String, owner.id.toString(), jobId)
     if (args.confirm != true) throw new IllegalArgumentException("Deleting scheduled job ${jobId} needs confirm=true")
-    Map sent = _sendJobDelete(jobId, 30)
+    Map sent = _sendJobDelete(jobId, _budgetedRequestTimeoutS(now()))
     if (sent.state == "failed") {
         return [success: false, isError: true, jobId: jobId, error: sent.error,
                 note: "Check hub_get_logs(mode='scheduledJobs') before retrying: the job may already be gone."]
@@ -1470,9 +1470,9 @@ private Map _deleteHubLogData(String mode) {
             note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log, rebuilt from the past log, loses every entry written before that reboot: those from before the last app update or hub restart at its next read, if it has not been read since, and the rest at the next app update or hub restart."]
 }
 
-// The timeout for a hub request made t0 into a call. A call that runs in its own request (a 2025-11-25 client's,
-// or one the hub refused a worker for) gets what is left of the time budget, floored at 2 s (so it can overrun by up
-// to that) and capped at 10 s. A background worker, which nothing waits on, and an unbudgeted request get 30 s.
+// Seconds a hub request may take, t0 being when the call started. A call that runs in its own request (a 2025-11-25
+// client's, or one the hub refused a worker for) gets what is left of the time budget, at least 2 s (so it can overrun
+// by that much) and at most 10 s. A background worker, whose length no reply depends on, and a call with no budget get 30 s.
 private int _budgetedRequestTimeoutS(long t0) {
     if (mrtrWorkerSliceStartedAt != null) return 30
     long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()

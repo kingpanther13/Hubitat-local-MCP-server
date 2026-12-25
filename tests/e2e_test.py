@@ -17847,6 +17847,9 @@ def updated() {}
         assert older["entries"] and all((r.get("time") or r.get("name")) < newest_time for r in older["entries"]), \
             f"a cursor with no rows at {newest_time} returned one: {older['entries']}"
         # A relative since is fixed by the first page: a later page read after that window has moved still finds its rows.
+        for command in ("on", "off"):
+            self.client.call_tool("hub_call_device_command", {"deviceId": switch, "command": command, "includeState": False})
+        time.sleep(6.0)
         aged = past_page(since="20s", pageSize=1, fresh=True)
         assert aged.get("nextCursor"), f"the switch commands must leave 2+ rows in the last 20 s: {aged}"
         time.sleep(22.0)
@@ -21376,8 +21379,13 @@ def updated() {}
         stale = [r for r in self._read_past_logs() if (r.get("time") or "") <= mark]
         assert not stale, f"past-log rows dated at or before {mark} survived the delete: {stale[:5]}"
         # An empty log says it may only have stopped, not that the hub is quiet.
-        empty = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "limit": 1}})
-        assert empty.get("total") != 0 or "until it reboots" in str(empty.get("note")), f"an empty past log must carry the note: {empty}"
+        for _ in range(5):
+            empty = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "limit": 1}})
+            if empty.get("status") != "in_progress":
+                break
+            time.sleep(2)
+        assert isinstance(empty.get("total"), int), f"past logs after the delete: {empty}"
+        assert empty["total"] or "until it reboots" in str(empty.get("note")), f"an empty past log must carry the note: {empty}"
 
     def _read_past_logs(self, limit: int = 0) -> list:
         """The newest `limit` past-log rows (0 = every row), read page by page so no answer passes the

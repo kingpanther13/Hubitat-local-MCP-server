@@ -107,7 +107,7 @@ private Map _hubAlertsJson() {
         def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
         return (parsed instanceof Map && parsed.alertItems instanceof List) ? parsed : null
     } catch (Exception e) {
-        mcpLog("debug", "server", "/hub/alertsJson unavailable (${e.message}); using the hub data alert block")
+        mcpLog("warn", "server", "/hub/alertsJson unavailable (${e.message})")
         return null
     }
 }

@@ -983,7 +983,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "hub_get_logs keeps the first page's relative window on later #mode pages"() {
+    def "hub_get_logs keeps the first page's relative window on later #mode pages (#window)"() {
         given: 'four rows inside the last 2 minutes'
         long t = 1234567890000L
         def virtualNow = new java.util.concurrent.atomic.AtomicLong(t)
@@ -1001,21 +1001,21 @@ class ToolManageLogsSpec extends ToolSpecBase {
         def names = { Map page -> page.entries.collect { (it.message ?: it.name).toString()[-1] } }
 
         when: 'the second page is asked for 90 s after the first'
-        def first = script.toolGetHubLogs([mode: mode, since: '2m', until: '1s', cursor: '', pageSize: 2])
+        def first = script.toolGetHubLogs([mode: mode, cursor: '', pageSize: 2] + window)
         virtualNow.addAndGet(90000L)
-        def second = script.toolGetHubLogs([mode: mode, since: '2m', until: '1s', cursor: first.nextCursor, pageSize: 1])
-        def third = script.toolGetHubLogs([mode: mode, since: '2m', until: '1s', cursor: second.nextCursor, pageSize: 1])
+        def second = script.toolGetHubLogs([mode: mode, cursor: first.nextCursor, pageSize: 1] + window)
+        def third = script.toolGetHubLogs([mode: mode, cursor: second.nextCursor, pageSize: 1] + window)
 
         then:
         names(first) == ['4', '3']
-        first.nextCursor.endsWith("~${t - 120000L}~${t - 1000L}")
+        first.nextCursor.endsWith("~${window.since ? t - 120000L : ''}~${window.until ? t - 1000L : ''}")
         names(second) == ['2']
         second.matched == 4
         names(third) == ['1']
         !third.containsKey('nextCursor')
 
         where:
-        mode << ['past', 'locationEvents', 'hubEvents']
+        [mode, window] << [['past', 'locationEvents', 'hubEvents'], [[since: '2m', until: '1s'], [since: '2m'], [until: '1s']]].combinations()
     }
 
     def "hub_get_logs event cursor skips a later event that has the first page's newest time"() {
@@ -3573,6 +3573,39 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
         then: 'the next read is a new one and shows none of the deleted rows'
         next.entries == []
+
+        cleanup:
+        snapshots.clear()
+    }
+
+    def "hub_delete_logs mode=past while an earlier read is still loading: the next read shows no deleted row"() {
+        given: 'a read answers in_progress, then the past logs are deleted before its background fetch lands'
+        settingsMap.relayBudgetMs = 6000
+        script.metaClass._isCloudRequest = { -> true }
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> virtualNow.addAndGet(ms) })
+        boolean deleted = false
+        hubGet.register('/hub/advanced/deletePastLogs') { params -> 'done, reboot hub to restart logging' }
+        hubGet.register('/logs/past/json') { params ->
+            if (deleted) return '[]'
+            script.toolDeleteLogs([mode: 'past', confirm: true])
+            deleted = true
+            JsonOutput.toJson(['2026-09-06 12:00:01.000\tinfo\tapp|1|A|old line'])
+        }
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+
+        when:
+        def reader = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        def next = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
+        script.runNativeLogFetch(runInMillisCalls[-1][2].data as Map)
+        def last = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
+
+        then:
+        reader.status == 'in_progress'
+        next.status == 'in_progress'
+        last.entries == []
 
         cleanup:
         snapshots.clear()

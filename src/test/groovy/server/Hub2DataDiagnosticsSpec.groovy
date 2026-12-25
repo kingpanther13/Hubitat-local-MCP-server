@@ -173,6 +173,7 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         result.platformUpdate.note.toLowerCase().contains('unreadable')
         !result.containsKey('safeMode')
         !result.containsKey('healthAlerts')
+        result.activeAlerts == 'unavailable'
     }
 
     def "hub_get_info surfaces platformUpdate always, plus the MCP-app version check under appUpdate when includeAppUpdate=true"() {
