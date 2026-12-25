@@ -1314,6 +1314,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_list_captured_states via dispatch returns entries sorted newest-first (useGateways=#useGateways)"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.useGateways = useGateways
         atomicStateMap.capturedDeviceStates = [
             older: [devices: [[id: '1', name: 'D1']], timestamp: 1000L, deviceCount: 1],
@@ -1420,6 +1421,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_delete_captured_state via dispatch removes the specified entry (useGateways=#useGateways)"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.useGateways = useGateways
         atomicStateMap.capturedDeviceStates = [
             keep: [devices: [], timestamp: 1000L, deviceCount: 0],
@@ -1477,6 +1479,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_delete_captured_state delete-all via dispatch empties state and returns count (useGateways=#useGateways)"() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.useGateways = useGateways
         atomicStateMap.capturedDeviceStates = [
             a: [devices: [], timestamp: 1000L, deviceCount: 0],

@@ -44,16 +44,14 @@ Because the trigger is `pull_request_target`, the default branch's copy of the w
 ## Ephemeral hub E2E lane
 
 The [ephemeral hub lane](ephemeral-hub-e2e.md) runs the full E2E registry and the SDK
-conformance script against disposable test hubs that an external workflow boots for each
-run. It runs on every PR, forks included, without label gates, because the job that runs PR
-code holds no secrets; a first-time contributor's hub waits for a maintainer's approval. Automatic runs (PRs, pushes) test the `jvm` hub, which
-finishes in about ten minutes; the `os` hub kind is paused there and runs only on a manual dispatch
-with `include_os`. PR code runs only under `pull_request` in `hub-e2e-ephemeral.yml`; the
+conformance script against disposable test hubs that an external host boots for each
+run. It runs on every PR, forks included, without label gates, because nothing that runs PR
+code holds a secret; a first-time contributor's hub waits for a maintainer's approval. Automatic runs (PRs, pushes) test the `jvm` hub; the `os` hub kind is paused there and runs only on a manual dispatch
+with `include_os`. The hub host runs both scripts
+next to the hub, in a sandbox without a network, and returns scrubbed logs and a `results.json` that the test
+run, `hub-e2e-ephemeral.yml`, reports and gates on. The
 `pull_request_target` workflow `hub-e2e-ephemeral-request.yml` requests the hub from base code,
-so PR code never runs in the base branch's cache scope. By default the provider runs both scripts
-next to the hub and returns scrubbed logs and a `results.json` that the test run reports and gates
-on; `EPHEMERAL_RUN_SUITE: 'false'` in both workflows restores the test run driving the hub over the
-tunnel. `E2E_LANE=ephemeral` redacts hub
+so PR code never runs in the base branch's cache scope. `E2E_LANE=ephemeral` redacts hub
 identity from logs and registers the tests marked `ephemeral_only`.
 
 ## Additive hub-closer lanes
@@ -749,7 +747,7 @@ Local equivalents of the non-baseline lanes:
 - New Rule Machine e2e coverage goes into the matching existing per-concern rule test, and every test rule stays small: the classic wizard re-sends the whole rule page on each edit, so a rule that keeps growing trips the hub's per-app load limiter. Start another small rule test only when the scenario conflicts with an existing rule's state or is itself about creating or deleting a rule. That family treats a dropped relay response as a failure and re-runs the test once on a fresh rule; never soft-skip a wire-format assertion there.
 - A change to code a hub runs is tested live on a physical hub before merge. See [CONTRIBUTING.md](../CONTRIBUTING.md#live-testing-on-a-physical-hub).
 - Run the BAT scenarios in `tests/BAT-v2.md` that cover the changed behaviour and record the tested revision and results. Add or edit a scenario only when none covers the change. If the run is pending, say so: added scenarios and unit tests are not acceptance evidence.
-- The legacy rule engine is treated as off and its e2e and BAT coverage is frozen. Cover a fix for a bug a user reports there with unit tests.
+- Tests run with the legacy rule engine hidden, its default. Only a unit spec for that engine turns on the toggle it needs (`enableCustomRuleEngine` or `enableCustomRuleReadOnly`). The engine has no e2e or BAT coverage: cover a fix for a bug a user reports there with unit tests.
 - A protocol-layer change answers to the [conformance harness](#conformance-harness--official-mcp-tooling-as-the-referee), where the referee is the MCP authors' schemas and SDK, not our reading of the spec. Neither leg may skip.
 - While evaluating a tool, watch its error rate. Many invalid-argument errors usually mean the description is wrong, not the model.
 

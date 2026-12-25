@@ -104,7 +104,7 @@ private Map _appClonerRefused(String op, Exception failed, sourceAppId = null) {
 // that the direct call and the continuation slices both carry on from, or a refusal (success:false).
 private Map _appClonerStart(String op, Map args) {
     return { wrapped ->
-        requireDestructiveConfirm(args?.confirm as Boolean)
+        requireDestructiveConfirm(args?.confirm)
         boolean importing = op == "import"
         if (!importing && args?.appId == null) throw new IllegalArgumentException("appId is required")
         Map source = importing ? _appClonerReadUpload(args) : [id: normalizeRuleId(args.appId)]

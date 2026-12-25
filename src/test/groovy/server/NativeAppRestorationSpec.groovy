@@ -38,14 +38,14 @@ class NativeAppRestorationSpec extends ToolSpecBase {
         script.metaClass.hubInternalGet = { Object... args -> throw new AssertionError('Help must not read the hub') }
         when:
         def result = script.executeTool('hub_set_native_app', [:])
-        def guide = script.getToolGuideSections().set_native_app_reference
+        def guide = script._servedGuideSections().set_native_app_reference
         then:
         result.operations == ['create', 'update', 'form', 'group', 'set_type', 'config']
         result.usage.contains('set_native_app_reference')
         guide.contains('set_rule_reference')
         guide.contains('button_rule')
         !guide.contains('walkStep')
-        script.getToolGuideSections().set_rule_reference.contains('hub_set_native_app(operation:"form"')
+        script._servedGuideSections().set_rule_reference.contains('hub_set_native_app(operation:"form"')
     }
 
     def 'with writes off even its help is refused; the read-only guide still serves the reference'() {
@@ -57,7 +57,7 @@ class NativeAppRestorationSpec extends ToolSpecBase {
         then:
         def failure = thrown(IllegalArgumentException)
         failure.message.contains('Write tools are disabled')
-        script.getToolGuideSections().set_native_app_reference.contains('operation:"create"')
+        script._servedGuideSections().set_native_app_reference.contains('operation:"create"')
     }
 
     def 'a confirmed write still needs the Write master'() {

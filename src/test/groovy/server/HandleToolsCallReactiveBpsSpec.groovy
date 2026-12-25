@@ -255,6 +255,9 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
     // ---- _guideSectionForTool: the tool -> section map -------------------------
 
     def "_guideSectionForTool maps each write-tool family to its own section"() {
+        given:
+        settingsMap.enableCustomRuleReadOnly = true
+
         expect:
         script._guideSectionForTool('hub_set_rule') == 'set_rule_reference'
         script._guideSectionForTool('hub_set_visual_rule') == 'visual_rule_reference'
@@ -272,7 +275,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         script._guideSectionForTool('hub_set_zwave') == 'hub_admin_write_radios'
 
         and: "every mapping resolves to something hub_get_tool_guide actually serves"
-        def served = (script.getToolGuideSections().keySet() as Set) +
+        def served = (script._servedGuideSections().keySet() as Set) +
                      (script.getToolGuideSubSections().values().collectMany { it.keySet().toList() } as Set)
         ['hub_set_rule', 'hub_set_visual_rule', 'hub_create_custom_rule', 'hub_update_device',
          'hub_manage_virtual_device', 'hub_call_device_command', 'hub_clone_native_app',

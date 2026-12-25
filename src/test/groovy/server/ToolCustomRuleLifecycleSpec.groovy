@@ -414,6 +414,7 @@ class ToolCustomRuleLifecycleSpec extends ToolSpecBase {
     def "BUG-15: readonly mode does not block the hub_manage_custom_rules gateway (substring gate must not trip on the gateway name)"() {
         given: "readonly mode (Custom Rule Engine OFF + Read master ON), gateway mode"
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = true
         settingsMap.useGateways = true
 

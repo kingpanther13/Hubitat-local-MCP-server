@@ -2634,6 +2634,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         // (list + diagnostics folded into hub_get_custom_rule, which stays visible.)
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = true
         settingsMap.useGateways = false
 
@@ -2655,6 +2656,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         // no custom_* tools should appear.
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = false
         settingsMap.useGateways = false
 
@@ -2746,6 +2748,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         // the tool is reached via the top-level switch directly.
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = true
 
         when:
@@ -2767,6 +2770,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         // still appear in results.
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = true
         // stateMap is cleared by setup() so corpus rebuilds fresh this test
 
@@ -2790,6 +2794,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         // ANY custom_* tools -- the full set of 8 must be excluded from scoring.
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = false
 
         when: "searching for a query that would normally surface hub_get_custom_rule (list mode)"
@@ -2810,6 +2815,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         // and the Read master and points to the native Rule Machine alternative.
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = false
 
         when:
@@ -2831,6 +2837,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         // stopped at the central master gate before the custom-engine gate is reached.
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableRead = false
 
         when:

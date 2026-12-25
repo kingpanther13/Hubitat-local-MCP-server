@@ -2723,7 +2723,7 @@ def toolDeleteNativeApp(args) {
         if (_targetsThisApp([appId: appId])) {
             throw new IllegalArgumentException("hub_delete_native_app cannot target the MCP Rule Server app itself. Remove it or clear its state from its page under Apps in the hub's web UI.")
         }
-        requireDestructiveConfirm(args?.confirm as Boolean)
+        requireDestructiveConfirm(args?.confirm)
         boolean force = _booleanArg("force", args?.force)
         // An explicit null would otherwise read as omitted and delete the app the caller meant to keep.
         boolean stateOnly = _booleanArg("stateOnly", args.containsKey("stateOnly") && args.stateOnly == null ? "null" : args.stateOnly)

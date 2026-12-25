@@ -166,6 +166,7 @@ class ToolSearchToolsSpec extends ToolSpecBase {
 
         when: 'flip the engine OFF WITHOUT clearing the cache, then search again'
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         def offResult = script.toolSearchTools([query: 'custom rule create delete clone', maxResults: 25])
 
         then: 'the custom_* tool is now hidden (per-request visibility filter, NOT a cache rebuild)'
