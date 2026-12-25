@@ -649,7 +649,7 @@ def test_native_paged_readback_accepts_byte_bounded_pages_and_opaque_cursors():
         calls.append((section, cursor, limit))
         return _section_page(section, cursor, limit)
     document = asyncio.run(helpers.read_native_document_sections(fetch))
-    assert calls == [(section, cursor, 50) for section in ("conditions", "actions", "settings")
+    assert calls == [(section, cursor, 100) for section in ("conditions", "actions", "settings")
                      for cursor in ("", "opaque-part-two", "opaque-part-three")]
     assert list(document["conditions"]) == sorted(map(str, range(51)))
     assert [row["id"] for row in document["actions"]] == list(map(str, range(51)))

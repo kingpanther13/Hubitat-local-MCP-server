@@ -696,7 +696,7 @@ class BackupRetentionSpec extends ToolSpecBase {
 
     def 'the served guide states the file-copy cap the code keeps'() {
         expect: 'the guide is a fixed literal, so this pins it to FILE_BACKUP_COPIES'
-        script.getToolGuideSections().file_manager.contains("the newest ${scriptStaticField('FILE_BACKUP_COPIES')} copies of each file name are kept")
+        script._servedGuideSections().file_manager.contains("the newest ${scriptStaticField('FILE_BACKUP_COPIES')} copies of each file name are kept")
     }
 
     def 'the retention note states the one eviction rule'() {

@@ -403,7 +403,10 @@ def test_ephemeral_pr_code_runs_only_under_pull_request():
     assert "  pull_request:\n    types: [opened, synchronize, reopened]" in triggers and "pull_request_target" not in triggers
     assert set(jobs) == {"fast-ci", "request-hub", "e2e"}
     request, e2e = jobs["request-hub"], jobs["e2e"]
-    assert "github.event_name != 'pull_request'" in request and "contents: write" not in EPHEMERAL
+    assert "github.event_name != 'pull_request'" in request
+    # Only the request job writes: the ref through which the hub host finds the request.
+    assert EPHEMERAL.count("contents: write") == 1 and "      contents: write   # the request ref, refs/ci-runner/*\n" in request
+    assert "ephemeral_hub_mailbox.py" not in e2e
     assert "secrets." not in e2e and "environment:" not in EPHEMERAL and "allow-unsafe-pr-checkout" not in EPHEMERAL
     for gated in [request, e2e]:
         assert "    needs: fast-ci\n" in gated
@@ -435,18 +438,25 @@ INCLUDE_OS_INPUT = ("  workflow_dispatch:\n    inputs:\n      include_os:\n"
                     "        type: boolean\n        default: false\n")
 
 
-def test_ephemeral_mode_toggle_and_kind_matrix_agree_and_reach_the_script():
+def test_ephemeral_jvm_hub_comes_from_the_host_and_falls_back_to_the_provider():
+    assert "\nenv:\n  EPHEMERAL_RUN_SUITE: 'true'\n\n" in _jobs(EPHEMERAL)[0]
     for workflow, matrix in ((EPHEMERAL, KIND_MATRIX), (REQUEST, PR_KIND_MATRIX)):
-        head, jobs = _jobs(workflow)
-        assert "\nenv:\n  EPHEMERAL_RUN_SUITE: 'true'\n\n" in head and "EPHEMERAL_HUB_KIND" not in workflow
-        request = jobs["request-hub"]
+        request = _jobs(workflow)[1]["request-hub"]
         assert matrix in request and "    name: Request ephemeral hub (${{ matrix.kind }})\n" in request
-        # The key or consumer lookup, the dispatch and the cancel step take this job's kind; on PRs
-        # the provider's verdict does too.
-        verdict = 1 if workflow is REQUEST else 0
-        assert request.count("HUB_KIND: ${{ matrix.kind }}") == 3 + verdict and "RUN_SUITE: ${{ env.EPHEMERAL_RUN_SUITE }}" in request
-        # Exactly one relay per mode: the results, or the encrypted session (plus the suite-mode verdict).
-        assert request.count("env.EPHEMERAL_RUN_SUITE == 'true'") == 1 + verdict and request.count("env.EPHEMERAL_RUN_SUITE != 'true'") == 1
+        steps = dict(re.findall(r"      - name: (.*)\n((?:(?!      - ).*\n)*)", request))
+        provider = next(name for name, body in steps.items() if "request_ephemeral_hub.sh hub " in body)
+        order = ["Ask for a hub", "Wait for the results", "End the request", provider]
+        assert [name for name in steps if name in order] == order
+        assert request.index(f"name: {provider}") < request.index("name: ephemeral-hub-results-")
+        # Neither host step can fail the job, and the provider runs whenever they brought no result.
+        for name in order[:2]:
+            assert "        continue-on-error: true\n" in steps[name], name
+        assert "        if: steps.ask.outcome == 'success'\n" in steps["Wait for the results"]
+        assert "steps.results.outputs.passed == ''\n" in steps[provider] and "always()" not in steps[provider] and "cancelled()" not in steps[provider]
+        # The host's key reaches the two steps that ask; the request ends whatever happened, a cancel included, before the provider starts.
+        assert request.count("EPHEMERAL_HUB_KEY: ${{ secrets.EPHEMERAL_HUB_KEY }}") == 2 and all("secrets.EPHEMERAL_HUB_KEY }}" in steps[name] for name in order[:2])
+        assert "always()" in steps["End the request"] and "steps.ask.outcome != 'skipped'" in steps["End the request"]
+    assert "matrix.kind == 'jvm'" in dict(re.findall(r"      - name: (.*)\n((?:(?!      - ).*\n)*)", _jobs(EPHEMERAL)[1]["request-hub"]))["Ask for a hub"]
     e2e = _jobs(EPHEMERAL)[1]["e2e"]
     assert INCLUDE_OS_INPUT in _jobs(EPHEMERAL)[0]
     assert KIND_MATRIX in e2e and "    name: e2e (ephemeral hub, ${{ matrix.kind }})\n" in e2e
@@ -477,7 +487,8 @@ def test_ephemeral_request_workflow_never_runs_pr_code():
     assert "    permissions: {}\n" in jobs["approve"] and "secrets." not in jobs["approve"]
     assert "    needs: [gate, approve, fast-ci]\n" in jobs["publish"]
     assert "    needs: [gate, approve, fast-ci, publish]\n" in jobs["request-hub"]
-    assert "always()" not in jobs["request-hub"] and "needs.approve.result == 'success'" in jobs["request-hub"]
+    condition = jobs["request-hub"].split("    steps:\n", 1)[0]
+    assert "always()" not in condition and "needs.approve.result == 'success'" in condition
     # The fork head is published once, before either hub kind is requested.
     assert "publish_fork_bundle.sh" in jobs["publish"] and "publish_fork_bundle.sh" not in jobs["request-hub"]
     assert "matrix" not in jobs["publish"]
@@ -485,15 +496,15 @@ def test_ephemeral_request_workflow_never_runs_pr_code():
     assert "ref:" not in REQUEST and "allow-unsafe-pr-checkout" not in REQUEST
     assert "python tests/" not in REQUEST and "pip install" not in REQUEST and "cache" not in REQUEST
     assert "contents: write" in jobs["publish"]
-    assert "contents: write" not in jobs["request-hub"] and "contents: write" not in jobs["gate"]
+    assert "      contents: write   # the request ref, refs/ci-runner/*\n" in jobs["request-hub"] and "contents: write" not in jobs["gate"]
     assert jobs["request-hub"].count("secrets.PRIVATE_CI_TOKEN") == 3  # the provider dispatch, its verdict and its cancel
-    # The trusted verdict is posted from base code out of the provider run's conclusion.
+    # The trusted verdict is posted from base code out of the host's own answer or the provider run's conclusion.
     assert "request_ephemeral_hub.sh verdict" in jobs["request-hub"] and "statuses: write" in jobs["request-hub"]
-    assert "steps.hub.outputs.provider_run" in jobs["request-hub"]
+    assert "PASSED: ${{ steps.results.outputs.passed }}\n" in jobs["request-hub"] and "steps.hub.outputs.provider_run" in jobs["request-hub"]
     assert "openssl" not in REQUEST and "session-priv" not in REQUEST
     assert "request_ephemeral_hub.sh consumer" in jobs["request-hub"]
     run = "${{ steps.consumer.outputs.run_id }}-${{ steps.consumer.outputs.attempt }}-${{ matrix.kind }}"
-    assert f"ephemeral-hub-session-{run}\n" in REQUEST and f"ephemeral-hub-results-{run}\n" in REQUEST
+    assert f"ephemeral-hub-results-{run}\n" in REQUEST and "ephemeral-hub-session-" not in REQUEST
 
 
 def test_physical_e2e_waits_for_fast_ci():
@@ -748,7 +759,7 @@ bash "$SCRIPT" verdict ""
     assert result.returncode == 0, result.stdout + result.stderr
     posted = (tmp_path / "posted").read_text().splitlines()
     assert "state=failure" in posted and "context=Ephemeral e2e verdict (jvm)" in posted
-    assert any("no provider run" in line for line in posted)
+    assert "description=no jvm hub ran the suite to its end" in posted
 
 
 @pytest.mark.parametrize("run_id, unset, expected_desc", [
@@ -780,6 +791,31 @@ bash "$SCRIPT" verdict "$RUN_ID"
     assert posted.count("---") == 1, posted
     assert "state=failure" in posted and "context=Ephemeral e2e verdict (os)" in posted
     assert f"description={expected_desc}" in posted, posted
+
+
+@pytest.mark.parametrize("passed, state, description", [
+    ("true", "success", "the jvm hub's suite passed"),
+    ("false", "failure", "the jvm hub's suite did not pass"),
+])
+def test_ephemeral_verdict_posts_the_hosts_own_answer_first(passed, state, description, tmp_path):
+    script = '''
+gh() {
+  case "$1 $2" in
+    "run view") echo "should not look up a run" >&2; return 1 ;;
+    "api -X") [ "$GH_TOKEN" = status-token ] || return 1; printf '%s\\n' "$@" > "$STUB/posted" ;;
+    *) return 1 ;;
+  esac
+}
+export -f gh
+bash "$SCRIPT" verdict ""
+'''
+    env = {**os.environ, "STUB": str(tmp_path), "SCRIPT": str(ROOT / ".github/scripts/request_ephemeral_hub.sh"),
+           "GITHUB_REPOSITORY": "owner/repo", "HUB_KIND": "jvm", "PROVIDER": "", "PUBLIC_SHA": FORK_SHA,
+           "GH_TOKEN": "", "STATUS_TOKEN": "status-token", "PASSED": passed}
+    result = subprocess.run([_bash(), "-c", script], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    posted = (tmp_path / "posted").read_text().splitlines()
+    assert f"state={state}" in posted and f"description={description}" in posted
 
 
 @pytest.mark.parametrize("event, base, request_state, artifacts, outcome", [
@@ -821,8 +857,8 @@ def test_ephemeral_test_job_waits_for_its_own_session_or_a_skip_reason(event, ba
     ("pull_request", "7 completed success", "ephemeral-hub-results-100-2-os", "true", "ended"),  # another attempt's results
     ("pull_request", "7 completed success", "ephemeral-hub-results-100-1-jvm", "true", "ended"),  # the other kind's results
     ("push", "failure", "", "true", "ended"),
-    ("pull_request", "7 in_progress ", "", "true", "35 minutes"),
-    ("pull_request", "7 in_progress ", "", "false", "35 minutes"),
+    ("pull_request", "7 in_progress ", "", "true", "120 minutes"),
+    ("pull_request", "7 in_progress ", "", "false", "120 minutes"),
 ])
 def test_ephemeral_test_job_takes_provider_run_results(event, request_state, artifacts, run_suite, outcome, tmp_path):
     result, output, _ = _wait_for_hub(tmp_path, event, "present", request_state, artifacts, run_suite)

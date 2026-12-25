@@ -20,8 +20,9 @@ def toolSearchTools(args) {
     // fingerprint is memoized, so the hit path does no catalog work at all; when it must be
     // computed, the catalog is walked ONCE and handed to both the fingerprint and the rebuild.
     def allDefs = null
+    // The catalog differs with the legacy engine's visibility, so the memo names the one it describes.
     String corpusFp = TOOL_SEARCH_CORPUS_FP
-    if (corpusFp == null) {
+    if (!corpusFp?.startsWith(_toolMetadataKey("corpus") + "=")) {
         allDefs = getAllToolDefinitions()
         corpusFp = toolSearchCorpusFingerprint(allDefs)
         TOOL_SEARCH_CORPUS_FP = corpusFp
@@ -45,7 +46,7 @@ def toolSearchTools(args) {
     // Apply the SAME visibility filter that getToolDefinitions() uses so that
     // hub_search_tools never surfaces tools the LLM cannot actually invoke. Both
     // consume getHiddenToolNames() -- the single source of truth covering the
-    // Read/Write masters, the custom-engine mode, and the #114 advanced overrides --
+    // Read/Write masters, the legacy engine's toggles, and the #114 advanced overrides --
     // so the catalog and the search corpus cannot drift (this also closes the
     // pre-#113 gap where built-in-app-gated tools leaked into search).
     def searchHideByName = getHiddenToolNames()
@@ -131,7 +132,8 @@ def toolSearchTools(args) {
 // param keys, friendly titles, gateway summaries and search hints. Walks the same three
 // sources buildToolSearchCorpus does, folding each field into a 64-bit rolling hash rather
 // than materializing the ~98 KB concatenation of this catalog, and skipping the per-entry
-// regex tokenize and corpus map allocation. Returns the hash as a decimal String.
+// regex tokenize and corpus map allocation. Returns the catalog's
+// legacy-engine visibility and the hash.
 //
 // A hash admits collisions that exact string equality would not: two different catalogs can
 // in principle fold to the same value, and no field framing changes that. Accepted here --
@@ -169,7 +171,7 @@ def toolSearchCorpusFingerprint(List defs = null) {
     h = _fpField(h, bm25Tokenize(_bm25DocText(
         [name: 'hub_x-1', title: 'A_b', description: 'cd', params: 'ef', hints: 'gh',
          gateway: 'ij'])).join(','))
-    return Long.toString(h)
+    return "${_toolMetadataKey('corpus')}=${h}".toString()
 }
 
 // The exact text a corpus entry contributes to its tokens. Shared by the tokenize line and
@@ -303,7 +305,7 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
         return (apiDocs.platformApiPage != null) ? _platformApiPage(apiDocs.platformApiPage.toString(), cursor)
                                                     : _platformApiSearch(apiDocs.platformApiSearch.toString(), cursor)
     }
-    def sections = getToolGuideSections()
+    def sections = _servedGuideSections()
     def subSections = getToolGuideSubSections()
 
     if (section) {
@@ -313,7 +315,7 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
             // Sub-keys of an oversized parent (issue #392): advertise them on the parent's own
             // response so the next call can be the narrow one, without a trip to the schema.
             if (subSections.containsKey(key)) result.subSections = subSections[key].keySet().toList()
-            return _withGuidePage(result, _guideSectionServed(key, sections[key]), cursor)
+            return _withGuidePage(result, _guideSectionServed(key, sections.get(key)), cursor)
         }
         def sub = guideSubSectionLookup(key)
         if (sub) {

@@ -149,7 +149,7 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 
 ### Execution Loop Guard
 
-The rule engine has an automatic loop guard that detects infinite event loops (e.g., "when Switch A turns on, turn on Switch A"). If a rule fires too many times within a sliding window, it automatically:
+The legacy custom rule engine has an automatic loop guard that detects infinite event loops (e.g., "when Switch A turns on, turn on Switch A"). If a rule fires too many times within a sliding window, it automatically:
 1. Disables the rule
 2. Unsubscribes from all events
 3. Sends push notifications to configured devices
@@ -157,9 +157,9 @@ The rule engine has an automatic loop guard that detects infinite event loops (e
 
 The rule must be manually re-enabled after fixing the loop logic.
 
-Defaults: 30 executions within 60 seconds. Configurable in app settings.
+Defaults: 30 executions within 60 seconds. Configurable in app settings while that engine is shown.
 
-### Rule Deletion
+### Rule Deletion (legacy custom rules)
 
 - `hub_delete_custom_rule` auto-backs up the rule to File Manager before deletion
 - Backup format: `mcp_rule_backup_<name>_<timestamp>.json`
@@ -204,7 +204,7 @@ If MCP itself is broken:
 - **Make tool calls one at a time** - Wait for each call to return before sending the next; parallel calls are not supported, and parallel writes are refused once the write cap is full
 - **Tool results are capped at about 99KB on every connection** - Use pagination for large data
 - **Duration triggers max out at 2 hours** (7200 seconds)
-- **Captured states default to 20 max** (configurable 1-100)
+- **Legacy captured states default to 20 max** (configurable 1-100)
 - **Hub properties can throw on some firmware versions** - This is normal; the tools handle it gracefully
 
 ## Tool annotation hints

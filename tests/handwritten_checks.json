@@ -11,7 +11,7 @@
   "_appConfigSecretName | next in [\"word\", \"phrase\", \"code\", \"key\"]": "arg",
   "_appConfigSecretName | prev in [\"pin\", \"pins\"]": "arg",
   "_appStatusFlagsRead | it.name?.toString() in ['paused', 'stopped', 'private']": "copies-hub",
-  "_argCheckFrozen | name in [\"hub_manage_custom_rules\", \"hub_list_captured_states\", \"hub_delete_captured_state\"]": "frozen",
+  "_isLegacyEngineTool | name in [\"hub_manage_custom_rules\", \"hub_list_captured_states\", \"hub_delete_captured_state\"]": "frozen",
   "_backupUrlTarget | /(?i)^https?:\\/\\/([a-z0-9.-]+)(?::(\\d{1,5}))?(\\/[^?#]*)?(?:[?#].*)?$/": "reads-hub",
   "_backupUrlTarget | /0x[0-9a-f]*|\\d+/": "arg",
   "_backupUrlTarget | /\\.+/": "arg",
