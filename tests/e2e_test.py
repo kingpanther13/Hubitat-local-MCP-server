@@ -5318,8 +5318,8 @@ def updated() {}
             ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "label": "x"}, "confirm": True},
              "needs rootTopic, capabilities"),
             ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": "c",
-                             "relayCount": "two", "label": "x", "capabilities": ["Switch"]}, "confirm": True},
-             "relayCount must be a whole number"),
+                             "relayCount": 1, "label": "x", "capabilities": ["Switch"]}, "confirm": True},
+             "mqttImport has unknown keys: commandPrefix, relayCount"),
             ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": {"y": "z"}},
               "confirm": True}, "not in sourceIds: y"),
             ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"]}}, "confirm=true is required"),
@@ -5345,12 +5345,7 @@ def updated() {}
               "confirm": True}, "mqttImport rootTopic must be text"),
             ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "rootTopic": "t", "label": {"a": 1}, "capabilities": ["Switch"]},
               "confirm": True}, "mqttImport label must be text"),
-            ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": 5, "relayCount": 1,
-                             "label": "x", "capabilities": ["Switch"]}, "confirm": True}, "mqttImport commandPrefix must be text"),
             ({"mqttImport": {"type": "ha", "sourceKey": 7, "sourceIds": ["x"]}, "confirm": True}, "mqttImport sourceKey must be text"),
-            ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": "c",
-                             "relayCount": 1.5, "label": "x", "capabilities": ["Switch"]}, "confirm": True},
-             "relayCount must be a whole number"),
             ({"mqttRead": "x"}, "mqttRead must be an object"),
         ):
             self._expect_tool_refusal("hub_manage_devices", {"tool": "hub_create_device", "args": args}, needle)

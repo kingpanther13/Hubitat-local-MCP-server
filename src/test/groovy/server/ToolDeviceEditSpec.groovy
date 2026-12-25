@@ -668,7 +668,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
     private List stubMqtt(Object reply) {
         hubGet.register('/device/mqttImport/sourcesJson') { params -> MQTT_SOURCES }
         hubGet.register('/device/mqttImport/capabilitiesJson') { params -> '[{"name":"Switch","attributes":["switch"],"commands":["off","on"],"attributeDetails":[{"name":"switch","values":["on","off"],"defaultValueMappings":{"on":"ON","off":"OFF"}}],"optionalAttributes":[],"optionalAttributeDetails":[]}]' }
-        ['ha', 'zigbee', 'tasmota'].each { t -> hubGet.register("/device/mqttImport/${t}/detectedDevicesJson") { params -> '{"sourceKey":"s1","devices":[{"sourceId":"a","rootTopic":"t"},{"sourceId":"b","rootTopic":"u"}]}' } }
+        ['ha', 'zigbee', 'tasmota'].each { t -> hubGet.register("/device/mqttImport/${t}/detectedDevicesJson") { params -> '{"sourceKey":"s1","devices":[{"sourceId":"b","rootTopic":"u","commandPrefix":"cmnd/u","relayCount":1},{"sourceId":"a","rootTopic":"t","commandPrefix":"cmnd/t","relayCount":2}]}' } }
         def posts = []
         script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420, boolean isRetry = false ->
             posts << [path: path, body: new groovy.json.JsonSlurper().parseText(body)]
@@ -801,11 +801,9 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         [mqttImport: [type: 'zigbee', sourceKey: 's1', label: 'L'], confirm: true]             || 'needs rootTopic, capabilities'
         [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a']]]                          || 'confirm=true is required'
         [mqttImport: [type: 'ha', sourceKey: 'nope', sourceIds: ['a']], confirm: true]         || "Unknown MQTT sourceKey 'nope'"
-        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'cmnd', relayCount: 'two', label: 'L', capabilities: ['Switch']], confirm: true] || 'relayCount must be a whole number.'
-        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'cmnd', relayCount: 1.5, label: 'L', capabilities: ['Switch']], confirm: true]   || 'relayCount must be a whole number.'
+        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'other', relayCount: 1, label: 'L', capabilities: ['Switch']], confirm: true] || 'mqttImport has unknown keys: commandPrefix, relayCount'
         [mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: 't', label: [a: 1], capabilities: ['Switch']], confirm: true]  || 'mqttImport label must be text.'
         [mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: ['t'], label: 'L', capabilities: ['Switch']], confirm: true]  || 'mqttImport rootTopic must be text.'
-        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 5, relayCount: 1, label: 'L', capabilities: ['Switch']], confirm: true] || 'mqttImport commandPrefix must be text.'
         [mqttImport: [type: 'ha', sourceKey: 7, sourceIds: ['a']], confirm: true]               || 'mqttImport sourceKey must be text.'
         [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a'], labelsBySourceId: [a: 5]], confirm: true] || 'labelsBySourceId must be an object of sourceId to label text.'
         [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a'], labelsBySourceId: 'a'], confirm: true]    || 'labelsBySourceId must be an object of sourceId to label text.'
@@ -874,8 +872,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         where:
         type      | extra                                  || sent
         'zigbee'  | [:]                                    || [:]
-        'tasmota' | [commandPrefix: 'cmnd', relayCount: '2'] || [commandPrefix: 'cmnd', relayCount: 2]
-        'tasmota' | [commandPrefix: 'cmnd', relayCount: 2] || [commandPrefix: 'cmnd', relayCount: 2]
+        'tasmota' | [:]                                    || [commandPrefix: 'cmnd/t', relayCount: 2]
         'manual'  | [stateMappings: ['t/s': 'switch']]       || [stateMappings: ['t/s': 'switch'], stateValueMappings: [:], commandMappings: [:], commandPayloads: [:]]
     }
 
@@ -1131,7 +1128,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         where:
         type      | extra
         'zigbee'  | [:]
-        'tasmota' | [commandPrefix: 'cmnd', relayCount: 0]
+        'tasmota' | [:]
     }
 
     def "mqttImport creates nothing when the detected-device read fails"() {
@@ -1210,7 +1207,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         type      | args                                                                                                || wanted
         'zigbee'  | [rootTopic: 'typo', label: 'L', capabilities: ['Switch']]                                          || 'typo'
         'zigbee'  | [rootTopic: ' t ', label: 'L', capabilities: ['Switch']]                                           || ' t '
-        'tasmota' | [rootTopic: 'typo', label: 'L', capabilities: ['Switch'], commandPrefix: 'cmnd', relayCount: 1]    || 'typo'
+        'tasmota' | [rootTopic: 'typo', label: 'L', capabilities: ['Switch']]                                          || 'typo'
         'ha'      | [sourceIds: ['a', 'bogus']]                                                                         || 'bogus'
     }
 
