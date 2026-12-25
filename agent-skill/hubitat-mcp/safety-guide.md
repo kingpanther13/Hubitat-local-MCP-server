@@ -149,7 +149,7 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 
 ### Execution Loop Guard
 
-The rule engine has an automatic loop guard that detects infinite event loops (e.g., "when Switch A turns on, turn on Switch A"). If a rule fires too many times within a sliding window, it automatically:
+The legacy custom rule engine has an automatic loop guard that detects infinite event loops (e.g., "when Switch A turns on, turn on Switch A"). If a rule fires too many times within a sliding window, it automatically:
 1. Disables the rule
 2. Unsubscribes from all events
 3. Sends push notifications to configured devices
@@ -157,9 +157,9 @@ The rule engine has an automatic loop guard that detects infinite event loops (e
 
 The rule must be manually re-enabled after fixing the loop logic.
 
-Defaults: 30 executions within 60 seconds. Configurable in app settings.
+Defaults: 30 executions within 60 seconds. Configurable in app settings while that engine is shown.
 
-### Rule Deletion
+### Rule Deletion (legacy custom rules)
 
 - `hub_delete_custom_rule` auto-backs up the rule to File Manager before deletion
 - Backup format: `mcp_rule_backup_<name>_<timestamp>.json`
@@ -171,7 +171,7 @@ Defaults: 30 executions within 60 seconds. Configurable in app settings.
 ## File Manager Safety
 
 - `hub_write_file` auto-backs up existing file before overwriting
-- `hub_delete_file` takes a backup copy first when possible; a file that is itself a backup (`_backup_`, `mcp-backup-`, `mcp-rm-backup-`, `mcp-prerestore-` names) gets none. If the hub's load limiter refuses the backup download, the delete returns `success: false` and deletes nothing; retry in a moment. Otherwise, if the copy cannot be written or the content cannot be read, the delete still runs with a `warning`
+- `hub_delete_file` takes a backup copy first when possible; a file that is itself a backup (a name ending `_backup_<timestamp><ext>` or a name the server gives its own backups: `mcp-backup-<type>-<id>.groovy`, `mcp-prerestore-<type>-<id>.groovy`, `mcp-rm-backup-<ruleId>-<timestamp>.json`, `mcp_rule_backup_<name>_<timestamp>.json`, `mcp-backup-index.json` or `mcp-backup-index.corrupt-<timestamp>.json`; the first three can also carry `-<uuid>` before the extension) gets none. If the hub's load limiter refuses the backup download, the delete returns `success: false` and deletes nothing; retry in a moment. Otherwise, if the copy cannot be written or the content cannot be read, the delete still runs with a `warning`
 - Both require the Write master ON + confirm + a recent backup
 - File names must match `^[A-Za-z0-9_-][A-Za-z0-9._-]*$` (no spaces, no leading period)
 - Files persist on hub even if MCP is uninstalled
@@ -204,7 +204,7 @@ If MCP itself is broken:
 - **Make tool calls one at a time** - Wait for each call to return before sending the next; parallel calls are not supported, and parallel writes are refused once the write cap is full
 - **Tool results are capped at about 99KB on every connection** - Use pagination for large data
 - **Duration triggers max out at 2 hours** (7200 seconds)
-- **Captured states default to 20 max** (configurable 1-100)
+- **Legacy captured states default to 20 max** (configurable 1-100)
 - **Hub properties can throw on some firmware versions** - This is normal; the tools handle it gracefully
 
 ## Tool annotation hints

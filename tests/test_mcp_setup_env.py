@@ -42,7 +42,7 @@ if name == "hub_get_info":
         emit({"developerModeEnabled": "false"})
     else:
         emit({"developerModeEnabled": scenario == "already_on" or (root / "enabled").exists(),
-              "customRuleEngineEnabled": False})
+              "readEnabled": True})
 elif name == "hub_set_mcp_developer_mode":
     assert "https://watchdog.invalid/mcp" in args
     assert params["arguments"] == {"appId": "194", "enabled": True, "confirm": True}
@@ -64,7 +64,8 @@ elif name == "hub_create_backup":
     emit({"success": not (scenario == "mock_backup_refused" and params["arguments"].get("mock"))})
 elif name == "hub_manage_mcp":
     assert params["arguments"]["tool"] == "hub_update_mcp_settings"
-    assert params["arguments"]["args"]["settings"] == {"enableCustomRuleEngine": True, "useGateways": True}
+    assert params["arguments"]["args"]["settings"] == {
+        "enableCustomRuleEngine": False, "enableCustomRuleReadOnly": False, "useGateways": True}
     emit({"success": True})
 else:
     raise AssertionError(name)

@@ -11,7 +11,7 @@
   "_appConfigSecretName | next in [\"word\", \"phrase\", \"code\", \"key\"]": "arg",
   "_appConfigSecretName | prev in [\"pin\", \"pins\"]": "arg",
   "_appStatusFlagsRead | it.name?.toString() in ['paused', 'stopped', 'private']": "copies-hub",
-  "_argCheckFrozen | name in [\"hub_manage_custom_rules\", \"hub_list_captured_states\", \"hub_delete_captured_state\"]": "frozen",
+  "_isLegacyEngineTool | name in [\"hub_manage_custom_rules\", \"hub_list_captured_states\", \"hub_delete_captured_state\"]": "frozen",
   "_backupUrlTarget | /(?i)^https?:\\/\\/([a-z0-9.-]+)(?::(\\d{1,5}))?(\\/[^?#]*)?(?:[?#].*)?$/": "reads-hub",
   "_backupUrlTarget | /0x[0-9a-f]*|\\d+/": "arg",
   "_backupUrlTarget | /\\.+/": "arg",
@@ -79,6 +79,7 @@
   "_ruleSecretsMasked | /([?&;#])([^=&;\\s\"'<>#?]+)=([^&;\\s\"'<>#?]*)/": "reads-hub",
   "_ruleSecretsMasked | /[&\\s\"'<>#]/": "reads-hub",
   "_ruleSecretsMasked | /\\s/": "arg",
+  "_toolLogDetails | (reactiveToolName in ['hub_set_rule', 'hub_set_visual_rule', 'hub_get_visual_rule']": "arg",
   "_uiNavigationViolations | !(t in [\"textarea\", \"date\", \"time\", \"color\", \"bool\", \"enum\", \"mode\"]": "copies-hub",
   "_uiNavigationViolations | (t in [\"number\", \"decimal\"]": "copies-hub",
   "_uiNavigationViolations | meta?.type in [\"button\", \"menu\", \"file-text\", \"download-text\"]": "copies-hub",
@@ -125,20 +126,25 @@
   "toolGetAppConfig | (element in ['label', 'mode']": "copies-hub",
   "toolGetAppConfig | /[A-Za-z0-9_]+/": "arg",
   "toolGetSource | (!(type in [\"app\", \"driver\", \"library\"]": "arg",
+  "toolListApps | (!(scope in [\"instances\", \"types\"]": "arg",
   "toolListHubDrivers | (!(include in [\"user\", \"all\"]": "arg"
  },
  "libraries/mcp-dashboards-lib.groovy": {
+  "_buildDashboardConfigQuery | /(\\d+(,\\d+)*)?/": "arg",
   "_buildDashboardConfigQuery | k in [\"showEdit\", \"showNavigation\"]": "arg",
   "_createLegacyDashboard | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "_dashboardDeviceCsv | /\\d+/": "arg",
-  "_dashboardPublic | (k in [\"dashboardPin\", \"hsmPin\"]": "arg",
+  "_dashboardPublic | (k in [\"dashboardPin\", \"hsmPin\", \"modesPin\"]": "arg",
   "_dashboardTheme | (!(t in [\"legacy\", \"light\", \"dark\", \"auto\"]": "arg",
+  "_dashboardToggle | (!(v in [\"true\", \"false\"]": "arg",
   "_dashboardTypeArg | (!(t in [\"easy\", \"legacy\"]": "arg",
   "_fetchDashboardPinToken | /globalDashboardPinToken\\s*=\\s*['\"]([^'\"]+)['\"]/": "reads-hub",
+  "_layoutFieldsNotStored | (k in [\"tiles\", \"name\"]": "arg",
   "_legacyDashboardParentId | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "_legacyMintRequestToken | /javascriptRequestToken\\s*=\\s*[\"']([^\"']+)[\"']/": "reads-hub",
   "_requireDashboardId | /\\d+/": "arg",
-  "_updateDashboardLocked | !(k in [\"dashboardPin\", \"hsmPin\"]": "arg",
+  "_requireDashboardPins | /\\d{4}/": "arg",
+  "_updateDashboardLocked | !(k in [\"dashboardPin\", \"hsmPin\", \"localOnly\"]": "arg",
   "_warnUnauthorizedTileDevice | /\\d+/": "arg"
  },
  "libraries/mcp-debug-logging-lib.groovy": {
@@ -283,7 +289,8 @@
  },
  "libraries/mcp-files-lib.groovy": {
   "_filesRequireRootName | /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/": "arg",
-  "_filesValidFolder | /[A-Za-z0-9_\\/-]+/": "reads-hub"
+  "_filesValidFolder | /[A-Za-z0-9_\\/-]+/": "reads-hub",
+  "toolDeleteFile | /mcp-(backup|prerestore)-(app|driver|library)-\\d+${uuid}\\.groovy|mcp-backup-index(\\.corrupt-\\d{8}-\\d{6})?\\.json|mcp-rm-backup-\\d+-\\d{8}-\\d{6}(-\\d{3})?${uuid}\\.json|mcp_rule_backup_\\w+_\\d{8}-\\d{6}\\.json|.+_backup_\\d{8}-\\d{6}(-\\d{3})?(\\.[^.]*)?/": "arg"
  },
  "libraries/mcp-item-backups-lib.groovy": {
   "_downloadCloudBackup | (!(part in [\"database\", \"files\"]": "arg",
@@ -392,11 +399,10 @@
   "_rmPublicLocalVariable | /(?i)access_?token/": "arg",
   "_rmReplayConditionSlot | /^(.*?[A-Za-z])(_?)(\\d+)$/": "reads-hub",
   "_rmReplayConditionSlot | /^rCapab_(\\d+)$/": "reads-hub",
+  "_rmVisualRuleRow | /^Visual Rule Builder (1\\.0|2\\.0)$/": "reads-hub",
   "_rmWriteRuleSnapshotLocked | snapshot.appType in ['rule_machine', 'button_rule', 'visual_rule']": "arg",
-  "_vrbTogglePaused | (!(compiled?.ruleFormat in [\"vrb-graph\", \"vrb-classic\"]": "copies-hub",
   "toolRunRmRule | (!(action in [\"actions\", \"stop\", \"start\", \"pause\", \"resume\"]": "arg",
   "toolRunRmRule | (action in [\"pause\", \"resume\"]": "arg",
-  "toolRunRmRule | /.*\\s1(\\.\\d+)*/": "reads-hub",
   "toolRunRmRule | action in [\"stop\", \"start\"]": "arg"
  },
  "libraries/mcp-native-runtime-lib.groovy": {
@@ -437,16 +443,6 @@
   "_incrementHubVariable | (!(type in [\"integer\", \"bigdecimal\"]": "copies-hub"
  },
  "libraries/mcp-visual-rules-lib.groovy": {
-  "_vrb2Compose | (!(decisionType in [\"all\", \"any\"]": "copies-hub",
-  "_vrb2Decompose | it.type in [\"all\", \"any\"]": "copies-hub",
-  "_vrb2TypeNames | (node.kind in [\"trigger\", \"action\"]": "copies-hub",
-  "_vrb2Validate | !(type in [\"all\", \"any\"]": "copies-hub",
-  "_vrb2Validate | !(type in [\"triggerMerge\", \"branchMerge\"]": "copies-hub",
-  "_vrb2Validate | (!(kind in [\"trigger\", \"merge\", \"decision\", \"action\"]": "copies-hub",
-  "_vrbCreateChild | /\\/app\\/ruleBuilder20\\/(\\d+)/": "reads-hub",
-  "_vrbCreateChild | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
-  "_vrbListRules | /(\\d+\\.\\d+)\\s*$/": "reads-hub",
-  "_vrbParentNode | /[1-9][0-9]*/": "arg",
-  "_vrbValidateClassicShape | !(it in [\"whenNodes\", \"thenNodes\", \"elseNodes\"]": "arg"
+  "_vrbCreateChild | /\\/app\\/ruleBuilder20\\/(\\d+)/": "reads-hub"
  }
 }

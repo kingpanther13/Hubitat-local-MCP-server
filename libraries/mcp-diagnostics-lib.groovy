@@ -648,7 +648,7 @@ private Map _logsModeArgs() {
         scheduledJobs: jobs,
         runningJobs: jobs,
         hubActions: jobs,
-        mcp: ["level", "minLevel", "summary", "component", "ruleId", "pattern", "patterns", "patternMode", "limit", "cursor"],
+        mcp: ["level", "minLevel", "summary", "component"] + (_legacyEngineShown() ? ["ruleId"] : []) + ["pattern", "patterns", "patternMode", "limit", "cursor"],
         status: []
     ]
 }
@@ -2768,11 +2768,11 @@ def toolCallZwave(args) {
                             note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE, then save it with action='local_backup_download'.", response: resp]
                 case "local_backup_download":
                     if (!args.jobId) throw new IllegalArgumentException("local_backup_download requires jobId (the jobId from local_backup_create).")
-                    if (!args.confirm) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
+                    if (args.confirm != true) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
                     return _zwaveBackupDownload(args.jobId.toString())
                 case "local_backup_import":
                     if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
-                    if (!args.confirm) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
+                    if (args.confirm != true) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
                     return _zwaveBackupImport(args.backupUrl.toString())
                 case "local_backup_keys":
                     if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")

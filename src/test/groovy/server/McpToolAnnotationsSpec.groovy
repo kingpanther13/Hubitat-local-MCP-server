@@ -314,6 +314,9 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         // the per-tool retry-safety decision into code review. set/update/delete
         // writes converge on retry (idempotent); create/clone/import make another
         // one and invoke-style writes re-fire the action (non-idempotent).
+        given:
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def allWrites = (script.getAllToolDefinitions()*.name as Set) - script.getReadOnlyToolNames()
         def idempotent = script.getIdempotentWriteToolNames()
@@ -334,7 +337,6 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_set_rule_private_boolean',
             'hub_set_app_disabled',
             'hub_export_native_app',
-            'hub_delete_visual_rule',
             'hub_set_zwave', 'hub_set_zigbee',
             'hub_update_package',
             'hub_update_dashboard', 'hub_delete_dashboard'
@@ -541,7 +543,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_call_rule', 'hub_set_rule_private_boolean',
             'hub_set_rule', 'hub_set_native_app', 'hub_set_app_disabled', 'hub_clone_native_app',
             'hub_import_native_app', 'hub_delete_native_app', 'hub_export_native_app',
-            'hub_set_visual_rule', 'hub_delete_visual_rule',
+            'hub_set_visual_rule',
             'hub_create_dashboard', 'hub_update_dashboard', 'hub_delete_dashboard'
         ] as Set
 
@@ -562,6 +564,9 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         // sandbox_lint guard parses source TEXT; this pins the actual runtime
         // concatenation — a dropped `+ _partRooms()`, a chunk returning [], or a
         // duplicated chunk would corrupt the list while the source still scans clean.
+        given: 'every chunk, the legacy engine included'
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def names = script.getAllToolDefinitions()*.name
 
@@ -569,7 +574,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         names.size() == (names as Set).size()
 
         and: 'no chunk dropped — the full surface is present (bump on intentional add/remove)'
-        names.size() == 109
+        names.size() == 108
 
         and: 'sentinels from the first and last chunks survive the concatenation chain'
         names.contains('hub_list_devices')   // first chunk

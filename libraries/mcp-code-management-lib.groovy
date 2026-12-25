@@ -1,86 +1,72 @@
 library(name: "McpCodeManagementLib", namespace: "mcp", author: "kingpanther13", description: "App/driver/library code management tool implementations (list/source/install/update/delete, app config + pages, device dependents) for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
-def toolListHubApps(args) {
+// hub_list_apps: refuses a scope it does not know, and arguments the chosen scope ignores, before any hub read.
+def toolListApps(args) {
+    String scope = (args?.scope == null) ? "instances" : args.scope.toString()
+    if (!(scope in ["instances", "types"])) throw new IllegalArgumentException("scope must be 'instances' or 'types' (got '${scope}').")
+    _requireJsonBooleans(args, ["includeHidden"])
+    if (scope == "instances") return toolListInstalledApps(args)
+    // includeHidden=false is the declared default, which a client may fill in on every call.
+    def wrong = ["filter", "includeHidden"].findAll { args?.get(it) != null && !(it == "includeHidden" && args.get(it) == false) }
+    if (wrong) throw new IllegalArgumentException("${wrong.join(' and ')} appl${wrong.size() == 1 ? 'ies' : 'y'} only to scope='instances'. Call again without ${wrong.size() == 1 ? 'it' : 'them'}, or with scope='instances'.")
+    return toolListHubApps(args)
+}
 
-    def cursor = args?.cursor
-    def result = [:]
+// A quoted "false" is truthy and a quoted "true" is not == true, so a flag that is not a JSON boolean is refused.
+private void _requireJsonBooleans(args, List keys, String prefix = "") {
+    def bad = keys.find { args?.get(it) != null && !(args.get(it) instanceof Boolean) }
+    if (bad) throw new IllegalArgumentException("${prefix}${bad} must be a JSON boolean (true or false, unquoted), got '${args.get(bad)}'. Nothing was changed.".toString())
+}
+
+// Parsed JSON of a code list or a single code record. Throws with the reason when the hub answers nothing or not JSON.
+def _codeListJson(String path, Map query = null) {
+    def text = hubInternalGet(path, query)
+    if (!text) throw new RuntimeException("the hub returned an empty response")
     try {
-        // /hub2/userAppTypes is the Apps Code registry: every user code DEFINITION with its
-        // class id + usedBy, including child-app templates that have zero running instances.
-        // Its id semantics and completeness are relied on elsewhere (self-admin class-id
-        // resolution, HPM orphan detection), so it stays the primary source here. It omits
-        // `menu` and the built-in types entirely, so both are layered on from /hub2/appsList
-        // (the payload the Apps admin page itself loads) via _appTypeEnrichment().
-        def responseText = hubInternalGet("/hub2/userAppTypes")
-        if (responseText) {
-            def parsed = null
-            boolean notJson = false
-            // Narrow the catch to the parse itself -- a failure in enrichment/projection below is a
-            // real bug and must not masquerade as "Response was not JSON".
-            try {
-                parsed = new groovy.json.JsonSlurper().parseText(responseText)
-            } catch (Exception parseErr) {
-                // Response was not JSON - return what we can. apps=[] keeps the cursor
-                // block + downstream shape consistent so a paginating caller doesn't
-                // silently lose the pagination contract on a firmware shape drift.
-                result.apps = []
-                result.rawResponse = responseText?.take(2000)
-                result.source = "hub_api_raw"
-                result.note = "Response was not JSON. This endpoint may return HTML on your firmware version."
-                notJson = true
-            }
-            if (!notJson) {
-                if (parsed instanceof List) {
-                    def enrich = _appTypeEnrichment()
-                    def types = []
-                    // Community (user-installed) code definitions: system/isBuiltIn=false,
-                    // menu looked up from the appsList catalog (null when undeclared/unlisted).
-                    parsed.each { t -> if (t instanceof Map) types << _projectAppType(t, false, enrich) }
-                    // Built-in types never appear in the code registry; append them so a caller
-                    // can answer "community vs built-in" over ALL app types in one call.
-                    enrich.builtIn.each { t -> if (t instanceof Map) types << _projectAppType(t, true, enrich) }
-                    result.apps = types
-                    result.count = types.size()
-                    result.source = "hub_api"
-                    if (enrich.note) result.note = enrich.note
-                } else {
-                    // Unexpected non-array JSON shape: pass it through rather than guess.
-                    result.apps = parsed
-                    result.count = 0
-                    result.source = "hub_api"
-                    result.note = "/hub2/userAppTypes returned an unexpected (non-array) shape; passing it through unprojected. Hubitat firmware may have changed the endpoint format."
-                }
-            }
-        } else {
-            result.apps = []
-            result.note = "Empty response from hub API"
-        }
+        return new groovy.json.JsonSlurper().parseText(text)
     } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
-        // Fallback: return MCP child apps as the only apps we can enumerate
-        def childApps = getChildApps()
-        result.apps = childApps?.collect { ca ->
-            [id: ca.id.toString(), name: ca.getSetting("ruleName") ?: ca.label ?: "Unknown", type: "MCP Rule"]
-        } ?: []
-        result.count = result.apps.size()
-        result.source = "mcp_only"
-        result.note = "Hub internal API unavailable (${e.message}). Showing only MCP Rule Server apps. This may require Hub Security credentials or a firmware update."
+        throw new RuntimeException("the hub's answer was not JSON")
     }
+}
 
-    if (args?.nameFilter && result.apps instanceof List) {
-        result.apps = _nameFiltered(result.apps, args.nameFilter)
-        result.count = result.apps.size()
-    }
-    if (cursor != null && result.apps instanceof List) {
-        def paged = _paginateList(result.apps, cursor, 50, "hub_list_apps")
-        result.total = result.apps.size()
-        result.apps = paged.page
-        result.count = paged.page.size()
-        if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
-    }
+private Map _codeListFailure(String tool, String what, String reason) {
+    mcpLogError("hub-admin", "${tool} could not read ${what}: ${reason}")
+    return [success: false, error: "Could not read the ${what} from the hub: ${reason}.".toString(),
+            note: "Nothing was listed. Retry in a moment; if it keeps failing, check that the hub's web UI opens and shows its code pages."]
+}
 
-    mcpLog("info", "hub-admin", "Listed hub apps (source: ${result.source})")
+private Map _pagedList(Map result, String key, cursor, String tool) {
+    if (cursor == null) return result
+    def paged = _paginateList(result[key], cursor, 50, tool)
+    result.total = result[key].size()
+    result.put(key, paged.page)
+    result.count = paged.page.size()
+    if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
     return result
+}
+
+def toolListHubApps(args) {
+    // /hub2/userAppTypes is the Apps Code registry: every user code DEFINITION with its
+    // class id + usedBy, including child-app templates that have zero running instances.
+    // It omits `menu` and the built-in types entirely, so both are layered on from
+    // /hub2/appsList (the payload the Apps admin page itself loads) via _appTypeEnrichment().
+    def parsed
+    try {
+        parsed = _codeListJson("/hub2/userAppTypes")
+    } catch (Exception e) {
+        return _codeListFailure("hub_list_apps", "Apps Code list", e.message)
+    }
+    if (!(parsed instanceof List)) return _codeListFailure("hub_list_apps", "Apps Code list", "the answer was not a list")
+    def enrich = _appTypeEnrichment()
+    def types = []
+    parsed.each { t -> if (t instanceof Map) types << _projectAppType(t, false, enrich) }
+    // Built-in types never appear in the code registry; append them so a caller can answer
+    // "community vs built-in" over ALL app types in one call.
+    enrich.builtIn.each { t -> if (t instanceof Map) types << _projectAppType(t, true, enrich) }
+    if (args?.nameFilter) types = _nameFiltered(types, args.nameFilter)
+    def result = [apps: types, count: types.size()]
+    if (enrich.note) result.note = enrich.note
+    return _pagedList(result, "apps", args?.cursor, "hub_list_apps")
 }
 
 def _appTypeEnrichment() {
@@ -103,7 +89,7 @@ def _appTypeEnrichment() {
             if (parsed.userAppTypes instanceof List) catalog += parsed.userAppTypes
             else notes << "community app types are still listed (from the code registry) but without their menu tab"
             if (parsed.systemAppTypes instanceof List) catalog += parsed.systemAppTypes
-            else notes << "built-in (system) app types are omitted this call"
+            else notes << "built-in app types are missing from this list, so retry before concluding that one is absent"
             if (notes) out.note = "/hub2/appsList did not return a usable list this call; " + notes.join("; ") + "."
             catalog.each { e ->
                 if (e instanceof Map) {
@@ -117,13 +103,17 @@ def _appTypeEnrichment() {
             }
             if (parsed.systemAppTypes instanceof List) out.builtIn = parsed.systemAppTypes.findAll { it instanceof Map }
         } else {
-            out.note = "Built-in vs community split and menu tab unavailable this call: /hub2/appsList returned an unexpected shape. Community app types are listed without a menu tab."
+            out.note = _appTypeEnrichmentNote(txt ? "an unexpected shape" : "an empty response")
         }
     } catch (Exception e) {
-        out.note = "Built-in vs community split and menu tab unavailable this call (${e.message}). Community app types are listed without a menu tab."
-        mcpLog("warn", "hub-admin", "hub_list_apps could not enrich app types from /hub2/appsList: ${e.message}")
+        out.note = _appTypeEnrichmentNote(e.message)
     }
+    if (out.note) mcpLog("warn", "hub-admin", "hub_list_apps: ${out.note}")
     return out
+}
+
+private String _appTypeEnrichmentNote(String reason) {
+    return "Built-in app types are missing from this list and community types have no menu tab: the hub's app catalog could not be read (${reason}). Retry before concluding that a built-in app is absent.".toString()
 }
 
 def _projectAppType(Map t, boolean builtIn, Map enrich) {
@@ -166,228 +156,59 @@ def toolListHubDrivers(args) {
     // The full catalog is larger than the cloud relay's response cap, so include='all' always pages;
     // a call without a cursor gets page one.
     if (include == "all" && cursor == null) cursor = ""
-    def result = [:]
+    def drivers
     if (include == "all") {
-        // Full instantiable driver-type catalog -- built-in "system" + "virtual" + user
-        // drivers (the superset the device add/edit picker uses), vs the default "user"
-        // path which lists only user-installed driver types. Each id is the deviceTypeId
-        // consumed by hub_create_device; hub_manage_virtual_device(customDriver) instead
-        // takes the entry's namespace + name (both are in the include='all' projection).
+        // Full instantiable driver-type catalog -- built-in "system" + "virtual" + user drivers (the
+        // superset the device add/edit picker uses). Each id is the deviceTypeId hub_create_device takes;
+        // hub_manage_virtual_device(customDriver) takes the entry's namespace + name instead.
+        def parsed
         try {
-            def responseText = hubInternalGet("/device/drivers")
-            def parsed = responseText ? new groovy.json.JsonSlurper().parseText(responseText) : null
-            if (parsed?.drivers instanceof List) {
-                def projected = []
-                parsed.drivers.each { d ->
-                    if (d?.type == "dep" || d?.category == "Hidden") return
-                    def nm = d?.name?.toString() ?: ""
-                    def bucket = (d?.type == "usr") ? "user" : (nm.startsWith("Virtual") ? "virtual" : "system")
-                    projected << [id: d?.id?.toString(), name: nm, namespace: d?.namespace, bucket: bucket]
-                }
-                result.drivers = projected
-                result.count = projected.size()
-                result.source = "hub_api"
-            } else {
-                result.drivers = []
-                result.count = 0
-                result.rawResponse = responseText?.take(2000)
-                result.source = "hub_api_raw"
-                result.note = "Response was not the expected {drivers:[...]} shape; /device/drivers may differ on your firmware version."
-            }
+            parsed = _codeListJson("/device/drivers")
         } catch (Exception e) {
-            mcpLog("warn", "hub-admin", "hub_list_drivers include=all API call failed: ${e.message}")
-            result.drivers = []
-            result.count = 0
-            result.source = "unavailable"
-            result.note = "Hub internal API unavailable (${e.message}). This may require Hub Security credentials or a firmware update."
+            return _codeListFailure("hub_list_drivers", "driver catalog", e.message)
         }
-        result.include = "all"
+        if (!(parsed instanceof Map) || !(parsed.drivers instanceof List)) return _codeListFailure("hub_list_drivers", "driver catalog", "the answer had no driver list")
+        drivers = []
+        parsed.drivers.each { d ->
+            if (!(d instanceof Map) || d.type == "dep" || d.category == "Hidden") return
+            def nm = d.name?.toString() ?: ""
+            // The hub's own Add Device page files a system driver named "Virtual ..." under Virtual.
+            def bucket = (d.type == "usr") ? "user" : (nm.startsWith("Virtual") ? "virtual" : "system")
+            drivers << [id: d.id?.toString(), name: nm, namespace: d.namespace, bucket: bucket]
+        }
     } else {
         try {
-            def responseText = hubInternalGet("/hub2/userDeviceTypes")
-            if (responseText) {
-                try {
-                    def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-                    result.drivers = parsed
-                    result.count = parsed instanceof List ? parsed.size() : 0
-                    result.source = "hub_api"
-                } catch (Exception parseErr) {
-                    // Response was not JSON - return what we can. drivers=[] keeps the
-                    // cursor block + downstream shape consistent.
-                    result.drivers = []
-                    result.rawResponse = responseText?.take(2000)
-                    result.source = "hub_api_raw"
-                    result.note = "Response was not JSON. This endpoint may return HTML on your firmware version."
-                }
-            } else {
-                result.drivers = []
-                result.note = "Empty response from hub API"
-            }
+            drivers = _codeListJson("/hub2/userDeviceTypes")
         } catch (Exception e) {
-            mcpLog("warn", "hub-admin", "hub_list_drivers API call failed: ${e.message}")
-            result.drivers = []
-            result.count = 0
-            result.source = "unavailable"
-            result.note = "Hub internal API unavailable (${e.message}). This may require Hub Security credentials or a firmware update."
+            return _codeListFailure("hub_list_drivers", "Drivers Code list", e.message)
         }
-        result.include = "user"
+        if (!(drivers instanceof List)) return _codeListFailure("hub_list_drivers", "Drivers Code list", "the answer was not a list")
     }
-
-    if (args?.nameFilter && result.drivers instanceof List) {
-        result.drivers = _nameFiltered(result.drivers, args.nameFilter)
-        result.count = result.drivers.size()
-    }
-    if (cursor != null && result.drivers instanceof List) {
-        def paged = _paginateList(result.drivers, cursor, 50, "hub_list_drivers")
-        result.total = result.drivers.size()
-        result.drivers = paged.page
-        result.count = paged.page.size()
-        if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
-    }
-
-    mcpLog("info", "hub-admin", "Listed hub drivers (source: ${result.source})")
-    return result
+    if (args?.nameFilter) drivers = _nameFiltered(drivers, args.nameFilter)
+    return _pagedList([drivers: drivers, count: drivers.size(), include: include], "drivers", cursor, "hub_list_drivers")
 }
 
 def toolListLibraries(args) {
-
-    def cursor = args?.cursor
-    def result = [:]
+    def parsed
     try {
-        def responseText = hubInternalGet("/hub2/userLibraries")
-        if (responseText) {
-            try {
-                def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-                if (parsed instanceof List) {
-                    // Project to summaries -- omit each library's `source` (full Groovy) to keep
-                    // the list lean; read source via hub_get_source(type='library', id=N).
-                    result.libraries = parsed.collect { lib ->
-                        [id: lib.id?.toString(), name: lib.name, namespace: lib.namespace, version: lib.version]
-                    }
-                    result.count = result.libraries.size()
-                    result.source = "hub_api"
-                    // A library with no id can't be chained into hub_get_source -- surface it in a
-                    // note instead of silently shipping an unusable row under the hub_api all-clear.
-                    def noId = result.libraries.count { it.id == null }
-                    if (noId > 0) {
-                        result.note = "${noId} librar${noId == 1 ? 'y' : 'ies'} returned by the hub had no id and cannot be read via hub_get_source (possible firmware shape change)."
-                    }
-                } else {
-                    result.libraries = []
-                    result.count = 0
-                    result.rawResponse = responseText?.take(2000)
-                    result.source = "hub_api_raw"
-                    result.note = "Response was not a JSON array. This endpoint may return a different shape on your firmware version."
-                }
-            } catch (Exception parseErr) {
-                result.libraries = []
-                result.count = 0
-                result.rawResponse = responseText?.take(2000)
-                result.source = "hub_api_raw"
-                result.note = "Response was not JSON. This endpoint may return HTML on your firmware version."
-            }
-        } else {
-            result.libraries = []
-            result.count = 0
-            result.source = "unavailable"
-            result.note = "Empty response from hub API"
-        }
+        parsed = _codeListJson("/hub2/userLibraries")
     } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "hub_list_libraries API call failed: ${e.message}")
-        result.libraries = []
-        result.count = 0
-        result.source = "unavailable"
-        result.note = "Hub internal API unavailable (${e.message}). This may require Hub Security credentials or a firmware update."
+        return _codeListFailure("hub_list_libraries", "Libraries Code list", e.message)
     }
-
-    if (cursor != null && result.libraries instanceof List) {
-        def paged = _paginateList(result.libraries, cursor, 50, "hub_list_libraries")
-        result.total = result.libraries.size()
-        result.libraries = paged.page
-        result.count = paged.page.size()
-        if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
+    if (!(parsed instanceof List)) return _codeListFailure("hub_list_libraries", "Libraries Code list", "the answer was not a list")
+    // Summaries only: the source is read with hub_get_source(type='library', id=N).
+    def libraries = parsed.findAll { it instanceof Map }.collect { lib ->
+        def row = [id: lib.id?.toString(), name: lib.name, namespace: lib.namespace, version: lib.version,
+                   usedByAppTypes: lib.usedByAppTypes, usedByDeviceTypes: lib.usedByDeviceTypes]
+        if (lib.containsKey("lastModified")) row.lastModified = lib.lastModified
+        row
     }
-
-    mcpLog("info", "hub-admin", "Listed hub libraries (source: ${result.source})")
-    return result
-}
-
-def toolGetItemSource(String type, String idParam, args) {
-    def itemId = args[idParam]
-    if (!itemId) throw new IllegalArgumentException("${idParam} is required")
-
-    def maxChunkSize = 64000
-    def requestedOffset = args.offset ? args.offset as int : 0
-    def requestedLength = args.length ? Math.min(args.length as int, maxChunkSize) : defaultReadChunkChars()
-
-    def ajaxPath = (type == "app") ? "/app/ajax/code" : "/driver/ajax/code"
-
-    Map notFound = [success: false, (idParam): itemId, error: "No ${type} code with ID ${itemId} was found on the hub.".toString(),
-                    note: "Find the ${type} code ID with ${_codeListCall(type)} and call again.".toString()]
-    try {
-        def responseText
-        // The hub answers HTTP 500 for a driver ID that does not exist.
-        try { responseText = hubInternalGet(ajaxPath, [id: itemId]) } catch (Exception readError) {
-            if (type == "driver" && _httpStatusOf(readError) == 500) return notFound
-            throw readError
-        }
-        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-
-        // The hub answers success with no source for its own built-in code, and for an app ID that does not exist (id null).
-        if (!parsed.source) {
-            return parsed.id == null ? notFound :
-                [success: false, (idParam): itemId, error: "The hub returned no source for ${type} ID ${itemId}${parsed.name ? " (${parsed.name})" : ''}: it does not share the code of its built-in apps and drivers.".toString(),
-                 note: (type == 'app' ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
-                    "Only user-installed code can be read: hub_list_drivers lists the user drivers.")]
-        }
-        String fullSource = parsed.source
-        def totalLength = fullSource.length()
-
-        // For large sources, save full copy to File Manager so update can use sourceFile
-        def savedToFile = null
-        if (totalLength > maxChunkSize) {
-            def sourceFileName = "mcp-source-${type}-${itemId}.groovy"
-            try {
-                uploadHubFile(sourceFileName, fullSource.getBytes("UTF-8"))
-                savedToFile = sourceFileName
-                mcpLog("info", "hub-admin", "Saved full ${type} ID ${itemId} source to File Manager: ${sourceFileName} (${totalLength} chars)")
-            } catch (Exception saveErr) {
-                mcpLog("warn", "hub-admin", "Could not save ${type} source to File Manager: ${saveErr.message}")
-            }
-        }
-
-        // Extract the requested chunk
-        def endIndex = Math.min(requestedOffset + requestedLength, totalLength)
-        def chunk = (requestedOffset < totalLength) ? fullSource.substring(requestedOffset, endIndex) : ""
-        def hasMore = endIndex < totalLength
-
-        mcpLog("info", "hub-admin", "Retrieved ${type} ID ${itemId} source: ${totalLength} chars total, returning offset ${requestedOffset}..${endIndex}${hasMore ? ' (more available)' : ''}")
-
-        def result = [
-            success: true,
-            (idParam): itemId,
-            source: chunk,
-            version: parsed.version,
-            status: parsed.status,
-            totalLength: totalLength,
-            offset: requestedOffset,
-            chunkLength: chunk.length(),
-            hasMore: hasMore
-        ]
-        if (hasMore) {
-            result.nextOffset = endIndex
-            result.remainingChars = totalLength - endIndex
-            result.hint = "Call again with offset: ${endIndex} to get the next chunk."
-        }
-        if (savedToFile) {
-            result.sourceFile = savedToFile
-            result.sourceFileHint = "Full source saved to File Manager. Use hub_update_${type} with sourceFile: '${savedToFile}' to update without cloud size limits."
-        }
-        return result
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "Failed to get ${type} source", e)
-        return [success: false, error: "Failed to get ${type} source: ${e.message}"]
+    def result = [libraries: libraries, count: libraries.size()]
+    def noId = libraries.count { it.id == null }
+    if (noId > 0) {
+        result.note = "${noId} librar${noId == 1 ? 'y' : 'ies'} returned by the hub had no id and cannot be read with hub_get_source.".toString()
     }
+    return _pagedList(result, "libraries", args?.cursor, "hub_list_libraries")
 }
 
 // NOT private: list filters and response builders call it from inside closures, and a closure
@@ -976,20 +797,81 @@ private Map _appConfigSettingTypes(Integer appId, Map fetched = [:]) {
     return types
 }
 
-// Unified source reader for the hub_get_source tool: dispatches on type to the
-// shared app/driver helper (toolGetItemSource) or the library helper. The
-// public param is `id`; we map it to the per-type id the helpers expect.
+// hub_get_source: one reader for app, driver and library code. Apps and drivers use ajax/code, because each read
+// of /<type>/list/single/data/<id> keeps about the source's size in hub memory (measured: resources/hub2-source/README.md).
+// Libraries are read from that record: a library read keeps no hub memory, and ajax/code leaves out the namespace.
 def toolGetSource(args) {
-    def type = args.type
-    if (!(type in ["app", "driver", "library"])) {
-        throw new IllegalArgumentException("type is required and must be one of: app, driver, library")
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def run = {
+        String type = args?.type?.toString()
+        if (!(type in ["app", "driver", "library"])) throw new IllegalArgumentException("type is required and must be one of: app, driver, library")
+        String id = args?.id?.toString()?.trim()
+        if (!id?.isInteger() || id.toInteger() <= 0) throw new IllegalArgumentException("id must be a positive integer (got '${args?.id}').")
+        id = id.toInteger().toString()
+        int maxChunkSize = 64000
+        int requestedOffset = _intArg(args?.offset, "offset", 0, 0, Integer.MAX_VALUE)
+        int requestedLength = Math.min(_intArg(args?.length, "length", defaultReadChunkChars() as int, 1, Integer.MAX_VALUE), maxChunkSize)
+
+        String guide = " See ${_codeGuidePointer()}."
+        Map notFound = [success: false, type: type, id: id, error: "No ${type} code with ID ${id} was found on the hub.".toString(),
+                        note: "Find the ${type} code ID with ${_codeListCall(type)} and call again.${guide}".toString()]
+        def parsed
+        try {
+            parsed = type == "library" ? _codeListJson("/library/list/single/data/${id}") : [_codeListJson("/${type}/ajax/code", [id: id])]
+        } catch (Exception e) {
+            // The hub answers HTTP 500 for a driver ID that does not exist.
+            if (type == "driver" && _httpStatusOf(e) == 500) return notFound
+            mcpLogError("hub-admin", "hub_get_source could not read ${type} ${id}: ${e.message}", e)
+            return [success: false, type: type, id: id, error: "Could not read ${type} ID ${id} from the hub: ${e.message}.".toString(),
+                    note: "Nothing was read. Retry in a moment; if it keeps failing, check that the ${type}'s code page opens in the hub's web UI.${guide}".toString()]
+        }
+        def rec = (parsed instanceof List && parsed) ? parsed[0] : null
+        if (!(rec instanceof Map) || rec.id == null) return notFound
+        if (!rec.source) {
+            String named = rec.name ? " (${rec.name})" : ""
+            if (type == "library") {
+                return [success: false, type: type, id: id, error: "The hub returned no source for library ID ${id}${named}.".toString(),
+                        note: "Retry; if it stays empty, open the library in the hub's Libraries Code page.${guide}".toString()]
+            }
+            return [success: false, type: type, id: id,
+                    error: "The hub returned no source for ${type} ID ${id}${named}: it does not share the code of its built-in apps and drivers.".toString(),
+                    note: ((type == "app" ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
+                        "Only user-installed code can be read: hub_list_drivers lists the user drivers.") + guide).toString()]
+        }
+        String fullSource = rec.source.toString()
+        int totalLength = fullSource.length()
+
+        // Saved on the first chunk only, so a later chunk read never reverts an edit made to the file.
+        def savedToFile = null
+        def savedToFileError = null
+        if (totalLength > maxChunkSize && requestedOffset == 0) {
+            def sourceFileName = "mcp-source-${type}-${id}.groovy"
+            try {
+                uploadHubFile(sourceFileName, fullSource.getBytes("UTF-8"))
+                savedToFile = sourceFileName
+                mcpLog("info", "hub-admin", "Saved full ${type} ID ${id} source to File Manager: ${sourceFileName} (${totalLength} chars)")
+            } catch (Exception saveErr) {
+                savedToFileError = saveErr.message ?: saveErr.toString()
+                mcpLog("warn", "hub-admin", "Could not save ${type} source to File Manager: ${savedToFileError}")
+            }
+        }
+
+        Map chunk = _textChunk(fullSource, "source", requestedOffset, requestedLength)
+        mcpLog("info", "hub-admin", "Retrieved ${type} ID ${id} source: ${totalLength} chars total, returning ${chunk.chunkLength} from offset ${chunk.offset}${chunk.hasMore ? ' (more available)' : ''}")
+
+        def result = [success: true, type: type, id: id, version: rec.version] + chunk
+        if (rec.name) result.name = rec.name
+        if (rec.namespace) result.namespace = rec.namespace
+        if (savedToFile) {
+            result.sourceFile = savedToFile
+            result.sourceFileHint = "Full source saved to File Manager. Use hub_update_${type} with sourceFile: '${savedToFile}' to update without cloud size limits. Only a read at offset 0 rewrites this file; later chunk reads leave it as it is.".toString()
+        }
+        if (savedToFileError) {
+            result.sourceFileError = "Failed to auto-save full source to File Manager: ${savedToFileError}. Use chunked reads (offset/length) to retrieve the full source.".toString()
+        }
+        return result
     }
-    def id = (args.id != null) ? args.id : (type == "app" ? args.appId : (type == "driver" ? args.driverId : args.libraryId))
-    if (type == "library") {
-        return toolGetLibrarySource(args + [libraryId: id])
-    }
-    def idParam = (type == "app") ? "appId" : "driverId"
-    return toolGetItemSource(type, idParam, args + [(idParam): id])
+    return run()
 }
 
 private String _appInstanceCreateHint(Integer codeAppId, status) {
@@ -1344,7 +1226,8 @@ private Map _resolveCodeSource(args) {
     throw new IllegalArgumentException("One of 'source' (inline Groovy code), 'sourceFile' (File Manager filename), or 'importUrl' (URL the hub will fetch) is required")
 }
 
-private String _codeListCall(String type) {
+// NOT private: hub_get_source calls it from inside a closure.
+String _codeListCall(String type) {
     return [app: "hub_list_apps(scope='types')", driver: "hub_list_drivers", library: "hub_list_libraries"][type]
 }
 
@@ -1612,6 +1495,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
     // Validate source mode: exactly one of resave/sourceFile/source/importUrl. Tool schemas
     // advertise these as mutually exclusive, so the API boundary must reject the combination
     // rather than silently picking one via if/else precedence.
+    _requireJsonBooleans(args, ['resave', 'backup'])
     def modesSet = [args.resave, args.sourceFile, args.source, args.importUrl].count { it }
     if (modesSet == 0) {
         throw new IllegalArgumentException("One of 'source', 'sourceFile', 'importUrl', or 'resave' is required")
@@ -2086,6 +1970,7 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     // WITHOUT re-gating. OAuth-only is allowed (no source mode required).
     requireDestructiveConfirm(args.confirm)
     if (!args.appId) throw new IllegalArgumentException("appId is required")
+    if (!args.appId.toString().isInteger()) throw new IllegalArgumentException("appId must be an integer app code id (got '${args.appId}')".toString())
 
     def hasSourceMode = [args.resave, args.sourceFile, args.source, args.importUrl].count { it } > 0
     def result
@@ -2096,11 +1981,16 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
         result = [success: true, appId: args.appId.toString(), message: "OAuth settings updated (no source change)."]
     }
 
-    def oauthRes = _updateAppOAuth(args.appId, args.oauth)
+    // As a number: the hub reads "0163" as 163, so a padded id would pass the own-app check as text.
+    def oauthRes = _updateAppOAuth(args.appId.toString().toInteger(), args.oauth)
     result.oauth = oauthRes
     if (oauthRes.success != true) {
         result.success = false
-        if (hasSourceMode) result.partial = true   // source saved, OAuth leg failed
+        result.remove("message")
+        // The request may have reached the hub, so the text does not claim that nothing changed.
+        result.error = (hasSourceMode ? "The source was saved, but the OAuth change failed: ${oauthRes.error}" : oauthRes.error).toString()
+        result.note = [result.note, hasSourceMode ? "Do not send the source again: retry with oauth alone." : null, oauthRes.note].findAll().join(" ")
+        if (hasSourceMode) result.partial = true
     }
     return result
 }
@@ -2111,6 +2001,10 @@ private void _validateOAuthArg(oauth) {
     }
     List unknown = ((oauth as Map).keySet().collect { it.toString() } - ['enabled', 'clientId', 'clientSecret', 'refreshSecret']).sort()
     if (unknown) throw new IllegalArgumentException("Unknown oauth field${unknown.size() == 1 ? '' : 's'}: ${unknown.join(', ')}. Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.".toString())
+    _requireJsonBooleans(oauth, ['enabled', 'refreshSecret'], "oauth.")
+    ['clientId', 'clientSecret'].each { k ->
+        if (oauth[k] != null && !(oauth[k] instanceof String)) throw new IllegalArgumentException("oauth.${k} must be a string. Nothing was changed.".toString())
+    }
 }
 
 // Enable/configure OAuth on an app code definition via /app/updateOAuth (the UI's "Enable OAuth in
@@ -2120,101 +2014,113 @@ private void _validateOAuthArg(oauth) {
 // success:false) rather than submit empty creds and risk blanking a live client. Returns the
 // resulting clientId/clientSecret.
 private Map _updateAppOAuth(appId, oauth) {
-    // Self-protection: never alter the MCP server's OWN app OAuth -- the clientId/secret back the
-    // live /mcp access token, so changing them would break this very connection. Gated like the
-    // source self-update guard (Developer Mode required to override). Match BOTH the installed-INSTANCE
-    // id (app.id) AND the Apps Code CLASS id -- OAuth targets the class id, which differs from app.id,
-    // so an instance-id-only check would miss the real self-OAuth attempt.
-    boolean isSelf = false
-    def selfInstanceId = app?.id?.toString()
-    if (selfInstanceId != null && appId?.toString() == selfInstanceId) {
-        isSelf = true
-    } else {
-        def selfClassId = _resolveSelfAppClassId()
-        if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
-    }
-    if (isSelf && !settings.enableDeveloperMode) {
-        mcpLog("warn", "hub-admin", "hub_update_app: OAuth change to the MCP server's own app (id=${appId}) BLOCKED -- Developer Mode is off")
-        throw new IllegalArgumentException("hub_update_app refuses to change the MCP server's own OAuth (appId=${appId}) while Developer Mode is off -- its client id/secret back the live /mcp access token and changing them would break this connection. Enable Developer Mode to override.")
-    }
-
-    boolean enabled = (oauth.enabled != null) ? (oauth.enabled == true) : true
-    boolean refreshSecret = (oauth.refreshSecret == true)
-    String clientId = (oauth.clientId != null) ? oauth.clientId.toString() : null
-    String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
-    if (clientId == null || clientSecret == null) {
-        def cur = _readAppOAuthCreds(appId)
-        if (cur == null) {
-            // Read FAILED -- can't tell whether the app already has creds. Submitting empty would
-            // clobber existing ones, so refuse rather than risk blanking a live OAuth client.
-            return [success: false, error: "Could not read the app's current OAuth credentials to preserve them.",
-                    note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass clientId + clientSecret explicitly, or retry."]
-        }
-        if (clientId == null) clientId = cur.clientId?.toString() ?: ""
-        if (clientSecret == null) clientSecret = cur.clientSecret?.toString() ?: ""
-    }
-
-    try {
-        // Query MAP, not an embedded querystring: the platform client escapes an embedded '?'
-        // into the literal path and /app/updateOAuth is an EXACT route, so the embedded form
-        // 404s (see the _hubRequest guard). No manual URLEncoder here either -- the query map
-        // encodes the values, and pre-encoding them would double-encode.
-        def respText = hubInternalGet("/app/updateOAuth", [
-            id: appId.toString(),
-            oauthEnabled: enabled,
-            clientId: clientId,
-            clientSecret: clientSecret,
-            refreshSecret: refreshSecret
-        ], 30)
-        // Distinguish "the hub answered, and said no" from "that was not a hub answer at all",
-        // mirroring hubInternalPostJson's _unparseable split. An HTML body here is almost always a
-        // Hub Security login page, and telling the caller to add an oauth block for that is a
-        // wrong-diagnosis dead end.
-        def parsed = null
-        boolean unparseable = false
-        if (respText) {
-            try { parsed = new groovy.json.JsonSlurper().parseText(respText) }
-            catch (Exception parseErr) { unparseable = true }
-        }
-        if (parsed instanceof Map) {
-            if (parsed.success == true) {
-                return [success: true, enabled: enabled,
-                        clientId: parsed.clientId ?: (clientId ?: null),
-                        clientSecret: parsed.clientSecret ?: (clientSecret ?: null)]
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def run = {
+        // Self-protection: never alter the MCP server's OWN app OAuth -- the clientId/secret back the
+        // live /mcp access token, so changing them would break this very connection. Gated like the
+        // source self-update guard (Developer Mode required to override). Match BOTH the installed-INSTANCE
+        // id (app.id) AND the Apps Code CLASS id -- OAuth targets the class id, which differs from app.id,
+        // so an instance-id-only check would miss the real self-OAuth attempt.
+        boolean isSelf = false
+        def selfInstanceId = app?.id?.toString()
+        if (selfInstanceId != null && appId?.toString() == selfInstanceId) {
+            isSelf = true
+        } else {
+            def selfClassId = _resolveSelfAppClassId()
+            if (selfClassId == null && !settings.enableDeveloperMode) {
+                throw new IllegalArgumentException("hub_update_app cannot verify that appId ${appId} is not the MCP server's own app: the server's Apps Code class id could not be resolved. The OAuth settings were not changed. Retry when the app-code list is available.")
             }
-            // Surface the hub's own error text from a structured failure rather than a generic message.
-            if (parsed.error || parsed.message) {
-                return [success: false, error: (parsed.error ?: parsed.message)?.toString(), response: respText?.take(300),
-                        note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
+            if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
+        }
+        if (isSelf && !settings.enableDeveloperMode) {
+            mcpLog("warn", "hub-admin", "hub_update_app: OAuth change to the MCP server's own app (id=${appId}) BLOCKED -- Developer Mode is off")
+            throw new IllegalArgumentException("hub_update_app refuses to change the MCP server's own OAuth (appId=${appId}) while Developer Mode is off -- its client id/secret back the live /mcp access token and changing them would break this connection. Enable Developer Mode to override.")
+        }
+
+        boolean enabled = (oauth.enabled != null) ? (oauth.enabled == true) : true
+        boolean refreshSecret = (oauth.refreshSecret == true)
+        String clientId = (oauth.clientId != null) ? oauth.clientId.toString() : null
+        String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
+        if (clientId == null || clientSecret == null) {
+            def cur = _readAppOAuthCreds(appId)
+            if (cur?.missing) {
+                return [success: false, error: "No app code with ID ${appId} was found on the hub.".toString(),
+                        note: "Find the app code ID with ${_codeListCall("app")} and call again. See ${_codeGuidePointer()}.".toString()]
             }
+            if (cur == null) {
+                // Read FAILED -- can't tell whether the app already has creds. Submitting empty would
+                // clobber existing ones, so refuse rather than risk blanking a live OAuth client.
+                return [success: false, error: "Could not read the app's current OAuth credentials to preserve them.",
+                        note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass clientId + clientSecret explicitly, or retry."]
+            }
+            if (clientId == null) clientId = cur.clientId?.toString() ?: ""
+            if (clientSecret == null) clientSecret = cur.clientSecret?.toString() ?: ""
         }
-        if (unparseable) {
-            return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
-                    note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
+
+        try {
+            // Query MAP, not an embedded querystring: the platform client escapes an embedded '?'
+            // into the literal path and /app/updateOAuth is an EXACT route, so the embedded form
+            // 404s (see the _hubRequest guard). No manual URLEncoder here either -- the query map
+            // encodes the values, and pre-encoding them would double-encode.
+            def respText = hubInternalGet("/app/updateOAuth", [
+                id: appId.toString(),
+                oauthEnabled: enabled,
+                clientId: clientId,
+                clientSecret: clientSecret,
+                refreshSecret: refreshSecret
+            ], 30)
+            // Distinguish "the hub answered, and said no" from "that was not a hub answer at all",
+            // mirroring hubInternalPostJson's _unparseable split. An HTML body here is almost always a
+            // Hub Security login page, and telling the caller to add an oauth block for that is a
+            // wrong-diagnosis dead end.
+            def parsed = null
+            boolean unparseable = false
+            if (respText) {
+                try { parsed = new groovy.json.JsonSlurper().parseText(respText) }
+                catch (Exception parseErr) { unparseable = true }
+            }
+            if (parsed instanceof Map) {
+                if (parsed.success == true) {
+                    return [success: true, enabled: enabled,
+                            clientId: parsed.clientId ?: (clientId ?: null),
+                            clientSecret: parsed.clientSecret ?: (clientSecret ?: null)]
+                }
+                // Surface the hub's own error text from a structured failure rather than a generic message.
+                if (parsed.error || parsed.message) {
+                    return [success: false, error: (parsed.error ?: parsed.message)?.toString(), response: respText?.take(300),
+                            note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled. If the hub did not find the app, get its ID from ${_codeListCall("app")}.".toString()]
+                }
+            }
+            if (unparseable) {
+                return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
+                        note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
+            }
+            if (!respText) {
+                return [success: false, error: "/app/updateOAuth returned an empty body",
+                        note: "The request reached the hub but produced no answer, so the change may have landed: check the app's OAuth settings on its code page before retrying."]
+            }
+            return [success: false, error: "/app/updateOAuth did not report success", response: respText?.take(300),
+                    note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "OAuth update failed", e)
+            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id and Hub Security credentials too."]
         }
-        if (!respText) {
-            return [success: false, error: "/app/updateOAuth returned an empty body",
-                    note: "The request reached the hub but produced no answer -- retry; if it persists, check Hub Security credentials."]
-        }
-        return [success: false, error: "/app/updateOAuth did not report success", response: respText?.take(300),
-                note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "OAuth update failed", e)
-        return [success: false, error: "OAuth update failed: ${e.message}", note: "Check the app id and Hub Security credentials."]
     }
+    return run()
 }
 
 // Read an app code definition's current OAuth client id/secret from the app-detail JSON
 // (/app/list/single/data/<id> returns [{...oauthClientId, oauthClientSecret...}]). Used to preserve
-// existing creds on re-enable. Returns a Map {clientId, clientSecret} (values may be null for a fresh
-// app) on a SUCCESSFUL read, or NULL if the detail could not be read. The caller MUST distinguish
-// these: "fresh app, no creds yet" (send empty -> hub generates) vs "read failed, don't know" (refuse
-// to submit empty, which would clobber an already-enabled app's live creds). No other read returns
+// existing creds on re-enable. Three answers, which the caller must keep apart:
+//   {clientId, clientSecret}: read; null values are a fresh app, so send empty and the hub generates them
+//   {missing: true}: the hub has no app with this id
+//   null: the read failed, so refuse rather than blank an enabled app's live creds. No other read returns
 // the creds; the hub compiles the whole app to answer this one, so only an OAuth change makes it.
 private _readAppOAuthCreds(appId) {
     try {
         def txt = hubInternalGet("/app/list/single/data/${java.net.URLEncoder.encode(appId.toString(), 'UTF-8')}", null, 30)
         def d = txt ? new groovy.json.JsonSlurper().parseText(txt) : null
+        if (d instanceof List && !d) return [missing: true]   // the hub's answer for an id it does not have
         def o = (d instanceof List && d) ? d[0] : (d instanceof Map ? d : null)
         if (!(o instanceof Map)) return null   // unreadable / unrecognized shape -- NOT "no creds"
         return [clientId: o.oauthClientId, clientSecret: o.oauthClientSecret]
@@ -2435,87 +2341,6 @@ def toolDeleteItem(args) {
     }
 }
 
-def toolGetLibrarySource(args) {
-    def libraryId = args.libraryId
-    if (!libraryId) throw new IllegalArgumentException("libraryId is required")
-    if (!libraryId.toString().isInteger() || libraryId.toString().toInteger() <= 0) throw new IllegalArgumentException("libraryId must be a positive integer (got: '${libraryId}')")
-
-    def maxChunkSize = 64000
-    def requestedOffset = args.offset ? args.offset as int : 0
-    def requestedLength = args.length ? Math.min(args.length as int, maxChunkSize) : defaultReadChunkChars()
-
-    try {
-        def responseText = hubInternalGet("/library/list/single/data/${libraryId}")
-        if (!responseText) return [success: false, error: "Empty response from hub for library ${libraryId}"]
-
-        def parsed
-        try {
-            parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        } catch (Exception parseErr) {
-            return [success: false, error: "Failed to parse library response: ${parseErr.message}"]
-        }
-
-        if (!(parsed instanceof List) || parsed.isEmpty()) {
-            return [success: false, error: "Library ${libraryId} not found"]
-        }
-
-        def libraryData = parsed[0]
-        def fullSource = libraryData?.source ?: ""
-        def totalLength = fullSource.length()
-
-        // For large sources, save full copy to File Manager so update can use sourceFile
-        def savedToFile = null
-        def savedToFileError = null
-        if (totalLength > maxChunkSize) {
-            def sourceFileName = "mcp-source-library-${libraryId}.groovy"
-            try {
-                uploadHubFile(sourceFileName, fullSource.getBytes("UTF-8"))
-                savedToFile = sourceFileName
-                mcpLog("info", "hub-admin", "Saved full library ID ${libraryId} source to File Manager: ${sourceFileName} (${totalLength} chars)")
-            } catch (Exception saveErr) {
-                savedToFileError = saveErr.message ?: saveErr.toString()
-                mcpLog("warn", "hub-admin", "Could not save library source to File Manager: ${savedToFileError}")
-            }
-        }
-
-        // Extract the requested chunk
-        def endIndex = Math.min(requestedOffset + requestedLength, totalLength)
-        def chunk = (requestedOffset < totalLength) ? fullSource.substring(requestedOffset, endIndex) : ""
-        def hasMore = endIndex < totalLength
-
-        mcpLog("info", "hub-admin", "Retrieved library ID ${libraryId} source: ${totalLength} chars total, returning offset ${requestedOffset}..${endIndex}${hasMore ? ' (more available)' : ''}")
-
-        def result = [
-            success: true,
-            libraryId: libraryId,
-            source: chunk,
-            version: libraryData?.version,
-            name: libraryData?.name,
-            namespace: libraryData?.namespace,
-            totalLength: totalLength,
-            offset: requestedOffset,
-            chunkLength: chunk.length(),
-            hasMore: hasMore
-        ]
-        if (hasMore) {
-            result.nextOffset = endIndex
-            result.remainingChars = totalLength - endIndex
-            result.hint = "Call again with offset: ${endIndex} to get the next chunk."
-        }
-        if (savedToFile) {
-            result.sourceFile = savedToFile
-            result.sourceFileHint = "Full source saved to File Manager. Use hub_update_library with sourceFile: '${savedToFile}' to update without cloud size limits."
-        }
-        if (savedToFileError) {
-            result.sourceFileError = "Failed to auto-save full source to File Manager: ${savedToFileError}. Use chunked reads (offset/length) to retrieve the full source."
-        }
-        return result
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "Failed to get library source", e)
-        return [success: false, error: "Failed to get library source: ${e.message}"]
-    }
-}
-
 def toolUpdateLibraryCode(args) {
     requireDestructiveConfirm(args.confirm)
     def libraryId = args.libraryId
@@ -2528,6 +2353,7 @@ def toolUpdateLibraryCode(args) {
     def sourceCode = null
     def sourceMode = null
     def freshVersion = null
+    _requireJsonBooleans(args, ['resave', 'backup'])
     def modesSet = [args.resave, args.sourceFile, args.source, args.importUrl].count { it }
     if (modesSet == 0) {
         throw new IllegalArgumentException("One of 'source', 'sourceFile', 'importUrl', or 'resave' is required")
@@ -2658,17 +2484,14 @@ def toolListInstalledApps(args) {
     }
 
     try {
-        def responseText = hubInternalGet("/hub2/appsList")
-        if (!responseText) {
-            return [success: false, error: "Empty response from /hub2/appsList", note: "Hub internal API may be transiently unavailable."]
-        }
         def parsed
         try {
-            parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        } catch (Exception parseErr) {
-            return [success: false, error: "Failed to parse /hub2/appsList response: ${parseErr.message}", note: "Hubitat firmware may have changed the endpoint format."]
+            parsed = _codeListJson("/hub2/appsList")
+        } catch (Exception e) {
+            return _codeListFailure("hub_list_apps", "installed apps list", e.message)
         }
-        def apps = parsed?.apps ?: []
+        if (!(parsed instanceof Map) || !(parsed.apps instanceof List)) return _codeListFailure("hub_list_apps", "installed apps list", "the answer had no app list")
+        def apps = parsed.apps
 
         // Flatten tree to list with parentId.
         // If a parent is hidden and excluded from the output, its children are promoted to the
@@ -2746,13 +2569,9 @@ def toolListInstalledApps(args) {
         mcpLogError("installed-apps", "hub_list_apps internal invariant violated", e)
         throw e
     } catch (Exception e) {
-        // The Built-in-App-Tools gate has already passed by the time we reach here, so
-        // do not blame it in the note. Failures at this point come from the hub transport
-        // (network blip, firmware change to /hub2/appsList) or the flatten/filter pipeline
-        // (unexpected shape in a child entry). The error message itself will usually
-        // distinguish the two.
+        // The read itself has its own failure answer above, so this is an unexpected shape inside an app entry.
         mcpLogError("installed-apps", "hub_list_apps failed", e)
-        return [success: false, error: "Failed to list installed apps: ${e.message}", note: "Hub transport error or unexpected /hub2/appsList response shape -- retry; if persistent, inspect the raw response for firmware-side drift."]
+        return [success: false, error: "Failed to list installed apps: ${e.message}", note: "The hub's app list had an unexpected entry. Retry; if it keeps failing, report it with hub_report_issue."]
     }
 }
 
@@ -2769,9 +2588,9 @@ def _getAllToolDefinitions_partCodeManagement() {
                 type: "object",
                 properties: [
                     scope: [type: "string", enum: ["instances", "types"], description: "What to list. 'instances' (default) = running app instances with parent/child tree; 'types' = installed app-type catalog (community + built-in), each with system/isBuiltIn and menu (Apps/Automations/Integrations tab, null if undeclared).", default: "instances"],
-                    filter: [type: "string", enum: ["all", "builtin", "user", "disabled", "parents", "children"], description: "scope='instances' only: category filter."],
+                    filter: [type: "string", enum: ["all", "builtin", "user", "disabled", "parents", "children"], description: "scope='instances' only (refused with 'types'): category filter."],
                     nameFilter: [type: "string", description: "Name contains (case-insensitive); for scope='instances' the app type too, so 'Button Rule' finds Button Rules, which are named after their button."],
-                    includeHidden: [type: "boolean", description: "scope='instances' only: include hidden apps (typically Hubitat internal). Default: false", default: false],
+                    includeHidden: [type: "boolean", description: "scope='instances' only (refused with 'types'): include hidden apps (typically Hubitat internal). Default: false", default: false],
                     cursor: [type: "string", description: "Opt-in pagination cursor. Omit for unbounded (subject to 99KB guard); pass \"\" for the first page, iterate nextCursor (page size 50)."]
                 ]
             ]
@@ -2790,7 +2609,7 @@ def _getAllToolDefinitions_partCodeManagement() {
         ],
         [
             name: "hub_list_libraries",
-            description: "List all Groovy libraries installed on the hub (id, name, namespace, version). Use this to discover a library's id, then read its source with hub_get_source(type='library', id=N)[[FLAT_TRIM]]; the source is omitted here to keep the list lean[[/FLAT_TRIM]].[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
+            description: "List all Groovy libraries installed on the hub (id, name, namespace, version, and the app and driver types that use each). Use this to discover a library's id, then read its source with hub_get_source(type='library', id=N)[[FLAT_TRIM]]; the source is omitted here to keep the list lean[[/FLAT_TRIM]].[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -2801,14 +2620,14 @@ def _getAllToolDefinitions_partCodeManagement() {
         // Hub Admin App/Driver Source Read Tools
         [
             name: "hub_get_source",
-            description: "Get the Groovy source of an installed app, driver, or library. Supports chunked reading (offset/length); large sources are auto-saved to the File Manager for use with the matching update tool's sourceFile mode.[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
+            description: "Get the Groovy source of an installed app, driver, or library, with its version. Supports chunked reading (offset/length); large sources are saved to the File Manager on the offset-0 read for the matching update tool's sourceFile mode. Built-in apps and drivers have no readable source.[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     type: [type: "string", enum: ["app", "driver", "library"], description: "What kind of code to read."],
-                    id: [type: "string", description: "App/driver/library ID (positive integer), from hub_list_apps(scope='types') / hub_list_drivers / hub_list_libraries respectively (library id is also in a hub_create_library response or the Hubitat Libraries code page)."],
-                    offset: [type: "integer", description: "Char offset to start reading from. Default: 0"],
-                    length: [type: "integer", description: "Max chars (default 30000, max 64000)."]
+                    id: [type: "string", description: "Code ID (positive integer) from hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries."],
+                    offset: [type: "integer", description: "Char offset to start reading from (0 or more). Default: 0"],
+                    length: [type: "integer", description: "Max chars, 1 or more (default 30000, max 64000)."]
                 ],
                 required: ["type", "id"]
             ]

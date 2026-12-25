@@ -157,7 +157,7 @@ class GatewayToggleSpec extends ToolSpecBase {
             'hub_get_app_config',
             'hub_list_rules', 'hub_call_rule', 'hub_set_rule_private_boolean',
             'hub_set_rule', 'hub_delete_native_app', 'hub_get_rule',
-            'hub_get_visual_rule', 'hub_set_visual_rule', 'hub_delete_visual_rule',
+            'hub_get_visual_rule', 'hub_set_visual_rule',
             'hub_list_dashboards', 'hub_get_dashboard', 'hub_create_dashboard', 'hub_update_dashboard', 'hub_delete_dashboard',
             'hub_update_mcp_settings',
             // Dev-mode-only: executeTool still routes it (the catch tolerates the
@@ -372,6 +372,7 @@ class GatewayToggleSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = false
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         def names = script.getToolDefinitions()*.name as Set
@@ -398,6 +399,7 @@ class GatewayToggleSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = true
         settingsMap.enableCustomRuleEngine = false  // customEngineMode = readonly
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         def tools = script.getToolDefinitions()

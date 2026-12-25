@@ -151,6 +151,7 @@ class HandleGatewaySpec extends ToolSpecBase {
         // today (hub_update_package is top-level), so it has no gateway surface to pin.
         given: 'engine OFF + Read master ON = readonly mode; hub_delete_custom_rule is hidden'
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         script.handleGateway('hub_manage_custom_rules', 'hub_delete_custom_rule', [:])

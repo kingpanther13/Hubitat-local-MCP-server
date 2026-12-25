@@ -1,6 +1,6 @@
 # Hubitat MCP Server
 
-A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with a built-in rule engine and 109 MCP tools (36 on `tools/list` via category gateways).
+A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with 108 MCP tools (36 on `tools/list` via category gateways, one fewer by default).
 
 > **BETA SOFTWARE**: This project is ~99% AI-generated ("vibe coded") using Claude. It's a work in progress — contributions and [bug reports](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues) are welcome!
 
@@ -24,7 +24,7 @@ This app lets AI assistants like Claude control your Hubitat smart home through 
 
 > "What's the hub's health status?"
 
-Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 109 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
+Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 108 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
 
 ## Requirements
 
@@ -255,9 +255,11 @@ For free remote access without a Hubitat Cloud subscription:
 
 ## Features
 
-### MCP Tools (109 total — 36 on tools/list)
+### MCP Tools (108 total — 36 on tools/list, one fewer by default)
 
-The server has 109 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). The AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
+The server has 108 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). With the legacy engine shown, the AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
+
+Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_states` and `hub_delete_captured_state`) and the `hub_manage_custom_rules` gateway belong to the [legacy custom rule engine](#legacy-custom-rule-engine) and are hidden by default, so a default install lists one gateway, and one item, fewer.
 
 #### Core Tools (13) — Always visible on tools/list
 
@@ -320,7 +322,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_list_apps` | List apps on the hub. `scope='types'` lists installed app types (code); `scope='instances'` enumerates all app instances (built-in + user) with parent/child tree, filterable by builtin/user/disabled/parents/children. |
 | `hub_list_drivers` | List all installed drivers on the hub |
 | `hub_get_source` | Get Groovy source code for an app, driver, or library (`type`: "app", "driver", "library"; `id`). Supports chunked reading via `offset`/`length`. |
-| `hub_list_libraries` | List all installed Groovy libraries (id, name, namespace) |
+| `hub_list_libraries` | List all installed Groovy libraries (id, name, namespace, version, last save time, and the apps and drivers that use each) |
 | `hub_list_bundles` | List installed code bundles — the Bundles page, distinct from Libraries Code (id, name, namespace, contents) |
 | `hub_list_backups` | List auto-created source code backups |
 | `hub_get_backup` | Get source from a backup |
@@ -354,7 +356,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
-| `hub_list_captured_states` | List saved device state snapshots |
+| `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default) |
 
 Monitoring tools are gated by the Read master (ON by default). The network config read is available through `hub_get_info` (`includeNetwork=true`); the automatic-backup schedule is included in `hub_list_backups` (hub scopes).
 
@@ -385,11 +387,11 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_custom_rule` | Full custom-engine rule details (triggers, conditions, actions). Omit `ruleId` to list all custom-engine rules with status; pass `detailed=true` for comprehensive diagnostics on a specific rule. |
-| `hub_test_custom_rule` | Dry-run a custom-engine rule without executing actions |
-| `hub_list_rules` | List the Rule Machine 5.x rules with their live status via the official `hubitat.helper.RMUtils` API (Button Rules: `hub_list_apps`; Visual Rules: `hub_get_visual_rule`) |
+| `hub_get_custom_rule` | Full custom-engine rule details (triggers, conditions, actions). Omit `ruleId` to list all custom-engine rules with status; pass `detailed=true` for comprehensive diagnostics on a specific rule. Legacy engine, hidden by default. |
+| `hub_test_custom_rule` | Dry-run a custom-engine rule without executing actions. Legacy engine, hidden by default. |
+| `hub_list_rules` | List the Rule Machine 5.x rules (via the official `hubitat.helper.RMUtils` API) and the Visual Rules, with each rule's `kind` and live status (Button Rules: `hub_list_apps`) |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. |
-| `hub_get_visual_rule` | List Visual Rules Builder rules (omit `appId`) or read one rule's full JSON definition + format (`classic` whenNodes/thenNodes/elseNodes or `graph` nodes/edges). |
+| `hub_get_visual_rule` | Read one Visual Rules Builder rule: name, paused, activation and its JSON document. |
 
 </details>
 
@@ -398,7 +400,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables |
+| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing), plus legacy rule-engine variables while that engine is shown |
 | `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` also lists the apps that reference a hub variable (in-use registry) |
 
 </details>
@@ -416,7 +418,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 ##### Write-bearing gateways (15)
 
 <details>
-<summary><b>hub_manage_custom_rules</b> (8) — Custom rule administration</summary>
+<summary><b>hub_manage_custom_rules</b> (8) — Custom rule administration (legacy, hidden by default)</summary>
 
 | Tool | Description |
 |------|-------------|
@@ -454,7 +456,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables (also in `hub_read_variables`) |
+| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing), plus legacy rule-engine variables while that engine is shown (also in `hub_read_variables`) |
 | `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` lists the apps that reference it — a pre-delete/rename preview; `includeHistory=true` adds its changes from the last 24 hours (also in `hub_read_variables`) |
 | `hub_set_variable` | Set a variable value (the hub checks it against the type), add to a Number/Decimal hub variable, rename a hub variable, share it over Hub Mesh, or link a linked one to another source |
 | `hub_create_variable` | Create a new hub variable |
@@ -548,8 +550,8 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_call_gc` | Force JVM garbage collection; returns before/after free memory (Write master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) (also in `hub_read_diagnostics`) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
-| `hub_list_captured_states` | List saved device state snapshots (also in `hub_read_diagnostics`) |
-| `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. |
+| `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default; also in `hub_read_diagnostics`) |
+| `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. Legacy engine, hidden by default. |
 
 </details>
 
@@ -584,21 +586,20 @@ Write/delete require the Write master + confirm + a recent backup.
 </details>
 
 <details>
-<summary><b>hub_manage_rule_machine</b> (9) — Rule authoring (Rule Machine + Visual Rules Builder) and RM runtime control</summary>
+<summary><b>hub_manage_rule_machine</b> (8) — Rule authoring (Rule Machine + Visual Rules Builder) and RM runtime control</summary>
 
 | Tool | Description |
 |------|-------------|
 | `hub_set_rule` | Read, create, update or use native RM editor forms. Omit operation for help; unconfirmed writes return argument schemas. |
-| `hub_list_rules` | List the Rule Machine 5.x rules with their live status via the official `hubitat.helper.RMUtils` API (Button Rules: `hub_list_apps`; Visual Rules: `hub_get_visual_rule`; also in `hub_read_rules`) |
-| `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes pause and resume, and actions only on a graph (2.0) Visual Rule) |
+| `hub_list_rules` | List the Rule Machine 5.x rules (via the official `hubitat.helper.RMUtils` API) and the Visual Rules, with each rule's `kind` and live status (Button Rules: `hub_list_apps`; also in `hub_read_rules`) |
+| `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes actions, pause and resume) |
 | `hub_set_rule_private_boolean` | Set the private boolean of one or more RM rules (`ruleId` takes an id or an array) |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. (also in `hub_read_rules`) |
-| `hub_delete_native_app` | Delete any classic native app incl. RM rules (auto-snapshot first; `force=true` for hard delete; also in `hub_manage_native_rules_and_apps`) |
-| `hub_get_visual_rule` | List Visual Rules Builder rules (omit `appId`) or read one rule's full JSON definition + format (also in `hub_read_rules`) |
-| `hub_set_visual_rule` | Create or update a Visual Rules Builder rule — VRB is the primary rule engine; one JSON write with if/then/else gating. Use native document tools for supported RM structures. |
-| `hub_delete_visual_rule` | Delete a Visual Rules Builder rule (type-gated; returns the pre-delete definition for recovery) |
+| `hub_delete_native_app` | Delete any classic native app incl. RM rules and Visual Rules (auto-snapshot first; refuses an app with child apps or devices unless `force=true`; also in `hub_manage_native_rules_and_apps`) |
+| `hub_get_visual_rule` | Read one Visual Rules Builder rule: name, paused, activation and its JSON document (also in `hub_read_rules`) |
+| `hub_set_visual_rule` | Create, replace or rename a Visual Rules Builder rule from the hub's own rule document; the hub checks it before it is saved, so a refused edit leaves the rule as it was and a refused create leaves nothing behind. Delete with `hub_delete_native_app`. |
 
-Reads (`hub_list_rules`, `hub_get_rule`, `hub_get_visual_rule`) are gated by the Read master; the writes by the Write master (both ON by default). Confirmed `hub_set_rule` writes, `hub_delete_native_app`, `hub_set_visual_rule`, and `hub_delete_visual_rule` additionally require `confirm=true` + a backup within 24h.
+Reads (`hub_list_rules`, `hub_get_rule`, `hub_get_visual_rule`) are gated by the Read master; the writes by the Write master (both ON by default). Confirmed `hub_set_rule` writes, `hub_delete_native_app` and `hub_set_visual_rule` additionally require `confirm=true` + a backup within 24h.
 
 </details>
 
@@ -607,13 +608,13 @@ Reads (`hub_list_rules`, `hub_get_rule`, `hub_get_visual_rule`) are gated by the
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_rules` | List the Rule Machine 5.x rules with their live status via the official `hubitat.helper.RMUtils` API (Button Rules: `hub_list_apps`; Visual Rules: `hub_get_visual_rule`; also in `hub_read_rules`) |
-| `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes pause and resume, and actions only on a graph (2.0) Visual Rule) |
+| `hub_list_rules` | List the Rule Machine 5.x rules (via the official `hubitat.helper.RMUtils` API) and the Visual Rules, with each rule's `kind` and live status (Button Rules: `hub_list_apps`; also in `hub_read_rules`) |
+| `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes actions, pause and resume) |
 | `hub_set_rule_private_boolean` | Set the private boolean of one or more RM rules (`ruleId` takes an id or an array) |
 | `hub_set_rule` | Read, create, update or use native RM editor forms. Omit operation for help; unconfirmed writes return argument schemas. |
 | `hub_set_native_app` | Create, update or drive the native forms of every other classic app, user and community apps included (`operation`: create/update/form). Omit operation for help; unconfirmed writes return argument schemas. |
 | `hub_set_app_disabled` | Enable or disable an installed app without deleting it. |
-| `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting). |
+| `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting; refuses one with child apps or devices unless `force=true`). |
 | `hub_clone_native_app` | Clone an existing classic SmartApp via Hubitat's `appCloner` endpoint (deep: child apps + pause state copy, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
 | `hub_export_native_app` | Export a classic SmartApp to JSON and persist it to File Manager (round-trippable with `hub_import_native_app`). |
 | `hub_import_native_app` | Import previously-exported app JSON into a new instance (keeps the original's pause state, so a paused rule's copy is enabled and paused, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
@@ -649,9 +650,17 @@ Easy Dashboards are the hub's touch-friendly device dashboards (classic child ap
 
 </details>
 
-### Rule Engine
+### Legacy Custom Rule Engine
 
-Create automations via natural language — the AI translates your request into rules with triggers, conditions, and actions. You can also manage rules through the Hubitat web UI.
+The server's own rule engine is frozen and **off by default**. New automations go to Rule Machine and Visual Rules through `hub_manage_rule_machine`. Two toggles on the app's main page decide what the server does with the legacy engine:
+
+| State | Toggles | What your AI sees |
+|---|---|---|
+| Off (default) | both off | Nothing: no legacy tools, rules, variables, captured states or guide text |
+| Read-only | **Legacy rule engine: read-only access** on | List, inspect and dry-run existing rules, and switch them on or off. Also shows the engine's variables and captured states, which your AI can change or delete |
+| Full | **Enable Custom Rule Engine (legacy)** on | Every `hub_*_custom_rule` tool |
+
+Legacy rules already installed keep running in every state. If your AI sets variables that those rules read, use the read-only or full state: while the engine is off, your AI can only set hub variables. The tables below describe what those rules support.
 
 <details>
 <summary><b>Supported Triggers</b> (6 types)</summary>
@@ -910,7 +919,7 @@ Requests use the fixed loopback address inside the hub, never the LAN or cloud e
 
 - **`hub_list_devices` with `format='detailed'`** — reads each listed device individually; page it with `limit`/`cursor` (20-30 per page). Summary, ids and context formats come from one Devices-page read and need no paging for speed; narrow with `labelFilter`/`capabilityFilter`/`roomFilter` and project with `fields=[...]` to keep responses small.
 - **Duration triggers** — Maximum of 2 hours (7200 seconds)
-- **Captured states** — Default limit of 20 (configurable 1-100 in settings)
+- **Captured states** (legacy rule engine) — Default limit of 20 (configurable 1-100 in settings while that engine is shown)
 - **Tool responses** — about 99KB maximum on the LAN and through Hubitat Cloud alike. Use pagination for large device lists.
 - No real-time event streaming (MCP responses only)
 - Sunrise/sunset times are recalculated daily
@@ -953,7 +962,7 @@ Alternatively, the app's Device Access section has a **Bypass Device Allowlist**
 <details>
 <summary><b>Rules not triggering</b></summary>
 
-- Check that "Enable Rule Engine" is on in app settings
+- For a legacy MCP rule, open it from the hub's Apps page and check that it is enabled. The rule engine toggles in the MCP Rule Server settings only change what your AI sees, not whether rules run
 - Enable "Debug Logging" and check Hubitat Logs
 - Verify the trigger device is selected for MCP access
 - For duration-based triggers, ensure the condition stays true for the full duration
@@ -1028,6 +1037,9 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.0** - ci: run the jvm hub's tests on an external hub host, with the provider as fallback; feat: hide the legacy custom rule engine by default, with an opt-in read-only mode. PRs: [#684](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/684), [#682](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/682)
+- **v6.1.5** - fix: one source reader for apps, drivers and libraries, and file and dashboard tools that no longer lose data or settings (#561). PRs: [#670](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/670)
+- **v6.1.4** - docs: a secret an app prints itself is the app's to fix, not a masking finding; feat: Visual Rules tools use the hub's own rule document. PRs: [#680](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/680), [#673](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/673)
 - **v6.1.3** - fix: hub_set_rule custom action parameters, unfinished expressions and kept trigger conditions; app backups name their app. PRs: [#646](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/646)
 - **v6.1.2** - feat: the rest of the Hub Mesh page's actions, plus fixes for variable names over the mesh, stale forms and connector types. PRs: [#663](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/663)
 - **v6.1.1** - fix: hub_report_issue refuses a misspelt privacyMode and other bad arguments; redaction and report formatting fixes. PRs: [#657](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/657)

@@ -79,9 +79,9 @@ class McpResourcesSpec extends ToolSpecBase {
         byUri['hubitat://context-summary'].mimeType == 'text/plain'
         byUri['hubitat://context'].mimeType == 'application/json'
 
-        and: 'one guide resource per getToolGuideSections() key, none extra'
+        and: 'one guide resource per served section, none extra'
         def guideUris = resources.findAll { it.uri.startsWith('hubitat://guide/') }
-        (guideUris.collect { it.uri - 'hubitat://guide/' } as Set) == (script.getToolGuideSections().keySet() as Set)
+        (guideUris.collect { it.uri - 'hubitat://guide/' } as Set) == (script._servedGuideSections().keySet() as Set)
         guideUris.every { it.mimeType == 'text/markdown' }
         resources.size() == guideUris.size() + 2
 
@@ -117,7 +117,7 @@ class McpResourcesSpec extends ToolSpecBase {
         def content = response.result.contents[0]
         content.uri == 'hubitat://guide/tool_access'
         content.mimeType == 'text/markdown'
-        content.text == script.getToolGuideSections().tool_access
+        content.text == script._servedGuideSections().tool_access
         response.result.ttlMs instanceof Number && response.result.ttlMs > 0
         response.result.cacheScope == 'private'
     }

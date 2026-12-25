@@ -1942,6 +1942,115 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         [enabled: true, refresh_secret: true]    | [source: 'new source', confirm: true] || 'Unknown oauth field: refresh_secret'
     }
 
+    def "hub_update_app refuses a non-boolean oauth flag, a non-string credential or a non-numeric appId before any hub call"() {
+        given:
+        enableWrite()
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new AssertionError('unexpected write') }
+        hubGet.register('/app/updateOAuth') { params -> throw new AssertionError('unexpected OAuth call') }
+
+        when:
+        script.toolUpdateAppCode([appId: appId, oauth: oauth, confirm: true] + extra)
+
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains(named)
+        !failure.message.contains('sec-value')
+        hubGet.calls.isEmpty()
+
+        where:
+        appId  | oauth                                    | extra                 || named
+        '174'  | [enabled: 'true']                        | [:]                   || "oauth.enabled must be a JSON boolean (true or false, unquoted), got 'true'"
+        '174'  | [enabled: 'true']                        | [source: 'new src']   || 'oauth.enabled must be a JSON boolean'
+        '174'  | [enabled: true, refreshSecret: 1]        | [:]                   || "oauth.refreshSecret must be a JSON boolean (true or false, unquoted), got '1'"
+        '174'  | [enabled: true, clientId: 5]             | [:]                   || 'oauth.clientId must be a string'
+        '174'  | [enabled: true, clientSecret: ['sec-value']] | [:]               || 'oauth.clientSecret must be a string'
+        'abc'  | [enabled: true]                          | [:]                   || "appId must be an integer app code id (got 'abc')"
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_app via dispatch refuses a string oauth.enabled before any hub call (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        hubGet.register('/app/updateOAuth') { params -> throw new AssertionError('unexpected OAuth call') }
+
+        when:
+        def response = mcpDriver.callTool('hub_update_app', [appId: '174', oauth: [enabled: 'true'], confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('oauth.enabled must be a JSON boolean')
+        hubGet.calls.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "#tool refuses #args before it reads or writes the code (useGateways=#useGateways)"() {
+        given: 'a quoted "false" is truthy, so resave recompiled the code'
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new AssertionError('unexpected write') }
+
+        when:
+        def response = mcpDriver.callTool(tool, args + [confirm: true])
+
+        then:
+        response.result.isError == true
+        response.result.content[0].text.contains(expected)
+        !hubGet.calls.any { it.path.contains('/ajax/code') || it.path.contains('/single/data') || it.path == '/app/updateOAuth' }
+
+        where:
+        [tool, args, expected, useGateways] << [[
+            ['hub_update_app', [appId: '174', resave: 'false'], "resave must be a JSON boolean (true or false, unquoted), got 'false'"],
+            ['hub_update_app', [appId: '174', resave: 'false', oauth: [enabled: true]], 'resave must be a JSON boolean'],
+            ['hub_update_app', [appId: '174', source: 'x', backup: 'false'], 'backup must be a JSON boolean'],
+            ['hub_update_driver', [driverId: '88', resave: 'false'], 'resave must be a JSON boolean'],
+            ['hub_update_driver', [updates: [[driverId: '88', resave: 'false']]], 'resave must be a JSON boolean'],
+            ['hub_update_library', [libraryId: '42', resave: 'false'], 'resave must be a JSON boolean'],
+        ], [true, false]].combinations().collect { it[0] + [it[1]] }
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_app oauth-only does not claim nothing changed when the answer is lost (#label)"() {
+        given: 'the request reached the hub, which may have rotated the secret'
+        enableWrite()
+        hubGet.register('/app/updateOAuth') { params -> answer() }
+
+        when:
+        def response = mcpDriver.callTool('hub_update_app', [appId: '60', oauth: [clientId: 'c', clientSecret: 's', refreshSecret: true], confirm: true])
+        def result = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        !result.containsKey('message')
+        !result.error.contains('not changed')
+        result.note.contains('may have landed')
+
+        where:
+        label        | answer
+        'a timeout'  | { -> throw new SocketTimeoutException('Read timed out') }
+        'empty body' | { -> '' }
+    }
+
+    def "hub_update_app oauth-only on an app the hub does not have says so and claims no update"() {
+        given: 'the hub answers an unknown app id with an empty list'
+        enableWrite()
+        hubGet.register('/app/list/single/data/999999') { params -> '[]' }
+        hubGet.register('/app/updateOAuth') { params -> throw new AssertionError('unexpected OAuth call') }
+
+        when:
+        def result = script.toolUpdateAppCode([appId: '999999', oauth: [enabled: true], confirm: true])
+
+        then:
+        result.success == false
+        !result.containsKey('message')
+        result.error == 'No app code with ID 999999 was found on the hub.'
+        result.note.contains("hub_list_apps(scope='types')")
+        result.oauth.success == false
+    }
+
     def "hub_update_app oauth-only enables OAuth and returns the (hub-generated) creds with no source change"() {
         given:
         enableWrite()
@@ -2010,7 +2119,28 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         ex.message.contains("own OAuth")
     }
 
-    def "hub_update_app self-OAuth guard catches the Apps Code CLASS id, not just the instance id"() {
+    @spock.lang.Unroll
+    def "hub_update_app refuses an OAuth change when its own class id cannot be resolved: #why"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/userAppTypes') { params -> answer() }
+
+        when:
+        script.toolUpdateAppCode([appId: '42', oauth: [enabled: true, clientId: 'c', clientSecret: 's'], confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('OAuth settings were not changed')
+        !hubGet.calls.any { it.path.contains('updateOAuth') }
+
+        where:
+        why                       | answer
+        'the list read fails'     | { -> throw new RuntimeException('timeout') }
+        'the app code is renamed' | { -> '[{"id":178,"namespace":"mcp","name":"Renamed"}]' }
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_app self-OAuth guard catches the Apps Code CLASS id written as '#appId', not just the instance id"() {
         // OAuth targets the Apps Code CLASS id (178 here), which differs from app.id (instance 1).
         // The REAL _resolveSelfAppClassId resolves it from /hub2/userAppTypes -- an instance-id-only
         // guard would miss this and let a self-OAuth (which would break the live /mcp token) through.
@@ -2019,11 +2149,14 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         hubGet.register('/hub2/userAppTypes') { params -> '[{"id":178,"namespace":"mcp","name":"MCP Rule Server"}]' }
 
         when:
-        script.toolUpdateAppCode([appId: '178', oauth: [enabled: true], confirm: true])
+        script.toolUpdateAppCode([appId: appId, oauth: [enabled: true], confirm: true])
 
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains("own OAuth")
+
+        where: 'the hub reads a padded id as the same app'
+        appId << ['178', '0178', 178]
     }
 
     def "hub_update_app updates source AND enables OAuth in one call"() {
@@ -2096,6 +2229,9 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.sourceMode == 'source'   // source leg landed
         result.success == false         // overall failed because the OAuth leg failed
         result.partial == true          // half-applied: code saved, OAuth not
+        !result.containsKey('message')
+        result.error == 'The source was saved, but the OAuth change failed: /app/updateOAuth did not report success'
+        result.note.contains('Do not send the source again')
         result.oauth.success == false
     }
 
@@ -4194,7 +4330,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.contains('use hub_create_library or hub_update_library')
+        result.error.contains("hub_update_library(libraryId='42', sourceFile='mcp-backup-library-42.groovy', backup=false, confirm=true)")
         result.backupFile == 'mcp-backup-library-42.groovy'
         result.type == 'library'
     }
@@ -5303,7 +5439,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error.contains('use hub_create_library or hub_update_library')
+        inner.error.contains("hub_update_library(libraryId='42', sourceFile='mcp-backup-library-42.groovy', backup=false, confirm=true)")
         inner.backupFile == 'mcp-backup-library-42.groovy'
         inner.type == 'library'
 
