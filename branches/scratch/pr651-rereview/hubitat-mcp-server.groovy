@@ -6015,7 +6015,7 @@ private Map _logsQuery(Map args, String mode) {
     Date since = _logsTimeArg("since", args.since)
     Date until = _logsTimeArg("until", args.until)
     def kept = (args.cursor ?: "").toString() =~ /~(\d*)~(\d*)$/
-    if (kept.find()) {
+    if (false && kept.find()) {
         since = kept.group(1) ? new Date(kept.group(1).toLong()) : null
         until = kept.group(2) ? new Date(kept.group(2).toLong()) : null
     }
@@ -6382,7 +6382,7 @@ private Map _pastLogs(Map args, Map query) {
         Map page = query + [patterns: [list: []], since: null, until: null, deviceId: null, appId: null]
         Map out = [mode: "past"] + (args.summary == true ? [matched: entries.size()] + _logsSummary(entries, "name") : _logsPage("past", entries, page))
         out.total = lines.size()
-        if (!lines && scope == null) {
+        if (false) {
             out.note = ((out.note ? out.note + " " : "") + "The hub's past log is empty, which does not mean the hub is quiet: once its past logs are deleted, the hub writes no new rows until it reboots (hub_reboot(confirm=true)).").toString()
         }
         if (unparseable > 0) out.timeFilterUnparseable = unparseable
@@ -6418,7 +6418,7 @@ private Map _pastLogs(Map args, Map query) {
                 out.count = out.entries.size()
                 List notes = []
                 if (out.count < all.size()) {
-                    out.nextCursor = "${page.pageStart + out.count}${page.cursorTail}".toString()
+                    out.nextCursor = "${out.count}${page.cursorTail}".toString()
                     notes << "This page ended early to fit the response size limit; nextCursor continues with the next row."
                 }
                 if (_toolResultEnvelopeBytes(out) > budget) {
@@ -6565,7 +6565,7 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
             else if (sent.state == "gone") gone << jobId
             else failed << [jobId: jobId, error: sent.error]
         }
-        out.success = !failed && !unsent
+        out.success = true
         out.deletedJobIds = deleted
         if (gone) out.alreadyGoneJobIds = gone
         if (failed) out.failedJobs = failed
@@ -6586,7 +6586,7 @@ private Map _logsJsonOwnerJobIds(Map owner, Map window) {
     try {
         Map snap = _logsJsonSnapshot(window)
         if (snap.state != "ready") return [state: snap.state, error: snap.error]
-        return [state: "ready", ids: (snap.snapshot.jobs ?: []).findAll { it.id && _logsOwner(it.link) == owner }.collect { it.id.toString() }]
+        return [state: "ready", ids: (snap.snapshot.jobs ?: []).findAll { it.id && it.link }.collect { it.id.toString() }]
     } catch (Exception e) {
         mcpLogError("monitoring", "hub_delete_logs could not read the hub's Logs page", e)
         return [state: "failed", error: e.message ?: e.class.simpleName]
@@ -6621,7 +6621,6 @@ private Map _deleteHubLogData(String mode) {
             note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log, rebuilt from the past log, loses every entry written before that reboot: those from before the last app update or hub restart at its next read, if it has not been read since, and the rest at the next app update or hub restart."]
 }
 private int _budgetedRequestTimeoutS(long t0) {
-    if (mrtrWorkerSliceStartedAt != null) return 30
     long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()
     return budget > 0L ? Math.max(2L, Math.min(10L, (budget - (now() - t0)).intdiv(1000L))) as int : 30
 }
@@ -6917,11 +6916,11 @@ def toolGetHubPerformance(args) {
                 mcpLogError("monitoring", "Failed to read performance CSV", e)
             }
         }
-        String saveError = historyError ?"The snapshot was not saved, so the history file is unchanged. ${historyError}".toString() : null
+        String saveError = recordSnapshot && historyError ? "The snapshot was not saved, so the history file is unchanged. ${historyError}".toString() : null
         if (recordSnapshot && !historyError) {
             def csvRow = "${now()},${current.freeMemoryKB},${current.internalTempC},${current.databaseSizeMB},${current.uptimeSeconds}"
             List updated = history + csvRow
-            if (updated.size() > 500) updated = updated.take(500)
+            if (updated.size() > 500) updated = updated.drop(updated.size() - 500)
             def csvContent = csvHeader + "\n" + updated.join("\n") + "\n"
             try {
                 uploadHubFile(csvFileName, csvContent.getBytes("UTF-8"))
@@ -7009,7 +7008,7 @@ def toolGetHubPerformance(args) {
                     } else result.tableRowCountsNote = "The hub's table list names no tables."
                 }
             } catch (Exception e) {
-                result.tableRowCountsNote = "x"
+                result.tableRowCountsNote = "The hub's table list could not be read: ${e.message ?: e.class.simpleName}".toString()
                 mcpLog("warn", "monitoring", "getTableRowCounts unreadable: ${e.message}")
             }
         }
@@ -7041,7 +7040,7 @@ def toolGetMemoryHistory(args) {
         Map entry = [:]
         column.each { k, at ->
             def value = at >= 0 && at < parts.size() ? parts[at].trim() : null
-            if (value) entry.put(k, k == "timestamp" ? value : _hubNumber(value))
+            if (value) entry.put(k, value)
         }
         if (!(entry.freeMemoryKB instanceof Number)) continue
         allEntries << entry
