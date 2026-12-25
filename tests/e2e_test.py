@@ -4042,10 +4042,12 @@ def updated() {}
         types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Climate scheduler"}).get("apps", [])
         type_id = next((r["id"] for r in types if r.get("name") == "Climate scheduler"), None)
         assert type_id, f"no Climate scheduler type listed: {types}"
-        made = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": int(type_id), "confirm": True}})
+        # A failed install still returns the app it made, and no sweep would find this one: a built-in type without the test prefix.
+        made = self.client.call_tool_result("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": int(type_id), "confirm": True}})
         app_id = made.get("instanceAppId")
         assert app_id, made
         try:
+            assert made.get("success") is True, made
             before = self.client.call_tool("hub_get_app_config", {"appId": app_id})
             assert before["config"]["season"] == "off" and isinstance(before.get("configStatus"), dict), before
             areas = [{**before["config"]["areas"][0], "name": "BAT area"}]
@@ -4062,7 +4064,7 @@ def updated() {}
                                       "Unknown config key: bogus")
             assert self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"] == after, "a refused config changed the settings"
         finally:
-            self._delete_native(app_id, inline=True)  # a built-in type without the test prefix, so no sweep would find it
+            self._delete_native(app_id, inline=True)
 
     @test("native_apps")
     def test_set_native_app_config_room_occupancy(self) -> None:
@@ -7493,7 +7495,7 @@ def updated() {}
         created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": unique, "confirm": True}})
         made["code"] = created.get("appId")
         assert made["code"], f"creating the throwaway app code failed: {created}"
-        inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
+        inst = self.client.call_tool_result("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
         made["instance"] = inst.get("instanceAppId")
         assert inst.get("committed") is True and made["instance"], f"creating the throwaway app instance failed: {inst}"
         return made["instance"]
@@ -7719,7 +7721,7 @@ def updated() {}
                 and "Open the native form first" in str(stale.get("error")), f"another caller's submit should drop this caller's page: {stale}"
             # Client tokens fill the shared cache with pages of a second instance, which a submit to the first leaves
             # alone: the client token and up to seven more, stopping early if a stray workflow already fills a slot.
-            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
+            inst = self.client.call_tool_result("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
             other_app = inst.get("instanceAppId")
             assert inst.get("committed") is True and other_app, f"creating the second instance failed: {inst}"
             fillers = [client]
@@ -7858,7 +7860,7 @@ def updated() {}
             created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": self.PASSWORD_SNAPSHOT_APP.replace("SECRET_VALUE", secret), "confirm": True}})
             code_id = created.get("appId")
             assert code_id, f"creating the password app code failed: {created}"
-            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
+            inst = self.client.call_tool_result("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
             instance_id = inst.get("instanceAppId")
             assert inst.get("committed") is True and instance_id, f"creating the password app instance failed: {inst}"
             api_key, pin = "ak-e2e-5d1f", "pin-9731"

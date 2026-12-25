@@ -535,6 +535,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         scenario          | imported                                                          | works
         'restored'        | [success: true, newAppId: 200, stagedDisabled: [200]]             | true
         'copy not found'  | [success: false, clonerAppId: 4242, newAppId: null, error: "no"]  | false
+        'never started'   | [success: false, error: "no"]                                     | false
     }
 
     def "a backup with an App Cloner export restores as an exact new app and the old rule is deleted"() {

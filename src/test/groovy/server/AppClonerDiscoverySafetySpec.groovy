@@ -249,6 +249,26 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
         [era, operation, hidden] << [['legacy', 'modern'], ['clone', 'import', 'export'], [[], ['importNow', 'exportRuleButton']]].combinations()
     }
 
+    @Unroll
+    def "a #era #operation that never started names the temporary cloner it could not remove"() {
+        given:
+        cloner.deleteFails = true
+        script.metaClass.hubInternalPostFormRaw = { String path, String encoded, Integer timeout = 420 -> throw new IOException('hub busy') }
+
+        when:
+        Map result = start(era, operation, argsFor(operation))
+
+        then:
+        result.success == false
+        !result.containsKey('clonerAppId')
+        result.leftoverClonerId == FakeAppCloner.CLONER
+        result.note.startsWith('No copy was created')
+        result.note.contains("hub_delete_native_app(appId=${FakeAppCloner.CLONER}, force=true)")
+
+        where:
+        [era, operation] << [['legacy', 'modern'], ['clone', 'import']].combinations()
+    }
+
     def "a copy waits minutes for the hub, an ordinary button does not"() {
         given:
         def waits = [:]

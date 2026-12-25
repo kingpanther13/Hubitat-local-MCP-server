@@ -134,7 +134,7 @@ private Map _appClonerStart(String op, Map args) {
             _appClonerCleanup(clonerAppId, leftover)
             if (failed instanceof IllegalArgumentException && leftover.note) throw new IllegalArgumentException("${failed.message} ${leftover.note}".toString(), failed)
             Map refused = _appClonerRefused(op, failed, source.id)
-            if (leftover.note) refused.note = "${refused.note} ${leftover.note}".toString()
+            if (leftover.note) refused.putAll([leftoverClonerId: leftover.leftoverClonerId, note: "${refused.note} ${leftover.note}".toString()])
             return refused
         }
         [phase: "commit", op: op, clonerAppId: clonerAppId, sourceAppId: source.id, sourceLabel: source.label, sourceType: source.type,
