@@ -411,12 +411,14 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "a hub fault on a destructive reset returns success:false (no fabricated 'unpaired')"() {
         given:
         enableWrite()
-        // /hub/zwave/resetJson not registered -> throws -> success:false.
+        // A hub whose Z-Wave radio is turned off answers the reset with HTTP 500.
+        hubGet.register('/hub/zwave/resetJson') { p -> throw new FakeHttpException(500) }
         when:
         def r = script.toolCallDestructiveOps([target: 'zwave', action: 'reset', confirm: true])
 
         then:
         r.success == false
+        r.note == "hub_get_radio_details(radio='zwave') shows whether the radio is enabled."
     }
 
     // ---- POST-path verification (verb + path + body shape) ----
