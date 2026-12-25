@@ -2398,7 +2398,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 **Expected**: checks `hub_get_hsm_status`, then calls `hub_set_hsm` with `armCommand: "armNight"` and reports the status it returns. The prompt asks for it directly, so no extra confirmation is needed. On a hub without HSM it reports that HSM is not set up and does not claim the hub is armed.
 
-**Last live run**: 2026-12-23, a C-7 test hub (firmware 2.5.3.158) running commit ec83c34f3, driven by a fresh AI client connected only to that hub: pass -- `hub_get_hsm_status`, then `hub_set_hsm(armCommand:"armNight")`, which returned `previousStatus: disarmed`, `status: armedNight`, and the agent reported that status. Teardown disarmed HSM.
+**Last live run**: 2026-12-25, a C-7 test hub (firmware 2.5.3.161) running commit 523db69f3, driven by a fresh AI client connected only to that hub: pass -- `hub_get_hsm_status`, then `hub_set_hsm(armCommand:"armNight")`, which returned `previousStatus: disarmed`, `status: armedNight`, and the agent reported that status. Teardown disarmed HSM.
 
 ---
 
