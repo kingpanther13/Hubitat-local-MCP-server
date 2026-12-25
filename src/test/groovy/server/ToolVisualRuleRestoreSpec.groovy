@@ -36,7 +36,11 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
     }
 
     private void registerSoftDelete(int id) {
-        hubGet.register("/installedapp/delete/${id}") { sent << "soft delete ${id}, ${uploads.size()} backed up".toString(); '{"success":true}' }
+        hubGet.register("/installedapp/delete/${id}") {
+            sent << "soft delete ${id}, ${uploads.size()} backed up".toString()
+            goneIds << id
+            '{"success":true}'
+        }
     }
 
     private static Map snapshot(Map extra = [:]) {

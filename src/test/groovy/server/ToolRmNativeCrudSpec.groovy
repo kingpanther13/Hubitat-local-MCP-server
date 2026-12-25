@@ -11,9 +11,13 @@ import spock.lang.Unroll
 
 class ToolRmNativeCrudSpec extends ToolSpecBase {
 
+    // Apps the fake hub has deleted.
+    private final Set<Integer> gone = []
+
     // Apps are RM rules unless a test says otherwise.
     def setup() {
-        script.metaClass.getAppByAppId = { id -> [appType: [name: 'Rule-5.1', namespace: 'hubitat']] }
+        Set<Integer> deleted = gone
+        script.metaClass.getAppByAppId = { id -> (id as Integer) in deleted ? null : [appType: [name: 'Rule-5.1', namespace: 'hubitat']] }
     }
 
     private RMUtilsMock rmUtils
@@ -609,6 +613,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def rawCalls = []
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
             rawCalls << path
+            gone << 200
             [status: 302, location: "/installedapps", data: ""]
         }
 
@@ -651,7 +656,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         }
         hubGet.register('/installedapp/statusJson/200') { params -> statusJson(200) }
         script.metaClass.uploadHubFile = { String fn, byte[] b -> }
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapps", data: ""] }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> gone << 200; [status: 302, location: "/installedapps", data: ""] }
 
         when:
         def backup = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true]).backup
@@ -746,7 +751,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
         List deletes = [], uploads = []
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << fn }
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> deletes << path; [status: 302, location: '/installedapps', data: ''] }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> deletes << path; gone << 201; [status: 302, location: '/installedapps', data: ''] }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
@@ -775,7 +780,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         List deletes = []
         hubGet.register('/installedapp/delete/201') { params -> deletes << 'soft'; JsonOutput.toJson([success: true]) }
         script.metaClass.uploadHubFile = { String fn, byte[] b -> }
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> if (path.contains('forcedelete')) deletes << 'force'; [status: 302, location: '/installedapps', data: ''] }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> if (path.contains('forcedelete')) { deletes << 'force'; gone << 201 }; [status: 302, location: '/installedapps', data: ''] }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
@@ -853,9 +858,11 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def before = [:] + atomicStateMap.parentAppIds
         hubGet.register('/installedapp/delete/201') { params ->
             if (outcome == 'error') throw new IOException('delete unavailable')
+            if (outcome == 'success') gone << 201
             JsonOutput.toJson([success: outcome == 'success', message: 'Cannot delete'])
         }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
+            if (outcome == 'success') gone << 201
             [status: outcome == 'success' ? 302 : 500, location: '/installedapps', data: '']
         }
 
@@ -875,12 +882,90 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         true  | 'error'
     }
 
+    @Unroll
+    def "a delete is judged by whether the app is gone, not by the hub's answer (force #force, answer #answer, gone #lands)"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/201') { params -> ruleConfigJson(201, "kept") }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+        atomicStateMap.parentAppIds = [rule_machine: 201]
+        hubGet.register('/installedapp/delete/201') { params -> if (lands) gone << 201; answer }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> if (lands) gone << 201; answer }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
+
+        then:
+        result.success == lands
+        result.mode == (force ? 'forcedelete' : 'delete')
+        result.backup.backupKey.startsWith('rm-rule_201_')
+        atomicStateMap.parentAppIds == (lands ? [:] : [rule_machine: 201])
+        lands || result.error == 'The hub accepted the delete of app 201, but the app still exists'
+        lands || result.note.startsWith('Check it with hub_get_app_config(appId=201) before retrying')
+        lands || result.note.contains('force=true deletes the app regardless') == !force
+
+        where:
+        force | answer                                 | lands
+        false | '<html>Login</html>'                   | false
+        false | '{}'                                   | false
+        false | '{"success":true}'                     | false
+        false | '<html>Apps</html>'                    | true
+        true  | [status: 302, location: '/login']      | false
+        true  | [:]                                    | false
+        true  | [status: 302, location: '/installedapps'] | true
+    }
+
+    def "a delete that cannot be checked afterwards says it may have landed"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/201') { params -> ruleConfigJson(201, "unknown") }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+        boolean sent = false
+        script.metaClass.getAppByAppId = { id ->
+            if (sent) throw new IllegalStateException('lookup failed')
+            [appType: [name: 'Rule-5.1', namespace: 'hubitat']]
+        }
+        hubGet.register('/installedapp/delete/201') { params -> sent = true; '{"success":true}' }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, confirm: true])
+
+        then:
+        result.success == false
+        result.error == 'lookup failed'
+        result.note.startsWith('The delete may have landed')
+        result.backup != null
+    }
+
+    @Unroll
+    def "hub_delete_native_app via dispatch reports an app that is still there as an error (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/201') { params -> ruleConfigJson(201, "kept") }
+        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
+        hubGet.register('/installedapp/delete/201') { params -> '<html>Login</html>' }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+
+        when:
+        def response = mcpDriver.callTool('hub_delete_native_app', [appId: 201, confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('the app still exists')
+
+        where:
+        useGateways << [true, false]
+    }
+
     def "successful child deletion leaves unrelated parent cache untouched"() {
         given:
         enableWrite()
         hubGet.register('/installedapp/configure/json/201') { params -> ruleConfigJson(201, "owned-child") }
         hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
-        hubGet.register('/installedapp/delete/201') { params -> '{"success":true}' }
+        hubGet.register('/installedapp/delete/201') { params -> gone << 201; '{"success":true}' }
         script.metaClass.uploadHubFile = { String fn, byte[] b -> }
         def parents = [scene: 202, thermostat_scheduler: '203']
         atomicStateMap.parentAppIds = parents
@@ -2403,8 +2488,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         enableWrite()
         hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, 'plain') }
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + flags }
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: '/installedapps', data: ''] }
-        hubGet.register('/installedapp/delete/100') { params -> '{"success":true}' }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> gone << 100; [status: 302, location: '/installedapps', data: ''] }
+        hubGet.register('/installedapp/delete/100') { params -> gone << 100; '{"success":true}' }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 100, force: force, confirm: true])
@@ -2962,6 +3047,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def rawCalls = []
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
             rawCalls << path
+            gone << 200
             [status: 302, location: "/installedapps", data: ""]
         }
 

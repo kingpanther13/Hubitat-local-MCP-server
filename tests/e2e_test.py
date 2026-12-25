@@ -1919,10 +1919,9 @@ class TestRunner:
 
     def _hub_variables_by_name(self) -> dict[str, dict]:
         rows: dict[str, dict] = {}
-        cursor = None
+        cursor = ""
         while True:
-            args = {"cursor": cursor} if cursor else {}
-            page = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": args})
+            page = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": {"cursor": cursor}})
             assert isinstance(page.get("hubVariables"), list), f"hub variable listing failed: {page}"
             rows.update({str(v.get("name")): v for v in page["hubVariables"] if isinstance(v, dict)})
             cursor = page.get("nextCursor")
@@ -15648,6 +15647,7 @@ def updated() {}
         # variables array, each variable write landed in the real namespace, and the
         # response carries per-item success + the value that actually persisted.
         names = [f"{PREFIX}BulkVar_{letter}" for letter in ("A", "B", "C", "D")]
+        long_names = [f"{PREFIX}LongVar_{i}" for i in range(14)]
         items = [
             {"name": names[0], "type": "Number", "value": 1},
             {"name": names[1], "type": "String", "value": "two"},
@@ -15748,7 +15748,28 @@ def updated() {}
                 f"the refused item does not say nothing was changed: {mixed}"
             assert self._hub_variable_visible_in_bulk(good_name, strict=True), f"the good item {good_name} was not created: {mixed}"
             assert not self._hub_variable_visible_in_bulk(bad_name, strict=True), "a refused bulk name left a variable behind"
+
+            # Each of these letters takes seven bytes escaped, so the 14 values cannot share one response:
+            # a paged listing sends fewer of them a page instead of an oversize envelope.
+            self.created_variable_names.extend(long_names)
+            for start in range(0, len(long_names), 7):
+                self._create_hub_variables_visible(
+                    [{"name": n, "type": "String", "value": "\u00e9" * 1024} for n in long_names[start:start + 7]])
+            listed, pages, cursor = [], 0, ""
+            while cursor is not None:
+                page = self.client.call_tool("hub_read_variables", {
+                    "tool": "hub_list_variables", "args": {"type": "String", "cursor": cursor}})
+                assert isinstance(page.get("hubVariables"), list), \
+                    f"page {pages + 1} of the long variables came back without its rows: {str(page)[:400]}"
+                listed += [v.get("name") for v in page["hubVariables"]]
+                pages, cursor = pages + 1, page.get("nextCursor")
+            assert pages > 1 and set(long_names) <= set(listed) and len(listed) == len(set(listed)), \
+                f"{pages} page(s) did not list each long variable once: {listed}"
         finally:
+            # Now, not deferred: while these exist an unpaged listing is too large for every later test.
+            for n in long_names:
+                if n in self.created_variable_names:
+                    self._delete_variable_safe(n, inline=True)
             for n in names:
                 self._delete_variable_safe(n)
             self._delete_variable_safe(f"{PREFIX}BulkVar_E")

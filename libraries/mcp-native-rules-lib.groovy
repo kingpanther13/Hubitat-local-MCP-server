@@ -2080,9 +2080,7 @@ private Map _rmSoftDeleteApp(Integer appId) {
     try {
         parsed = new groovy.json.JsonSlurper().parseText(responseText)
     } catch (Exception e) {
-        // Hub sometimes returns redirect HTML instead of JSON on soft-
-        // delete success. Treat non-parseable body as success with a
-        // note so callers don't see a misleading failure.
+        // The hub sometimes answers a landed soft delete with redirect HTML, so the caller checks that the app is gone.
         return [success: true, raw: responseText.take(200)]
     }
     return parsed
@@ -2794,7 +2792,6 @@ def toolDeleteNativeApp(args) {
             }
             if (force) {
                 _rmForceDeleteApp(appId)
-                _rmForgetDeletedParent(appId)
             } else {
                 def resp = _rmSoftDeleteApp(appId)
                 // Soft delete returns {success: bool, message: ...} when it parses.
@@ -2809,8 +2806,12 @@ def toolDeleteNativeApp(args) {
                         note: "Nothing was deleted. Check the hub's reason first; force=true deletes the app regardless."
                     ]
                 }
-                _rmForgetDeletedParent(appId)
             }
+            // Either endpoint can answer without having deleted anything.
+            if (getAppByAppId(appId as Long) != null) return [success: false, appId: appId, mode: force ? "forcedelete" : "delete", backup: backup,
+                error: "The hub accepted the delete of app ${appId}, but the app still exists".toString(),
+                note: "${children || unread ? 'Its child apps or devices may be gone. ' : ''}Check it with hub_get_app_config(appId=${appId}) before retrying${force ? '' : '; force=true deletes the app regardless'}. The backup is kept.".toString()]
+            _rmForgetDeletedParent(appId)
             return [
                 success: true,
                 appId: appId,

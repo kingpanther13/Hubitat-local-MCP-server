@@ -122,6 +122,11 @@ def toolListVariables(args = null) {
     if (!legacyShown) result.keySet().removeAll(["ruleVariables", "totalRuleVariables"])
     if (hubVarsError) result.hubVariablesError = hubVarsError
     if (detailsError) result.detailsError = detailsError
+    // Long text values can take a page of 100 past the response limit, which no smaller request could avoid.
+    while (cursor != null && paged.page.size() > 1 && _toolResultEnvelopeBytes(result) > _responseSizeLimitBytes() - 1024) {
+        paged = _paginateList(hubVariables, cursor, paged.page.size().intdiv(2), "hub_list_variables")
+        result.hubVariables = paged.page
+    }
     if (cursor != null && paged.nextCursor != null) result.nextCursor = paged.nextCursor
     return result
 }
@@ -1800,7 +1805,7 @@ def _getAllToolDefinitions_partVariables() {
                 type: "object",
                 properties: [
                     type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "[[FLAT_TRIM]]Optional: only hub variables of this type.[[/FLAT_TRIM]]"],
-                    cursor: [type: "string", description: "Opt-in pagination cursor for the hubVariables list.[[FLAT_TRIM]] Omit for unbounded; pass \"\" for the first page, iterate nextCursor (page size 100).[[/FLAT_TRIM]]"]
+                    cursor: [type: "string", description: "Opt-in pagination cursor for the hubVariables list.[[FLAT_TRIM]] Omit for unbounded; pass \"\" for the first page, iterate nextCursor (at most 100 a page, fewer when values are long).[[/FLAT_TRIM]]"]
                 ]
             ]
         ],

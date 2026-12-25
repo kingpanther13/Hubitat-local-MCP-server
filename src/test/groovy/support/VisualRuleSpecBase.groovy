@@ -51,6 +51,7 @@ abstract class VisualRuleSpecBase extends ToolSpecBase {
     def setup() {
         def paths = sent
         script.metaClass.getAppByAppId = { Long id ->
+            if ((id as Integer) in goneIds) return null
             id == 700L ? [id: id, appType: [namespace: 'hubitat', name: 'Visual Rules Builder']] :
                     [id: id, parentAppId: 700L, appType: [namespace: 'hubitat', name: TYPE_2_0]]
         }

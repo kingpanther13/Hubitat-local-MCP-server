@@ -318,6 +318,35 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         !page2.containsKey('nextCursor')
     }
 
+    @spock.lang.Unroll
+    def "hub_list_variables pages long values so that every page fits one response (useGateways=#useGateways)"() {
+        given: 'text at the 1024-character limit; a quote takes the most room once escaped'
+        settingsMap.useGateways = useGateways
+        settingsMap.enableRead = true
+        def allVars = (0..<100).collectEntries { i -> ["long_${i}".toString(), [name: "long_${i}".toString(), type: 'string', value: '"' * 1024, deviceId: null, attribute: null]] }
+        script.metaClass.getAllGlobalVars = { -> allVars }
+        hubGet.register('/hub2/variables') { params -> '{"variables":[]}' }
+
+        when:
+        List names = []
+        List pages = []
+        String cursor = ''
+        while (cursor != null && pages.size() < 100) {
+            def page = mcpDriver.parseInner(mcpDriver.callTool('hub_list_variables', [cursor: cursor]))
+            pages << page
+            names.addAll(page.hubVariables*.name ?: [])
+            cursor = page.nextCursor
+        }
+
+        then:
+        pages.size() > 1 && pages.size() < 100
+        pages.every { !it.responseTooLarge && it.totalHubVariables == 100 }
+        names == allVars.keySet().toList()
+
+        where:
+        useGateways << [true, false]
+    }
+
     def "hub_list_variables surfaces a hubVariablesError field when getAllGlobalVars throws (not silent)"() {
         // Pre-fix this exception was only logged at debug level; a caller couldn't
         // distinguish "no hub variables" from "hub API broke".
