@@ -150,7 +150,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
 
         where:
         tool                      | section                   | kept                                                        | trimmed                 | guideText
-        'hub_create_custom_rule'  | 'rules'                   | ['LEGACY', 'NOT visible in', 'only use when explicitly']    | 'receive bug fixes'     | 'receive bug fixes'
         'hub_delete_logs'         | 'performance_diagnostics' | ['cannot be undone', 'no new past-log rows until it reboots', 'can lose every entry written before that reboot'] | 'purgeLogs=true' | 'The MCP log, rebuilt from the past log, loses every entry written before that reboot'
         'hub_update_mcp_settings' | 'hub_admin_write_system'  | ['except the UI-only ones', 'bypassDeviceAllowlist (bool, default OFF): DANGEROUS']    | 'backupEveryRuleWrite'  | '`backupEveryRuleWrite` (default OFF)'
     }

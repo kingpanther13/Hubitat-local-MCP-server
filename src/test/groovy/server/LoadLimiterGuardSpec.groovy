@@ -1010,6 +1010,7 @@ class LoadLimiterGuardSpec extends ToolSpecBase {
         List timeouts = []
         script.metaClass._resetAppRuntimeStatsNow = { int t -> timeouts << t; return 'ok' }
         script.metaClass._logsJsonOwnAppStat = { boolean fresh, Map args -> [totalMs: 0L, count: 0L] }
+        if (label == 'worker') script.mrtrWorkerSliceStartedAt = script.now()
 
         when:
         script.toolDeleteLogs([mode: 'appRuntimeStats', confirm: true])
@@ -1017,11 +1018,15 @@ class LoadLimiterGuardSpec extends ToolSpecBase {
         then:
         timeouts == [expected]
 
+        cleanup:
+        script.mrtrWorkerSliceStartedAt = null
+
         where:
         label             | cloud | lan  || expected
         'cloud (6000 ms)' | true  | null || 6
         'LAN (6000 ms)'   | false | 6000 || 6
-        'LAN, none'       | false | null || 10
+        'LAN, none'       | false | null || 30
+        'worker'          | true  | null || 30
     }
 
     // ---- refusal gates, budgets, threshold fallback, older jobs ----

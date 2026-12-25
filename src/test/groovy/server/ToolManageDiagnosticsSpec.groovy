@@ -124,7 +124,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         hubGet.register('/hub/advanced/internalTempCelsius') { params -> '45.5' }
         hubGet.register('/hub/advanced/databaseSize') { params -> '20' }
         hubGet.register('/hub/advanced/databaseAlertThreshold') { params -> '300' }
-        hubGet.register('/hub/advanced/cpu1min') { params -> '0.71923828125' }
         hubGet.register('/hub/cpuInfo') { params -> 'Processors 2\nLoad Average 0.71923828125\n' }
         hubGet.register('/hub/advanced/getTableRowCounts') { params -> 'Name,Size,Rows\nFINGERPRINT,112243,1385\nHUB_VAR,0,0\n' }
         script.metaClass.downloadHubFile = { String fileName -> null }
@@ -170,24 +169,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_metrics warns on high temperature"() {
-        given:
-        settingsMap.enableRead = true
-        sharedLocation.hub = new TestHub(uptime: 3600G)
-        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
-        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '75' }  // >70 triggers warning
-        hubGet.register('/hub/advanced/databaseSize') { params -> '100' }
-        script.metaClass.downloadHubFile = { String fileName -> null }
-        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
-
-        when:
-        def result = script.toolGetHubPerformance([recordSnapshot: false])
-
-        then:
-        result.current.temperatureWarning.contains('HIGH TEMPERATURE')
-        result.current.temperatureWarning.contains('75')
-    }
-
     @spock.lang.Unroll
     def "hub_get_metrics warns on a database over the hub's own alert threshold: #label"() {
         given:
@@ -226,7 +207,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
         hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
         hubGet.register('/hub/advanced/databaseSize') { params -> '11' }
-        hubGet.register('/hub/advanced/cpu1min') { params -> '0.71923828125' }
         hubGet.register('/hub/advanced/cpu5min') { params -> '1.02' }
         hubGet.register('/hub/cpuInfo') { params -> 'Processors 2\nLoad Average 0.71923828125\n' }
         script.metaClass.downloadHubFile = { String fileName -> null }
@@ -240,6 +220,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.current.cpuLoad5min == 1.02G
         result.current.cpuLoad15min == 'unavailable'
         result.current.cpuCount == 2L
+        !hubGet.calls*.path.contains('/hub/advanced/cpu1min')
 
         and: 'the table row counts are opt-in'
         !result.containsKey('tableRowCounts')
@@ -283,7 +264,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         then: 'with the reason'
         result.tableRowCounts == 'unavailable'
         !result.containsKey('tablesEmpty')
-        result.tableRowCountsNote != null
+        result.tableRowCountsNote.startsWith("The hub's table list could not be read: Unstubbed hubInternalGet: /hub/advanced/getTableRowCounts")
     }
 
     @spock.lang.Unroll
@@ -403,7 +384,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
         hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
         hubGet.register('/hub/advanced/databaseSize') { params -> '' }
-        hubGet.register('/hub/advanced/cpu1min') { params -> '' }
+        hubGet.register('/hub/advanced/cpu5min') { params -> '' }
         hubGet.register('/hub/cpuInfo') { params -> cpuInfo }
         script.metaClass.downloadHubFile = { String fileName -> null }
         script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
@@ -413,33 +394,52 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
 
         then:
         result.current.cpuCount == count
-        result.current.cpuLoad1min == 'unavailable'
+        result.current.cpuLoad1min == load
+        result.current.cpuLoad5min == 'unavailable'
         result.current.databaseSizeMB == 'unavailable'
         !result.current.containsKey('databaseWarning')
 
         where:
-        label                | cpuInfo                                || count
-        'empty cpuInfo'      | ''                                     || 'unavailable'
-        'no Processors line' | 'Load Average 0.12\n'                  || 'unavailable'
-        'colon label'        | 'Processors: 4\nLoad Average: 0.12\n' || 4L
+        label                  | cpuInfo               || count         | load
+        'empty cpuInfo'        | ''                    || 'unavailable' | 'unavailable'
+        'no Processors line'   | 'Load Average 0.12\n' || 'unavailable' | 0.12G
+        'no Load Average line' | 'Processors 4\n'      || 4L            | 'unavailable'
     }
 
-    def "hub_get_metrics warns on low memory"() {
-        given:
+    def "the memory and temperature readings carry no locally picked limit; the hub's own alerts come with them"() {
+        given: 'a hub low on memory and hot, with its own low-memory alert firing'
         settingsMap.enableRead = true
         sharedLocation.hub = new TestHub(uptime: 3600G)
-        hubGet.register('/hub/advanced/freeOSMemory') { params -> '40000' }  // <50000 triggers warning
-        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
-        hubGet.register('/hub/advanced/databaseSize') { params -> '100' }
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '40000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '75' }
+        hubGet.register('/hub/advanced/freeOSMemoryHistory') { params -> 'Date/time,Free OS,5m CPU avg\n2026-04-19 10:00,40000,0.5\n' }
+        def alerts = [alertItems: [[key: 'HUB_LOW_MEMORY', message: '<b>Hub is low on memory</b>', dismissible: false]]]
+        hubGet.register('/hub2/hubData') { params -> groovy.json.JsonOutput.toJson([version: '2.5.3.161', alerts: alerts]) }
+        hubGet.register('/hub/alertsJson') { params -> groovy.json.JsonOutput.toJson(alerts) }
         script.metaClass.downloadHubFile = { String fileName -> null }
-        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
 
         when:
-        def result = script.toolGetHubPerformance([recordSnapshot: false])
+        def metrics = script.toolGetHubPerformance([:])
+        def info = script.toolGetHubInfo([:])
+        def history = script.toolGetMemoryHistory([:])
 
         then:
-        result.current.memoryWarning.contains('LOW MEMORY')
-        result.current.memoryWarning.contains('40000')
+        [metrics.current, info, history.summary].every { Map part -> !part.keySet().any { it ==~ /(memory|temperature)(Warning|Note)/ } }
+        metrics.current.internalTempC == 75L
+        metrics.healthAlerts.active == ['HUB_LOW_MEMORY']
+        info.activeAlerts == [[key: 'HUB_LOW_MEMORY', message: 'Hub is low on memory']]
+        history.activeAlerts == info.activeAlerts
+    }
+
+    def "activeAlerts is empty when nothing fires and unavailable when the hub's alerts cannot be read"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/hub/advanced/freeOSMemoryHistory') { params -> 'Date/time,Free OS,5m CPU avg\n2026-04-19 10:00,40000,0.5\n' }
+
+        expect: 'no reply from /hub/alertsJson'
+        script.toolGetMemoryHistory([:]).activeAlerts == 'unavailable'
+        script._activeHubAlerts([alertItems: []]) == []
+        script._activeHubAlerts([alertItems: [[key: 'A', message: 'x'], [message: 'no key'], [key: 'A', message: 'x']]]) == [[key: 'A', message: 'x']]
     }
 
     def "hub_get_metrics respects recordSnapshot=false (no CSV write)"() {
@@ -538,6 +538,29 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         'a blank file'    | '\n'               || 1
     }
 
+    def "a full trend history drops its oldest row for the new point"() {
+        given: '500 rows on file'
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 0G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '100000' }
+        long t = 1234567890000L
+        List rows = (1..500).collect { "${t - (501 - it) * 1000L},${it},2,3,4".toString() }
+        String saved = null
+        script.metaClass.downloadHubFile = { String fileName -> (['timestamp,freeMemoryKB,internalTempC,databaseSizeMB,uptimeSeconds'] + rows).join('\n').getBytes('UTF-8') }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> saved = new String(content, 'UTF-8') }
+
+        when:
+        def result = script.toolGetHubPerformance([recordSnapshot: true])
+
+        then:
+        List kept = saved.readLines().drop(1)
+        kept.size() == 500
+        kept[0] == rows[1]
+        kept[-1].startsWith("${t},100000,")
+        result.trendPointsAvailable == 500
+        result.trends[-1].freeMemoryKB == 100000
+    }
+
     @Unroll
     def "hub_get_metrics says when a snapshot was not saved and keeps the history on file: #label"() {
         given:
@@ -571,6 +594,25 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         'the write fails'     | null                                                          | true       || 1       | 1         | 'disk full'
         'the read fails'      | new java.nio.file.FileSystemException('denied')               | false      || 0       | null      | 'history file is unchanged'
         'there is no file yet' | new java.nio.file.NoSuchFileException('mcp-performance-history.csv') | false || 1  | 1         | null
+    }
+
+    def "a plain hub_get_metrics read succeeds when the trend history cannot be read"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 0G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '100000' }
+        script.metaClass.downloadHubFile = { String fileName -> throw new java.nio.file.FileSystemException('denied') }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_metrics', [:])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        !response.result.isError
+        !inner.containsKey('success')
+        !inner.containsKey('error')
+        inner.current.freeMemoryKB == 100000
+        inner.trendNote.contains('could not be read')
     }
 
     @Unroll
@@ -651,6 +693,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
 
         then:
         result.entries.size() == 3
+        result.entries[0] == [timestamp: '2026-04-19 10:00', freeMemoryKB: 200000L, cpuLoad5min: 0.5G, totalJavaKB: 500000L, freeJavaKB: 100000L, directJavaKB: 2000L]
         result.summary.totalEntries == 3
         result.summary.currentMemoryKB == 100000
         result.summary.minMemoryKB == 100000
@@ -690,19 +733,30 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_memory_history emits low-memory warning when current is below 50000"() {
+    def "hub_get_memory_history finds its columns by header name, in any order"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/advanced/freeOSMemoryHistory') { params ->
-            'Date/time,Free OS,5m CPU avg\n2026-04-19 10:00,30000,0.5\n'
+            'Date/time,5m CPU avg,Added column,Free Java,Free OS\n2026-04-19 10:00,1.35,7,900,30000\n'
         }
 
+        expect:
+        script.toolGetMemoryHistory([:]).entries == [[timestamp: '2026-04-19 10:00', freeMemoryKB: 30000L, cpuLoad5min: 1.35G, freeJavaKB: 900L]]
+    }
+
+    def "via dispatch hub_get_memory_history fails, naming the first line, when the hub's header is not recognised"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/hub/advanced/freeOSMemoryHistory') { params -> '2026-04-19 10:00,30000,0.5\n2026-04-19 10:05,30000,0.5\n' }
+
         when:
-        def result = script.toolGetMemoryHistory([:])
+        def response = mcpDriver.callTool('hub_get_memory_history', [:])
+        def inner = mcpDriver.parseInner(response)
 
         then:
-        result.summary.memoryWarning.contains('LOW MEMORY')
-        result.summary.memoryWarning.contains('30000')
+        response.result.isError == true
+        inner.success == false
+        inner.error.contains("its first line was: '2026-04-19 10:00,30000,0.5'")
     }
 
     def "hub_get_memory_history applies limit to entries but keeps summary on full set"() {
@@ -745,7 +799,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         given:
         settingsMap.enableRead = true
         def rows = (1..120).collect { i -> "2026-04-19 10:0${i},${100000 + i},0.1".toString() }
-        hubGet.register('/hub/advanced/freeOSMemoryHistory') { params -> rows.join('\n') }
+        hubGet.register('/hub/advanced/freeOSMemoryHistory') { params -> (['Date/time,Free OS,5m CPU avg'] + rows).join('\n') }
 
         expect:
         script.toolGetMemoryHistory([limit: 0]).entries.size() == 120
@@ -756,6 +810,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/advanced/freeOSMemoryHistory') { params -> null }
+        hubGet.register('/hub/alertsJson') { params -> groovy.json.JsonOutput.toJson([alertItems: [[key: 'HUB_LOW_MEMORY', message: 'Hub is low on memory']]]) }
 
         when:
         def result = script.toolGetMemoryHistory([:])
@@ -763,6 +818,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         then:
         result.entries == []
         result.summary.message.contains('No memory history')
+        result.activeAlerts == [[key: 'HUB_LOW_MEMORY', message: 'Hub is low on memory']]
     }
 
     // -------- toolForceGarbageCollection --------

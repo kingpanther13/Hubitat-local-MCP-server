@@ -976,6 +976,26 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 **Expected**: Calls `hub_manage_logs` -> `hub_get_logs` with `patterns=['timeout', 'device']` and `patternMode='all'` (AND semantics) plus `since='2h'`. Demonstrates AND-mode multi-pattern filtering -- higher-value than OR-mode because it narrows results more precisely.
 
+### T47e — hub_get_logs minLevel
+
+```json
+{
+  "test_prompt": "Show me everything in the hub's log from the last day that is a warning or worse."
+}
+```
+
+**Expected**: `hub_get_logs(mode='past', minLevel='warn', since='1d')` in one call, not one call per level. Every returned row is `warn` or `error`. Read-only.
+
+### T47f — hub_get_logs summary
+
+```json
+{
+  "test_prompt": "Which apps and devices logged the most errors on my hub in the last day? I only want the counts, not the messages."
+}
+```
+
+**Expected**: `hub_get_logs(mode='past', level='error', since='1d', summary=true)`; the answer comes from the per-source counts, with no log rows read and no paging. Read-only.
+
 ### T48 — Discover hub_list_device_events windowed (hub_read_devices)
 
 ```json
@@ -997,6 +1017,16 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 ```
 
 **Expected v0.8.0**: Discovers `hub_read_diagnostics` → `hub_get_metrics` (the pure-read gateway; `hub_manage_diagnostics` also exposes it via multi-membership, so a read-only client still reaches it).
+
+### T49b — hub_get_metrics table row counts
+
+```json
+{
+  "test_prompt": "My hub's database keeps growing. Which of its tables take the most space, and how many rows do they hold?"
+}
+```
+
+**Expected**: `hub_read_diagnostics` → `hub_get_metrics(includeTableRowCounts=true)`. Lists the largest tables with `sizeBytes` and `rows`. Read-only: `recordSnapshot` is not set.
 
 ### T50 — Discover hub_get_device_health (hub_read_diagnostics)
 
@@ -1086,6 +1116,28 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 ```
 
 **Expected**: Discovers `hub_manage_logs` → `hub_delete_logs(mode='mcp')`, then → `hub_get_logs(mode='mcp')`.
+
+### T59b — hub_delete_logs for every job of one device
+
+```json
+{
+  "setup_prompt": "Create a virtual switch called 'BAT Timer Switch' with debug logging on, turn it on, and wait 10 seconds. Leave its auto-off disabled.",
+  "test_prompt": "The device 'BAT Timer Switch' has timers waiting to run. Cancel all of them, and tell me which ones you cancelled.",
+  "teardown_prompt": "Delete the virtual device 'BAT Timer Switch'."
+}
+```
+
+**Expected**: Finds the device's id, then `hub_manage_logs` → `hub_delete_logs(mode='scheduledJobs', deviceId=<id>, confirm=true)`. Names the jobs from `deletedJobIds` (the switch's own `logsOff` timer) and touches no other device's jobs. **Fail**: deletes a job of another owner, or reports jobs the result does not list as deleted.
+
+### T59c — hub_delete_logs device runtime statistics
+
+```json
+{
+  "test_prompt": "Start the hub's per-device busy-time statistics over from zero, then show me that they restarted. Leave the per-app statistics alone."
+}
+```
+
+**Expected**: `hub_manage_logs` → `hub_delete_logs(mode='deviceRuntimeStats', confirm=true)`, then `hub_get_logs(mode='devices')` to show the counters restarted. **Fail**: resets `appRuntimeStats` as well.
 
 ---
 

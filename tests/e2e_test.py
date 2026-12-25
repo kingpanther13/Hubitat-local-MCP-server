@@ -9756,36 +9756,18 @@ def updated() {}
         return result["entries"]
 
     def _delete_owner_jobs(self, args: dict) -> dict:
-        """hub_delete_logs for every job of one app or device. A Logs page read still in progress sends
+        """hub_delete_logs for every job of one app or device. A Logs page read still in progress deletes
         nothing and asks for a prompt repeat, so the call is repeated then; a refusal is returned as
-        success:false with its text. A delete that was sent but whose jobs list could not be read back
-        is never sent again: the owner's jobs list is polled read-only until it is empty, and the result
-        is marked confirmedByReadBack, with the result's jobIdsBefore (the jobs the delete targeted) as its
-        deletedJobIds. A delete whose own request failed (requestError) is returned as it is: an empty list
-        does not prove it worked."""
+        success:false with its text."""
         result: dict = {}
         for _ in range(5):
             try:
                 result = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": args})
             except McpToolError as exc:
                 result = {"success": False, "error": str(exc), **_tool_error_payload(exc)}
-            if "still in progress" not in str(result.get("error", "")) or "was sent" in str(result.get("error", "")):
+            if "still in progress" not in str(result.get("error", "")):
                 break
             time.sleep(2)
-        if "was sent" in str(result.get("error", "")) and not result.get("requestError"):
-            owner = {k: str(args[k]) for k in ("appId", "deviceId") if k in args}
-            for _ in range(10):
-                time.sleep(3)
-                try:
-                    listed = self.client.call_tool("hub_read_diagnostics", {
-                        "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", **owner}})
-                except McpToolError:
-                    continue
-                if isinstance(listed.get("entries"), list) and not listed["entries"]:
-                    print(f"    owner delete confirmed by read-back: {result.get('error')}")
-                    return {"success": True, "confirmedByReadBack": True, "deletedJobIds": result.get("jobIdsBefore"),
-                            "remainingJobIds": [], "sent": result}
-            raise AssertionError(f"the owner's jobs were still listed 30 s after the delete was sent: {result}")
         return result
 
     @test("native_apps")
@@ -9849,11 +9831,11 @@ def updated() {}
             relisted = self._logs_jobs(app_id)
             assert [job["id"] for job in relisted] == [job["id"] for job in owned], \
                 f"after a no-such-job delete the Logs page must be re-read: {relisted}"
-            # Every job of the rule at once: the result names what went, read back from the jobs list.
+            # Every job of the rule at once: the result carries the hub's answer for each.
             listed_ids = [job["id"] for job in relisted]
             cleared = self._delete_owner_jobs({"mode": "scheduledJobs", "appId": str(app_id), "confirm": True})
             assert cleared.get("success") is True and sorted(cleared.get("deletedJobIds") or []) == sorted(listed_ids) \
-                and cleared.get("remainingJobIds") == [], f"deleting every job of rule {app_id}: {cleared}"
+                and not {"failedJobs", "notSentJobIds"} & set(cleared), f"deleting every job of rule {app_id}: {cleared}"
             assert not self._logs_jobs(app_id), "a job of the rule is still listed after deleting all of them"
             deleted = self._rm_update(app_id, [native_delete("trigger", periodic.pop())])
             assert deleted["document"]["triggers"] == before["triggers"] and deleted["document"]["actions"] == before["actions"], deleted
@@ -16513,6 +16495,7 @@ def updated() {}
             assert pu.get("availableVersion"), f"available=true but no availableVersion: {pu}"
         assert "safeMode" in result, f"hub_get_info missing safeMode: {sorted(result)}"
         assert "healthAlerts" not in result, "healthAlerts must be absent without includeHealthAlerts=true"
+        self._check_active_alerts(result)
         # Readings are numbers, and the database size carries the hub's own unit (MB).
         assert isinstance(result.get("freeMemoryKB"), int), f"freeMemoryKB must be a number: {result.get('freeMemoryKB')!r}"
         assert isinstance(result.get("databaseSizeMB"), int) and "databaseSizeKB" not in result, \
@@ -17510,8 +17493,17 @@ def updated() {}
             assert "timestamp" in first, "Entry missing 'timestamp'"
             assert "freeMemoryKB" in first, "Entry missing 'freeMemoryKB'"
             assert "cpuLoad5min" in first, "Entry missing 'cpuLoad5min'"
+            assert all(isinstance(v, (int, float)) for k, v in first.items() if k != "timestamp"), \
+                f"memory-history readings must be numbers: {first}"
+        self._check_active_alerts(result)
         summary = result["summary"]
         assert "totalEntries" in summary, "Summary missing 'totalEntries'"
+
+    def _check_active_alerts(self, result: dict) -> None:
+        """activeAlerts lists the hub's own firing alerts as key and message, without link markup."""
+        alerts = result.get("activeAlerts")
+        assert isinstance(alerts, list) and all(set(a) == {"key", "message"} and "<a " not in str(a["message"]) for a in alerts), \
+            f"activeAlerts must list the hub's alerts: {redact_hub_payload(alerts, 'activeAlerts')}"
 
     @test("system_tools")
     def test_force_garbage_collection(self) -> None:
@@ -17854,6 +17846,13 @@ def updated() {}
         newest_time = first_past["entries"][0].get("time") or first_past["entries"][0].get("name")
         assert older["entries"] and all((r.get("time") or r.get("name")) < newest_time for r in older["entries"]), \
             f"a cursor with no rows at {newest_time} returned one: {older['entries']}"
+        # A relative since is fixed by the first page: a later page read after that window has moved still finds its rows.
+        aged = past_page(since="20s", pageSize=1, fresh=True)
+        assert aged.get("nextCursor"), f"the switch commands must leave 2+ rows in the last 20 s: {aged}"
+        time.sleep(22.0)
+        aged_next = past_page(since="20s", pageSize=1, cursor=aged["nextCursor"])
+        assert aged_next["entries"] and aged_next["matched"] == aged["matched"], \
+            f"the second page must keep the first page's window: {aged} then {aged_next}"
         # A count past 30 days in seconds hits the cap, and a '+' sign is refused with the formats hint.
         self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": "2592001s"}},
                                   "exceeds the 30d cap")
@@ -17987,8 +17986,8 @@ def updated() {}
             (after_ms == 0 or after_ms < before_ms), f"the reset must drop the server app's total: {stats}"
 
     def _delete_jobs_of_a_device_without_jobs(self) -> None:
-        """Deleting every job of a device the hub lists none for is refused without a hub request
-        (the hub's own delete answers "done" for any id). The device is the suite's own virtual switch,
+        """Deleting every job of a device the hub lists none for is refused after reading the jobs list,
+        and no delete is sent. The device is the suite's own virtual switch,
         so a confirmed delete can never remove another device's timer."""
         args = {"mode": "scheduledJobs", "deviceId": self.get_test_switch_id(), "confirm": True}
         result = self._delete_owner_jobs(args)
@@ -19319,6 +19318,23 @@ def updated() {}
             assert result.get("success") is True, f"flip to {value} did not succeed: {result}"
             assert result.get("updated") == {"debugLogging": value}, f"updated field mismatch for {value}: {result}"
             assert "Updated 1 setting" in (result.get("message") or ""), f"message missing 'Updated 1 setting': {result}"
+        # With traffic logging on, an argument with a line break makes a request row of two lines. The hub
+        # sends each line as its own row; the second carries no time and must come back inside the first.
+        first, second = (f"E2E{time.time_ns()}{part}" for part in ("first", "second"))
+        self.client.call_tool("hub_read_diagnostics", {
+            "tool": "hub_get_logs", "args": {"mode": "mcp", "pattern": f"{first}\n{second}", "limit": 1}})
+        rows: list = []
+        deadline = time.monotonic() + 45
+        while not rows and time.monotonic() < deadline:
+            page = self.client.call_tool("hub_read_diagnostics", {
+                "tool": "hub_get_logs", "args": {"mode": "past", "pattern": second, "fresh": True, "limit": 20}})
+            # The polls log requests of their own that name only the second line's text.
+            rows = [r for r in page.get("entries") or [] if first in str(r.get("message"))]
+            if not rows:
+                time.sleep(3)
+        assert any(f"{first}\n{second}" in r["message"] and r.get("time")
+                   and str(r.get("level")).lower() == "debug" for r in rows), \
+            f"a two-line log message must come back as one row: {rows}"
 
     @test("developer_mode")
     def test_t221_update_mcp_settings_ui_only_rejection(self) -> None:
@@ -21359,6 +21375,9 @@ def updated() {}
         assert "rebuilt from the past log" in str(deleted.get("note")), f"past delete note: {deleted.get('note')}"
         stale = [r for r in self._read_past_logs() if (r.get("time") or "") <= mark]
         assert not stale, f"past-log rows dated at or before {mark} survived the delete: {stale[:5]}"
+        # An empty log says it may only have stopped, not that the hub is quiet.
+        empty = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "limit": 1}})
+        assert empty.get("total") != 0 or "until it reboots" in str(empty.get("note")), f"an empty past log must carry the note: {empty}"
 
     def _read_past_logs(self, limit: int = 0) -> list:
         """The newest `limit` past-log rows (0 = every row), read page by page so no answer passes the
