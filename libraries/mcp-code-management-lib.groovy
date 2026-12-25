@@ -1461,29 +1461,71 @@ private void _settleSelfDeploy(confirmedVersion) {
 
 // A self-deploy record still "saving" is settled by the App Code row: the version passing
 // startedVersion is the hub's own confirmation; nothing advancing within 20 minutes is a failure.
+// A hub restart ends the compile, so a version saved after one came from another update (HPM, the
+// hub UI) and must not be credited to this record. Each save adds one to the version, so with a single
+// advance that later save is the only one and this record's was lost; with more, nobody can tell.
 // Called by hub_get_info, so a save whose request thread the recompile killed still resolves.
 Map _resolveSavingSelfDeploy(Map lsd) {
-    if (lsd?.status != "saving" || lsd.appId == null) return lsd
-    Integer cur = null
-    Integer started = null
-    try { cur = _itemRowVersion("app", lsd.appId) as Integer } catch (Exception ignored) { cur = null }
-    try { started = lsd.startedVersion as Integer } catch (Exception ignored) { started = null }
-    def done = null
-    if (cur != null && started != null && cur > started) {
-        done = [:] + lsd
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def settle = {
+        if (lsd?.status != "saving" || lsd.appId == null) return lsd
+        Integer cur = null
+        Integer started = null
+        try { cur = _itemRowVersion("app", lsd.appId) as Integer } catch (Exception ignored) { cur = null }
+        try { started = lsd.startedVersion as Integer } catch (Exception ignored) { started = null }
+        // Only a readable row proves anything; an unreadable one (hub still busy, auth hiccup) leaves
+        // the record saving for the next read.
+        if (cur == null || started == null) return lsd
+        Long at = lsd.at instanceof Number ? lsd.at as Long : null
+        def up = location?.hub?.uptime
+        Long bootAt = up instanceof Number ? now() - (up as long) * 1000L : null
+        boolean restarted = at != null && bootAt != null && bootAt > at
+        boolean expired = at != null && now() - at > 20L * 60L * 1000L
+        boolean unknown = false
+        String error = null
+        if (cur > started) {
+            if (restarted) {
+                Long savedAt = _appCodeSavedMs(lsd.appId)
+                if (savedAt == null && !expired) return lsd
+                if (savedAt != null && savedAt > bootAt && cur == started + 1) {
+                    error = "Self save did not land: the hub restarted while compiling it. App Code version ${cur} was saved after the restart, by another update."
+                } else if (savedAt == null || savedAt > bootAt) {
+                    unknown = true
+                    error = "Self save outcome unknown: the hub restarted after accepting it, and App Code went from version ${started} to ${cur}, but not every one of those saves can be traced to it. Read the running code with hub_get_source before updating again."
+                }
+            }
+        } else if (restarted) {
+            error = "Self save did not land: the hub restarted while compiling it, and the App Code version is still ${cur}."
+        } else if (expired) {
+            error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
+        } else {
+            return lsd
+        }
+        def done = [:] + lsd
         done.remove("assumed"); done.remove("status")
-        done.confirmedVersion = cur
-    } else if (cur != null && started != null && lsd.at instanceof Number && now() - (lsd.at as long) > 20L * 60L * 1000L) {
-        // Only a readable row that has not moved proves the save did not land; an unreadable
-        // row (hub still busy, auth hiccup) leaves the record saving for the next read.
-        done = [:] + lsd
-        done.remove("assumed"); done.remove("status")
-        done.success = false
-        done.error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
+        if (error == null) done.confirmedVersion = cur
+        else { done.success = false; done.error = error.toString() }
+        if (unknown) done.outcomeUnknown = true
+        try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
+        return done
     }
-    if (done == null) return lsd
-    try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
-    return done
+    return settle()
+}
+
+// Epoch ms the hub last saved an app's code, or null when unreadable.
+private Long _appCodeSavedMs(appId) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def read = {
+        try {
+            def rows = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/userAppTypes") ?: "null")
+            def saved = rows instanceof List ? rows.find { it?.id?.toString() == appId.toString() }?.lastModified : null
+            return saved ? Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", saved.toString()).time : null
+        } catch (Exception e) {
+            mcpLog("warn", "hub-admin", "Could not read when app ${appId} was last saved: ${e.message}")
+            return null
+        }
+    }
+    return read()
 }
 
 // Caller must have already invoked requireDestructiveConfirm -- gate fires once per call, not per bulk item.

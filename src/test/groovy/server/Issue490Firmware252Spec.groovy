@@ -103,7 +103,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.platformUpdate.available == true
         r.platformUpdate.availableVersion == '2.5.2.134'
-        r.platformUpdate.currentVersion == '2.5.2.129'
+        !r.platformUpdate.containsKey('currentVersion')
     }
 
     @Unroll
@@ -200,16 +200,19 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.healthAlerts.items[0].version == '2.5.2.134'
     }
 
-    def "includeSubscriptions projects the four subscriptions"() {
+    def "includeSubscriptions reports every service the hub lists, known or new"() {
         given:
         sharedLocation.hub = hubOnFirmware('2.5.2.129')
         hubGet.register('/hub2/hubData') { p -> HUB_DATA_252 }
         hubGet.register('/hub/subscriptions/json') { p ->
             JsonOutput.toJson([loaded: true, updatedAt: 1791442961968L,
                 hubProtect: [isActive: true, pendingCancellation: false, end_ts: '2027-08-13T20:51:56.000Z', trialAvailable: false],
-                remoteAdmin: [isActive: true, end_ts: '2027-08-13T20:51:56.000Z'],
-                cloudBackup: [isActive: false, end_ts: null, trialAvailable: true],
-                fullLocalBackup: [isActive: true, end_ts: '2027-08-13T20:51:56.000Z'],
+                remoteAdmin: [isActive: true, pendingCancellation: false, end_ts: '2027-08-13T20:51:56.000Z', trialAvailable: false],
+                cloudExtend: [isActive: false, pendingCancellation: false, end_ts: null, trialAvailable: true],
+                fullLocalBackup: [isActive: true, pendingCancellation: true, end_ts: '2027-08-13T20:51:56.000Z', trialAvailable: false],
+                remoteAccessOwner: false,
+                someFutureService: [isActive: true, pendingCancellation: false, end_ts: null, trialAvailable: false],
+                notAService: [colour: 'blue'],
                 hasAvailableTrial: true, fullLocalBackupSupported: false])
         }
 
@@ -218,9 +221,10 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
         then:
         r.subscriptions.hubProtect == [active: true, pendingCancellation: false, endsAt: '2027-08-13T20:51:56.000Z', trialAvailable: false]
-        r.subscriptions.cloudBackup.active == false
-        r.subscriptions.cloudBackup.trialAvailable == true
-        r.subscriptions.fullLocalBackup.active == true
+        r.subscriptions.cloudExtend == [active: false, pendingCancellation: false, endsAt: null, trialAvailable: true]
+        r.subscriptions.fullLocalBackup.pendingCancellation == true
+        r.subscriptions.keySet() == ['hubProtect', 'remoteAdmin', 'cloudExtend', 'fullLocalBackup', 'someFutureService',
+            'fullLocalBackupSupported', 'hasAvailableTrial', 'loaded', 'updatedAt'] as Set
         r.subscriptions.fullLocalBackupSupported == false
     }
 
@@ -237,20 +241,24 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub/subscriptions/json' }
     }
 
-    def "dismissAlert sends key and version to /hub/dismissAlert"() {
+    @spock.lang.Unroll
+    def "dismissAlert sends key and version #version to /hub/dismissAlert"() {
         given:
         hubGet.register('/hub/dismissAlert') { p -> '' }
 
         when:
-        def r = script.toolSetSystemSettings([dismissAlert: [key: 'PLATFORM_UPDATE_AVAILABLE', version: '2.5.2.134']])
+        def r = script.toolSetSystemSettings([dismissAlert: [key: 'PLATFORM_UPDATE_AVAILABLE', version: version]])
 
         then:
         r.success == true
         r.applied == ['dismissAlert']
-        hubGet.calls.find { it.path == '/hub/dismissAlert' }.params == [key: 'PLATFORM_UPDATE_AVAILABLE', version: '2.5.2.134']
+        hubGet.calls.find { it.path == '/hub/dismissAlert' }.params == [key: 'PLATFORM_UPDATE_AVAILABLE', version: version.toString()]
+
+        where:
+        version << ['2.5.2.134', 0]
     }
 
-    def "a failed dismissal says the network settings in the same call were not sent"() {
+    def "a failed dismissal says the network leg in the same call was not sent"() {
         given:
         enableWrite()
         hubGet.register('/hub/dismissAlert') { p -> throw new FakeHttpException(400) }
@@ -260,7 +268,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
         then:
         r.success == false
-        r.note.contains('network settings')
+        r.note.contains('Not sent: network')
     }
 
     def "healthAlerts mark an unreadable 2.5.2.129 alert feed"() {

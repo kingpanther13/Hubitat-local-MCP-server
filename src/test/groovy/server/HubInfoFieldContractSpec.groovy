@@ -6,9 +6,8 @@ import support.TestLocation
 import support.ToolSpecBase
 
 /**
- * Contract spec asserting that {@code customRuleEngineEnabled} and
- * {@code developerModeEnabled} are present in the {@code getHubInfo()} response
- * (the merged successor to the removed {@code getHubDetails()}).
+ * Contract spec for the fields hub_get_info returns: the custom-engine and Developer Mode
+ * toggles, the Hub Details settings, the model and the firmware update status.
  *
  * {@code .github/scripts/mcp_setup_env.sh} reads {@code developerModeEnabled}
  * to decide whether to bootstrap Developer Mode before enabling toggles.
@@ -179,6 +178,38 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         !old.lastSelfDeploy.containsKey('status')
     }
 
+    def "getHubInfo judges a self-deploy the hub restarted under #upMinutes min ago: row at #version, last saved #savedMinutesAgo min ago -> #outcome"() {
+        // The hub restarted 10 min into the compile of a save accepted at version 39.
+        given:
+        sharedLocation.hub = new TestHub(uptime: (upMinutes * 60) as BigInteger)
+        long nowMs = 1234567890000L
+        String saved = savedMinutesAgo == null ? null : new Date(nowMs - savedMinutesAgo * 60000L).format("yyyy-MM-dd'T'HH:mm:ssZ", TimeZone.getTimeZone('UTC'))
+        hubGet.register('/app/list/all/data') { params -> groovy.json.JsonOutput.toJson([[id: 228, version: version]]) }
+        hubGet.register('/hub2/userAppTypes') { params -> groovy.json.JsonOutput.toJson([[id: 228, lastModified: saved]]) }
+        atomicStateMap.lastSelfDeploy = [success: true, assumed: true, status: 'saving', startedVersion: 39,
+                                         appId: '228', at: nowMs - (upMinutes + 10L) * 60000L]
+
+        when:
+        def record = script.toolGetHubInfo().lastSelfDeploy
+
+        then:
+        record.success == success
+        record.status == status
+        record.confirmedVersion == confirmed
+        record.outcomeUnknown == unknown
+        errorPart == null ? record.error == null : record.error.contains(errorPart)
+        atomicStateMap.lastSelfDeploy.success == success
+
+        where:
+        outcome                         | upMinutes | version | savedMinutesAgo || success | status   | confirmed | unknown | errorPart
+        'another update landed it'      | 41        | 40      | 5               || false   | null     | null      | null    | 'by another update'
+        'two saves, the last after it'  | 41        | 41      | 5               || false   | null     | null      | true    | 'outcome unknown'
+        'it landed before the restart'  | 41        | 40      | 45              || true    | null     | 40        | null    | null
+        'save time unreadable, young'   | 5         | 40      | null            || true    | 'saving' | null      | null    | null
+        'save time unreadable, expired' | 41        | 40      | null            || false   | null     | null      | true    | 'outcome unknown'
+        'nothing landed'                | 41        | 39      | 500             || false   | null     | null      | null    | 'the hub restarted while compiling it'
+    }
+
     def "getHubInfo never fails a saving self-deploy record while the App Code row is unreadable"() {
         given:
         hubGet.register('/app/list/all/data') { params -> '<html>busy</html>' }
@@ -266,7 +297,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.containsKey('model')
         result.model == null
         result.platformHardwareId == '000D'
-        logs.any { it.level == 'warn' && it.message.startsWith('_hubHardwareModel: /hub/details/json read/parse failed: timeout') }
+        logs.any { it.level == 'warn' && it.message.startsWith('hub_get_info: /hub/details/json read/parse failed: timeout') }
     }
 
     def "getHubInfo model is null and logged when hardwareVersion is unusable"() {
@@ -283,11 +314,202 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.containsKey('model')
         result.model == null
         result.platformHardwareId == '000D'
-        logs.any { it.level == 'warn' && it.message.startsWith('_hubHardwareModel: ') }
+        logs.any { it.level == 'warn' && (it.message.startsWith('_hubHardwareModel: ') || it.message.startsWith('hub_get_info: /hub/details/json')) }
 
         where:
         body << ['{"hubName":"x"}', '{"hardwareVersion":"  "}', 'not json at all', '',
                  '{"hardwareVersion":8}', '{"hardwareVersion":null}', '{"hardwareVersion":{"x":1}}', '[]']
+    }
+
+    // -------- Hub Details settings (the values hub_set_system_settings writes) --------
+
+    // Live /hub/details/json shape (trimmed): the settings plus PII (users, macAddress) never passed on.
+    private static final String DETAILS = '{"hardwareVersion":"C-7","hubName":"Home","ttsCurrent":"Matthew","timeFormat":"24","dateFormat":"DMY","mdnsName":"home-hub","macAddress":"00:11:22:33:44:55","users":[{"email":"owner@example.com","admin":true}],"ttsVoices":[{"id":"Matthew","label":"Matthew"}],"timeZones":[{"id":"UTC","label":"UTC"}]}'
+
+    def "getHubInfo reports the Hub Details settings from one details read, never users or the MAC address"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/details/json') { params -> DETAILS }
+
+        when:
+        def result = script.toolGetHubInfo([:])
+
+        then:
+        hubGet.calls.count { it.path == '/hub/details/json' } == 1
+        result.model == 'C-7'
+        result.ttsVoice == 'Matthew'
+        result.timeFormat == '24'
+        result.dateFormat == 'DMY'
+        result.mdnsName == 'home-hub'
+        !result.toString().contains('owner@example.com')
+        !result.toString().contains('00:11:22:33:44:55')
+        !result.containsKey('ttsVoices')
+        !result.containsKey('timeZones')
+    }
+
+    def "getHubInfo leaves out mdnsName when the Read master is off"() {
+        given:
+        settingsMap.enableRead = false
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/details/json') { params -> DETAILS }
+
+        when:
+        def result = script.toolGetHubInfo([:])
+
+        then:
+        !result.containsKey('mdnsName')
+        result.readDisabledNote.contains('LAN (mDNS) name')
+        result.ttsVoice == 'Matthew'
+    }
+
+    def "getHubInfo leaves out the Hub Details settings when /hub/details/json cannot be read"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/details/json') { params -> throw new IOException('timeout') }
+
+        when:
+        def result = script.toolGetHubInfo([:])
+
+        then:
+        result.containsKey('name')                // the Read master is on, so only the failed read drops mdnsName
+        ['ttsVoice', 'timeFormat', 'dateFormat', 'mdnsName'].every { !result.containsKey(it) }
+    }
+
+    def "getHubInfo includeUpdateStatus adds the hub's install status, and is not read by default"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> body }
+
+        when:
+        def plain = script.toolGetHubInfo([:])
+
+        then:
+        !plain.platformUpdate.containsKey('installStatus')
+        !hubGet.calls.any { it.path == '/hub/cloud/checkUpdateStatus' }
+
+        when:
+        def result = script.toolGetHubInfo([includeUpdateStatus: true])
+
+        then:
+        result.platformUpdate.installStatus == expected
+        !result.platformUpdate.containsKey('updateCheck')
+        !hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' }
+
+        where:
+        body                                                | expected
+        '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}'    | [status: 'DOWNLOAD_IN_PROGRESS', percent: 40]
+        'UPDATING'                                          | 'unavailable'
+        ''                                                  | 'unavailable'
+    }
+
+    @spock.lang.Unroll
+    def "getHubInfo includeUpdateStatus adds the hub's own update check only while no install runs (#status)"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> "{\"status\":\"${status}\"}".toString() }
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> reply }
+
+        when:
+        def result = script.toolGetHubInfo([includeUpdateStatus: true])
+
+        then:
+        result.platformUpdate.updateCheck == expected
+        result.platformUpdate.containsKey('updateCheck') == asked
+        hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' } == asked
+        !result.toString().contains('secret@example.com')
+
+        where:
+        status                 | reply                                                                                                   | asked | expected
+        'IDLE'                 | '{"status":"UPDATE_AVAILABLE","version":"2.5.0.157","accountEmails":["secret@example.com"]}'            | true  | [status: 'UPDATE_AVAILABLE', version: '2.5.0.157']
+        'RUNNING_LATEST'       | '{"status":"NO_UPDATE_AVAILABLE"}'                                                                      | true  | [status: 'NO_UPDATE_AVAILABLE']
+        'IDLE'                 | '<html>login</html>'                                                                                    | true  | 'unavailable'
+        'DOWNLOAD_IN_PROGRESS' | '{"status":"NO_UPDATE_AVAILABLE"}'                                                                      | false | null
+    }
+
+    def "getHubInfo keeps the install status when the update check times out, and caps that wait at 5 seconds"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> throw new java.net.SocketTimeoutException('Read timed out') }
+
+        when:
+        def result = script.toolGetHubInfo([includeUpdateStatus: true])
+
+        then:
+        hubGet.calls.find { it.path == '/hub/cloud/checkForUpdate' }.timeout == 5
+        result.platformUpdate.installStatus == [status: 'IDLE']
+        result.platformUpdate.updateCheck == 'unavailable'
+    }
+
+    @spock.lang.Unroll
+    def "getHubInfo available follows the live update check (#status, upgrade #upgrade, hub data #hubData)"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub2/hubData') { params -> hubData }
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/checkForUpdate') { params ->
+            groovy.json.JsonOutput.toJson([status: status, version: version] + (upgrade == null ? [:] : [upgrade: upgrade]))
+        }
+
+        when:
+        def update = script.toolGetHubInfo([includeUpdateStatus: true]).platformUpdate
+
+        then:
+        update.available == available
+        update.availableVersion == availableVersion
+        update.containsKey('note') == note
+        update.installStatus == [status: 'IDLE']
+        update.updateCheck.status == status
+
+        where:
+        hubData                                                                          | status                | version     | upgrade | available | availableVersion | note
+        '{"alerts":{"platformUpdateAvailable":false}}'                                   | 'UPDATE_AVAILABLE'    | '2.5.3.158' | true    | true      | '2.5.3.158'      | false
+        '{"alerts":{"alertItems":[]}}'                                                   | 'UPDATE_AVAILABLE'    | '2.5.3.158' | 'true'  | true      | '2.5.3.158'      | false
+        // An older version on offer is not an update.
+        '{"alerts":{"platformUpdateAvailable":false}}'                                   | 'UPDATE_AVAILABLE'    | '2.5.3.158' | false   | false     | null             | false
+        '{"alerts":{"platformUpdateAvailable":true,"platformUpdateVersion":"2.5.3.158"}}' | 'UPDATE_AVAILABLE'    | '2.5.3.158' | 'false' | false     | null             | false
+        // No word on which is newer: the hub data's answer stands.
+        '{"alerts":{"platformUpdateAvailable":false}}'                                   | 'UPDATE_AVAILABLE'    | '2.5.3.158' | null    | false     | null             | false
+        '{"alerts":{"platformUpdateAvailable":true,"platformUpdateVersion":"2.5.3.158"}}' | 'NO_UPDATE_AVAILABLE' | null        | null    | false     | null             | false
+        'not json'                                                                       | 'NO_UPDATE_AVAILABLE' | null        | null    | false     | null             | false
+        'not json'                                                                       | 'UPDATE_AVAILABLE'    | '2.5.3.158' | null    | null      | null             | true
+    }
+
+    @spock.lang.Unroll
+    def "getHubInfo refuses a non-boolean #option before it reads or blinks anything"() {
+        given:
+        sharedLocation.hub = new TestHub()
+
+        when:
+        script.toolGetHubInfo([(option): value])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "${option} must be true or false (got '${value}')".toString()
+        hubGet.calls.isEmpty()
+
+        where:
+        option                 | value
+        'identifyHub'          | 'true'
+        'includeUpdateStatus'  | 'true'
+        'includeHealthAlerts'  | 'false'
+        'includeAppUpdate'     | 1
+        'includeNetwork'       | 'true'
+        'includeSubscriptions' | 'yes'
+    }
+
+    def "getHubInfo includeUpdateStatus reports unavailable when the status read fails"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> throw new IOException('rebooting') }
+
+        when:
+        def result = script.toolGetHubInfo([includeUpdateStatus: true])
+
+        then:
+        result.platformUpdate.installStatus == 'unavailable'
+        !result.platformUpdate.containsKey('updateCheck')
+        !hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' }
     }
 
     // -------- toolGetHubInfo identify-LED --------

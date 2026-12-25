@@ -4068,7 +4068,7 @@ def toolCallDeviceSwap(args) {
         try {
             requireDestructiveConfirm(args?.confirm)
         } catch (IllegalArgumentException e) {
-            if (args?.confirm == true) throw e
+            if (args?.confirm != null && args.confirm != false) throw e
             throw new IllegalArgumentException("${e.message} Or pass review: true to preview the swap without changing anything.".toString())
         }
     }

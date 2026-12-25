@@ -26,7 +26,7 @@ class DiagnosticLogRecoverySpec extends ToolSpecBase {
         hubGet.register('/logs/past/json') { params -> throw new IllegalStateException('503 history unavailable') }
     }
 
-    def "hub info retains independent metadata when cold history is unavailable and retries later"() {
+    def "hub info never loads the log history: it counts entries only once hub_get_logs has loaded them"() {
         given:
         failColdHistory()
 
@@ -37,16 +37,20 @@ class DiagnosticLogRecoverySpec extends ToolSpecBase {
         result.mcpServerVersion == script.currentVersion()
         result.mcpDeviceCount == 0
         result.mcpLogEntries == null
-        result.mcpLogReadError.contains('503 history unavailable')
+        !result.containsKey('mcpLogReadError')
         result.readEnabled == true
+        !hubGet.calls.any { it.path == '/logs/past/json' }
 
         when:
         hubGet.register('/logs/past/json') { params -> '[]' }
-        def recovered = script.toolGetHubInfo([:])
+        script.getDebugLogReadResult([:])
+        def loaded = script.toolGetHubInfo([:])
+        script.mcpLog('error', 'server', 'first')
+        script.mcpLog('error', 'server', 'second')
 
         then:
-        recovered.mcpLogEntries == 0
-        !recovered.mcpLogReadError
+        loaded.mcpLogEntries == 0
+        script.toolGetHubInfo([:]).mcpLogEntries == 2
     }
 
     def "bug report retains environment and issue context while marking unavailable logs"() {

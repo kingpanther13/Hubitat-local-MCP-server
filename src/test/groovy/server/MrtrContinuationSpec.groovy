@@ -851,7 +851,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script.metaClass.toolUpdateRuleDocument = { Map actual ->
             leafCalls.incrementAndGet()
             entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(60, TimeUnit.SECONDS)   // the 12 polls below can take over 5 s on a loaded machine
             documentResult(actual)
         }
 
@@ -2216,10 +2216,10 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.error == null
         response.result.isError != true
         inner.identifyHubTriggered == true
-        seen == [identifyHub: true, __reqT0: 1234567890000L]
+        seen == [identifyHub: true]          // not budget-aware: no request clock
     }
 
-    def "mixed-mode metrics count only snapshot writes and firmware status polls stay read-shaped"() {
+    def "mixed-mode metrics count only snapshot writes and a firmware install always counts as a write"() {
         given:
         settingsMap.enableRead = true
         settingsMap.enableWrite = true
@@ -2228,20 +2228,18 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def metricsArgs = []
         def firmwareArgs = []
         script.metaClass.toolGetHubPerformance = { Map a -> metricsArgs << new LinkedHashMap(a); [success: true] }
-        script.metaClass.toolUpdateFirmware = { Map a -> firmwareArgs << new LinkedHashMap(a); [success: true, statusOnly: a.statusOnly == true] }
+        script.metaClass.toolUpdateFirmware = { Map a -> firmwareArgs << new LinkedHashMap(a); [success: true] }
 
         when:
         def metricsRead = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: false])
         def metricsWrite = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: true])
-        def firmwareRead = mcpDriver.callTool('hub_update_firmware', [statusOnly: true])
         def firmwareWrite = mcpDriver.callTool('hub_update_firmware', [confirm: true])
 
         then:
         metricsRead.result.isError != true
         metricsArgs == [[recordSnapshot: false]]
         mcpDriver.parseInner(metricsWrite).status == 'too_many_writes_in_flight'
-        firmwareRead.result.isError != true
-        firmwareArgs == [[statusOnly: true]]
+        firmwareArgs == []
         mcpDriver.parseInner(firmwareWrite).status == 'too_many_writes_in_flight'
     }
 

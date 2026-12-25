@@ -422,7 +422,7 @@ def mainPage() {
                   options: ["debug": "Debug (verbose)", "info": "Info (normal)", "warn": "Warnings only", "error": "Errors only (recommended)"],
                   defaultValue: "error", required: false
             input "debugLogging", "bool", title: "Log MCP request/response traffic", defaultValue: false,
-                  description: "Writes every MCP request, response and notification to Hubitat's log viewer. Other debug output follows the MCP Debug Log Level above."
+                  description: "Writes the start of every MCP request and response, and each notification, to Hubitat's log viewer, with passwords, codes and tokens hidden where they are recognized. Other debug output follows the MCP Debug Log Level above."
             if (_legacyEngineShown()) {
                 input "maxCapturedStates", "number", title: "Max Captured States",
                       description: "Maximum temporary legacy-rule captures (default: 20); lost on hub restart or app code reload",
@@ -1999,7 +1999,7 @@ def _handleMcpRequestBody() {
         return render(contentType: "application/json", data: groovy.json.JsonOutput.toJson(errResp))
     }
 
-    logMcpTraffic("MCP Request: ${requestBody.toString().take(500)}${requestBody.toString().length() > 500 ? '...[truncated]' : ''}")
+    logMcpTraffic("Request", requestBody)
 
     // ---- Era split: the header's VALUE, never its presence ----
     // MCP-Protocol-Version is REQUIRED on every request after initialize in both revisions, so a legacy
@@ -2125,7 +2125,7 @@ def _handleMcpRequestBody() {
         httpStatus = null
     }
 
-    logMcpTraffic("MCP Response: ${jsonResponse.take(500)}${jsonResponse.length() > 500 ? '...[' + jsonResponse.length() + ' bytes total]' : ''}")
+    logMcpTraffic("Response", jsonResponse)
     def renderArgs = [contentType: "application/json", data: jsonResponse]
     if (httpStatus != null) renderArgs.status = httpStatus
     return render(renderArgs)
@@ -2630,7 +2630,7 @@ def _unwrapPreserialized(item) {
 }
 
 def handleNotification(msg) {
-    logMcpTraffic("MCP Notification: ${msg.method}")
+    logMcpTraffic("Notification", msg.method)
 }
 
 
@@ -3550,7 +3550,7 @@ def _maxConcurrentWrites() {
 def _budgetAwareTools() {
     return ["hub_call_rule", "hub_clone_native_app",
             "hub_import_native_app", "hub_call_device_command",
-            "hub_get_logs", "hub_get_info",
+            "hub_get_logs",
             "hub_report_issue", "hub_get_custom_rule",
             "hub_get_device", "hub_list_devices", "hub_get_device_health",
             "hub_list_rules", "hub_get_rule"] as Set
@@ -3560,9 +3560,9 @@ def _budgetAwareTools() {
 
 // Every other call runs in the background -- a read through the snapshot store, a write in a
 // detached worker -- while the request waits up to its budget, so no single hub step can outlive
-// the relay. These stay in their request: hub_get_info, hub_get_logs and hub_report_issue already
-// fetch their hub data in a worker of their own (and the first and last report the request's own
-// client and headers), and the others reboot the hub, restart a radio stack, or can recompile this server.
+// the relay. These stay in their request: hub_get_info and hub_report_issue report the request's own
+// client and headers, hub_get_logs and hub_report_issue already fetch their hub data in a worker of
+// their own, and the others reboot the hub, restart a radio stack, or can recompile this server.
 // The bodies below run in closures, whose classes carry their constants: the server class sits at the JVM's constant-pool limit.
 def _mrtrInRequestTools() {
     return { wrapped ->
@@ -3627,7 +3627,6 @@ private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     // These tools are argument-shaped: annotations classify their normal/default
     // form, while the write cap must classify what this invocation will do.
     if (leaf == "hub_get_metrics") return safeArgs.recordSnapshot == true
-    if (leaf == "hub_update_firmware" && safeArgs.statusOnly == true) return false
     if (getReadOnlyToolNames().contains(leaf)) return false
     if (_isDeviceReplaceOptionsOnlyCall(leaf, safeArgs) || _isDeviceSwapReviewCall(leaf, safeArgs) || _isRuleReadCall(leaf, safeArgs)) return false
     if (leaf == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(safeArgs)) return false
@@ -5948,7 +5947,7 @@ def getGatewayConfig() {
                 ]
             ],
             // Option A: Virtual device tools moved to core tools/list (full inputSchema visible)
-            // manage_hub_info dissolved — zwave/zigbee moved to hub_manage_diagnostics; the update-status read folded into hub_get_info (includeAppUpdate) and the firmware INSTALL is the core hub_update_firmware
+            // manage_hub_info dissolved — zwave/zigbee moved to hub_manage_diagnostics; the update-status read folded into hub_get_info (includeUpdateStatus) and the firmware INSTALL is the core hub_update_firmware
             // hub_create_backup promoted to core; the old hub_call_zwave_repair was absorbed into hub_call_zwave (hub_manage_radio)
             hub_manage_destructive_ops: [
                 description: "DESTRUCTIVE hub operations: reboot, shutdown, permanent device deletion, radio network/fabric resets + firmware flashes, network disconnects, and cloud-controller disable. All operations are irreversible or cause significant downtime — confirm with user first.",
@@ -5978,7 +5977,7 @@ def getGatewayConfig() {
                     hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
                     hub_get_backup: "Get source from a backup. Args: backupKey",
                     hub_get_app_config: "Read an installed app's configuration page (sections, inputs, current values), its form controls and the pages it links to (page.hrefs). Works for Rule Machine, Room Lighting, Basic Rules, HPM, etc. includeStatus adds the app's state, subscriptions and scheduled jobs. Args: appId, pageName?, includeSettings?, includeStatus?, summary?",
-                    hub_list_hpm_packages: "List all HPM-tracked packages (name, version, beta flag, apps, drivers, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
+                    hub_list_hpm_packages: "List HPM-tracked packages (name, version, beta, apps, drivers, bundles, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
                 ],
                 searchHints: [
                     hub_list_apps: "show installed applications integrations apps list code types running instances builtin user parent child tree",
@@ -5989,7 +5988,7 @@ def getGatewayConfig() {
                     hub_list_backups: "list show backups code source whole hub database local cloud full backup restore points schedule frequency automatic daily time when backups run network share smb nas",
                     hub_get_backup: "view read saved previous version revision",
                     hub_get_app_config: "read inspect app configuration page settings inputs values rule machine room lighting hpm mode manager page names sub-pages pageName multi-page navigation discover hrefs buttons controls disabled actions",
-                    hub_list_hpm_packages: "package manager HPM tracked installed manifest version inventory community apps drivers drift orphan missing required"
+                    hub_list_hpm_packages: "package manager HPM tracked installed manifest version inventory community apps drivers bundles drift orphan missing required"
                 ]
             ],
             hub_manage_backup: [
@@ -6948,7 +6947,11 @@ private void _stripFlatTrimDeep(Object node, boolean dropContent) {
     if (!(node instanceof Map)) return
     def m = node as Map
     if (m.description instanceof String) {
-        m.description = stripFlatTrim(m.description as String, dropContent)
+        String stripped = stripFlatTrim(m.description as String, dropContent)
+        // A description that was wholly trimmed ships no key at all: an empty string costs
+        // flat-catalog bytes and tells the model nothing.
+        if (dropContent && stripped.isEmpty()) m.remove('description')
+        else m.description = stripped
     }
     m.each { k, v ->
         if (k != 'description' && (v instanceof Map || v instanceof List)) {
@@ -8085,6 +8088,12 @@ def getSelectedDevices() {
 
 // ==================== HUB SECURITY & INTERNAL API HELPERS ====================
 
+// The parsed body, or null when it is empty or not JSON. An error reply may arrive already parsed.
+private _parseJsonOrNull(body) {
+    if (body instanceof Map) return body
+    try { return body ? new groovy.json.JsonSlurper().parseText(body.toString()) : null } catch (Exception ignored) { return null }
+}
+
 // Single source for the hub's internal API base URI (was an 11x-repeated literal).
 def hubBaseUri() { "http://127.0.0.1:8080" }
 
@@ -9035,14 +9044,26 @@ def _postMultipartBackup(String path, String field, String fileName, byte[] file
     return result
 }
 
+// An option read as `== true` would silently ignore the text "true".
+private void _requireBooleanOptions(args, List options) {
+    options.each { String opt ->
+        if (args?.get(opt) != null && !(args.get(opt) instanceof Boolean)) {
+            throw new IllegalArgumentException("${opt} must be true or false (got '${args.get(opt)}')")
+        }
+    }
+}
+
 /**
  * Destructive-tier confirmation gate: confirm=true + a hub backup within 24h.
  * Orthogonal to the Read/Write masters (the Write master is enforced centrally in
  * executeTool). Applied only to the destructive/sensitive write tools that required
  * it before the #113 master collapse -- ordinary writes need only the Write master.
  */
-// Untyped: only the JSON boolean true confirms. A text "false" is truthy, so a cast to Boolean would accept it.
 def requireDestructiveConfirm(confirmParam) {
+    // Only a real boolean: Groovy truth would take the text "false" as true.
+    if (confirmParam != null && !(confirmParam instanceof Boolean)) {
+        throw new IllegalArgumentException("confirm must be true or false (got '${confirmParam}'): send the JSON boolean, not text or a number.")
+    }
     if (confirmParam != true) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to use this tool. Did you create a backup with hub_create_backup first? Review the tool description for the mandatory pre-flight checklist, or call hub_get_tool_guide for the tool's full reference.")
     }
@@ -9702,10 +9723,11 @@ def jsonRpcError(id, code, message, data = null) {
 
 // Per-call MCP traffic stays out of mcpLog on purpose: at debug level it would flush the
 // 100-entry MCP history within about 50 calls. Read it through hub_get_logs mode=past.
-def logMcpTraffic(msg) {
-    if (settings.debugLogging) {
-        log.debug msg
-    }
+// Secrets are masked as in a bug report, and before the cut: the name that marks a value can follow it.
+def logMcpTraffic(String kind, payload) {
+    if (!settings.debugLogging) return
+    String text = payload instanceof CharSequence ? payload.toString() : groovy.json.JsonOutput.toJson(payload)
+    log.debug "MCP ${kind}: ${_bugReportScrubSecrets(text.take(4000)).take(500)}${text.length() > 500 ? "...[${text.length()} characters total]" : ''}".toString()
 }
 
 // ==================== MCP DEBUG LOGGING SYSTEM ====================
@@ -12140,7 +12162,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 ''',
         hub_admin_write: '''## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (hub info, location modes, HSM status, system settings) AND the destructive write tools. The read-only / non-destructive entries below (e.g. hub_get_info, hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions) need no confirm; only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (location modes, HSM status, Hub Mesh, MCP settings) AND the destructive write tools; hub_get_info and hub_set_system_settings are in section hub_admin_settings. The read-only / non-destructive entries below (e.g. hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions) need no confirm; only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 
@@ -12154,7 +12176,7 @@ The destructive/confirm-tier write tools require these steps (ordinary writes ne
 
 **hub_reboot** - 1-3 min downtime, all automations stop, scheduled jobs lost, radios restart. Only when user explicitly requests.
 
-**hub_update_firmware** - Installs the hub's pending platform/firmware update, then the hub self-reboots (5-10 min full downtime). Confirm a pending update via hub_get_info (platformUpdate.available / availableVersion; null when the hub data is unreadable or neither the hub's alerts nor its latest-version check answered, then use Settings > Check for Updates in the web UI) first; backup <24h + confirm=true required to apply; poll progress with statusOnly=true. Only when user explicitly requests.
+**hub_update_firmware** - Installs the hub's pending platform/firmware update, then the hub self-reboots (5-10 min full downtime). Confirm a pending update via hub_get_info (platformUpdate.available / availableVersion; null when the hub data is unreadable or neither the hub's alerts nor its latest-version check answered, then use Settings > Check for Updates in the web UI) first; backup <24h + confirm=true required; follow progress with hub_get_info(includeUpdateStatus=true). Refused, with nothing sent, when no update is pending, the offered version is not newer than the running one, an install is already running, or `version` is not the pending one. Only when user explicitly requests.
 
 **hub_shutdown** - Powers OFF completely, requires physical restart. NOT a reboot. Only when user explicitly requests.
 
@@ -12235,7 +12257,7 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 ### hub_update_app (modify existing app code, and/or enable/configure OAuth)
 
 - **Self-update guard rationale:** the tool refuses to overwrite the MCP server's own app source or OAuth unless Developer Mode is on because a bad self-update bricks the MCP loop — the server app's own OAuth backs the live `/mcp` token.
-- **A self-update does not wait for the compile.** The save POST is given 20 s; the hub finishes the compile on its own (a 2.6 MB parent takes minutes, past the platform's 300 s request cap). The result then carries `status: "saving"` with `assumed: true`, and `hub_get_info.lastSelfDeploy` settles it: `status` disappears and `confirmedVersion` appears once the App Code version passes `startedVersion`; a record still saving after 20 minutes becomes `success: false`. Do not resend the update while it is saving.
+- **A self-update does not wait for the compile.** The save POST is given 20 s; the hub finishes the compile on its own (a 2.6 MB parent takes minutes, past the platform's 300 s request cap). The result then carries `status: "saving"` with `assumed: true`, and `hub_get_info.lastSelfDeploy` settles it: `status` disappears and `confirmedVersion` appears once the App Code version passes `startedVersion`; a record still saving after 20 minutes becomes `success: false`. If the hub restarts during the compile, the save is lost: the record becomes `success: false`, even when another update lands afterwards; with `outcomeUnknown: true` nothing shows whether it landed, so read the running code with hub_get_source. Do not resend the update while it is saving.
 - **`backup`** (default true): the current source is backed up to File Manager before the save (`hub_list_backups` scope=source). Pass `backup: false` to skip it. `importUrl` mode never takes one: the item's history lives where that URL is published. Same on hub_update_driver and hub_update_library.
 - **`triggerUpdated`:** OPTIONAL post-save lifecycle refresh. Set it to the running instance appId to fire `updated()` so subscriptions, schedules and atomicState re-initialize. UI Save does NOT fire `updated()`, so this is opt-in only. It submits the instance's mainPage Done form, re-sending every input from its live settings; if those cannot be read the submit is refused so device selections are not cleared. A protected instance requires Developer Mode. On a refusal or failure the new code stays deployed: `success:true, partial:true, updatedFired:false` plus `repairHints`.
 - **`oauth` param shape:** `{enabled (bool, default true), clientId?, clientSecret?, refreshSecret? (bool, regenerate the secret)}`; any other key, a quoted flag such as `"true"` or a non-string credential is refused. Omit `clientId`/`clientSecret` to preserve current values; if they are unreadable the tool refuses (`success:false`) rather than blanking them. Resulting credentials return under `result.oauth`.
@@ -12337,45 +12359,6 @@ Creates a device from a driver TYPE id (the `id` from `hub_list_drivers(include=
 - For MCP-managed virtual devices use `hub_manage_virtual_device` instead.
 
 
-### hub_get_info
-
-Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime, memory, temperature, DB size, MCP stats, security/toggle settings), it always returns three extra fields and supports two optional deep-dive flags. Use it for health checks, version lookups, or when triaging hub performance.
-
-**Hardware identity (part of the default payload):**
-- `model` — the hub HARDWARE model string (e.g. "C-7", "C-8 Pro"), read from /hub/details/json (hardwareVersion). Null if that read fails or hardwareVersion is missing or blank — never a placeholder.
-- `platformHardwareId` — the raw internal platform id (e.g. "000D"). It is the same on different hub models, so it is NOT the model.
-
-**After a reboot, and the self-deploy record:**
-- Right after a reboot the hub can take a few minutes to answer its internal reads: `model` may be null, readings such as `freeMemoryKB` missing or "unavailable", and the first call may fail. When `uptimeSeconds` is under about 300, wait and read again.
-- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `status: "saving"` means the compile is still running, and `assumed: true` that the hub's answer was lost, so `success` is inferred until `confirmedVersion` appears or the source is read back. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
-
-**Always returned (regardless of the flags below):**
-- `platformUpdate` — the pending hub FIRMWARE/platform update (see the hub_update_firmware entry above, which installs it). On firmware 2.5.2.129 and later, which dropped the pending-update flag, `available` comes from the hub's PLATFORM_UPDATE_AVAILABLE alert, or from the platform's latest-version check when that alert is absent or dismissed (true only when that version is newer than the running one); it is null when the hub data is unreadable or neither answers.
-- `safeMode` — whether the hub is running in Safe Mode (from /hub2/hubData; absent if /hub2/hubData was unreadable).
-- `mcpClient` — the client that sent THIS request, derived from the request itself and never stored: under `client`, the name/version/title as this request declared them (all null when it declared none), `wrapper` (computed from that name and version) true when the name is a stdio-to-HTTP bridge rather than the host app, the protocol version and, on an `initialize` call, the version the client asked for, plus the era (modern/legacy) and the source (cloud/local). `client` is null when the request carried no message that could name one, and an `error` key is present instead when the read failed.
-
-**On a per-client access token only:** `clientAccess` -- what this token may use: `client` (the name the hub owner gave it), `readEnabled`, `writeEnabled`, `localAccessEnabled`, `cloudAccessEnabled`, and `tools` (the tools it can call right now). `recentWrites` then lists only this token's writes. A call the token may not make is refused with a message that names the client and what blocks it, so an agent can ask the hub owner for that access instead of retrying. A client token cannot read or change the MCP Rule Server app itself, and access tokens are always masked in its results.
-
-**`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
-
-**`includeSubscriptions=true`** (default false): returns the hub's Hubitat subscriptions under `subscriptions`: `hubProtect`, `remoteAdmin`, `cloudBackup`, `fullLocalBackup`, each `{active, pendingCancellation, endsAt, trialAvailable}`, plus `fullLocalBackupSupported`, `hasAvailableTrial`, `loaded` and `updatedAt`.
-
-**`includeAppUpdate=true`** (default false): also checks GitHub for a newer MCP (Rule) Server APP version, returned under `appUpdate`. The check is ASYNCHRONOUS — the first call may return `latestVersion: 'unknown (check in progress)'`; call again in a few seconds. This is DISTINCT from `platformUpdate` (the hub's own firmware). To INSTALL a pending hub firmware update, use hub_update_firmware.
-
-**`includeNetwork=true`** (default false): attaches the hub's network config under `network` — the READ counterpart of `hub_set_system_settings(network:...)`, reading `/hub2/networkConfiguration`. Opt-in because it adds a round-trip. Fields:
-- `ipMode` — `dhcp` or `static`, or `unknown` when the hub did not report `usingStaticIP` (missing/null/non-Boolean).
-- `currentWifiAddress` — the hub's current Wi-Fi IP. (The current LAN address is NOT in this block — it is the top-level `localIP` field, PII-gated — so `network` does not duplicate it.)
-- `activeDnsServers` — the DNS servers in effect now (list).
-- `staticIp`, `staticGateway`, `staticSubnetMask`, `staticNameServers` — the SAVED static-IP config; reported whether or not static is the active mode.
-- `dhcpNameServers`, `useDNSFallover` — the saved DHCP DNS overrides.
-- `ethernetAutoneg`, plus the `hasEthernet` / `hasWiFi` / `wifiDriversInstalled` capability flags.
-- `wifiSsid` — the joined Wi-Fi SSID.
-- `restartBonjourOnSchedule`, `hubVersion`.
-
-**SECURITY:** the Wi-Fi password is NEVER returned — only the SSID (`wifiSsid`). The `network` block is an explicit field allowlist, so a `psk`-like key is dropped even if a future firmware returns one. On firmware without the endpoint (or an unreadable/empty/non-JSON body) `network` is a structured `{success:false, error, note}` block, not a throw.
-
-**PII / Read master gating:** Location/PII fields (name, local IP, timezone, coordinates, zip code) are returned ONLY when the Read master is enabled; otherwise they are omitted. `includeNetwork` is reached through the same Read master.
-
 ### hub_list_modes
 
 - Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.
@@ -12409,42 +12392,11 @@ Read state back with `hub_list_modes`.
 
 Use this to check the security-system state or to confirm a change made via hub_set_hsm.
 
-### hub_set_system_settings
-
-Set hub-GLOBAL settings: hub name, time zone, location (latitude/longitude), zip code, temperature scale, admin-UI dark mode, and network config. All fields optional — pass only what changes.
-
-**Write model:**
-- `latitude`, `longitude`, `timeZone`, `zipCode`, `temperatureScale` (plus `hubName`) are written together via ONE granular endpoint that read-merges the current values, so omitted fields keep their current value.
-- `darkMode` and the network legs are each applied via SEPARATE setters, with NO read-back of the current value. `darkMode` is applied via `/hub/applyDarkMode`.
-- `dismissAlert={key, version?}` dismisses one hub alert (firmware 2.5.2.129+, via `/hub/dismissAlert`). Take `key` and `version` (only when the item has one) from `hub_get_info(includeHealthAlerts=true)` `healthAlerts.items`; only items with `dismissible: true` can be dismissed. No confirm needed.
-- Read back applied values with `hub_get_info`.
-
-**Safety gating:**
-- Changing `timeZone` REBOOTS the hub (1-3 min downtime).
-- Any `network` change can DISCONNECT the hub.
-- `timeZone` and `network` changes therefore require `confirm=true` plus a backup <24h. All other fields need only the Write master (no confirm). The `confirm` parameter (must be `true`) confirms a backup <24h exists and that the disruption is intended.
-
-**Network config (`network` object):**
-- All sub-fields optional; only the legs you provide are applied, in order — IP mode → Ethernet autoneg → WiFi — and the sequence is NOT atomic, so a mid-sequence failure leaves the earlier legs applied (see the `applied` array in the response).
-- `ipMode='static'` requires `address` + `netmask` + `gateway` (`nameserver` optional).
-- `ipMode='dhcp'` uses `nameserver` + `useDNSFallover`.
-- `ethernetAutoneg` toggles Ethernet autonegotiation.
-- `wifiSsid` (+ `wifiPassword`) joins a WiFi network.
-
-**Parameter examples / formats:**
-- `timeZone` — IANA time zone ID, e.g. `America/New_York`. Changing it reboots the hub — requires `confirm=true` + a recent backup.
-- `latitude` — decimal degrees, e.g. `40.7128`.
-- `longitude` — decimal degrees, e.g. `-74.006`.
-- `zipCode` — postal/zip code, e.g. `10001`.
-- `temperatureScale` — `F` or `C`.
-
 ### hub_update_firmware
 
-Uses the hub's own cloud-update path (`/hub/cloud/checkForUpdate` + `/hub/cloud/updatePlatform`).
+Does what the hub's Settings > Check for Updates page does: reads the install status (`/hub/cloud/checkUpdateStatus`), runs the cloud check (`/hub/cloud/checkForUpdate`), then starts the install of that version on this hub only (`/hub/cloud/updatePlatform`). Refused with nothing sent when an install is already running, no update is pending, the offered version is not newer, or `version` was given and differs from the pending one.
 
-On apply, the `available` field returns the checkForUpdate payload: `version`, `upgrade`, `status`, `releaseNotesUrl`, `beta`, `hubCount`. The hub owner's account email that the check also returns is dropped.
-
-Poll install progress with `statusOnly=true` (`status` is IDLE when none is running); the endpoint goes dark during the reboot, then confirm the new `firmwareVersion` via `hub_get_info`.
+A success returns `version`, plus `releaseNotesUrl` and `beta` when the update check gives them. Follow progress with `hub_get_info(includeUpdateStatus=true)`; it goes dark during the reboot, then confirm the new `firmwareVersion` with `hub_get_info`.
 
 
 ### hub_update_mcp_settings
@@ -12538,6 +12490,8 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 **Gating and dry run.** A top-level tool, not inside any gateway. It requires Developer Mode, the Write master, `confirm=true` and a backup <24h. `dryRun=true` fetches and parses the manifest and returns the plan (`plannedBundles`, then `plannedApps` with the self app last) with zero writes, and it needs no `confirm` or backup.
 
+**HPM's record:** a deploy here does not go through HPM, so HPM still lists the package at its old version. HPM's Match Up (with "assume up-to-date") brings its record in line.
+
 ### hub_update_mcp_settings — bypassDeviceAllowlist (DANGEROUS escape hatch)
 
 `bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. On firmware older than 2.5.0, native device operations use the MCP app's Hub Security credentials when Hub Security is enabled. On 2.5.0 and later no credentials are involved -- an app's loopback requests are exempt from the hub login. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Swap and replace both verify a bypass-only id against native metadata before any native request.[[LEGACY]] The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.[[/LEGACY]]
@@ -12547,6 +12501,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 **UI-only settings** (hub_update_mcp_settings refuses them): enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool), protectedAppIds and additionalAllowedOrigins (protections an agent must not weaken).
 ''',
 
+        hub_admin_settings: _systemSettingsGuideSection(),
         virtual_devices: '''## Virtual Device Types
 
 | Type | Description | Use Case |
@@ -13035,18 +12990,13 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
 
 ### hub_list_hpm_packages — HPM package state introspection (in hub_read_apps_code; Read master required)
 
-- **hub_list_hpm_packages** — return all packages tracked by Hubitat Package Manager with full component inventory
-  - If hpmAppId is omitted, HPM is auto-discovered by scanning installed apps for type="Hubitat Package Manager"
-  - Each package: manifestUrl, packageName, version, beta, author, apps[], drivers[], files[]
-  - Each app/driver component: id (UUID), name, heID (Hubitat code ID or null), required, version
-  - files[] entries have no heID (File Manager assets tracked by name only)
-
-- **hub_list_hpm_packages with includeDrift=true** — also cross-reference HPM tracked state against what is installed on the hub (attached under a `drift` key)
-  - Surfaces missing-required (required=true but heID null), orphan-app (heID recorded but code no longer in Apps Code registry), and orphan-driver (heID recorded but code no longer in Drivers Code registry) signals
-  - Optional packageFilter (case-insensitive substring) narrows to specific packages
-  - Response: packagesChecked, packagesWithActionableDrift (packages with at least one actionable signal), totalDriftSignals (actionable drift only -- not data-quality warnings), drift[] array (one entry per package with signals or dataQualityWarnings; drift[].length may exceed packagesWithActionableDrift when data-quality-only packages exist), summary sentence, orphanDetection ({enabled, reason?}), orphanDriverDetection ({enabled, reason?}), limitations note
-  - Data-quality warning types in dataQualityWarnings[]: heid-whitespace-normalized (padded heID normalized; component KEPT), heid-non-scalar-dropped (non-scalar heID; component DROPPED), empty-heid, skipped-malformed-component
-  - Limitation: heID-presence-only; HPM stores no source hashes so post-install edits via hub_update_app are not detectable
+- **hub_list_hpm_packages** — the packages Hubitat Package Manager tracks, as HPM recorded them (auto-discovers HPM when hpmAppId is omitted)
+  - Each package: manifestUrl, packageName, version, beta, author, apps[], drivers[], bundles[], files[]
+  - apps/drivers entries: id, name, required, version (when the manifest gives one), heID (the hub code id; null when HPM has no code id recorded). bundles entries: id, name, location, required, version. files entries: id, name.
+- **includeDrift=true** — also checks those records against Apps Code and Drivers Code, under `drift`: packagesChecked, packagesWithDrift, totalDriftSignals, packages[] (one per package with signals)
+  - Signals: missing-required (required, no heID), orphan-app / orphan-driver (heID no longer in Apps Code / Drivers Code). Bundles and files are not checked.
+  - Optional packageFilter (case-insensitive packageName substring) narrows the check; a `note` says when it matched no package
+  - Only presence is checked: HPM stores no source hashes, so code edited after install is not detected
 
 ### hub_manage_native_rules_and_apps (11 tools) — read, trigger, AND full CRUD on native RM rules
 
@@ -13146,30 +13096,10 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 
 ### hub_list_hpm_packages
 
-**Component inventory detail (per app/driver component):**
-- `heID` (Hubitat's internal code ID) is null when the component was never installed OR was removed outside HPM.
-- Per-component `version` is present only if the manifest author included one -- many manifests do not.
-- **heID normalization, recorded via a per-entry `_warning` field on the component:**
-  - An empty/whitespace-only heID string -> heID is cleared to null and a `_warning` field is added to that entry (e.g. `"empty heID string '' normalized to null"`).
-  - A whitespace-padded heID (e.g. `' 142 '`) -> trimmed, heID stays non-null, and `_warning` records the normalization.
-  - A non-scalar heID (not a Number or String) -> cleared to null with a `_warning`.
-
-**Response fields (beyond `packages[]`):**
-- `count` -- packages returned.
-- `hpmAppId` -- HPM's installed-app ID, echoed so callers can cache it and skip discovery.
-- `skippedMalformed` -- manifest URLs whose top-level value was not a Map (the package is skipped).
-- per-package `skippedAppCount` / `skippedDriverCount` / `skippedFileCount` -- non-Map component entries skipped; each field is omitted when 0.
-
-**Errors (all surface as `isError: true` validation results):**
-- Multiple HPM instances -> `IllegalArgumentException` listing up to 10 instance IDs with `"and N more (total M)"`.
-- `hpmAppId` pointing at a non-HPM app -> `IllegalArgumentException` disclosing the actual app type.
-
-**Drift mode (`includeDrift=true`):** off by default; enabling it adds 1-2 hub calls.
-- Each `signals[]` entry has `type`, `componentType`, `componentName`, `componentId` and `note`. `orphan-app`/`orphan-driver` entries also carry the orphaned `heID`. Files are never drift-checked because HPM tracks them by name only.
-- `orphanDetection.enabled=false` (or `orphanDriverDetection.enabled=false`) means that registry read failed, so no orphan signals of that kind could fire. `reason` says why, and `summary` gets a "(partial: … disabled this call …)" suffix. A required component whose heID was dropped as non-scalar (`heid-non-scalar-dropped`) is also left out of the count. Check both before you read `packagesWithActionableDrift == 0` as clean.
-- If `packageFilter` matches nothing, the result has `filterMatchedZero:true` plus `availablePackages[]` (the tracked package names), so you can tell a misspelled filter from a clean hub.
-
-**Cursor pagination:** page size 25. Each package entry carries its full app/driver/file inventory, so individual entries can be large.
+- Records are HPM's own, passed through: a component `version` appears only when the manifest author gave one.
+- `hpmAppId` picks an HPM instance; leave it out to use the first one found. An id that is not HPM is refused, naming the app's type.
+- Drift needs both code registries: when either read fails, the package list still comes back and `drift` holds `success: false` with the error. Retry for the drift check.
+- Cursor pagination: page size 25.
 
 ### hub_clone_native_app
 
@@ -13496,9 +13426,9 @@ def getToolGuideSubSections() {
             hub_admin_write_devices: ["hub_call_device_command", "hub_call_device_swap",
                                       "hub_call_device_replace", "hub_create_device"],
             hub_admin_write_code: ["hub_update_app", "hub_create_app", "hub_update_package"],
-            hub_admin_write_system: ["hub_get_info", "hub_list_modes", "hub_manage_mode",
+            hub_admin_write_system: ["hub_list_modes", "hub_manage_mode",
                                      "hub_set_mode_manager", "hub_get_hsm_status",
-                                     "hub_set_system_settings", "hub_update_mcp_settings",
+                                     "hub_update_mcp_settings",
                                      "hub_get_hub_mesh", "hub_update_hub_mesh",
                                      "Per-device and per-variable Hub Mesh"]
         ],

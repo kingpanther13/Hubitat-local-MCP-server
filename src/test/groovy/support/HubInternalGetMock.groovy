@@ -32,7 +32,7 @@ class HubInternalGetMock {
         return path + '?' + params.collect { k, v -> "${k}=${v == null ? '' : v}" }.join('&')
     }
 
-    Object call(String path, Map params = [:]) {
+    Object call(String path, Map params = [:], Integer timeout = 30) {
         // Mirror production's _hubRequest guard, which the harness's metaClass shadow bypasses.
         // Same exception type as production so a spec asserting the guard sees the real thing.
         if (path?.contains('?')) {
@@ -46,7 +46,7 @@ class HubInternalGetMock {
         // `path` is what production actually passed (bare, no querystring -- that is the
         // contract now). `key` is the recomposed path?query form, which is what a spec
         // asserting "this exact call was made with these exact parameters" wants.
-        calls << [path: path, params: params, key: composed]
+        calls << [path: path, params: params, key: composed, timeout: timeout]
         def handler = handlers[composed] ?: handlers[path]
         if (!handler) {
             // UnstubbedPathException, NOT IllegalStateException -- see that class for why: ISE is

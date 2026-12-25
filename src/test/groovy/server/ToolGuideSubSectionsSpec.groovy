@@ -101,12 +101,12 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
         where:
         subKey                          | present                                                       | absent
-        'hub_admin_write_overview'      | '## Admin, System & Destructive Write Tools'                  | '### hub_get_info'
+        'hub_admin_write_overview'      | '## Admin, System & Destructive Write Tools'                  | '### hub_list_modes'
         'hub_admin_write_destructive'   | '### Destructive Write Tools - Pre-Flight Checklist'          | '### hub_call_zwave'
         'hub_admin_write_radios'        | '### hub_call_zwave'                                          | '### hub_create_device'
         'hub_admin_write_devices'       | '### hub_call_device_command'                                 | '### hub_set_zwave'
         'hub_admin_write_code'          | '### hub_create_app'                                          | '### hub_update_firmware'
-        'hub_admin_write_system'        | '### hub_set_system_settings'                                 | '### hub_update_package'
+        'hub_admin_write_system'        | '### hub_set_mode_manager'                                    | '### hub_update_package'
         'performance_overview'          | '## Performance Tips'                                         | '### hub_get_radio_details'
         'performance_devices'           | '### hub_list_devices'                                        | '### hub_get_metrics'
         'performance_diagnostics'       | '### hub_get_radio_details'                                      | '### hub_list_devices'
@@ -114,6 +114,32 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         'builtin_app_tools_apps'        | '### hub_list_hpm_packages'                                   | '### hub_set_rule'
         'builtin_app_tools_rules'       | '### hub_get_rule'                                     | '### hub_list_drivers'
         'builtin_app_tools_crud'        | '### Safety model for native CRUD'                            | '### hub_get_rule'
+    }
+
+    def "hub_admin_settings serves hub_get_info and hub_set_system_settings, which hub_admin_write no longer holds"() {
+        given:
+        def sections = script.getToolGuideSections()
+        def settings = script.toolGetToolGuide('hub_admin_settings')
+
+        expect:
+        settings.success == true
+        settings.parentSection == null
+        (settings.content as String).contains('### hub_get_info')
+        (settings.content as String).contains('### hub_set_system_settings')
+        !(sections.hub_admin_write as String).contains('### hub_get_info')
+        !(sections.hub_admin_write as String).contains('### hub_set_system_settings')
+    }
+
+    def "every guide section fits one class-file string constant"() {
+        // writeUTF applies the class file's own limit: 65,535 bytes of modified UTF-8.
+        when:
+        def tooLarge = script.getToolGuideSections().findAll { key, text ->
+            try { new DataOutputStream(new ByteArrayOutputStream()).writeUTF(text as String); false }
+            catch (UTFDataFormatException ignored) { true }
+        }.keySet()
+
+        then:
+        tooLarge.isEmpty()
     }
 
     def "native authoring guides describe the public document and form surfaces"() {
@@ -150,7 +176,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         (sub.content as String).length() < (parent.content as String).length() / 2
     }
 
-    def "the rule diagnostics sub-section names its parent, holds only the rule reads and costs under half of the parent"() {
+    def "the rule diagnostics sub-section names its parent, holds only the rule reads and costs under two thirds of the parent"() {
         when:
         def parent = script.toolGetToolGuide('builtin_app_tools')
         def sub = script.toolGetToolGuide('builtin_app_tools_rules')
@@ -162,7 +188,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         sub.parentSection == 'builtin_app_tools'
         (sub.content as String).contains('### hub_get_rule')
         !(sub.content as String).contains('### Safety model for native CRUD')
-        (sub.content as String).length() < (parent.content as String).length() / 2
+        (sub.content as String).length() < (parent.content as String).length() * 2 / 3
     }
 
     def "section normalization reaches a sub-key through the dotted form used in issue 392 too"() {

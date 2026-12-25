@@ -9,9 +9,8 @@ import me.biocomp.hubitat_ci.api.common_api.Hub
  * returns; this class adds the handful of properties the MCP server actually
  * reads — some declared on the Hub interface ({@code zigbeeId}, {@code uptime})
  * and some not ({@code zwaveVersion}, {@code zigbeeChannel}). The real Hub class on
- * firmware 2.5.2 does NOT have those two (reading them throws), so the server falls
- * back to {@code data.zigbeeChannel} and the radio details JSON; leave them null to
- * exercise that path. {@code data} mirrors {@code hub.data}, the hub's data map.
+ * firmware 2.5.2 does NOT have those two (reading them throws), so the server reads
+ * the radio details JSON instead; leave them null to exercise that path. {@code data} mirrors {@code hub.data}, the hub's data map.
  *
  * As of hubitat_ci v0.28.6 (the tag pinned in build.gradle), Hub declares
  * getZigbeeId()/getUptime()/getFirmwareVersionString()/getLocalIP() but does NOT

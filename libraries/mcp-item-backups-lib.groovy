@@ -488,7 +488,14 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: source.length(),
                     at: now()
                 ]
-                if (success && parsed == null) stash.assumed = true
+                if (success && parsed == null) {
+                    stash.assumed = true
+                    if (currentVersion != null) {
+                        stash.status = "saving"
+                        stash.startedVersion = currentVersion
+                        stash.appId = entry.id.toString()
+                    }
+                }
                 atomicState.lastSelfDeploy = stash
             } catch (Exception stashErr) {
                 mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
@@ -1249,11 +1256,6 @@ private Map _restoreRequestFailed(String type, String location, Exception e) {
     }
     return [success: false, type: type, location: location, outcome: "unknown", error: "The restore request got no answer: ${e.message}",
             note: "The hub may be rebooting into the restore. Do not resend: wait a few minutes, then check hub_get_info (uptime) before deciding."]
-}
-
-private _parseJsonOrNull(String raw) {
-    if (!raw) return null
-    try { return new groovy.json.JsonSlurper().parseText(raw) } catch (Exception e) { return null }
 }
 
 // A full backup on this hub: the UI can only download and re-upload it, so do exactly that. The

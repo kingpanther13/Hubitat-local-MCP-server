@@ -274,7 +274,7 @@ Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_stat
 | `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app) + update its per-mode conditions |
 | `hub_get_hsm_status` | Get Home Security Monitor status |
 | `hub_set_hsm` | Change HSM arm mode |
-| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, admin-UI dark mode, and network config (static IP / DHCP / Ethernet autoneg / WiFi). A timeZone change reboots the hub and any network change can disconnect it; both need `confirm` |
+| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, TTS voice, time and date format, mDNS name, admin-UI dark mode, scheduled Bonjour restart, network config (static IP / DHCP / Ethernet autoneg / WiFi), UI access limits and UI HTTPS; also dismisses a hub alert. A timeZone change needs no reboot, though the hub's settings page recommends one; a network change can disconnect the hub, and access limits or HTTPS can cut off browsers and LAN clients; all four need `confirm` |
 
 </details>
 
@@ -327,7 +327,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_list_backups` | List auto-created source code backups |
 | `hub_get_backup` | Get source from a backup |
 | `hub_get_app_config` | Read an installed app's configuration page (Rule Machine, Room Lighting, Basic Rules, HPM, etc.) — sections, inputs, values, and the pages it links to (`page.hrefs`); read a linked page with `pageName`; `includeStatus=true` adds the app's state, event subscriptions and scheduled jobs. Read-only. Read master. |
-| `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps, drivers, files with heIDs). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; surfaces `orphanDetection` / `orphanDriverDetection` when registry fetches fail; data-quality warning types: `heid-whitespace-normalized`, `heid-non-scalar-dropped`, `empty-heid`, `skipped-malformed-component` — see `hub_get_tool_guide` for full details). Read master. |
+| `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps and drivers with heIDs, bundles, files). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; when a code registry cannot be read the list still returns and `drift` holds `success: false` with the error). Read master. |
 
 `hub_get_app_config` and `hub_list_hpm_packages` are gated by the Read master (ON by default). HPM itself must be installed on the hub.
 

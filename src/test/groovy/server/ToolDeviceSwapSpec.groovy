@@ -467,6 +467,21 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         hubGet.calls.empty
     }
 
+    @spock.lang.Unroll
+    def "confirm=#confirm is refused as not a boolean, without the review hint"() {
+        when:
+        script.toolCallDeviceSwap([fromDeviceId: '999', toDeviceId: '888', confirm: confirm])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith("confirm must be true or false (got '${confirm}')")
+        !ex.message.contains('review: true')
+        hubGet.calls.empty
+
+        where:
+        confirm << ['false', 'true']
+    }
+
     def "confirm without a recent backup throws BACKUP REQUIRED"() {
         given: 'no lastBackupTimestamp seeded'
         settingsMap.enableWrite = true

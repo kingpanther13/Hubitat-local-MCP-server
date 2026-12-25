@@ -453,34 +453,6 @@ class RegressionsFromHistorySpec extends ToolSpecBase {
         id2.updateAvailable == "999.0.0"
     }
 
-    // Dispatch-surface regression: a core system write tool must route cleanly through the
-    // JSON-RPC envelope under BOTH gateway modes. Replaces the former hub_get_update_status
-    // companion (that tool folded into hub_get_info); the version-comparison helper itself is
-    // still pinned by the isNewerVersion data table above. statusOnly is a no-op poll (no
-    // confirm/backup), so it never triggers a real firmware install.
-    @Unroll
-    def "hub_update_firmware(statusOnly) via dispatch returns a status envelope (useGateways=#useGateways)"() {
-        given:
-        settingsMap.useGateways = useGateways
-        settingsMap.enableWrite = true
-        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
-
-        when:
-        def response = mcpDriver.callTool('hub_update_firmware', [statusOnly: true])
-
-        then: 'JSON-RPC success envelope; tool body reports the status poll'
-        response.jsonrpc == '2.0'
-        response.id == mcpDriver.lastSentId
-        response.error == null
-        !response.result.isError
-        def inner = mcpDriver.parseInner(response)
-        inner.success == true
-        inner.statusOnly == true
-
-        where:
-        useGateways << [true, false]
-    }
-
     def "hub_update_app falls back to the cached backup version when the fresh-fetch fails (v0.4.6)"() {
         given: 'a recent cached backup with version=5 (stale, but the only thing we have)'
         settingsMap.enableWrite = true

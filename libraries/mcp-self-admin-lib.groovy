@@ -523,6 +523,7 @@ def toolUpdatePackage(args) {
         throw new IllegalArgumentException("ref is required: a branch, tag, or commit SHA to deploy (e.g. 'main' or a PR head SHA).")
     }
     ref = ref.trim()
+    _requireBooleanOptions(args, ["dryRun"])
     if (args?.dryRun == true) return _updatePackageBody(args as Map, ref, true)
 
     requireDestructiveConfirm(args?.confirm)
@@ -542,7 +543,7 @@ def toolUpdatePackage(args) {
                 catch (Exception ignored) { }
             }
             refusal = [
-                success: false, isError: true, status: "duplicate_in_flight",
+                success: false, status: "duplicate_in_flight",
                 inFlight: summary,
                 error: "A package deploy (ref '${inFlight.ref}') is already running on this hub. Nothing was changed.",
                 note: "Do not re-run the deploy. Watch hub_get_info.lastSelfDeploy for a record whose requestId matches the original acceptance response."
@@ -567,7 +568,7 @@ def toolUpdatePackage(args) {
                 try { atomicState.remove("packageDeployInFlight") } catch (Exception ignored) { }
             }
         }
-        return [success: false, isError: true, status: "schedule_failed", ref: ref,
+        return [success: false, status: "schedule_failed", ref: ref,
                 error: "Package deploy could not be scheduled: ${scheduleErr.message}. Nothing was changed.",
                 note: "The in-flight marker was released, so this call is safe to retry with the same ref. If it keeps failing, the hub's scheduler is refusing jobs -- check hub_get_logs, then deploy each app with hub_update_app instead."]
     }
@@ -1005,17 +1006,13 @@ def _getAllToolDefinitions_partSelfAdmin() {
         ],
         [
             name: "hub_update_package",
-            description: """Developer Mode self-deploy: full HPM-repair of the MCP package at a git ref in one call -- OVERRIDES whatever is installed, anchored to packageManifest.json AT `ref` so an UNMERGED PR installs.[[FLAT_TRIM]] (Plain HPM Repair only reads the PUBLISHED manifest, so it can't reach an unmerged PR's artifacts.)[[/FLAT_TRIM]]
-
-Gated on enableDeveloperMode[[FLAT_TRIM]] (the tool is hidden from tools/list when Developer Mode is off)[[/FLAT_TRIM]] + the Write master + confirm=true + a recent backup. Use dryRun=true to fetch + parse + plan with ZERO writes (no confirm/backup needed)[[FLAT_TRIM]] and see exactly which bundles and apps would deploy[[/FLAT_TRIM]].
-
-A real deploy is accepted quickly with `status: "in_progress"` and runs in the background; do NOT submit it again while one is in flight.[[FLAT_TRIM]] The background run uses Hubitat's own scheduler, so neither the cloud relay nor the MCP client's request timeout has to stay open for the minutes-long repair; a concurrent second deploy is refused. Poll hub_get_info.lastSelfDeploy until its `requestId` matches the acceptance response; that bound record's `success`/`error` fields carry the outcome. No client extension or custom token is required.[[/FLAT_TRIM]]
+            description: """Developer Mode self-deploy: install the MCP package as packageManifest.json at git `ref` declares it[[FLAT_TRIM]] (an unmerged PR included)[[/FLAT_TRIM]], overriding what is installed. Needs Developer Mode, the Write master, confirm=true and a backup <24h; dryRun=true plans with no writes and no confirm. A real deploy answers `status: "in_progress"` and runs in the background; do not send it again while one runs.[[FLAT_TRIM]] Poll hub_get_info.lastSelfDeploy until its `requestId` matches; its `success`/`error` carry the outcome.[[/FLAT_TRIM]]
 """,
             inputSchema: [
                 type: "object",
                 properties: [
-                    ref: [type: "string", description: "Branch, tag, or commit SHA to deploy (e.g. 'main' or a PR head SHA)."],
-                    dryRun: [type: "boolean", description: "OPTIONAL. When true, report the deploy plan with NO writes (skips the confirm/backup gate). Default false."],
+                    ref: [type: "string", description: "Branch, tag, or commit SHA to deploy[[FLAT_TRIM]] (e.g. 'main' or a PR head SHA)[[/FLAT_TRIM]]."],
+                    dryRun: [type: "boolean", description: "OPTIONAL. When true, report the deploy plan with NO writes[[FLAT_TRIM]] (skips the confirm/backup gate). Default false[[/FLAT_TRIM]]."],
                     baseUrl: [type: "string", description: "OPTIONAL raw-source base override (no trailing slash); defaults to the canonical repo.[[FLAT_TRIM]] Per-call URLs are built as <baseUrl>/<ref>/<path>. Use for forks / CI branches on a different remote.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED for a real deploy (omit for dryRun). Must be true; confirms a recent backup exists and the user approved the self-deploy."],
                     args: [type: "object"]

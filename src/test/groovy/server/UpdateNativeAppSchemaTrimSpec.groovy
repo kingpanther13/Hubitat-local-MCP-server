@@ -144,6 +144,24 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         !catalogJson.contains(CLOSE_MARKER)
     }
 
+    def "a wholly trimmed parameter description ships no key in flat mode and its text in gateway mode"() {
+        given:
+        enableEveryToggle()
+        settingsMap.useGateways = false
+
+        when:
+        def flatTools = script.getToolDefinitions()
+        def flatZwave = flatTools.find { it.name == 'hub_call_zwave' }
+        settingsMap.useGateways = true
+        def gatewayZwave = script.handleGateway('hub_manage_radio', null, [:]).tools.find { it.name == 'hub_call_zwave' }
+
+        then: 'no flat description is left as an empty string'
+        !JsonOutput.toJson(flatTools).contains('"description":""')
+        and: 'backupUrl is wholly trimmed: flat has no description key, gateway keeps the text'
+        flatZwave.inputSchema.properties.backupUrl == [type: 'string']
+        gatewayZwave.inputSchema.properties.backupUrl.description
+    }
+
     def "native document definitions remain lean in both public catalogs"() {
         given:
         enableEveryToggle()

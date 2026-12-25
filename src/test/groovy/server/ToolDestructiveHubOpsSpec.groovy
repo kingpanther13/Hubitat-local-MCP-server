@@ -3,13 +3,14 @@ package server
 import support.ToolSpecBase
 
 /**
- * Spec for the hub_manage_destructive_ops gateway tools in hubitat-mcp-server.groovy:
+ * Spec for the confirm-gated hub operations:
  *
- * - toolRebootHub    -> hub_reboot
- * - toolShutdownHub  -> hub_shutdown
- * - toolDeleteDevice -> hub_delete_device
- *
- * All three tools run through requireDestructiveConfirm (confirm + 24h backup)
+ * - toolRebootHub      -> hub_reboot
+ * - toolShutdownHub    -> hub_shutdown
+ * - toolUpdateFirmware -> hub_update_firmware
+ * - toolDeleteDevice   -> hub_delete_device
+ * plus hub_create_backup. All but hub_create_backup (which needs only confirm, since it makes the
+ * backup) run through requireDestructiveConfirm (confirm + 24h backup)
  * and are gated centrally on the Write master in executeTool, so every
  * golden-path test must seed:
  *   settingsMap.enableWrite      = true
@@ -19,8 +20,7 @@ import support.ToolSpecBase
  * Mocking strategy (see docs/testing.md "Which interception point to use"):
  *   - hubInternalGet       — routed by HarnessSpec via hubGet.register(path) closures.
  *   - hubInternalPost      — script-defined helper, stubbed per-test on script.metaClass.
- *                            (reboot + shutdown don't go through a wrapper; they call
- *                            hubInternalPost directly.)
+ *                            (shutdown calls it directly; reboot goes through _hubReboot.)
  *   - Delete audit identity and activity/events use native HTTP fixtures; SDK lookup is trapped.
  */
 class ToolDestructiveHubOpsSpec extends ToolSpecBase {
@@ -345,51 +345,188 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.success == true
         result.message.contains('reboot')
         result.warning.contains('automations')
-        result.response == 'ok'
+        !result.containsKey('response')
     }
 
-    def "hub_update_firmware fires checkForUpdate then updatePlatform (no plain-reboot POST)"() {
-        given:
-        enableWrite()
+    // Shapes from the hub's Settings > Check for Updates page (vue-hub2-software-update, fw 2.5.3.149):
+    // checkUpdateStatus {"status":"IDLE"} (live), RUNNING_LATEST also idle; checkForUpdate {version, upgrade,
+    // status (UPDATE_AVAILABLE, NO_UPDATE_AVAILABLE, ...), releaseNotesUrl, beta, hubCount, accountEmails};
+    // updatePlatform?allHubs&purgeLogs&version answers {success: true or "true", message}.
+    private static final String FW_PENDING = '{"version":"2.5.0.157","upgrade":true,"status":"UPDATE_AVAILABLE","releaseNotesUrl":"https://docs.hubitat.com/rn","beta":false,"hubCount":1,"accountEmails":["secret@example.com"]}'
+
+    private List stubFirmware(Map o = [:]) {
         def gets = []
-        hubGet.register('/hub/cloud/checkForUpdate') { params -> gets << '/hub/cloud/checkForUpdate'; '{"version":"2.5.0.157","upgrade":true,"status":"UPDATE_AVAILABLE","accountEmails":["secret@example.com"]}' }
-        hubGet.register('/hub/cloud/updatePlatform') { params -> gets << '/hub/cloud/updatePlatform'; '{"success":"true"}' }
-        def postedPath = null
-        script.metaClass.hubInternalPost = { String path, Map body = null -> postedPath = path; 'ok' }
-        script.metaClass._hubReboot = { boolean rebuild, boolean purge -> postedPath = '/hub/reboot'; 'ok' }
-
-        when:
-        def result = script.toolUpdateFirmware([confirm: true])
-
-        then:
-        gets == ['/hub/cloud/checkForUpdate', '/hub/cloud/updatePlatform']
-        postedPath == null                       // firmware install must NOT plain-reboot
-        result.success == true
-        result.message.contains('Firmware update')
-        // available is the checkForUpdate payload minus the owner's account email.
-        result.available.version == '2.5.0.157'
-        result.available.upgrade == true
-        result.available.status == 'UPDATE_AVAILABLE'
-        !result.available.containsKey('accountEmails')
-        result.warning.contains('hub_get_info')
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> gets << 'checkUpdateStatus'; o.status != null ? o.status : '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> gets << 'checkForUpdate'; o.check != null ? o.check : FW_PENDING }
+        hubGet.register('/hub/cloud/updatePlatform') { params -> gets << "updatePlatform:${params}".toString(); o.update != null ? o.update : '{"success":"true"}' }
+        return gets
     }
 
-    def "hub_update_firmware available reports a parse error, not raw text, when checkForUpdate is not JSON"() {
+    def "hub_update_firmware checks status and the pending version, then installs that version on this hub only"() {
         given:
         enableWrite()
-        hubGet.register('/hub/cloud/checkForUpdate') { params -> '<html>login</html>' }   // non-JSON
-        hubGet.register('/hub/cloud/updatePlatform') { params -> 'ok' }
+        def gets = stubFirmware()
+        def rebooted = false
+        script.metaClass._hubReboot = { boolean rebuild, boolean purge -> rebooted = true; 'ok' }
+
+        when:
+        def result = script.toolUpdateFirmware([confirm: true, version: '2.5.0.157'])
+
+        then:
+        gets == ['checkUpdateStatus', 'checkForUpdate', 'updatePlatform:[allHubs:false, purgeLogs:false, version:2.5.0.157]']
+        !rebooted                                  // the hub reboots itself; no plain reboot
+        result.success == true
+        result.version == '2.5.0.157'
+        result.releaseNotesUrl == 'https://docs.hubitat.com/rn'
+        result.beta == false
+        result.note.contains('includeUpdateStatus=true')
+        !result.toString().contains('secret@example.com')
+        !result.containsKey('available')
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_firmware refuses with nothing sent when #why"() {
+        given:
+        enableWrite()
+        def gets = stubFirmware(stub)
+
+        when:
+        def result = script.toolUpdateFirmware([confirm: true] + extra)
+
+        then:
+        result.success == false
+        result.error.contains(errorText)
+        result.note.contains('Nothing was sent')
+        !gets.any { it.startsWith('updatePlatform') }
+        !result.toString().contains('secret@example.com')
+
+        where:
+        why                              | stub                                                                   | extra                  | errorText
+        'an install is running'          | [status: '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}']             | [:]                    | "install status is DOWNLOAD_IN_PROGRESS, not idle, so an install may already be running"
+        'the status reply is not JSON'   | [status: 'UPDATING']                                                   | [:]                    | 'had no status'
+        'no update is pending'           | [check: '{"status":"NO_UPDATE_AVAILABLE"}']            | [:]                    | 'No firmware update is pending'
+        'the hub runs the latest'        | [check: '{"status":"RUNNING_LATEST"}']                                 | [:]                    | 'no usable answer (status RUNNING_LATEST), so whether an update is pending is unknown'
+        'upgrade is the string false'    | [check: '{"version":"2.4.0.1","upgrade":"false","status":"UPDATE_AVAILABLE"}'] | [:]            | 'not newer than the running firmware'
+        'the offered version is older'   | [check: '{"version":"2.4.0.1","upgrade":false,"status":"UPDATE_AVAILABLE"}'] | [:]              | 'not newer than the running firmware'
+        'the check omits upgrade'        | [check: '{"version":"2.5.0.157","status":"UPDATE_AVAILABLE"}'] | [:]                            | "did not say whether 2.5.0.157 is newer than the running firmware"
+        'the check is not JSON'          | [check: '<html>login</html>']                                          | [:]                    | 'could not be parsed'
+        'version differs from pending'   | [:]                                                                    | [version: '2.5.0.200'] | 'The pending update is 2.5.0.157, not the requested 2.5.0.200'
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_firmware starts when the install status is #status and upgrade is #upgrade"() {
+        given: 'the statuses the hub page treats as idle or finished, and upgrade as a boolean or a string'
+        enableWrite()
+        def gets = stubFirmware(status: "{\"status\":\"${status}\"}".toString(),
+            check: "{\"version\":\"2.5.0.157\",\"upgrade\":${upgrade},\"status\":\"UPDATE_AVAILABLE\"}".toString(),
+            update: reply)
 
         when:
         def result = script.toolUpdateFirmware([confirm: true])
 
         then:
-        result.success == true                      // a malformed check never fails the apply
-        result.available.parseError
-        !result.available.containsKey('raw')
+        result.success == true
+        gets.any { it.startsWith('updatePlatform') }
+
+        where:
+        status            | upgrade  | reply
+        'IDLE'            | 'true'   | '{"success":true}'
+        'RUNNING_LATEST'  | 'true'   | '{"success":"true"}'
+        'RUNNING_LATEST'  | '"true"' | '{"success":true}'
+        'UPDATE_FAILED'   | 'true'   | '{"success":"true"}'
+        'DOWNLOAD_FAILED' | '"true"' | '{"success":"true"}'
+        'UPDATE_CANCELED' | 'true'   | '{"success":true}'
     }
 
-    def "hub_update_firmware requires the destructive confirm gate to apply"() {
+    def "hub_update_firmware reports a refused install from the hub's reply instead of false-greening"() {
+        given:
+        enableWrite()
+        stubFirmware(update: '{"success":false,"message":"download server busy"}')
+
+        when:
+        def result = script.toolUpdateFirmware([confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('download server busy')
+        result.note.contains('includeUpdateStatus=true')
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_firmware says to check before retrying when the install reply is #shown"() {
+        given:
+        enableWrite()
+        stubFirmware(update: reply)
+
+        when:
+        def result = script.toolUpdateFirmware([confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('could not be read; the install of 2.5.0.157 may have started')
+        result.note.contains('includeUpdateStatus=true')
+
+        where:
+        shown      | reply
+        'empty'    | ''
+        'not JSON' | '<html>login</html>'
+    }
+
+    def "hub_update_firmware surfaces a failed update check, and says none is pending only for NO_UPDATE_AVAILABLE"() {
+        given:
+        enableWrite()
+        def gets = stubFirmware(check: '{"status":"NO_UPDATE_AVAILABLE"}')
+
+        when:
+        def none = script.toolUpdateFirmware([confirm: true])
+        stubFirmware(check: '{"status":"CHECKING"}')
+        def unknown = script.toolUpdateFirmware([confirm: true])
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> throw new RuntimeException('cloud down') }
+        def failed = script.toolUpdateFirmware([confirm: true])
+
+        then:
+        none.error.contains('No firmware update is pending')
+        none.note.contains('without internet access')
+        !unknown.note.contains('without internet access')
+        !unknown.error.contains('No firmware update is pending')
+        unknown.note.contains('Retry')
+        failed.success == false
+        failed.error.contains('checkForUpdate) failed: cloud down')
+        failed.note.contains('Nothing was sent')
+        !gets.any { it.startsWith('updatePlatform') }
+    }
+
+    def "hub_update_firmware surfaces a failed install request"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> FW_PENDING }
+        hubGet.register('/hub/cloud/updatePlatform') { params -> throw new RuntimeException('boom') }
+
+        when:
+        def result = script.toolUpdateFirmware([confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('updatePlatform) failed: boom')
+        result.note.contains('includeUpdateStatus=true')
+    }
+
+    def "hub_update_firmware surfaces a failed status read with nothing sent"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> throw new RuntimeException('boom') }
+
+        when:
+        def result = script.toolUpdateFirmware([confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('checkUpdateStatus): boom')
+        result.note.contains('Nothing was sent')
+    }
+
+    def "hub_update_firmware requires the destructive confirm gate before any hub read"() {
         given:
         enableWrite()
 
@@ -399,75 +536,35 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('SAFETY CHECK FAILED')
-    }
-
-    def "hub_update_firmware statusOnly polls checkUpdateStatus without applying or a confirm gate"() {
-        given:
-        def gets = []
-        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> gets << '/hub/cloud/checkUpdateStatus'; '{"status":"IDLE"}' }
-        def postedPath = null
-        script.metaClass.hubInternalPost = { String path, Map body = null -> postedPath = path; 'ok' }
-        script.metaClass._hubReboot = { boolean rebuild, boolean purge -> postedPath = '/hub/reboot'; 'ok' }
-
-        when:
-        def result = script.toolUpdateFirmware([statusOnly: true])   // no confirm needed
-
-        then:
-        gets == ['/hub/cloud/checkUpdateStatus']
-        postedPath == null
-        result.success == true
-        result.statusOnly == true
-        result.status.status == 'IDLE'
-    }
-
-    def "hub_update_firmware statusOnly returns the raw string when checkUpdateStatus is not JSON"() {
-        given:
-        // The hub returns a non-JSON body mid-reboot; the poll must degrade to the truncated string,
-        // not throw. (status is documented as Map-or-String.)
-        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> 'UPDATING' }
-
-        when:
-        def result = script.toolUpdateFirmware([statusOnly: true])
-
-        then:
-        result.success == true
-        result.statusOnly == true
-        result.status == 'UPDATING'
-    }
-
-    def "hub_update_firmware statusOnly surfaces a poll failure instead of false-greening"() {
-        given:
-        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> throw new RuntimeException('boom') }
-
-        when:
-        def result = script.toolUpdateFirmware([statusOnly: true])
-
-        then:
-        result.success == false
-        result.error.contains('Update status poll failed')
-    }
-
-    def "hub_update_firmware surfaces an install failure instead of false-greening"() {
-        given:
-        enableWrite()
-        hubGet.register('/hub/cloud/checkForUpdate') { params -> '{"upgrade":true}' }
-        hubGet.register('/hub/cloud/updatePlatform') { params -> throw new RuntimeException('boom') }
-
-        when:
-        def result = script.toolUpdateFirmware([confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('Firmware update failed')
+        hubGet.calls.isEmpty()
     }
 
     @spock.lang.Unroll
-    def "hub_update_firmware via dispatch applies the platform update (useGateways=#useGateways)"() {
+    def "hub_update_firmware refuses a bad #field before anything else"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolUpdateFirmware(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(text)
+        hubGet.calls.isEmpty()
+
+        where:
+        field     | args                               | text
+        'confirm' | [confirm: 'yes']                   | 'confirm must be true or false'
+        'version' | [confirm: true, version: 2.5]      | 'version must be a firmware version string'
+        'version' | [confirm: true, version: '  ']     | 'version must be a firmware version string'
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_firmware via dispatch installs the pending update (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
-        hubGet.register('/hub/cloud/checkForUpdate') { params -> '{"upgrade":true}' }
-        hubGet.register('/hub/cloud/updatePlatform') { params -> '{"success":"true"}' }
+        stubFirmware()
 
         when:
         def response = mcpDriver.callTool('hub_update_firmware', [confirm: true])
@@ -477,7 +574,46 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
         inner.success == true
-        inner.message.contains('Firmware update')
+        inner.version == '2.5.0.157'
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_firmware via dispatch refuses the removed statusOnly argument (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_update_firmware', [statusOnly: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('statusOnly')
+        hubGet.calls.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_firmware via dispatch returns success:false with nothing sent when no update is pending (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        def gets = stubFirmware(check: '{"status":"NO_UPDATE_AVAILABLE"}')
+
+        when:
+        def response = mcpDriver.callTool('hub_update_firmware', [confirm: true])
+
+        then:
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.contains('No firmware update is pending')
+        !gets.any { it.startsWith('updatePlatform') }
 
         where:
         useGateways << [true, false]
@@ -501,7 +637,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         inner.success == true
         inner.message.contains('reboot')
         inner.warning.contains('automations')
-        inner.response == 'ok'
+        !inner.containsKey('response')
 
         where:
         useGateways << [true, false]
@@ -519,10 +655,11 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
+        !result.containsKey('isError')             // the result envelope adds isError
         result.error.contains('Reboot failed')
         result.error.contains('Connection refused')
         result.note.contains('hub_get_info')
+        !result.note.contains('Hub Security')
     }
 
     @spock.lang.Unroll
@@ -612,7 +749,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.success == true
         result.message.contains('shutdown initiated')
         result.warning.contains('unplug')
-        result.response == 'shutdown initiated'
+        !result.containsKey('response')
     }
 
     @spock.lang.Unroll
@@ -656,6 +793,8 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Shutdown failed')
         result.error.contains('Timeout')
+        result.note.contains('may already be shutting down')
+        result.note.contains('hub_get_info')
     }
 
     @spock.lang.Unroll
@@ -675,6 +814,42 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
         where:
         useGateways << [true, false]
+    }
+
+    // A confirm that is not a real boolean is refused before anything is sent: Groovy truth would take
+    // the text "false" as true and pass the gate.
+    @spock.lang.Unroll
+    def "#tool refuses confirm=#confirm before any hub call (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        def posted = []
+        script.metaClass.hubInternalPost = { String path, Map body = null -> posted << path; 'x' }
+        script.metaClass._hubReboot = { boolean r, boolean p -> posted << 'reboot'; 'ok' }
+        // The deletes, clones and imports write through other helpers; the refusal text guards those rows.
+
+        when:
+        def response = useGateways && gateway ?
+            mcpDriver.callTool(gateway, [tool: tool, args: extra + [confirm: confirm]]) :
+            mcpDriver.callTool(tool, extra + [confirm: confirm])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("confirm must be true or false (got '${confirm}')")
+        posted.isEmpty()
+
+        where:
+        [tool, gateway, extra, confirm, useGateways] << [
+            ['hub_shutdown', 'hub_manage_destructive_ops', [:]],
+            ['hub_reboot', 'hub_manage_destructive_ops', [:]],
+            ['hub_delete_variable', 'hub_manage_variables', [name: 'zz_nope']],
+            ['hub_delete_native_app', 'hub_manage_native_rules_and_apps', [appId: '999999']],
+            ['hub_delete_connector', 'hub_manage_variables', [name: 'zz_nope']],
+            ['hub_clone_native_app', 'hub_manage_native_rules_and_apps', [sourceAppId: '999999', newName: 'zz']],
+            ['hub_import_native_app', 'hub_manage_native_rules_and_apps', [parentHintAppId: '999999']],
+            ['hub_set_visual_rule', 'hub_manage_rule_machine', [ruleId: '999999']]
+        ].collectMany { t -> ['false', 'true', 'yes', 1].collectMany { c -> [true, false].collect { g -> t + [c, g] } } }
     }
 
     // -------- toolDeleteDevice --------
