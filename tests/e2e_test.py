@@ -14264,6 +14264,13 @@ def updated() {}
 
             # Save new code AND fire updated() on the instance in one call.
             source_v2 = source_v1.replace("TRIGGER-LEG-MARKER-V1", "TRIGGER-LEG-MARKER-V2")
+            # A bad argument is refused before the save, so the code keeps its first version.
+            for bad, needle in (({"source": source_v2, "triggerUpdated": 5.7}, "triggerUpdated must be the id of a running app"),
+                                ({"source": 123}, "source must be the Groovy code as a string")):
+                self._expect_tool_refusal("hub_update_app", {"appId": code_app_id, "confirm": True, **bad}, needle)
+            kept = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_source", "args": {"type": "app", "id": code_app_id}})
+            assert "TRIGGER-LEG-MARKER-V1" in str(kept.get("source")), f"a refused update changed the code: {str(kept)[:400]}"
             res = self.client.call_tool("hub_manage_code", {
                 "tool": "hub_update_app",
                 "args": {"appId": code_app_id, "source": source_v2,

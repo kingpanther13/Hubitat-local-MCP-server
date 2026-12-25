@@ -1001,21 +1001,21 @@ class ToolImportUrlSpec extends ToolSpecBase {
         }
         script.metaClass.backupItemSource = { String type, String itemId -> [version: 5, fileName: 'b.json'] }
         boolean allowed = !protectedTarget || developerMode == true
+        def result = null
+        def refused = null
 
         when:
-        def result = script.toolUpdateAppCode([appId: '42', source: 'new source', triggerUpdated: 194, confirm: true])
+        try {
+            result = script.toolUpdateAppCode([appId: '42', source: 'new source', triggerUpdated: 194, confirm: true])
+        } catch (IllegalArgumentException e) {
+            refused = e.message
+        }
 
-        then:
-        result.success == true
-        result.triggerUpdated == 194
-        result.updatedFired == allowed
-        writes.contains('/app/saveOrUpdateJson')
-        writes.contains('/installedapp/update/json') == allowed
-        allowed || (result.partial == true && result.repairHints.join(' ').contains('App 194 is protected') &&
-            result.repairHints.join(' ').contains('requires Developer Mode'))
+        then: 'a refusal comes before the save'
+        writes == (allowed ? ['/app/saveOrUpdateJson', '/installedapp/update/json'] : [])
+        allowed ? result.success == true && result.triggerUpdated == 194 && result.updatedFired == true && refused == null :
+            refused.startsWith('App 194 is protected: triggerUpdated requires Developer Mode. Nothing was changed.')
         allowed || !hubGet.calls.any { it.path == '/installedapp/configure/json/194' }
-        allowed || (result.repairHints.join(' ').contains('No Done submit was sent') &&
-            !result.repairHints.join(' ').contains('failed:'))
 
         where:
         [protectedTarget, developerMode] << [[true, false], [true, false, null]].combinations()
@@ -1378,34 +1378,26 @@ class ToolImportUrlSpec extends ToolSpecBase {
     // -------- triggerUpdated validation edge cases --------
 
     @spock.lang.Unroll
-    def "hub_update_app triggerUpdated #value returns success+updatedFired:false+repairHints (code save still committed)"() {
+    def "hub_update_app refuses triggerUpdated #value before the backup and the save (useGateways=#useGateways)"() {
         given:
+        settingsMap.useGateways = useGateways
         enableWrite()
         hubGet.register('/app/ajax/code') { params -> '{"status":"ok","source":"old","version":5}' }
-        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> [success: true] }
-        def lifecyclePostCount = 0
-        script.metaClass.hubInternalPostForm = { String path, Map body ->
-            lifecyclePostCount++
-            [status: 200, location: null, data: '']
-        }
-        script.metaClass.backupItemSource = { String type, String itemId -> [version: 5, fileName: 'b.json'] }
+        def writes = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> writes << path; [success: true] }
+        script.metaClass.hubInternalPostForm = { String path, Map body -> writes << path; [status: 200, location: null, data: ''] }
+        script.metaClass.backupItemSource = { String type, String itemId -> writes << 'backup'; [version: 5, fileName: 'b.json'] }
 
         when:
-        def result = script.toolUpdateAppCode([
-            appId: '42',
-            source: 'new',
-            triggerUpdated: value,
-            confirm: true
-        ])
+        def response = mcpDriver.callTool('hub_update_app', [appId: '42', source: 'new', triggerUpdated: value, confirm: true])
 
         then:
-        result.success == true
-        result.updatedFired == false
-        result.repairHints?.any { it.toString().contains('positive integer') }
-        lifecyclePostCount == 0  // never reached the lifecycle POST
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('triggerUpdated must be the id of a running app, a positive whole number')
+        writes.isEmpty()
 
         where:
-        value << [0, -1, 'abc']
+        [value, useGateways] << [[0, -1, 'abc', 5.7, true], [true, false]].combinations()
     }
 
     // -------- per-tool importUrl smoke (hub_create_driver / hub_update_driver / hub_update_library) --------

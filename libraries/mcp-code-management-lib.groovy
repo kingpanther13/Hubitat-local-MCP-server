@@ -1265,7 +1265,10 @@ private Map _resolveCodeSource(args) {
         mcpLog("info", "hub-admin", "Read ${code.length()} chars from importUrl")
         return [code: code, mode: "importUrl"]
     }
-    if (args.source) return [code: args.source, mode: "source"]
+    if (args.source) {
+        if (!(args.source instanceof CharSequence)) throw new IllegalArgumentException("source must be the Groovy code as a string. Nothing was changed.")
+        return [code: args.source.toString(), mode: "source"]
+    }
     throw new IllegalArgumentException("One of 'source' (inline Groovy code), 'sourceFile' (File Manager filename), or 'importUrl' (URL the hub will fetch) is required")
 }
 
@@ -1777,29 +1780,9 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
             // Chrome network capture); this is deliberately extra behavior, opt-in only.
             // Apps only -- drivers refresh per-device, libraries are #include'd at compile.
             if (type == "app" && args.containsKey('triggerUpdated') && args.triggerUpdated != null) {
-                def triggerId = null
-                try { triggerId = args.triggerUpdated as Integer }
-                catch (Exception coerceErr) {
-                    successResult.triggerUpdated = args.triggerUpdated
-                    successResult.updatedFired = false
-                    successResult.repairHints = ["triggerUpdated must be a positive integer (instance appId); got '${args.triggerUpdated}'. The code save succeeded; lifecycle was NOT refreshed."]
-                    return successResult
-                }
-                if (triggerId == null || triggerId < 1) {
-                    successResult.triggerUpdated = args.triggerUpdated
-                    successResult.updatedFired = false
-                    successResult.repairHints = ["triggerUpdated must be a positive integer (instance appId). The code save succeeded; lifecycle was NOT refreshed."]
-                    return successResult
-                }
+                Integer triggerId = _exactIntId(args.triggerUpdated)
                 successResult.triggerUpdated = triggerId
                 try {
-                    if (!settings.enableDeveloperMode && _protectedAppIds().contains(triggerId.toString())) {
-                        successResult.updatedFired = false
-                        successResult.partial = true
-                        successResult.repairHints = ["App ${triggerId} is protected: triggerUpdated requires Developer Mode. No Done submit was sent. The new code is deployed (success:true); enable Developer Mode or refresh the app manually through its Hubitat UI."]
-                        mcpLog("warn", "hub-admin", "triggerUpdated refused for protected instance ${triggerId}: Developer Mode is required; no Done submit was sent")
-                        return successResult
-                    }
                     // Submitting Done on an already-installed instance is what fires
                     // updated(). The status check matters: hubInternalPostForm hands back a
                     // status for a response the platform client does not throw on, and
@@ -2003,6 +1986,13 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     }
     // Checked before the confirm gate and any write: the OAuth leg runs only after a source save.
     if (args.oauth != null) _validateOAuthArg(args.oauth)
+    if (args.triggerUpdated != null) {
+        Integer triggerId = _exactIntId(args.triggerUpdated)
+        if (triggerId == null) throw new IllegalArgumentException("triggerUpdated must be the id of a running app, a positive whole number (got ${_idShown(args.triggerUpdated)}). Nothing was changed.".toString())
+        if (!settings.enableDeveloperMode && _protectedAppIds().contains(triggerId.toString())) {
+            throw new IllegalArgumentException("App ${triggerId} is protected: triggerUpdated requires Developer Mode. Nothing was changed. Save without triggerUpdated, or enable Developer Mode.".toString())
+        }
+    }
     if (args.oauth == null) {
         requireDestructiveConfirm(args.confirm)
         return toolUpdateItemCodeInner("app", "appId", args, packageWorkerContext)
@@ -2478,7 +2468,14 @@ def toolUpdateLibraryCode(args) {
         def stale = _staleVersionRejection(result)
         if (stale != null) return _versionConflictResult("library", "libraryId", libraryId, sentVersion, stale.currentVersion, expectedVersion != null)
 
-        if (result?.success == false) {
+        // An empty body arrives as null and a page that is not JSON as an _unparseable Map: neither says the save landed.
+        if (!(result instanceof Map) || !(result.success instanceof Boolean)) {
+            String got = result == null ? "an empty answer" : result instanceof Map && result._unparseable ? result.message : result.toString().take(200)
+            mcpLog("warn", "hub-admin", "Library ${libraryId} save was not confirmed: ${got}")
+            return [success: false, libraryId: libraryId, error: "The hub did not confirm the library update: ${got}".toString(),
+                    note: "The update may or may not have landed. Compare the version with hub_get_source(type='library', id=${libraryId}) before retrying; it was ${sentVersion}.".toString()]
+        }
+        if (result.success == false) {
             def msg = _hubMessageText(result?.message) ?: "Hub returned failure"
             mcpLog("warn", "hub-admin", "Library update failed: ${msg}")
             return [
@@ -2761,7 +2758,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     resave: [type: "boolean", description: "Re-save the current source without changes.[[FLAT_TRIM]] Runs entirely on-hub.[[/FLAT_TRIM]]"],
                     backup: [type: "boolean", description: "false: no pre-save backup.[[FLAT_TRIM]] Default true: the current source goes to File Manager first (hub_list_backups scope=source). Never taken in importUrl mode: the URL's publisher keeps the history.[[/FLAT_TRIM]]"],
                     expectedVersion: [type: "integer", description: "OPTIONAL lock: saves only if the code is still at this version, else conflict:true, no write."],
-                    triggerUpdated: [type: "integer", description: "OPTIONAL: running instance appId to refresh via updated() after saving, by re-submitting its mainPage Done form from live settings.[[FLAT_TRIM]] Protected targets require Developer Mode; unreadable live settings refuse the submit; on refusal/failure the code stays deployed (success:true, partial:true, updatedFired:false, repairHints). Omit for the editor's plain Save.[[/FLAT_TRIM]]"],
+                    triggerUpdated: [type: "integer", description: "OPTIONAL: running instance appId to refresh via updated() after saving, by re-submitting its mainPage Done form from live settings.[[FLAT_TRIM]] A protected target without Developer Mode is refused before the save; unreadable live settings refuse the submit; when the refresh fails the code stays deployed (success:true, partial:true, updatedFired:false, repairHints). Omit for the editor's plain Save.[[/FLAT_TRIM]]"],
                     oauth: [type: "object", description: "OPTIONAL: enable/configure OAuth on this app (apps only); e.g. {enabled:true}. Full shape: hub_get_tool_guide(section='hub_admin_write_code')."],
                     confirm: [type: "boolean", description: "REQUIRED: Must be true. Confirms backup was created and user approved."],
                     bestPracticeKey: [type: "string"]
