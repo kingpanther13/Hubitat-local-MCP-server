@@ -4856,7 +4856,7 @@ private boolean _mrtrStoreTerminal(String stateId, Map originalRec, Map claim, r
                 // hub_get_logs with a list of modes carries one snapshot per tab; the oldest bounds the replay.
                 List parts = [result] + (result.modes instanceof Map ? (result.modes as Map).values().toList() : [])
                 fetchedAt = (parts.collect(this.&_snapshotFetchedAt) - [null]).min()
-                rec.replayAt = _snapshotFetchedAt(result.modes instanceof Map ? result.modes.past : result)
+                rec.replayAt = _snapshotFetchedAt(result)
             }
             if (fetchedAt instanceof Number) {
                 rec.expiresAt = Math.min(rec.expiresAt as Long, (fetchedAt as Long) + _logsJsonSnapshotTtlMs())

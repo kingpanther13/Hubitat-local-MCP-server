@@ -1,0 +1,44 @@
+name: Scratch verify (review mutation check)
+# Throwaway: runs a few specs against deliberately broken code and always exits 0.
+# The result is read from the log.
+on:
+  push:
+    branches: ['scratch/pr651-review-verify']
+
+permissions:
+  contents: read
+
+jobs:
+  mutation-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6.5.0
+      - name: Run the specs (never fails the job)
+        run: |
+          ./gradlew test --continue \
+            --tests "*ToolManageDiagnosticsSpec" \
+            --tests "*LogMrtrContinuationSpec" \
+            --tests "*MrtrContinuationSpec" \
+            --tests "*HubInfoDataQualitySpec" \
+            --tests "*ToolManageLogsSpec" > "$RUNNER_TEMP/gradle.log" 2>&1 || true
+          echo "GRADLE_EXIT_LINES:"
+          grep -E "BUILD (SUCCESSFUL|FAILED)|tests completed|FAILED$" "$RUNNER_TEMP/gradle.log" | head -80 || true
+          echo "PER_SPEC_RESULTS:"
+          python3 - <<'EOF'
+          import glob
+          import xml.etree.ElementTree as ET
+          for path in sorted(glob.glob("build/test-results/test/*.xml")):
+              suite = ET.parse(path).getroot()
+              print("SPEC", suite.get("name"), "tests", suite.get("tests"), "failures", suite.get("failures"), "errors", suite.get("errors"))
+              for case in suite.findall("testcase"):
+                  bad = case.find("failure") if case.find("failure") is not None else case.find("error")
+                  if bad is not None:
+                      print("  FAILED_TEST:", case.get("name"))
+                      print("    ", (bad.get("message") or "")[:400].replace("\n", " | "))
+          EOF
+          exit 0
