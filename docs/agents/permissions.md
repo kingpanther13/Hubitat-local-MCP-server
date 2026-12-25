@@ -11,6 +11,7 @@ Read this before adding a tool, changing how a tool is classified, or touching a
 - Destructive and sensitive writes also call `requireDestructiveConfirm(confirm)`: `confirm=true` plus a hub backup in the last 24 hours. This is separate from the Write master.
 - Per-tool overrides, per-gateway overrides and per-client tokens can only deny. Nothing below the masters re-enables a tool.
 - `getHiddenToolNames()` is the one source for what is hidden. The catalog and tool search both read it. A new surface that lists or finds tools reads it too, so the surfaces cannot disagree.
+- The legacy rule engine's tools are the exception: while both its toggles are off (`_legacyEngineShown()`), they are not in the catalog at all and a call to one is answered as an unknown tool.
 - A disabled tool returns its own error text, different from the master-off text, and stays documented in the tool guide.
 - Annotations are hints for the client, not a control. Safety comes from the masters and the confirm check.
 - In the MCP server, Developer Mode is changed only from the hub UI, never through one of the server's tools. That protects the owner from a lockout. The test-hub watchdog is separate tooling that users never install; e2e setup uses it to switch Developer Mode on, and what the watchdog can do says nothing about what the server allows.
