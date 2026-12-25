@@ -1372,7 +1372,7 @@ private Map _restoreLocalFullBackup(String fileName, Map opts) {
 
 // Hub-DB restore. BOTH reboot the hub. Confirm-gated by the caller (toolRestoreItemBackup). A full
 // local backup goes to the download/upload/restoreFullLocalBackup flow instead (_restoreLocalFullBackup).
-// Wire format verified against vue-hub2.min.js:
+// Wire format verified against vue-hub2-backup-restore.min.js:
 //   local: GET /hub2/restoreLocalBackup?fileName=<name>
 //   cloud: GET /hub2/restoreCloudBackup?fileName=<path>&restorePassword=<pwd>&restoreZb=&restoreZw=&restoreFiles=&deleteExistingFiles=&t=<ms>
 // Cloud restores the DATABASE only by default (radios/files NOT restored) -- the safe minimal default.
