@@ -868,8 +868,10 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         ab.success == false
         ab.error == 'Abort failed: Failed to abort firmware update: Cannot invoke method getDataValue() on null object'
+        ab.note == "hub_get_radio_details(radio='zwave', includeFirmware=true, nodeId='5') shows the radio's state and the node's firmware progress."
         zf.success == false
         zf.error == 'The hub did not update the Zigbee firmware: Zigbee firmware updates are supported on C-8 Pro hubs only'
+        zf.note == "hub_get_radio_details(radio='zigbee') shows whether the radio is enabled."
         zf.response.success == false
     }
 

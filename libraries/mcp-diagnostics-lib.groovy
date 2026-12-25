@@ -2731,7 +2731,8 @@ def toolCallDestructiveOps(args) {
                 if (args.nodeId == null) throw new IllegalArgumentException("device_firmware_abort requires nodeId.")
                 resp = _radioPost("/hub/zwave/deviceFirmware/abort", groovy.json.JsonOutput.toJson([nodeId: args.nodeId]))
                 if (_radioRefused(resp, true)) {
-                    return [success: false, target: radio, action: action, error: "Abort failed: ${_radioReason(resp)}", response: resp]
+                    return [success: false, target: radio, action: action, error: "Abort failed: ${_radioReason(resp)}",
+                            note: "hub_get_radio_details(radio='zwave', includeFirmware=true, nodeId='${args.nodeId}') shows the radio's state and the node's firmware progress.", response: resp]
                 }
                 return [success: true, target: radio, action: action, message: "Z-Wave device firmware update aborted for node ${args.nodeId}.", response: resp]
             case "device_firmware_start_available":
@@ -2794,7 +2795,8 @@ def toolCallDestructiveOps(args) {
                 if (radio != "zigbee") throw new IllegalArgumentException("zigbee_firmware is Zigbee only.")
                 resp = _radioGet("/hub/zigbee/updateFirmware/latest")
                 if (_radioRefused(resp, true)) {
-                    return [success: false, target: radio, action: action, error: "The hub did not update the Zigbee firmware: ${_radioReason(resp)}", response: resp]
+                    return [success: false, target: radio, action: action, error: "The hub did not update the Zigbee firmware: ${_radioReason(resp)}",
+                            note: "hub_get_radio_details(radio='${radio}') shows whether the radio is enabled.", response: resp]
                 }
                 return [success: true, target: radio, action: action,
                         message: "Zigbee radio firmware update to latest started.",
