@@ -178,16 +178,16 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         !old.lastSelfDeploy.containsKey('status')
     }
 
-    def "getHubInfo judges a self-deploy the hub restarted under: row at #version, last saved #savedMinutesAgo min ago -> #outcome"() {
-        // The hub restarted 41 min ago, 10 min into the compile of a save accepted 51 min ago.
+    def "getHubInfo judges a self-deploy the hub restarted under #upMinutes min ago: row at #version, last saved #savedMinutesAgo min ago -> #outcome"() {
+        // The hub restarted 10 min into the compile of a save accepted at version 39.
         given:
-        sharedLocation.hub = new TestHub(uptime: 41 * 60G)
+        sharedLocation.hub = new TestHub(uptime: (upMinutes * 60) as BigInteger)
         long nowMs = 1234567890000L
         String saved = savedMinutesAgo == null ? null : new Date(nowMs - savedMinutesAgo * 60000L).format("yyyy-MM-dd'T'HH:mm:ssZ", TimeZone.getTimeZone('UTC'))
         hubGet.register('/app/list/all/data') { params -> groovy.json.JsonOutput.toJson([[id: 228, version: version]]) }
         hubGet.register('/hub2/userAppTypes') { params -> groovy.json.JsonOutput.toJson([[id: 228, lastModified: saved]]) }
         atomicStateMap.lastSelfDeploy = [success: true, assumed: true, status: 'saving', startedVersion: 39,
-                                         appId: '228', at: nowMs - 51L * 60000L]
+                                         appId: '228', at: nowMs - (upMinutes + 10L) * 60000L]
 
         when:
         def record = script.toolGetHubInfo().lastSelfDeploy
@@ -196,15 +196,18 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         record.success == success
         record.status == status
         record.confirmedVersion == confirmed
+        record.outcomeUnknown == unknown
         errorPart == null ? record.error == null : record.error.contains(errorPart)
         atomicStateMap.lastSelfDeploy.success == success
 
         where:
-        outcome                        | version | savedMinutesAgo || success | status   | confirmed | errorPart
-        'another update landed it'     | 40      | 5               || false   | null     | null      | 'by another update'
-        'it landed before the restart' | 40      | 45              || true    | null     | 40        | null
-        'save time unreadable'         | 40      | null            || true    | 'saving' | null      | null
-        'nothing landed'               | 39      | 500             || false   | null     | null      | 'the hub restarted while compiling it'
+        outcome                         | upMinutes | version | savedMinutesAgo || success | status   | confirmed | unknown | errorPart
+        'another update landed it'      | 41        | 40      | 5               || false   | null     | null      | null    | 'by another update'
+        'two saves, the last after it'  | 41        | 41      | 5               || false   | null     | null      | true    | 'outcome unknown'
+        'it landed before the restart'  | 41        | 40      | 45              || true    | null     | 40        | null    | null
+        'save time unreadable, young'   | 5         | 40      | null            || true    | 'saving' | null      | null    | null
+        'save time unreadable, expired' | 41        | 40      | null            || false   | null     | null      | true    | 'outcome unknown'
+        'nothing landed'                | 41        | 39      | 500             || false   | null     | null      | null    | 'the hub restarted while compiling it'
     }
 
     def "getHubInfo never fails a saving self-deploy record while the App Code row is unreadable"() {

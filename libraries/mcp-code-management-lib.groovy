@@ -1462,7 +1462,8 @@ private void _settleSelfDeploy(confirmedVersion) {
 // A self-deploy record still "saving" is settled by the App Code row: the version passing
 // startedVersion is the hub's own confirmation; nothing advancing within 20 minutes is a failure.
 // A hub restart ends the compile, so a version saved after one came from another update (HPM, the
-// hub UI) and must not be credited to this record.
+// hub UI) and must not be credited to this record. Each save adds one to the version, so with a single
+// advance that later save is the only one and this record's was lost; with more, nobody can tell.
 // Called by hub_get_info, so a save whose request thread the recompile killed still resolves.
 Map _resolveSavingSelfDeploy(Map lsd) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
@@ -1479,16 +1480,23 @@ Map _resolveSavingSelfDeploy(Map lsd) {
         def up = location?.hub?.uptime
         Long bootAt = up instanceof Number ? now() - (up as long) * 1000L : null
         boolean restarted = at != null && bootAt != null && bootAt > at
+        boolean expired = at != null && now() - at > 20L * 60L * 1000L
+        boolean unknown = false
         String error = null
         if (cur > started) {
             if (restarted) {
                 Long savedAt = _appCodeSavedMs(lsd.appId)
-                if (savedAt == null) return lsd
-                if (savedAt > bootAt) error = "Self save did not land: the hub restarted while compiling it. App Code version ${cur} was saved after the restart, by another update."
+                if (savedAt == null && !expired) return lsd
+                if (savedAt != null && savedAt > bootAt && cur == started + 1) {
+                    error = "Self save did not land: the hub restarted while compiling it. App Code version ${cur} was saved after the restart, by another update."
+                } else if (savedAt == null || savedAt > bootAt) {
+                    unknown = true
+                    error = "Self save outcome unknown: the hub restarted after accepting it, and App Code went from version ${started} to ${cur}, but not every one of those saves can be traced to it. Read the running code with hub_get_source before updating again."
+                }
             }
         } else if (restarted) {
             error = "Self save did not land: the hub restarted while compiling it, and the App Code version is still ${cur}."
-        } else if (at != null && now() - at > 20L * 60L * 1000L) {
+        } else if (expired) {
             error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
         } else {
             return lsd
@@ -1497,6 +1505,7 @@ Map _resolveSavingSelfDeploy(Map lsd) {
         done.remove("assumed"); done.remove("status")
         if (error == null) done.confirmedVersion = cur
         else { done.success = false; done.error = error.toString() }
+        if (unknown) done.outcomeUnknown = true
         try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
         return done
     }
