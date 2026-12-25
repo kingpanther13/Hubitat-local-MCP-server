@@ -6527,7 +6527,8 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
                                          note: "A job scheduled in the last few seconds may not be listed yet: wait 5 seconds, then repeat this call or read hub_get_logs(mode='scheduledJobs', ${idKey}='${id}', fresh=true).".toString()]
         String path = "/hub/advanced/delete${type == 'app' ? 'App' : 'Device'}Jobs/${id}"
         try {
-            out.reply = hubInternalGet(path, null, _budgetedRequestTimeoutS(t0, 30))?.toString()?.trim()
+            int budgetedS = _budgetedRequestTimeoutS(t0, 30)
+            out.reply = _hubRequest('GET', path, [query: null, timeout: (budgetedS == 0 ? 0.001 : budgetedS), returnShape: 'text', isRetry: true])?.toString()?.trim()
         } catch (Exception e) {
             mcpLogError("monitoring", "${path} failed", e)
             out.requestError = e.message ?: e.class.simpleName
