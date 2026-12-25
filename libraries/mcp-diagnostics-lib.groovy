@@ -2694,19 +2694,27 @@ def toolCallDestructiveOps(args) {
         def resp
         // --- Network/fabric wipe (unpairs all devices) ---
         if (action == "reset") {
-            def path
-            switch (radio) {
-                case "zwave": path = "/hub/zwave/resetJson"; break
-                case "zigbee": path = "/hub/zigbee/reset"; break
-                case "matter": path = "/hub/matter/reset"; break
-                default: throw new IllegalArgumentException("target must be zwave, zigbee, or matter for reset.")
-            }
-            resp = _radioGet(path)
-            mcpLog("warn", "hub-admin", "DESTRUCTIVE: ${radio} radio reset via MCP")
-            return [success: true, target: radio, action: action,
-                    message: "${radio} radio/fabric reset. ALL ${radio} devices have been unpaired.",
-                    warning: "This is irreversible. Every ${radio} device must be re-paired.",
-                    lastBackup: formatTimestamp(state.lastBackupTimestamp), response: resp]
+            // In a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+            return { wrapped ->
+                def path
+                switch (radio) {
+                    case "zwave": path = "/hub/zwave/resetJson"; break
+                    case "zigbee": path = "/hub/zigbee/reset"; break
+                    case "matter": path = "/hub/matter/reset"; break
+                    default: throw new IllegalArgumentException("target must be zwave, zigbee, or matter for reset.")
+                }
+                def answer = _radioGet(path)
+                // The hub answers true/false (Z-Wave) or {success} (Zigbee, Matter).
+                if (!(answer == true || (answer instanceof Map && answer.success == true))) {
+                    return [success: false, target: radio, action: action, error: "The hub reported that the ${radio} reset failed.",
+                            note: "hub_get_radio_details(radio='${radio}') shows whether the radio is enabled and which devices are still paired.", response: answer]
+                }
+                mcpLog("warn", "hub-admin", "DESTRUCTIVE: ${radio} radio reset via MCP")
+                return [success: true, target: radio, action: action,
+                        message: "${radio} radio/fabric reset. ALL ${radio} devices have been unpaired.",
+                        warning: "This is irreversible. Every ${radio} device must be re-paired.",
+                        lastBackup: formatTimestamp(state.lastBackupTimestamp), response: answer]
+            }.call(null)
         }
 
         // --- Firmware flash (can brick hardware) ---
@@ -2796,7 +2804,7 @@ def toolCallDestructiveOps(args) {
 }
 
 // target=network: disconnect the hub's WiFi or Ethernet link. GET endpoints RE'd from
-// resources/hub2-source/vue-hub2.min.js. Confirm-gated by the caller; a structured error on failure.
+// resources/hub2-source/vue-hub2-network-settings.min.js. Confirm-gated by the caller; a structured error on failure.
 private _destructiveNetworkOp(String action) {
     def path
     switch (action) {
@@ -2822,7 +2830,7 @@ private _destructiveNetworkOp(String action) {
 }
 
 // target=cloud: disable or enable the hub's cloud controller. Disabling severs Alexa/Google, cloud
-// dashboards, firmware updates, and subscription features. GET endpoints RE'd from vue-hub2.min.js.
+// dashboards, firmware updates, and subscription features. GET endpoints that no hub page calls.
 private _destructiveCloudOp(String action) {
     def path
     switch (action) {

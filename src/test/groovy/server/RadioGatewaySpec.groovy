@@ -267,16 +267,25 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.warning?.toLowerCase()?.contains('unresponsive')
     }
 
-    def "hub_call_destructive_ops reset zwave hits /hub/zwave/resetJson with an irreversible warning"() {
+    // Answers as a hub gave them: Z-Wave a bare boolean (false on a hub with no Z-Wave radio),
+    // Zigbee and Matter {success}.
+    def "hub_call_destructive_ops reset #target reports the hub's answer #answer"() {
         given:
         enableWrite()   // recent backup so requireDestructiveConfirm passes
-        hubGet.register('/hub/zwave/resetJson') { p -> 'reset done' }
+        hubGet.register(path) { p -> answer }
         when:
-        def r = script.toolCallDestructiveOps([target: 'zwave', action: 'reset', confirm: true])
+        def r = script.toolCallDestructiveOps([target: target, action: 'reset', confirm: true])
         then:
-        r.success == true
-        r.target == 'zwave'
-        r.warning?.toLowerCase()?.contains('irreversible')
+        r.success == ok
+        r.target == target
+        ok ? r.warning.toLowerCase().contains('irreversible') : r.error == "The hub reported that the ${target} reset failed."
+        where:
+        target   | path                   | answer              | ok
+        'zwave'  | '/hub/zwave/resetJson' | 'true'              | true
+        'zwave'  | '/hub/zwave/resetJson' | 'false'             | false
+        'zigbee' | '/hub/zigbee/reset'    | '{"success":true}'  | true
+        'matter' | '/hub/matter/reset'    | '{"success":true}'  | true
+        'matter' | '/hub/matter/reset'    | '{"success":false}' | false
     }
 
     // ---- target=network (disconnect) + target=cloud (disable/enable) ----

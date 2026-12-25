@@ -3889,6 +3889,17 @@ class TestRunner:
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_batch_start",
                                                                "nodeId": "4", "confirm": True}, "batch.nodeIds")
 
+    @test("diagnostics", ephemeral_only=True)
+    def test_zwave_reset_reports_the_hubs_answer(self) -> None:
+        """The hub answers false to a Z-Wave reset it did not run, and the tool reports that.
+        Ephemeral lane only: its hub has no Z-Wave radio, so nothing is reset. On a hub with a
+        radio a confirmed reset unpairs every device."""
+        failed = self.client.call_tool_failure("hub_manage_destructive_ops", {
+            "tool": "hub_call_destructive_ops", "args": {"target": "zwave", "action": "reset", "confirm": True}})
+        assert failed.get("response") is False and "zwave reset failed" in str(failed.get("error")), \
+            f"a Z-Wave reset the hub answered false to was not reported as failed: {failed}"
+        print("    RADIO_RESET the hub's false answer is reported as a failed reset")
+
     @test("native_apps")
     def test_set_native_app_guide_meta_call_via_gateway(self) -> None:
         """Help and schema calls clear gateway validation without confirmation or hub reads.

@@ -11647,7 +11647,7 @@ private void _requireUiNavigationValid(Integer appId, String action, Map schema,
  *       string after the next updateRule click (looks correct in storage
  *       but downstream readers expecting List get a String). The native UI
  *       uses JSON-array exclusively for any <select multiple> element
- *       (appUI.js:579 `JSON.stringify($(this).val())`), so matching that is
+ *       (appUI.js `JSON.stringify($(this).val())`), so matching that is
  *       the canonical path.
  *
  * Omitting the .multiple=true sidecar on capability.* silently flips the
