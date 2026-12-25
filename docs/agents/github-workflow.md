@@ -50,7 +50,8 @@ Read this before editing anything under `.github/workflows/` or `.github/scripts
 
 - Automatic runs test the `jvm` hub kind only. The `os` kind runs on a manual dispatch with `include_os`.
 - The kinds the request workflow asks for must equal what the test workflow renders for PRs and pushes.
-- `EPHEMERAL_RUN_SUITE` must have the same value in both workflows.
+- The `jvm` hub is asked for through `ephemeral_hub_mailbox.py`. It holds `EPHEMERAL_HUB_KEY`, so it runs only in `request-hub`, which must stay alive until the results arrive: a mailbox that is gone ends the run. Its steps must not fail the job; without a result the provider runs the suite.
+- `EPHEMERAL_RUN_SUITE` applies to the `os` hub and the beta lane.
 - `E2E_LANE=ephemeral` redacts hub identity from output and registers the tests marked `ephemeral_only`.
 - The repository's Actions policy must allow the `workflow_run` event, or deferred hub runs are never resumed.
 - A provider run is not stopped by cancelling the run that dispatched it. Every job that calls `request_ephemeral_hub.sh hub` keeps the `Cancel the provider run` step.

@@ -263,12 +263,13 @@ def toolGetHubInfo(args = null) {
     if (reach.bypassed) info.deviceAllowlistBypassed = true
     if (reach.containsKey("error")) info.mcpDeviceCountNote = "The allowlist is bypassed, so every hub device is reachable, but the hub's device list could not be read (${reach.error}); the count covers the selected and MCP-managed devices only.".toString()
     info.mcpDeviceCount = reach.count
-    info.mcpRuleCount = getChildApps()?.size() ?: 0
+    boolean legacyShown = _legacyEngineShown()
+    if (legacyShown) info.mcpRuleCount = getChildApps()?.size() ?: 0
     // Counted only once the MCP log history is loaded (hub_get_logs mode=mcp loads it): loading it
     // here would make this read wait on the hub's whole past-log history.
     def logBuffer = initDebugLogs()
     synchronized (logBuffer) { info.mcpLogEntries = logBuffer.hydrated ? logBuffer.entries.size() : null }
-    info.mcpCapturedStates = countCapturedStates()
+    if (legacyShown) info.mcpCapturedStates = countCapturedStates()
     // Last hub_create_backup epoch (millis): lets a client decide whether a fresh backup is
     // actually needed (the destructive-confirm gate's 24h window reads this same state key) --
     // e2e uses it to skip per-run backups, a hub-heavy op that adds to the busy time the per-app load limiter counts.
@@ -281,7 +282,7 @@ def toolGetHubInfo(args = null) {
     if (!info.hubSecurityRetired) info.hubSecurityConfigured = settings.hubSecurityEnabled ?: false
     info.readEnabled = settings.enableRead != false
     info.writeEnabled = settings.enableWrite != false
-    info.customRuleEngineEnabled = settings.enableCustomRuleEngine == true
+    if (legacyShown) info.customRuleEngineEnabled = settings.enableCustomRuleEngine == true
     info.developerModeEnabled = settings.enableDeveloperMode ?: false
     info.localAccessEnabled = settings.enableLocalAccess != false
     info.cloudAccessEnabled = settings.enableCloudAccess != false

@@ -28,7 +28,7 @@ class NativeFormsDispatchSpec extends ToolSpecBase {
         script.getGatewayConfig().hub_manage_native_rules_and_apps.tools.contains('hub_set_rule')
         !script.getGatewayConfig().hub_read_rules.tools.contains('hub_set_rule')
         script._guideSectionForTool('hub_set_rule') == 'set_rule_reference'
-        script.getToolGuideSections().set_rule_reference.contains('Even open renders execute app code')
+        script._servedGuideSections().set_rule_reference.contains('Even open renders execute app code')
     }
 
     def 'flat and gateway forms calls dispatch the same closed arguments'() {

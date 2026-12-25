@@ -32,6 +32,7 @@
     ".github/workflows/hub-e2e-ephemeral.yml",
     ".github/workflows/hub-e2e-ephemeral-request.yml",
     ".github/scripts/request_ephemeral_hub.sh",
+    ".github/scripts/ephemeral_hub_mailbox.py",
     ".github/scripts/publish_fork_bundle.sh",
     ".github/scripts/lane_gate.js",
     ".github/scripts/hub_relevant_paths.json",

@@ -1,6 +1,6 @@
 # Rule Patterns Reference
 
-Complete reference for automation rule structure in the Hubitat MCP Rule Server.
+Complete reference for rule structure in the Hubitat MCP Rule Server's legacy custom rule engine, which is off by default. New rules go to Rule Machine or Visual Rules.
 
 ## Rule JSON Structure
 

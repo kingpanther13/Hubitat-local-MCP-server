@@ -234,9 +234,10 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         !result.containsKey('lastSelfDeploy')
     }
 
-    def "getHubInfo includes both fields as false when toggles are off"() {
+    def "getHubInfo includes both fields as false in read-only mode with Developer Mode off"() {
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableDeveloperMode = false
         sharedLocation.hub = new TestHub()
 
@@ -607,9 +608,10 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.developerModeEnabled == true
     }
 
-    def "getHubInfo (merged from getHubDetails) includes both fields as false when toggles are off"() {
+    def "getHubInfo (merged from getHubDetails) includes both fields as false in read-only mode with Developer Mode off"() {
         given:
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
         settingsMap.enableDeveloperMode = false
         sharedLocation.hub = new TestHub()
 
@@ -676,7 +678,17 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.readDisabledNote.contains('Read master')
         !result.containsKey('name')
         !result.containsKey('localIP')
-        result.containsKey('customRuleEngineEnabled')
         result.readEnabled == false
+    }
+
+    def "getHubInfo reports nothing about the legacy rule engine while both its toggles are off"() {
+        given:
+        sharedLocation.hub = new TestHub()
+
+        when:
+        def result = script.toolGetHubInfo()
+
+        then:
+        !['customRuleEngineEnabled', 'mcpRuleCount', 'mcpCapturedStates'].any { result.containsKey(it) }
     }
 }
