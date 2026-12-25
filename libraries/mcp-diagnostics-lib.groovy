@@ -3252,6 +3252,17 @@ def toolCallDestructiveOps(args) {
         try {
             switch (action) {
                 case "reset":
+                    // The Zigbee and Matter pages offer Reset only while the radio is enabled, and the hub answers
+                    // {"success":true} even with the radio off.
+                    if (target in ["zigbee", "matter"]) {
+                        Map pre = _preRead("/hub/${target}Details/json")
+                        if (!(pre.data instanceof Map) || pre.data.enabled != true) {
+                            String name = target == "zigbee" ? "Zigbee" : "Matter"
+                            String why = pre.data instanceof Map ? "${name} is disabled" : "the ${name} details could not be read${pre.error ? ' (' + pre.error + ')' : ''}"
+                            return [success: false, target: target, action: action, error: "Not sent: ${why}. Nothing was changed.",
+                                    note: "The hub offers the reset only while the radio is enabled in hub_get_radio_details(radio='${target}')."]
+                        }
+                    }
                     resp = target == "thread" ? _radioPost("/hub/thread/network/reset", "{}") : _radioGet("/hub/${target}/${target == 'zwave' ? 'resetJson' : 'reset'}")
                     // Z-Wave answers a bare true or false, Zigbee and Matter {success}. Thread's success answer was never
                     // captured, so any JSON that is not a refusal counts. Any other answer leaves the outcome unknown.

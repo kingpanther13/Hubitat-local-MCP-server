@@ -283,6 +283,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "hub_call_destructive_ops reset #target reports the hub's answer #answer"() {
         given:
         enableWrite()   // recent backup so requireDestructiveConfirm passes
+        hubGet.register("/hub/${target}Details/json".toString()) { p -> '{"enabled":true}' }
         hubGet.register(path) { p -> answer }
         when:
         def r = script.toolCallDestructiveOps([target: target, action: 'reset', confirm: true])
@@ -314,6 +315,25 @@ class RadioGatewaySpec extends ToolSpecBase {
         def e = thrown(IllegalArgumentException)
         e.message == "Unknown target 'bogus'. Valid: zwave, zigbee, matter, thread, network, cloud."
         hubGet.calls.isEmpty()
+    }
+
+    // The hub answers {"success":true} with the radio off (2.5.3.161), and its pages offer Reset only while it is on.
+    def "a #target reset with the radio off is not sent"() {
+        given:
+        enableWrite()
+        hubGet.register("/hub/${target}Details/json".toString()) { p -> '{"enabled":false}' }
+        hubGet.register("/hub/${target}/reset".toString()) { p -> '{"success":true}' }
+        when:
+        def r = script.toolCallDestructiveOps([target: target, action: 'reset', confirm: true])
+        then:
+        r.success == false
+        r.error == "Not sent: ${name} is disabled. Nothing was changed."
+        r.note == "The hub offers the reset only while the radio is enabled in hub_get_radio_details(radio='${target}')."
+        hubGet.calls*.path == ["/hub/${target}Details/json".toString()]
+        where:
+        target   | name
+        'zigbee' | 'Zigbee'
+        'matter' | 'Matter'
     }
 
     def "a Z-Wave reset the hub answers false to is an isError result through dispatch (useGateways=#useGateways)"() {
@@ -471,6 +491,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "hub_call_destructive_ops accepts the guide key beside an action's own arguments"() {
         given:
         enableWrite()
+        hubGet.register('/hub/matterDetails/json') { p -> '{"enabled":true}' }
         hubGet.register('/hub/matter/reset') { p -> '{"success":true}' }
 
         when:
@@ -510,6 +531,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "hub_call_destructive_ops #target reset with #label is success:#ok"() {
         given:
         enableWrite()
+        hubGet.register("/hub/${target}Details/json".toString()) { p -> '{"enabled":true}' }
         hubGet.register(path) { p -> reply }
 
         when:
@@ -657,6 +679,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         where:
         target    | action            | path                         | verb          | why
         'zigbee'  | 'zigbee_firmware' | '/hub/zigbeeDetails/json'    | 'Not started' | 'the Zigbee details could not be read (Read timed out)'
+        'matter'  | 'reset'           | '/hub/matterDetails/json'    | 'Not sent'    | 'the Matter details could not be read (Read timed out)'
         'network' | 'disconnect_wifi' | '/hub2/networkConfiguration' | 'Not sent'    | 'the network configuration could not be read (Read timed out)'
     }
 

@@ -228,7 +228,7 @@ Dashboards or automations that reference the room may need updating.
 ### hub_call_destructive_ops — action reference
 
 Each action takes only the arguments listed for it besides `target`, `action` and `confirm`; any other is refused before anything is sent. Each reads the hub's answer at least as strictly as the hub's own page does; a refusal returns `success:false` with the hub's message.
-- `reset` (zwave, zigbee, matter or thread; the only Matter and Thread action): success means the hub accepted it; confirm in hub_get_radio_details(radio=<target>).
+- `reset` (zwave, zigbee, matter or thread; the only Matter and Thread action): success means the hub accepted it; confirm in hub_get_radio_details(radio=<target>). A Zigbee or Matter reset is sent only while that radio is enabled, as on the hub's own pages.
 - The radio firmware flashes (an interrupted flash can brick hardware; never power-cycle during one):
   - `device_firmware_start` — Z-Wave device firmware OTA. Requires `nodeId` + `fileName` (`fileName` comes from hub_get_radio_details(includeFirmware=true)); optional `targetIndex` (the firmware target from `firmware.node.details`) defaults to 0, the device's main firmware.
   - `device_firmware_start_available` — flash the update the hub's firmware service offers for a node. Requires `nodeId` + `updateId` (from hub_get_radio_details(includeFirmware=true, nodeId=N) `firmware.node.available`).

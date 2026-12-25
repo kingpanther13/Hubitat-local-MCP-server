@@ -274,6 +274,7 @@
   "_zwValidateNetworkKeys | /(?i)(0x)?[0-9a-f]{32}/": "reads-hub",
   "runPingChecks | /^(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)$/": "reads-hub",
   "toolCallDestructiveOps | (flag in [\"true\", \"false\"]": "reads-hub",
+  "toolCallDestructiveOps | (target in [\"zigbee\", \"matter\"]": "arg",
   "toolCallDestructiveOps | /<[^>]+>/": "reads-hub",
   "toolCallMatter | /[0-9A-Za-z_-]{1,40}/": "arg",
   "toolCallMatter | action in [\"cancel_pair\", \"open_pairing_window\"]": "arg",

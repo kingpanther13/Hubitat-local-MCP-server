@@ -4125,8 +4125,8 @@ class TestRunner:
     @test("diagnostics", ephemeral_only=True)
     def test_radio_ops_report_the_hubs_refusal(self) -> None:
         """A Z-Wave reset and a device firmware abort the hub does not carry out are reported as
-        failed, with the hub's answer. A Zigbee firmware update the hub does not offer is refused
-        before anything is sent.
+        failed, with the hub's answer. A Zigbee firmware update the hub does not offer, and a Matter
+        reset with Matter off, are refused before anything is sent.
         Ephemeral lane only: its hub has no radios, so nothing is reset or flashed. On a hub with
         a radio a confirmed reset unpairs every device, and a hub that supports the Zigbee update
         would flash its radio."""
@@ -4143,8 +4143,16 @@ class TestRunner:
         flash = refused({"target": "zigbee", "action": "zigbee_firmware"})
         assert str(flash.get("error")).startswith("Not started: ") and "Nothing was changed." in str(flash.get("error")), \
             f"a Zigbee firmware update on a hub without a Zigbee radio was not refused before sending: {flash}"
+        # The hub answers a Matter reset {"success":true} with Matter off, so the tool reads the radio first.
+        # Sent only while the hub reports Matter off, so a confirmed reset can never run here.
+        matter = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_radio_details", "args": {"radio": "matter"}})
+        assert (matter.get("matterData") or {}).get("enabled") is False, \
+            f"the ephemeral hub was expected to have Matter off; not sending the reset: {matter}"
+        off = refused({"target": "matter", "action": "reset"})
+        assert off.get("error") == "Not sent: Matter is disabled. Nothing was changed.", \
+            f"a Matter reset with Matter off was not refused before sending: {off}"
         print("    RADIO_OPS the hub's refusals of a reset and a firmware abort are reported as failures; "
-              "a Zigbee update the hub does not offer is refused before sending")
+              "a Zigbee update the hub does not offer and a Matter reset with Matter off are refused before sending")
 
     @test("native_apps")
     def test_set_native_app_guide_meta_call_via_gateway(self) -> None:
