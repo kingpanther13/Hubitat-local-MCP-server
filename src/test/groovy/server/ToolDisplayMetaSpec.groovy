@@ -219,6 +219,9 @@ class ToolDisplayMetaSpec extends ToolSpecBase {
         // The stored disabled_gateways/disabled_tools settings are matched by bare
         // name in getEffectiveDisabledTools() -- a swapped key/label map would
         // silently break every existing override. Pin keys AND label format.
+        given: 'the legacy engine included: its tool is the only write in hub_manage_diagnostics'
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def opts = script.buildOverrideOptions()
         def gwConfig = script.getGatewayConfig()
