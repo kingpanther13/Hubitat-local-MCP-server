@@ -3384,6 +3384,9 @@ class TestRunner:
             cut = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "limit": 1, **window})
             assert cut.get("count") == 1 and cut.get("truncated") is True and cut.get("matchedCount", 0) >= 2, \
                 f"limit 1 must report the events it left out ({window}): {cut}"
+            # A limit past the int range reads as the 500 cap, not as the 1 it wraps to.
+            huge = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "limit": 4294967297, **window})
+            assert huge.get("count", 0) >= 2, f"a huge limit must read up to 500 events ({window}): {huge}"
         bookmark_ms, bookmark = bm
 
         # Round-trip: feed the recorded date string straight back as `since`. The window

@@ -302,6 +302,21 @@ class ToolDeviceAllowlistBypassSpec extends ToolSpecBase {
         result.matchedCount == 2
     }
 
+    @spock.lang.Unroll
+    def "bypass ON: a limit past the int range (#limit) still reads 500 events, recent and windowed"() {
+        given:
+        settingsMap.bypassDeviceAllowlist = true
+        registerFullJson()
+        registerEventsJson((1..600).collect { [name: 'switch', value: 'on', descriptionText: 'x', date: '2026-06-27T10:30:00.000-0600', isStateChange: true] })
+
+        expect:
+        script.toolGetDeviceEvents(UNLISTED_ID, limit).count == 500
+        script.toolGetDeviceHistory([deviceId: UNLISTED_ID, since: '2026-06-27T09:00:00.000-0600', limit: limit]).count == 500
+
+        where:
+        limit << [2147483648L, 4294967297L, 1e30]
+    }
+
     def "bypass ON: toolGetDeviceEvents caps the limit at 500 and leaves truncated off when every row fits"() {
         given:
         settingsMap.bypassDeviceAllowlist = true
