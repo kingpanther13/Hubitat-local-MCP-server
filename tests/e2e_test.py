@@ -18135,12 +18135,13 @@ def updated() {}
         """Location and hub events are their own Logs page tabs, with the hub's field names, read
         together in one call; null fields are left out of rows and named in nullFields. A row's own time
         works as a since bookmark there and in past logs."""
+        # Few rows: setting a variable logs its value, and the long ones the variable tests set take 11 KB a row.
         both = self.client.call_tool("hub_read_diagnostics", {
-            "tool": "hub_get_logs", "args": {"mode": ["locationEvents", "hubEvents"], "since": "7d", "limit": 50}})
+            "tool": "hub_get_logs", "args": {"mode": ["locationEvents", "hubEvents"], "since": "7d", "limit": 5}})
         assert set(both.get("modes") or {}) == {"locationEvents", "hubEvents"} and "failedModes" not in both, both
         for mode, result in both["modes"].items():
             assert isinstance(result, dict) and isinstance(result.get("entries"), list), f"{mode}: {result}"
-            assert result["count"] == len(result["entries"]) <= 50, f"{mode}: {result}"
+            assert result["count"] == len(result["entries"]) <= 5, f"{mode}: {result}"
             nulls = set(result.get("nullFields") or [])
             assert all(any(name not in row for row in result["entries"]) for name in nulls), \
                 f"{mode}: every field in nullFields is missing from some row: {result}"
