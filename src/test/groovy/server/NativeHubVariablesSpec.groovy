@@ -428,6 +428,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     def 'connector consumers prevent removal until force acknowledges them'() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         seed('Counter', 'Number', 1, [], [[id: 82, label: 'Dashboard']])
         seedConnector('Counter')
         when:
@@ -560,6 +561,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     def 'deleting a hub variable also deletes a same-name rule-engine variable and keeps the others'() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         seed('Counter')
         stateMap.ruleVariables = [Counter: 'old rule value', other: 'kept']
         when:
@@ -579,6 +581,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     def 'deleting a hub variable without a same-name rule-engine variable reports ruleEngineCopyDeleted false'() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         seed('Counter')
         stateMap.ruleVariables = [other: 'kept']
         when:
@@ -591,6 +594,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     def 'a hub delete that does not land leaves the same-name rule-engine variable alone'() {
         given:
+        settingsMap.enableCustomRuleReadOnly = true
         seed('Counter')
         persistWrites = false
         stateMap.ruleVariables = [Counter: 'old rule value']

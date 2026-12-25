@@ -16,7 +16,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     def "every sub-section parent is a real section, and no sub-key collides with a section name"() {
         given:
-        def sections = script.getToolGuideSections()
+        def sections = script._servedGuideSections()
         def subSections = script.getToolGuideSubSections()
         def allSubKeys = subSections.values().collectMany { it.keySet().toList() }
 
@@ -32,7 +32,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     def "the split is lossless: every block of every parent is claimed by exactly one sub-key"() {
         given:
-        def sections = script.getToolGuideSections()
+        def sections = script._servedGuideSections()
         def subSections = script.getToolGuideSubSections()
 
         when: 'walk each parent block-by-block and record every ownership defect'
@@ -65,7 +65,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     def "each sub-section is materially smaller than its parent and stays well under the response cap"() {
         given:
-        def sections = script.getToolGuideSections()
+        def sections = script._servedGuideSections()
         def subSections = script.getToolGuideSubSections()
 
         when:
@@ -140,8 +140,8 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         parent.success == true
         parent.section == 'hub_admin_write'
         parent.parentSection == null
-        (parent.content as String) == script._guideSectionServed('hub_admin_write', script.getToolGuideSections()['hub_admin_write'] as String)
-        (parent.content as String).endsWith(script.getToolGuideSections()['hub_admin_write'] as String)
+        (parent.content as String) == script._guideSectionServed('hub_admin_write', script._servedGuideSections()['hub_admin_write'] as String)
+        (parent.content as String).endsWith(script._servedGuideSections()['hub_admin_write'] as String)
         (parent.subSections as List).contains('hub_admin_write_radios')
 
         and: 'every block of the sub-section body is verbatim parent text (the served key header is not body), and the sub-section costs under half of it'

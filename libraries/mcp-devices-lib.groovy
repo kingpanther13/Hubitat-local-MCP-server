@@ -4300,9 +4300,9 @@ def toolDeleteDevice(args) {
             warnings << "ZIGBEE DEVICE: Reset or remove it from the Zigbee network first. Force-deleting it may leave it joined to the mesh."
         }
 
-        // Check if any MCP rules reference this device; -1 when the rule list itself could not be read.
+        // Check if any legacy MCP rules reference this device; -1 when the rule list itself could not be read.
         int unreadRules = 0
-        try {
+        if (_legacyEngineShown()) try {
             def childApps = getChildApps()
             def referencingRules = []
             def refIds = [deviceId] + dependents.children*.id
@@ -4441,9 +4441,9 @@ def toolCallDeviceSwap(args) {
     boolean reviewOnly = args?.review == true
     if (!reviewOnly) {
         try {
-            requireDestructiveConfirm(args?.confirm as Boolean)
+            requireDestructiveConfirm(args?.confirm)
         } catch (IllegalArgumentException e) {
-            if (args?.confirm as Boolean) throw e
+            if (args?.confirm == true) throw e
             throw new IllegalArgumentException("${e.message} Or pass review: true to preview the swap without changing anything.".toString())
         }
     }

@@ -146,7 +146,7 @@ class GuideFirstSentenceSpec extends ToolSpecBase {
     // guide must not carry a hand-written table of them that can go stale.
     def "the served virtual_devices guide points to the hub's driver list instead of a fixed table"() {
         when:
-        def guide = script.getToolGuideSections().virtual_devices
+        def guide = script._servedGuideSections().virtual_devices
 
         then:
         !guide.readLines().any { it.startsWith('| Virtual ') }

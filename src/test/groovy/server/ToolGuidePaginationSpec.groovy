@@ -69,7 +69,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
         cursor == null
         pages.size() > 1
         pages.join('') == 'Acknowledgment keys are published only when a single section is read.\n\n' +
-            script.getToolGuideSections().collect { k, v -> v }.join('\n\n---\n\n')
+            script._servedGuideSections().collect { k, v -> v }.join('\n\n---\n\n')
 
         and: 'no section key rides the full guide'
         !pages.join('').contains('I-HAVE-READ-THE-GUIDE')
@@ -119,7 +119,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
         def result = dispatch([section: 'hub_admin_write'])
 
         then: 'whole section (behind its acknowledgment key), and none of the pagination fields'
-        (result.payload.content as String) == script._guideSectionServed('hub_admin_write', script.getToolGuideSections()['hub_admin_write'] as String)
+        (result.payload.content as String) == script._guideSectionServed('hub_admin_write', script._servedGuideSections()['hub_admin_write'] as String)
         !(result.payload as Map).containsKey('nextCursor')
         !(result.payload as Map).containsKey('offset')
         !(result.payload as Map).containsKey('totalChars')
@@ -128,7 +128,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
 
     def "every section and sub-section returns whole in one response, under the real guard"() {
         given:
-        def keys = (script.getToolGuideSections().keySet() as List) +
+        def keys = (script._servedGuideSections().keySet() as List) +
                    script.getToolGuideSubSections().values().collectMany { it.keySet().toList() }
 
         when:
@@ -174,7 +174,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
 
         then:
         result.payload.success == true
-        result.payload.content == script._guideSectionServed('set_rule_reference', script.getToolGuideSections()['set_rule_reference'] as String)
+        result.payload.content == script._guideSectionServed('set_rule_reference', script._servedGuideSections()['set_rule_reference'] as String)
         !(result.payload as Map).containsKey('nextCursor')
         !(result.payload as Map).containsKey('offset')
         !(result.payload as Map).containsKey('totalChars')

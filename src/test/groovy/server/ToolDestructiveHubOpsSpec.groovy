@@ -862,6 +862,28 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "hub_delete_device warns about a legacy rule only while the legacy engine is shown (shown=#shown)"() {
+        given:
+        enableWrite()
+        settingsMap.enableCustomRuleReadOnly = shown
+        def rule = new support.TestChildApp(id: 5L, label: 'Uses 42')
+        rule.ruleData = [id: '5', name: 'Uses 42', actions: [[type: 'device_command', deviceId: '42']]]
+        childAppsList << rule
+        deviceThenGone('42', plainDevice(42))
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == true
+        result.warnings.any { it.contains('MCP RULE') } == shown
+
+        where:
+        shown << [false, true]
+    }
+
+    @spock.lang.Unroll
     def "hub_delete_device via dispatch force-deletes and verifies (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
@@ -1500,6 +1522,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     def "hub_delete_device names the MCP rules that reference the device"() {
         given:
         enableWrite()
+        settingsMap.enableCustomRuleReadOnly = true
         deviceThenGone('42', plainDevice(42))
         def rule = new support.TestChildApp() {
             @Override Map getRuleData() { [id: 9, name: 'Porch Rule', actions: [[type: 'device_command', deviceId: '42']]] }
@@ -1518,6 +1541,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     def "hub_delete_device warns when the MCP rule check fails as a whole"() {
         given:
         enableWrite()
+        settingsMap.enableCustomRuleReadOnly = true
         deviceThenGone('42', plainDevice(42))
         childAppsList << new support.TestChildApp() {
             @Override Map getRuleData() { throw new IllegalStateException('offline') }
@@ -1534,6 +1558,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     def "hub_delete_device warns when an MCP rule could not be checked for references"() {
         given:
         enableWrite()
+        settingsMap.enableCustomRuleReadOnly = true
         deviceThenGone('42', plainDevice(42))
         hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
         childAppsList << new support.TestChildApp(id: 7L, label: 'Fine Rule')

@@ -110,10 +110,6 @@ MRTR_RELAY_LEG_CEILING_SECONDS = 9.5
 REQUEST_GAP_SECONDS = float(os.environ.get("E2E_REQUEST_GAP_SECONDS", "0"))
 
 
-def _sandbox_map_key_controls() -> dict:
-    return {"fields": {"Fields": {"getClass": [False, 0, None]}}}
-
-
 def _summarize_mrtr_e2e_proof(
     *,
     continuation_rounds: int,
@@ -1478,9 +1474,6 @@ class TestRunner:
         # immutable read instead of re-fetching. EVERY one falls back to a live fetch when unset or
         # the identity does not match (so a `--test <name>` isolation run still works) and is NEVER
         # trusted across a write to the same entity. Initialized to None.
-        # (rule_id, fetched) from _create_rule_and_verify's read-back -- reused by _assert_rule_types
-        # and test_get_rule when the id matches; only valid before any write to that rule.
-        self._last_rule_obj: tuple[str, dict] | None = None
         # hub_get_info called once with BOTH opt-in flags; the two opt-in tests read disjoint keys.
         self._hub_info_optin: dict | None = None
         # the hub_read_rooms gateway-catalog disclosure (deterministic static enumeration).
@@ -1494,7 +1487,6 @@ class TestRunner:
         self._native_rule_fixture_seq = 0
         self.virtual_switch_dni: str | None = None
         self.virtual_switch_id: str | None = None
-        self.created_rule_ids: list[str] = []
         self.created_native_app_ids: list[str] = []
         # Permanent non-child fixture devices (see _ensure_perm_fixture) and the driver-name -> type-id
         # catalog they resolve through. Both are per-run caches only; the DEVICES persist on the hub.
@@ -1516,8 +1508,6 @@ class TestRunner:
         self.created_variable_names: list[str] = []
         # Fixture variables left for the same purge; a test re-run deletes them first (fixed names).
         self.deferred_variable_names: list[str] = []
-        # Legacy rule-engine variables live in app state, out of the purge's reach: always deleted inline.
-        self.rule_engine_variable_names: set[str] = set()
 
         # Dispatch-dependent tests may reset the hub's per-app runtime statistics through
         # the watchdog before one retry. Only the retried operation/readback establishes
@@ -2458,111 +2448,32 @@ class TestRunner:
                              message=f"[{self._last_op_str(exc)}] {exc}"[:200], duration=elapsed)
                 return
 
-    # -- Rule helper: create, verify, delete ---------------------------------
-
-    def _create_rule_and_verify(self, name: str, rule_def: dict) -> str:
-        """Create a rule, verify it was created, return ruleId.
-
-        On a relay 504 the create response (ruleId) is lost but the rule may have
-        committed; recover the id by listing custom rules for the unique name, then
-        fall through to the same read-back verification."""
-        rule_def.setdefault("name", name)
-        rule_def.setdefault("testRule", True)
-        try:
-            result = self.client.call_tool("hub_create_custom_rule", rule_def)
-            rule_id = str(result.get("ruleId", result.get("id", "")))
-            assert rule_id, f"hub_create_custom_rule did not return a ruleId: {result}"
-        except (McpError, McpToolError, requests.HTTPError) as exc:
-            if "504" not in str(exc):
-                raise
-            print(f"    hub_create_custom_rule '{name}' response lost to relay 504 -- verifying by name lookup")
-            time.sleep(3.0)
-            rule_id = ""
-            listed = self.client.call_tool("hub_get_custom_rule")
-            rules = listed if isinstance(listed, list) else (listed.get("rules") or [])
-            for r in rules:
-                if isinstance(r, dict) and r.get("name") == name:
-                    rule_id = str(r.get("id", r.get("ruleId", "")))
-                    break
-            assert rule_id, f"hub_create_custom_rule '{name}' lost to relay 504 and never committed"
-            print(f"    create committed despite the dropped response -- adopting ruleId {rule_id}")
-        self.created_rule_ids.append(rule_id)
-
-        # Verify creation
-        fetched = self.client.call_tool("hub_get_custom_rule", {"ruleId": rule_id})
-        assert fetched.get("name") == name or fetched.get("name", "").startswith(PREFIX), \
-            f"Rule name mismatch: expected '{name}', got '{fetched.get('name')}'"
-        # Stash this read-back so a downstream same-rule reader (_assert_rule_types, test_get_rule)
-        # can reuse it instead of re-fetching the SAME immutable rule. Keyed by rule_id; only trusted
-        # on an exact-id match and never across a write to the rule. (The 504-recovery branch above
-        # never reaches here with a `fetched`, so the stash stays whatever it was -> a mismatch ->
-        # the reader fetches live.)
-        self._last_rule_obj = (rule_id, fetched)
-        return rule_id
-
-    def _assert_rule_types(self, rule_id: str, key: str, expected_types: list[str],
-                           normalize_away: tuple[str, ...] = ()) -> None:
-        """Fetch a custom rule and assert its triggers/conditions/actions array carries the expected COUNT
-        AND each expected TYPE -- catches the legacy engine silently dropping a type OR drop-and-duplicating
-        one (which a length-only check would miss). `normalize_away` lists input types the engine rewrites
-        server-side (triggers: 'sunrise'/'sunset' -> 'time'), so they aren't required to appear under their
-        original name; the count still must match."""
-        # Reuse the create-verify read-back for the SAME rule (no write happens between create and this
-        # assert in any caller); fall back to a live fetch when the stash is unset or for a different rule
-        # (isolation-safe).
-        if self._last_rule_obj and self._last_rule_obj[0] == rule_id:
-            fetched = self._last_rule_obj[1]
-        else:
-            fetched = self.client.call_tool("hub_get_custom_rule", {"ruleId": rule_id})
-        arr = fetched.get(key)
-        assert isinstance(arr, list), f"custom rule '{key}' is not a list: {fetched.get(key)!r}"
-        got = [e.get("type") for e in arr if isinstance(e, dict)]
-        assert len(arr) == len(expected_types), \
-            f"custom rule '{key}': expected {len(expected_types)} entries, got {len(arr)} -- a type was rejected/dropped: {got!r}"
-        missing = [t for t in expected_types if t not in normalize_away and t not in got]
-        assert not missing, \
-            f"custom rule '{key}': types missing after round-trip: {missing} (got {got!r}) -- a type was dropped or replaced by a duplicate"
-
-    def _custom_rule_absent(self, rule_id: str) -> bool:
-        """True if the custom rule is gone (delete-verify-by-absence on a 504)."""
-        try:
-            self.client.call_tool("hub_get_custom_rule", {"ruleId": rule_id})
-            return False  # still retrievable => not deleted
-        except (McpToolError, McpError):
-            return True  # the read errors because the rule is gone
-
-    def _delete_rule_safe(self, rule_id: str) -> None:
-        """Delete a rule, swallowing errors."""
-        try:
-            self.client.call_tool("hub_delete_custom_rule", {"ruleId": rule_id, "confirm": True})
-        except Exception as exc:
-            print(f"[WARN] _delete_rule_safe({rule_id}) failed: {exc}")
-        if rule_id in self.created_rule_ids:
-            self.created_rule_ids.remove(rule_id)
-
     def _create_variable(self, name: str, var_type: str = "String",
                          value: str = "test") -> None:
         """Create a hub variable via the gateway.
 
         Track BEFORE the call so a relay 504 mid-create still cleans up. On a 504 the
         write may have committed; verify by reading it back (a genuine non-commit is
-        surfaced, not silently soft-passed)."""
+        surfaced, not silently soft-passed). A name still tracked is what a retried
+        attempt left behind; the create would refuse it."""
+        if name in self.created_variable_names:
+            self._delete_variable_safe(name, inline=True)
         self.created_variable_names.append(name)
-        self.rule_engine_variable_names.add(name)
         try:
             self.client.call_tool("hub_manage_variables", {
-                "tool": "hub_set_variable", "args": {"name": name, "value": value},
+                "tool": "hub_create_variable",
+                "args": {"name": name, "type": var_type, "value": value, "confirm": True},
             })
         except (McpError, McpToolError, requests.HTTPError) as exc:
             if "504" not in str(exc):
                 raise
-            print(f"    hub_set_variable '{name}' response lost to relay 504 -- verifying by read-back")
+            print(f"    hub_create_variable '{name}' response lost to relay 504 -- verifying by read-back")
             time.sleep(3.0)
             got = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": name},
             })
-            assert got.get("name") == name or got.get("value") is not None, \
-                f"hub_set_variable '{name}' lost to relay 504 and never committed: {got}"
+            assert got.get("name") == name and str(got.get("value")) == str(value), \
+                f"hub_create_variable '{name}' lost to relay 504 and never committed: {got}"
 
     def _hub_variable_absent(self, name: str) -> bool:
         """True if the hub variable is gone (delete-verify-by-absence on a 504).
@@ -2661,8 +2572,6 @@ class TestRunner:
             print(f"    [WARN] deferred variables still present before the re-run: {deferred}")
 
     def _delete_variable_safe(self, name: str, *, inline: bool = False) -> None:
-        if name in getattr(self, "rule_engine_variable_names", ()):
-            inline = True
         if getattr(self, "defer_native_deletes", False) and not inline:
             if name in self.created_variable_names:
                 self.created_variable_names.remove(name)
@@ -2772,12 +2681,12 @@ class TestRunner:
         names = {t.get("name") for t in tools}
         # hub_update_package is a Developer-Mode-only TOP-LEVEL tool (issue #250): it shows on
         # tools/list ONLY with Developer Mode on (this e2e hub has it on -- a documented precondition).
-        # The documented DEFAULT catalog is 36 (13 core + 23 gateways); exclude the dev-mode tool so
+        # The DEFAULT catalog is 35 entries: 13 core plus every gateway but the hidden legacy one. Exclude the dev-mode tool so
         # the count matches the default regardless of the toggle, then assert the dev-mode tool is
         # present on this dev-on hub.
         default_tools = [t for t in tools if t.get("name") != "hub_update_package"]
-        assert len(default_tools) == 36, \
-            f"Expected 36 default tools (13 core + 23 gateways), got {len(default_tools)}: {sorted(names)}"
+        assert len(default_tools) == 35, \
+            f"Expected 35 default tools with the legacy engine hidden, got {len(default_tools)}: {sorted(names)}"
         assert "hub_update_package" in names, \
             "hub_update_package must be a top-level tool when Developer Mode is on (issue #250)"
         # Gateway mode: a write-bearing gateway leads with the guide-first sentence, a read gateway does not.
@@ -2786,6 +2695,45 @@ class TestRunner:
             f"hub_manage_rooms must lead with the guide-first sentence: {by_name['hub_manage_rooms'].get('description', '')[:120]!r}"
         assert not by_name["hub_read_rooms"].get("description", "").startswith("MUST call hub_get_tool_guide first."), \
             "hub_read_rooms is read-only and must not carry the guide-first sentence"
+
+    @test("infrastructure")
+    def test_legacy_rule_engine_is_hidden(self) -> None:
+        """With both legacy toggles off, the default, no surface shows or reaches the custom rule engine."""
+        words = ("custom_rule", "captured_state", "rule-engine", "rule_engine", "legacy custom", "CustomRule",
+                 "LEGACY]]")
+        catalog = json.dumps(self.client.list_tools())
+        for gateway in ("hub_read_rules", "hub_read_diagnostics", "hub_manage_diagnostics", "hub_manage_variables",
+                        "hub_manage_logs", "hub_manage_mcp"):
+            catalog += json.dumps(self.client.call_tool(gateway, {}))
+        assert not [w for w in words if w in catalog], \
+            f"the tool catalog mentions the legacy engine: {[w for w in words if w in catalog]}"
+        for tool in ("hub_get_custom_rule", "hub_update_custom_rule", "hub_manage_custom_rules", "hub_list_captured_states"):
+            try:
+                answer = self.client.call_tool(tool, {})
+            except McpError as exc:
+                assert "Unknown tool" in str(exc), f"{tool}: expected an unknown-tool refusal, got: {exc}"
+                continue
+            raise AssertionError(f"{tool} answered while the legacy engine is off: {answer}")
+        self._expect_tool_refusal("hub_get_logs", {"mode": "mcp", "ruleId": "1"}, "Unknown hub_get_logs argument: ruleId")
+        info = self.client.call_tool("hub_get_info")
+        shown = {"mcpRuleCount", "mcpCapturedStates", "customRuleEngineEnabled"} & set(info)
+        assert not shown, f"hub_get_info reports the legacy engine: {sorted(shown)}"
+        listed = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {}})
+        assert not {"ruleVariables", "totalRuleVariables"} & set(listed), f"rule variables are listed: {sorted(listed)}"
+        guide = self.client.call_tool("hub_get_tool_guide", {"section": "variables"}).get("content") or ""
+        assert guide and not [w for w in words if w in guide], "the variables guide mentions the legacy engine"
+        self._expect_tool_refusal("hub_set_variable", {"name": f"{PREFIX}NoSuchVar", "value": "x"}, "Hub variable not found")
+        # The refusal lists the settings read from the live page: its legacy inputs are gone, the others are not.
+        try:
+            self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings", "args": {
+                "settings": {"maxCapturedStates": 20}, "confirm": True}})
+        except McpError as exc:
+            settings_page = str(exc)
+        else:
+            raise AssertionError("maxCapturedStates was accepted while the legacy engine is off")
+        assert "is not a setting on" in settings_page and "debugLogging" in settings_page \
+            and "enableCustomRuleReadOnly" in settings_page and "loopGuardMax" not in settings_page, \
+            f"the settings page shows the wrong inputs: {settings_page}"
 
     @test("infrastructure")
     def test_tools_list_titles(self) -> None:
@@ -3508,6 +3456,10 @@ class TestRunner:
         assert held < 9, f"one request was held {held:.0f}s: a slow read should continue instead"
         if self.client._last_continuation_rounds >= 1:
             assert (result.get("mrtr") or {}).get("continued") is True, f"a continued read should say so: {result.get('mrtr')}"
+        # The Hub object has no zwaveVersion on current firmware; the details JSON's firmware fills it.
+        zw_fw = (result.get("zwaveData") or {}).get("firmwareVersion") if isinstance(result.get("zwaveData"), dict) else None
+        if zw_fw:
+            assert result.get("zwaveVersion") not in (None, "unavailable"), f"zwaveVersion must be filled when the details carry firmware {zw_fw}: {result}"
         topo = result.get("topology")
         assert topo is not None, "includeTopology=true did not return a topology object"
         assert "getChildAndRouteInfoJson" in str(topo.get("endpoint", "")), \
@@ -3675,7 +3627,8 @@ class TestRunner:
         # Each Troubleshooting Center read runs a scan of several seconds, so it goes
         # through the health-probe transport checks. The e2e hub may have no findings
         # and may have resolved nothing in the window, so only shape is pinned.
-        result = self._call_health_probe({"includeTroubleshooting": True})
+        # One read takes both options: each read is its own scan of several seconds.
+        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24, "troubleshootingCursor": ""})
         self._assert_health_probe_transport()
         tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
         assert isinstance(tc, dict) and "error" not in tc, \
@@ -3688,28 +3641,17 @@ class TestRunner:
         # Key order is not part of the contract: a read that resumes from a continuation comes back reordered.
         assert isinstance(tc.get("findingsWithheld"), int), \
             f"troubleshootingCenter must carry an integer findingsWithheld: {list(tc)}"
-        assert "recentlyResolved" not in tc, "recentlyResolved must appear only when resolvedSinceHours is set"
-
-        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24})
-        self._assert_health_probe_transport()
-        tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
-        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
         recent = tc.get("recentlyResolved")
         assert isinstance(recent, list), f"recentlyResolved is not a list: {tc}"
         for entry in recent:
             assert set(entry) <= {"findingId", "findingType", "title", "firstSeenAt", "resolvedAt"}, \
                 f"recentlyResolved entry carries unexpected keys: {entry}"
             assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
-        assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
-        paged = self._call_health_probe({"includeTroubleshooting": True, "troubleshootingCursor": ""})
-        self._assert_health_probe_transport()
-        tc = paged.get("troubleshootingCenter") if isinstance(paged, dict) else None
-        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
-        rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings"))
+        rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings", "recentlyResolved"))
         assert isinstance(tc.get("total"), int) and rows == min(50, tc["total"]), \
-            f"troubleshootingCursor must page the findings 50 at a time: total={tc.get('total')}, rows={rows}"
+            f"troubleshootingCursor must page the rows 50 at a time: total={tc.get('total')}, rows={rows}"
         assert ("nextCursor" in tc) == (tc["total"] > 50), f"nextCursor must appear only when a page is left: {tc}"
-        # Each refusal is a validation error; none runs a probe.
+        # Each refusal is a validation error; only the out-of-range cursor needs a scan first.
         for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
                              ({"includeTroubleshooting": True, "resolvedSinceHours": 0}, "at most 168"),
                              ({"includeTroubleshooting": True, "resolvedSinceHours": 200}, "at most 168"),
@@ -3787,16 +3729,10 @@ class TestRunner:
     def test_set_zwave_enabled_idempotent(self) -> None:
         # hub_set_zwave(enabled=true) is a safe, idempotent state assignment: every Hubitat has a
         # Z-Wave radio and enabling an already-enabled radio is a no-op (no confirm needed -- confirm
-        # is only required to DISABLE). After the write, read the config back via hub_get_radio_details.
+        # is only required to DISABLE). No read-back: on a hub with no radio it waits 30 s to time out, and
+        # test_radio_details_include_topology reads the same details.
         assert self._resilient_radio_write(
             "hub_set_zwave", {"enabled": True}, "hub_set_zwave(enabled=true)")
-        # Config read-back: the read-only details surface still answers after the write.
-        details = self.client.call_tool("hub_get_radio_details", {"radio": "zwave"})
-        assert isinstance(details, dict), f"hub_get_radio_details read-back did not return an object: {details}"
-        # The Hub object has no zwaveVersion on current firmware; the details JSON's firmware fills it.
-        zw_fw = (details.get("zwaveData") or {}).get("firmwareVersion") if isinstance(details.get("zwaveData"), dict) else None
-        if zw_fw:
-            assert details.get("zwaveVersion") not in (None, "unavailable"), f"zwaveVersion must be filled when the details carry firmware {zw_fw}: {details}"
         # The 2.5.2 Z-Wave writes refuse bad shapes before anything reaches the radio.
         # No confirm on the stack switch and cc_command: if their shape check regressed, the confirm
         # gate still refuses. local_backup_keys has no confirm gate; its key check alone refuses it.
@@ -6005,18 +5941,18 @@ def updated() {}
             # The window must have elapsed: elapsedMs >= stableForMs on a clean convergence.
             assert int(wf.get("elapsedMs", 0)) >= 300, f"stableForMs waitFor converged before the 300ms window: {wf}"
 
-            # Over the relay a device command runs in the background, so its 30 s confirmation wait runs
-            # to its timeout and the call continues instead of being dropped. A read's waitFor runs in its
+            # Over the relay a device command runs in the background, so a wait longer than the 10 s relay
+            # budget runs to its timeout and the call continues instead of being dropped. A read's waitFor runs in its
             # request: a stableForMs that cannot settle in the time left is refused before it polls.
             if self._client_source() == "cloud":
                 long_wait = self.client.call_tool("hub_call_device_command", {
                     "deviceId": sw_id, "command": target,
-                    "waitFor": {"attribute": "switch", "expectedValue": f"{PREFIX}never", "timeoutMs": 30000},
+                    "waitFor": {"attribute": "switch", "expectedValue": f"{PREFIX}never", "timeoutMs": 15000},
                 })
                 lw = long_wait.get("waitFor") if isinstance(long_wait, dict) else None
                 assert isinstance(lw, dict) and lw.get("converged") is False and lw.get("timedOut") is True \
                     and not lw.get("budgetLimited") and (long_wait.get("mrtr") or {}).get("continued") is True, \
-                    f"a 30 s waitFor over the relay should run to its timeout and continue: {long_wait}"
+                    f"a 15 s waitFor over the relay should run to its timeout and continue: {long_wait}"
                 self._expect_tool_refusal("hub_get_device", {
                     "deviceId": sw_id,
                     "waitFor": {"attribute": "switch", "expectedValue": target, "stableForMs": 20000, "timeoutMs": 30000}},
@@ -6816,94 +6752,11 @@ def updated() {}
             self.created_dashboard_ids.remove(dash_id)
 
     # -----------------------------------------------------------------------
-    # GROUP 4: rule_crud (4 tests)
-    # -----------------------------------------------------------------------
-
-    @test("rule_crud")
-    def test_create_rule(self) -> None:
-        dev_id = self.get_first_device_id()
-        rule_id = self._create_rule_and_verify(f"{PREFIX}Rule_CRUD", {
-            "triggers": [{"type": "device_event", "deviceId": dev_id, "attribute": "switch"}],
-            "actions": [{"type": "log", "message": "E2E test rule fired"}],
-            "enabled": False,
-            "localVariables": _sandbox_map_key_controls(),
-        })
-        assert rule_id
-
-    @test("rule_crud")
-    def test_get_rule(self) -> None:
-        # Use the rule created in test_create_rule (last tracked rule)
-        rule_id = self._last_rule_id()
-        if not rule_id:
-            raise AssertionError("No rule created to get -- the upstream create-rule test must have failed")
-        # test_create_rule's _create_rule_and_verify already fetched this SAME rule; reuse that read-back
-        # (runs right after create, before test_update_rule renames it -- no write between). Fall back to a
-        # live fetch when the stash is unset/for a different rule (isolation-safe).
-        if self._last_rule_obj and self._last_rule_obj[0] == rule_id:
-            result = self._last_rule_obj[1]
-        else:
-            result = self.client.call_tool("hub_get_custom_rule", {"ruleId": rule_id})
-        assert result.get("name", "").startswith(PREFIX), \
-            f"Rule name mismatch: {result.get('name')}"
-        assert "triggers" in result or "trigger" in result, "Missing triggers in hub_get_custom_rule"
-        assert "actions" in result, "Missing actions in hub_get_custom_rule"
-        # JSON equality distinguishes false from zero and requires explicit nulls.
-        assert json.dumps(result.get("localVariables"), sort_keys=True) == json.dumps(
-            _sandbox_map_key_controls(), sort_keys=True
-        ), f"public rule result lost nested Map keys or value types: {result.get('localVariables')!r}"
-
-    @test("rule_crud")
-    def test_update_rule(self) -> None:
-        rule_id = self._last_rule_id()
-        if not rule_id:
-            raise AssertionError("No rule created to update -- the upstream create-rule test must have failed")
-        # The read-back below binds the rename; a relay 504 only drops the response.
-        uw = self._soft_write(
-            lambda: self.client.call_tool("hub_update_custom_rule", {
-                "ruleId": rule_id,
-                "name": f"{PREFIX}Rule_CRUD_Updated"}),
-            lambda: True,  # verified by the read-back below
-            "hub_update_custom_rule",
-        )
-        if uw["relayDropped"]:
-            print("    hub_update_custom_rule: response skipped (relay 504); rename verified via read-back")
-        fetched = self.client.call_tool("hub_get_custom_rule", {"ruleId": rule_id})
-        assert "Updated" in fetched.get("name", ""), \
-            f"Rule name not updated: {fetched.get('name')}"
-
-    @test("rule_crud")
-    def test_delete_rule(self) -> None:
-        rule_id = self._last_rule_id()
-        if not rule_id:
-            raise AssertionError("No rule created to delete -- the upstream create-rule test must have failed")
-        # On a relay 504 the response is lost but the delete may still have committed;
-        # the gone-check below is the verification either way.
-        dw = self._soft_write(
-            lambda: self.client.call_tool("hub_delete_custom_rule", {"ruleId": rule_id, "confirm": True}),
-            lambda: self._custom_rule_absent(rule_id),
-            "hub_delete_custom_rule",
-        )
-        if dw["relayDropped"]:
-            assert dw["committed"], f"custom rule {rule_id} still present after a relay-504 delete (did not commit)"
-        if rule_id in self.created_rule_ids:
-            self.created_rule_ids.remove(rule_id)
-        # Verify it's gone
-        try:
-            self.client.call_tool("hub_get_custom_rule", {"ruleId": rule_id})
-            raise AssertionError("hub_get_custom_rule should fail after deletion")
-        except (McpToolError, McpError):
-            pass
-
-    def _last_rule_id(self) -> str | None:
-        return self.created_rule_ids[-1] if self.created_rule_ids else None
-
-    # -----------------------------------------------------------------------
     # GROUP 4b: native_apps -- the hub_set_rule / hub_set_native_app split
     # plus basic_rule create, button_rule create through its controller, and the
     # create/update/form operations of the generic tool, end-to-end against the live hub.
-    # These are distinct from rule_crud above, which drives the LEGACY custom
-    # rule engine (custom_* tools); these drive the NATIVE Rule Machine + classic
-    # SmartApp surface that appears in Hubitat's own UI.
+    # These drive the NATIVE Rule Machine + classic SmartApp surface that appears
+    # in Hubitat's own UI. The legacy custom rule engine is off for the whole suite.
     # -----------------------------------------------------------------------
 
 
@@ -8335,9 +8188,8 @@ preferences {
 }
 
 def mainPage() {
-    // The first render after a Done that saved note "fail" throws, so the update's read-back fails.
-    if (state.failUntil && now() < state.failUntil) {
-        state.remove("failUntil")
+    // After a Done that saved note "fail" every render throws, so the update's read-back fails, until page "second" is shown.
+    if (state.failing) {
         throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/ with code ${state.spent} then ${state.code}, login ${state.spentLogin} then ${state.login}")
     }
     // Renaming itself on every render undoes each label posted, so the server's two repairs both fail.
@@ -8366,6 +8218,7 @@ def mainPage() {
 
 def second() {
     if (note == "break") throw new IllegalStateException("second page broke")
+    state.remove("failing")
     dynamicPage(name: "second", title: "Second") { section { paragraph "second" } }
 }
 
@@ -8377,7 +8230,7 @@ def updated() {
     state.code = settings["cpVal1.1"]
     state.spentLogin = state.login
     state.login = brokerPw
-    if (note == "fail") state.failUntil = now() + 15000
+    if (note == "fail") state.failing = true
 }
 """
 
@@ -8481,6 +8334,11 @@ def updated() {
             def repairs() -> set:
                 return {(e.get("timestamp"), e.get("message")) for e in logged(f"App {own_name}: the hub's mode write left an older label")}
 
+            def show_second() -> None:
+                # Ends the failure a note of "fail" starts, so the test never waits for it to pass.
+                shown = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": own_name, "pageName": "second"}})
+                assert (shown.get("page") or {}).get("name") == "second", f"the second page did not render: {shown}"
+
             repaired_before = repairs()
             broken = self._native_app("form", {"steps": [self._native_app_step(
                 form, {"note": "break", "label": "Own Name Four", "mode[mode]": []}, self._rm_control(form, kind="href"))]}, own_name, refused=True)
@@ -8501,9 +8359,7 @@ def updated() {
                 and lost == ("put back an older label" in str(unread.get("error"))) \
                 and (not repairs() - repaired_before or unread.get("labelRestored") is True or lost), \
                 f"the failed read-back should keep the label report: {unread}"
-            deadline = time.monotonic() + 30
-            while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
-                time.sleep(2)
+            show_second()
             form = self._native_app_form(own_name, {"kind": "open"})
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
             # Fields the hub saves while the page that shows them throws still get their Done: updated() clears the error.
@@ -8547,9 +8403,7 @@ def updated() {
             replaced = self._native_app("update", {"fields": {"note": "fail", "cpVal1.1": "519374", "brokerPw": "E2ELASTPW"}}, own_name, refused=True)
             assert "reading it back failed" in str(replaced.get("error")) and "with code" in str(replaced.get("error")) \
                 and ", login" in str(replaced.get("error")), replaced
-            deadline = time.monotonic() + 30
-            while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
-                time.sleep(2)
+            show_second()
             # A form opened in one call and submitted in the next masks the password that submit replaces, too.
             form = self._native_app_form(own_name, {"kind": "open"})
             split = self._native_app_form(own_name, self._native_app_step(form, {"note": "quote", "brokerPw": "E2EFORMPW"}))
@@ -12992,15 +12846,15 @@ def updated() {}
     def _mrtr_device_batch_continues(self) -> None:
         """A device-command batch slower than one request continues by itself and sends each entry once.
 
-        A throwaway driver pauses 2.5 s per command, so four commands outrun one cloud request: the
+        A throwaway driver pauses 1.5 s per command, so four commands outrun one cloud request: the
         batch pauses with its untried tail and continues through requestState. On a transport with
         no request budget it runs in one request; the outcome is the same either way.
         """
         name = "Deadman Test Target Slow Switch"  # the prefix every purge sweeps, should cleanup not run
         driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
             f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") {{ capability "Switch" }} }}\n'
-            'def on() { pauseExecution(2500); sendEvent(name: "switch", value: "on") }\n'
-            'def off() { pauseExecution(2500); sendEvent(name: "switch", value: "off") }\n'}})
+            'def on() { pauseExecution(1500); sendEvent(name: "switch", value: "on") }\n'
+            'def off() { pauseExecution(1500); sendEvent(name: "switch", value: "off") }\n'}})
         assert driver.get("driverId"), f"creating the slow driver failed: {driver}"
         dni = ""
         try:
@@ -13019,7 +12873,7 @@ def updated() {}
                 f"a modern batch must never hand its remainder back: {result}"
             if self.client.is_cloud:
                 assert rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
-                    f"a 10 s batch over the relay should have continued: rounds={rounds} {result}"
+                    f"a 6 s batch over the relay should have continued: rounds={rounds} {result}"
         finally:
             # Best effort: a failed delete is reported, not raised, so it never replaces the result.
             cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
@@ -15027,7 +14881,7 @@ def updated() {}
 
     # -----------------------------------------------------------------------
     # GROUP 4h: hub_variables (1 test) -- hub-NAMESPACE variable lifecycle
-    # (the system Hub Variables app, not the legacy rule_engine map).
+    # (the system Hub Variables app).
     # -----------------------------------------------------------------------
 
     @test("hub_variables")
@@ -15085,11 +14939,9 @@ def updated() {}
             assert deleted.get("source") == "hub", f"delete resolved the wrong namespace: {deleted}"
             assert deleted.get("previousValue") == "round-trip-v1", \
                 f"delete did not report the previous value: {deleted}"
-            assert deleted.get("ruleEngineCopyDeleted") is False, \
-                f"a delete with no same-name rule-engine variable reported one: {deleted}"
+            assert "ruleEngineCopyDeleted" not in deleted, \
+                f"a delete with the legacy engine off reported on its variables: {deleted}"
 
-        # Verify gone from BOTH namespaces (hub_get_variable searches hub first,
-        # then falls back to rule_engine -- a not-found proves both are clean).
         try:
             self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": var_name},
@@ -15209,9 +15061,6 @@ def updated() {}
                 after_wrong = self.client.call_tool("hub_manage_variables", {
                     "tool": "hub_get_variable", "args": {"name": target}}).get("value")
                 assert after_wrong == before_wrong, f"a refused set changed {target}: {before_wrong} -> {after_wrong}"
-            listed = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": {}})
-            assert num_name not in [v.get("name") for v in listed.get("ruleVariables") or []], \
-                f"a refused set created a rule-engine variable {num_name}"
             # A Decimal set stores plain text, as the create does: the change event carries the stored text.
             tiny_set = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_set_variable", "args": {"name": dec_name, "value": "0.0000001"}})
@@ -15627,12 +15476,11 @@ def updated() {}
                     f"bulk var {it['name']} value mismatch on read-back: {got}"
                 assert str(got.get("type")).lower() == stored_types[it["type"]], \
                     f"bulk var {it['name']} persisted the wrong type: {got}"
-            # The Number filter excludes the other types and rule-engine variables.
+            # The Number filter excludes the other types.
             typed = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "Number"}})
             typed_names = [v.get("name") for v in typed.get("hubVariables") or []]
             assert names[0] in typed_names and all(name not in typed_names for name in names[1:]), \
                 f"type=Number listing is wrong: {typed_names}"
-            assert typed.get("ruleVariables") == [], "a typed listing must leave rule-engine variables out"
             # increment reads the stored text and writes the sum on condition that the text is unchanged,
             # reading again and retrying when the hub answers 409; it reports both values.
             inc = self.client.call_tool("hub_manage_variables", {
@@ -16063,151 +15911,6 @@ def updated() {}
                 continue
             raise AssertionError(f"{label}: hub_create_device({args}) must be rejected, got: {detail}")
 
-
-    # -----------------------------------------------------------------------
-    # GROUP 5: trigger_types (1 batched test -- all trigger types in one rule)
-    # -----------------------------------------------------------------------
-
-    @test("trigger_types")
-    def test_trigger_types(self) -> None:
-        """Legacy custom engine: every trigger TYPE parses + lands. Batched into ONE rule (1 create +
-        1 delete instead of 6 per-type rules) -- keeps per-type create coverage and the count assert
-        catches a silently-dropped type, while cutting the fixture churn the legacy engine doesn't
-        warrant exhaustively. New trigger types: add to this list, not a new rule."""
-        dev_id = self.get_first_device_id()
-        triggers = [
-            _inject_device_id({"type": "device_event", "deviceId": "PLACEHOLDER", "attribute": "switch"}, dev_id),
-            {"type": "time", "time": "08:00"},
-            {"type": "periodic", "interval": 30, "unit": "minutes"},
-            {"type": "mode_change", "mode": "Away"},
-            {"type": "sunrise", "offset": 0},
-            {"type": "sunset", "offset": -30},
-        ]
-        rule_id = self._create_rule_and_verify(f"{PREFIX}Trigger_Types", {
-            "triggers": triggers,
-            "actions": [{"type": "log", "message": "trigger types batch"}],
-        })
-        self._assert_rule_types(rule_id, "triggers", [t["type"] for t in triggers],
-                                normalize_away=("sunrise", "sunset"))
-        self._delete_rule_safe(rule_id)
-
-    # -----------------------------------------------------------------------
-    # GROUP 6: condition_types (1 batched test -- all condition types in one rule)
-    # -----------------------------------------------------------------------
-
-    @test("condition_types")
-    def test_condition_types(self) -> None:
-        """Legacy custom engine: every condition TYPE parses + lands. Batched into ONE rule (1 create +
-        1 delete instead of 7). The variable condition needs a backing hub variable. New condition
-        types: add to this list."""
-        dev_id = self.get_first_device_id()
-        var_name = f"{PREFIX}CondVar"
-        self._create_variable(var_name, "String", "test")
-        try:
-            conditions = [
-                _inject_device_id({"type": "device_state", "deviceId": "PLACEHOLDER", "attribute": "switch", "operator": "==", "value": "on"}, dev_id),
-                _inject_device_id({"type": "device_was", "deviceId": "PLACEHOLDER", "attribute": "switch", "operator": "==", "value": "on", "forSeconds": 300}, dev_id),
-                {"type": "time_range", "start": "08:00", "end": "22:00"},
-                {"type": "mode", "mode": "Day"},
-                {"type": "variable", "variableName": var_name, "operator": "==", "value": "1"},
-                {"type": "days_of_week", "days": ["Monday", "Wednesday", "Friday"]},
-                {"type": "sun_position", "position": "up"},
-            ]
-            rule_id = self._create_rule_and_verify(f"{PREFIX}Condition_Types", {
-                "triggers": [{"type": "time", "time": "03:00"}],
-                "conditions": conditions,
-                "actions": [{"type": "log", "message": "condition types batch"}],
-            })
-            self._assert_rule_types(rule_id, "conditions", [c["type"] for c in conditions])
-            self._delete_rule_safe(rule_id)
-        finally:
-            self._delete_variable_safe(var_name)
-
-    # -----------------------------------------------------------------------
-    # GROUP 7: action_types (1 batched test -- all action types in one rule)
-    # -----------------------------------------------------------------------
-
-    @test("action_types")
-    def test_action_types(self) -> None:
-        """Legacy custom engine: every action TYPE parses + lands. Batched into ONE rule (1 create +
-        1 delete instead of 13). Covers device commands, variable/mode/delay, control flow
-        (if_then_else, repeat, cancel_delayed, stop) and log/http/comment. 'stop' is placed LAST so it
-        can't truncate the stored action list. set_variable needs a backing hub variable. New action
-        types: add to this list."""
-        dev_id = self.get_first_device_id()
-        switch_id = self.get_test_switch_id()
-        var_name = f"{PREFIX}ActVar"
-        self._create_variable(var_name, "String", "initial")
-        try:
-            actions = [
-                {"type": "device_command", "deviceId": switch_id, "command": "on"},
-                {"type": "toggle_device", "deviceId": switch_id},
-                {"type": "set_variable", "variableName": var_name, "value": "hello"},
-                {"type": "set_local_variable", "variableName": "localTestVar", "value": "42"},
-                {"type": "set_mode", "mode": "Day"},
-                {"type": "delay", "seconds": 5},
-                {"type": "cancel_delayed"},
-                {"type": "if_then_else",
-                 "condition": {"type": "device_state", "deviceId": dev_id, "attribute": "switch", "operator": "==", "value": "on"},
-                 "thenActions": [{"type": "log", "message": "then branch"}],
-                 "elseActions": [{"type": "log", "message": "else branch"}]},
-                {"type": "repeat", "count": 3, "actions": [{"type": "log", "message": "repeat iteration"}]},
-                {"type": "log", "message": "E2E test log action"},
-                {"type": "http_request", "method": "GET", "url": "http://example.com"},
-                {"type": "comment", "text": "This is a test comment"},
-                {"type": "stop"},
-            ]
-            rule_id = self._create_rule_and_verify(f"{PREFIX}Action_Types", {
-                "triggers": [{"type": "time", "time": "03:00"}],
-                "actions": actions,
-            })
-            self._assert_rule_types(rule_id, "actions", [a["type"] for a in actions])
-            self._delete_rule_safe(rule_id)
-        finally:
-            self._delete_variable_safe(var_name)
-
-    # -----------------------------------------------------------------------
-    # GROUP 8: complex_patterns (2 tests)
-    # -----------------------------------------------------------------------
-
-    @test("complex_patterns")
-    def test_nested_if_then_else(self) -> None:
-        dev_id = self.get_first_device_id()
-        rule_id = self._create_rule_and_verify(f"{PREFIX}Nested_ITE", {
-            "triggers": [{"type": "time", "time": "03:00"}],
-            "actions": [{
-                "type": "if_then_else",
-                "condition": {
-                    "type": "device_state", "deviceId": dev_id,
-                    "attribute": "switch", "operator": "==", "value": "on",
-                },
-                "thenActions": [{
-                    "type": "if_then_else",
-                    "condition": {
-                        "type": "mode", "mode": "Day",
-                    },
-                    "thenActions": [{"type": "log", "message": "nested then"}],
-                    "elseActions": [{"type": "log", "message": "nested else"}],
-                }],
-                "elseActions": [{"type": "log", "message": "outer else"}],
-            }],
-        })
-        self._delete_rule_safe(rule_id)
-
-    @test("complex_patterns")
-    def test_and_or_conditions(self) -> None:
-        dev_id = self.get_first_device_id()
-        rule_id = self._create_rule_and_verify(f"{PREFIX}OR_Conditions", {
-            "triggers": [{"type": "time", "time": "03:00"}],
-            "conditions": [
-                {"type": "device_state", "deviceId": dev_id,
-                 "attribute": "switch", "operator": "==", "value": "on"},
-                {"type": "mode", "mode": "Day"},
-            ],
-            "conditionLogic": "OR",
-            "actions": [{"type": "log", "message": "OR condition test"}],
-        })
-        self._delete_rule_safe(rule_id)
 
     # -----------------------------------------------------------------------
     # GROUP 9: system_tools
@@ -17426,8 +17129,6 @@ def updated() {}
             "failingTool": "hub_set_rule token=`fakeField3`",
             # A value on the line after its key is joined to it by flattening, so it is caught after.
             "nativeAppId": "12 password:\nfakeField4x",
-            # An id that names no custom rule is printed with the failed lookup.
-            "ruleId": "0\n## Forged password=fakeField5",
             "verbatimToolCalls": "hub_get_logs({}) -> long output",
             "clientLogs": long_paste,
         })
@@ -17439,10 +17140,8 @@ def updated() {}
             f"a credential after a long dotted run survived: {long_report[-600:]!r}")
         from urllib.parse import unquote_plus
         field_blob = json.dumps(long_result) + unquote_plus(long_result.get("submitUrl") or "")
-        leaked_fields = [f"fakeField{i}" for i in range(1, 6) if f"fakeField{i}" in field_blob]
+        leaked_fields = [f"fakeField{i}" for i in range(1, 5) if f"fakeField{i}" in field_blob]
         assert not leaked_fields, f"agent-supplied fields leaked {leaked_fields}: {field_blob[:800]!r}"
-        assert "- **Rule ID:** 0 ## Forged password=<redacted>\n" in long_report, (
-            f"an unknown ruleId was not flattened and scrubbed: {long_report[-1500:]!r}")
         assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
             f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
 
@@ -19359,7 +19058,8 @@ def updated() {}
     #   - enableDeveloperMode: true   (bootstrapped by the independent test watchdog)
     #   - enableWrite: true (default ON; only an explicit false disables writes)
     #   - lastBackupTimestamp within 24h
-    #   - enableCustomRuleEngine, enableRead: true (enableRead default ON)
+    #   - enableRead: true (default ON)
+    #   - enableCustomRuleEngine, enableCustomRuleReadOnly: false (default OFF)
     #
     # T219 (toggle-OFF refusal) is omitted — would require briefly disabling
     # Developer Mode via UI, which CI can't do (toggle excluded from
@@ -19658,12 +19358,12 @@ def updated() {}
         try:
             self.client.call_tool("hub_manage_mcp", {
                 "tool": "hub_update_mcp_settings",
-                "args": {"settings": {"maxCapturedStates": {}}, "confirm": True},
+                "args": {"settings": {"maxConcurrentWrites": {}}, "confirm": True},
             })
-            raise AssertionError("an object value for maxCapturedStates should be refused")
+            raise AssertionError("an object value for maxConcurrentWrites should be refused")
         except McpError as e:
             msg = str(e)
-            assert "Setting 'maxCapturedStates' expects a number" in msg and "(object)" in msg \
+            assert "Setting 'maxConcurrentWrites' expects a number" in msg and "(object)" in msg \
                 and "simpleName" not in msg, f"malformed-value refusal has the wrong message: {msg}"
         # Ranges come from the page: backupBudgetMb's input takes 1..1000000 MB, lanBudgetMs's 0..300000 ms.
         try:
@@ -19736,23 +19436,15 @@ def updated() {}
     @test("developer_mode")
     def test_t223_update_mcp_settings_reconnect_hint(self) -> None:
         """T223: response message includes a client-reconnect hint."""
-        try:
-            result = self.client.call_tool("hub_manage_mcp", {
-                "tool": "hub_update_mcp_settings",
-                "args": {"settings": {"enableCustomRuleEngine": False}, "confirm": True},
-            })
-            assert result.get("success") is True
-            msg = result.get("message") or ""
-            assert "reconnect" in msg.lower(), f"message missing 'reconnect' hint: {msg}"
-            assert "tool schemas" in msg, f"message missing 'tool schemas' phrase: {msg}"
-        finally:
-            # Restore in a finally so an assertion failure above cannot leave the custom
-            # engine OFF and cascade "…tools are disabled" through the rest of the suite.
-            restore = self.client.call_tool("hub_manage_mcp", {
-                "tool": "hub_update_mcp_settings",
-                "args": {"settings": {"enableCustomRuleEngine": True}, "confirm": True},
-            })
-            assert restore.get("success") is True
+        # The hint follows the key, so writing the value the suite already runs with is enough.
+        result = self.client.call_tool("hub_manage_mcp", {
+            "tool": "hub_update_mcp_settings",
+            "args": {"settings": {"useGateways": True}, "confirm": True},
+        })
+        assert result.get("success") is True
+        msg = result.get("message") or ""
+        assert "reconnect" in msg.lower(), f"message missing 'reconnect' hint: {msg}"
+        assert "tool schemas" in msg, f"message missing 'tool schemas' phrase: {msg}"
 
     @test("developer_mode")
     def test_update_mcp_settings_enable_read_allowlisted(self) -> None:
@@ -19786,15 +19478,11 @@ def updated() {}
 
     @test("developer_mode")
     def test_t224_delete_variable_round_trip(self) -> None:
-        """T224: set → delete → verify gone."""
+        """T224: create → delete → verify gone."""
         var_name = f"{PREFIX}DELETE_T224"
-        # Setup
-        self.client.call_tool("hub_manage_variables", {
-            "tool": "hub_set_variable",
-            "args": {"name": var_name, "value": "scratch-t224"},
-        })
-        # Track for cleanup in case assertion fails partway
-        self.created_variable_names.append(var_name)
+        self._create_variable(var_name, "String", "scratch-t224")
+        # A quoted "false" is not a confirmation.
+        self._expect_tool_refusal("hub_delete_variable", {"name": var_name, "confirm": "false"}, "SAFETY CHECK FAILED")
         # Delete
         result = self.client.call_tool("hub_manage_variables", {
             "tool": "hub_delete_variable",
@@ -19802,9 +19490,8 @@ def updated() {}
         })
         assert result.get("success") is True
         assert result.get("deleted") is True
-        assert result.get("source") == "rule_engine"
+        assert result.get("source") == "hub"
         assert result.get("previousValue") == "scratch-t224"
-        assert result.get("brokenConsumers") is None  # no rules reference this var
         # Verify gone
         try:
             self.client.call_tool("hub_manage_variables", {
@@ -19819,19 +19506,17 @@ def updated() {}
             self.created_variable_names.remove(var_name)
 
     @test("developer_mode")
-    def test_t225_delete_variable_not_in_either_namespace(self) -> None:
-        """T225: refusal when the variable doesn't exist in either namespace."""
-        # hub_delete_variable now addresses both hub-variables and rule_engine
-        # namespaces (PR #151), so the refusal mentions both.
+    def test_t225_delete_variable_not_found(self) -> None:
+        """T225: refusal when the variable doesn't exist."""
         try:
             self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_delete_variable",
                 "args": {"name": f"{PREFIX}DEFINITELY_NONEXISTENT_T225", "confirm": True},
             })
-            assert False, "Expected refusal for variable missing from both namespaces"
+            assert False, "Expected refusal for a missing variable"
         except McpError as e:
             msg = str(e)
-            assert "not found in either the hub-variables namespace or the rule_engine namespace" in msg, f"wrong refusal text: {msg}"
+            assert "not found." in msg and "rule_engine" not in msg, f"wrong refusal text: {msg}"
 
     @test("developer_mode")
     def test_t226_delete_variable_no_confirm(self) -> None:
@@ -19845,12 +19530,7 @@ def updated() {}
         confirm-gate check).
         """
         var_name = f"{PREFIX}NO_CONFIRM_T226"
-        self.client.call_tool("hub_manage_variables", {
-            "tool": "hub_set_variable",
-            "args": {"name": var_name, "value": "safe"},
-        })
-        self.created_variable_names.append(var_name)
-        self.rule_engine_variable_names.add(var_name)
+        self._create_variable(var_name, "String", "safe")
         try:
             self._t226_refusal_checks(var_name)
         finally:
@@ -20010,26 +19690,6 @@ def updated() {}
             })
         except Exception as exc:
             print(f"    [WARN] could not discard the configuration baseline for {path}: {exc}")
-
-    def _sweep_rule_engine_variables(self) -> None:
-        """Delete BAT_E2E_ legacy rule-engine variables, which only the MCP app can reach."""
-        try:
-            listing = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": {}})
-            rule_vars = [str(v.get("name")) for v in (listing.get("ruleVariables") or []) if isinstance(v, dict)]
-        except Exception as exc:
-            rule_vars = []
-            print(f"  [WARN] rule-engine variable listing failed: {exc}")
-        for var_name in [n for n in rule_vars if n.startswith(PREFIX)]:
-            try:
-                print(f"  Sweep: deleting rule-engine variable {var_name}")
-                self.client.call_tool("hub_manage_variables", {
-                    "tool": "hub_delete_variable",
-                    "args": {"name": var_name, "confirm": True, "force": True},
-                })
-            except Exception as exc:
-                print(f"  [WARN] Failed to delete rule-engine variable {var_name}: {exc}")
-            if var_name in self.created_variable_names:
-                self.created_variable_names.remove(var_name)
 
     def _ensure_configuration_child_fixture(self) -> str:
         """Device id of the permanent child-sdk configuration fixture, creating and fully provisioning
@@ -21401,7 +21061,7 @@ def updated() {}
         """Every guide section the reactive hint can point at is reachable and returns real content
         (a heading + substance), proving the best-practice content is actually served, not just named."""
         sections = ["device_authorization", "update_device", "virtual_devices", "builtin_app_tools",
-                    "set_rule_reference", "set_native_app_reference", "visual_rule_reference", "rules", "hub_admin_write",
+                    "set_rule_reference", "set_native_app_reference", "visual_rule_reference", "hub_admin_write",
                     "hub_admin_write_devices", "backup", "file_manager", "bundles", "best_practice_reference"]
         for sec in sections:
             res = self.client.call_tool("hub_get_tool_guide", {"section": sec})
@@ -22495,9 +22155,8 @@ def updated() {}
 
     def cleanup(self) -> None:
         """Multi-layer cleanup of BAT_E2E_ artifacts:
-        1. Tracked artifacts (device DNIs, rule IDs, variables)
+        1. Tracked artifacts (device DNIs, variables)
         2. Virtual devices (prefix sweep)
-        3. Custom rules (prefix sweep)
         4. Native RM apps + Visual Rules (tracked + prefix sweeps)
         5. mcptest throwaway app + driver code classes (namespace+name)
         6. Rooms (prefix sweep)
@@ -22517,14 +22176,6 @@ def updated() {}
         self._restore_permanent_configuration_fixtures("cleanup")
 
         # Layer 1: tracked artifacts
-        for rule_id in list(self.created_rule_ids):
-            try:
-                print(f"  Deleting tracked rule {rule_id}")
-                self.client.call_tool("hub_delete_custom_rule", {"ruleId": rule_id, "confirm": True})
-            except Exception as exc:
-                print(f"  [WARN] Failed to delete rule {rule_id}: {exc}")
-        self.created_rule_ids.clear()
-
         for dni in list(self.created_device_dnis):
             try:
                 print(f"  Deleting tracked device DNI={dni}")
@@ -22536,8 +22187,6 @@ def updated() {}
             except Exception as exc:
                 print(f"  [WARN] Failed to delete device DNI={dni}: {exc}")
         self.created_device_dnis.clear()
-
-        self._sweep_rule_engine_variables()
 
         for var_name in list(self.created_variable_names) if not self.defer_native_deletes else []:
             try:
@@ -22585,23 +22234,6 @@ def updated() {}
                             print(f"  [WARN] Sweep delete failed for '{lbl}': {exc}")
         except Exception as exc:
             print(f"  [WARN] Virtual device sweep failed: {exc}")
-
-        # Layer 3: sweep rules with BAT_E2E_ prefix
-        try:
-            rules_result = self.client.call_tool("hub_get_custom_rule")
-            rules = rules_result if isinstance(rules_result, list) else rules_result.get("rules", [])
-            for r in rules:
-                rname = r.get("name", "")
-                if PREFIX in rname:
-                    rid = str(r.get("id", r.get("ruleId", "")))
-                    if rid:
-                        try:
-                            print(f"  Sweep: deleting rule '{rname}' (id={rid})")
-                            self.client.call_tool("hub_delete_custom_rule", {"ruleId": rid, "confirm": True})
-                        except Exception as exc:
-                            print(f"  [WARN] Sweep delete failed for rule '{rname}': {exc}")
-        except Exception as exc:
-            print(f"  [WARN] Rule sweep failed: {exc}")
 
         # Layer 4: native RM rules / classic apps (issue #137). Tracked ids first,
         # then a list-based sweep for anything a failed native_apps test left behind.
@@ -22951,8 +22583,6 @@ def updated() {}
         # A previous run killed mid-matrix leaves the permanent configuration fixtures off
         # baseline; repair them before any test looks them up.
         self._restore_permanent_configuration_fixtures("pre-run")
-        # Rule-engine variables live in the MCP app's state, beyond the watchdog purge: a killed run's go here.
-        self._sweep_rule_engine_variables()
         unknown = sorted(n for n in self.BACKUP_PROVING_TESTS if not callable(getattr(self, n, None)))
         assert not unknown, f"BACKUP_PROVING_TESTS names tests that do not exist: {unknown}"
         # Pre-edit backups stay off except around the tests that prove them (_run_one sets them per
@@ -23151,19 +22781,6 @@ class SkipTest(Exception):
 # ---------------------------------------------------------------------------
 # Utility functions
 # ---------------------------------------------------------------------------
-
-
-def _inject_device_id(obj: dict, dev_id: str) -> dict:
-    """Replace 'PLACEHOLDER' device IDs in a dict (shallow copy)."""
-    result = dict(obj)
-    if result.get("deviceId") == "PLACEHOLDER":
-        result["deviceId"] = dev_id
-    # Recurse into nested structures
-    for key in ("conditions", "thenActions", "elseActions", "actions"):
-        if key in result and isinstance(result[key], list):
-            result[key] = [_inject_device_id(item, dev_id) if isinstance(item, dict)
-                           else item for item in result[key]]
-    return result
 
 
 TEST_HUB_LEASE_VARIABLE = "_TEST_HUB_LEASED_BY"

@@ -314,6 +314,9 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         // the per-tool retry-safety decision into code review. set/update/delete
         // writes converge on retry (idempotent); create/clone/import make another
         // one and invoke-style writes re-fire the action (non-idempotent).
+        given:
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def allWrites = (script.getAllToolDefinitions()*.name as Set) - script.getReadOnlyToolNames()
         def idempotent = script.getIdempotentWriteToolNames()
@@ -561,6 +564,9 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         // sandbox_lint guard parses source TEXT; this pins the actual runtime
         // concatenation — a dropped `+ _partRooms()`, a chunk returning [], or a
         // duplicated chunk would corrupt the list while the source still scans clean.
+        given: 'every chunk, the legacy engine included'
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def names = script.getAllToolDefinitions()*.name
 

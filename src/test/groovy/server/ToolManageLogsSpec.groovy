@@ -520,7 +520,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         [mode: ['locationEvents', 'scheduledJobs'], deviceId: '5']        || "do not apply to log mode 'locationEvents'"
         [mode: ['apps', 'hubEvents'], sortBy: 'pct']                      || 'sortBy applies to devices, apps. A list of modes takes only arguments every listed mode accepts'
         [mode: ['mcp', 'status'], pattern: 'x']                           || "Parameters pattern do not apply to log mode 'status', which takes pageSize."
-        [mode: ['mcp', 'status'], pageSize: 5, since: '1h']               || "Parameters since do not apply to log mode 'mcp', which takes level, component, ruleId, pattern, patterns, patternMode, limit, cursor, pageSize."
+        [mode: ['mcp', 'status'], pageSize: 5, since: '1h']               || "Parameters since do not apply to log mode 'mcp', which takes level, component, pattern, patterns, patternMode, limit, cursor, pageSize."
         [mode: ['hubEvents', 'locationEvents'], cursor: '']               || 'cursor pages one mode'
         [mode: ['hubEvents', 'nope']]                                     || 'Invalid log mode: nope'
         [mode: []]                                                        || 'at least one tab'
@@ -2689,6 +2689,28 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.entries[-1].ruleId == '5'
         result.entries[-1].stackTrace == 'trace'
         result.currentLogLevel != null
+    }
+
+    @spock.lang.Unroll
+    def "the MCP log lists a running legacy rule's own rows only while the engine is shown (shown=#shown)"() {
+        given:
+        settingsMap.enableCustomRuleReadOnly = shown
+        seedDebugLogHistory([
+            entries: [
+                [timestamp: 1234567880000L, level: 'error', component: 'rule', message: 'rule failed', ruleId: '5', ruleName: 'Old rule'],
+                [timestamp: 1234567890000L, level: 'error', component: 'rm-interop', message: 'native', ruleId: '7']
+            ],
+            config: [logLevel: 'debug', maxEntries: 100]
+        ])
+
+        expect:
+        script.toolGetDebugLogs([:]).entries*.message == messages
+        script.toolGetLoggingStatus([:]).totalEntries == messages.size()
+
+        where:
+        shown | messages
+        false | ['native']
+        true  | ['rule failed', 'native']
     }
 
     @spock.lang.Unroll
