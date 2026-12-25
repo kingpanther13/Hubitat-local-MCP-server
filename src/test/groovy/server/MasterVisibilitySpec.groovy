@@ -106,7 +106,7 @@ class MasterVisibilitySpec extends ToolSpecBase {
         served.collectEntries { key, text -> [(key): legacyWordsIn(text)] }.findAll { it.value } == [:]
         script.toolGetToolGuide('rules').success == false
         !script._resourceCatalog()*.uri.contains('hubitat://guide/rules')
-        script.guideSubSectionLookup('performance_diagnostics').content.contains('hub_get_metrics')
+        script.guideSubSectionLookup('performance_diagnostics').content.contains('### hub_get_logs\n')
     }
 
     @spock.lang.Unroll
