@@ -1173,7 +1173,12 @@ private _listHubBackups(boolean wantLocal, boolean wantCloud) {
             def raw = hubInternalGet("/hub2/cloudBackups", [reload: false])
             def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : [:]
             def list = (parsed instanceof Map) ? (parsed.backups ?: []) : []
-            out.cloud = list.collect { [path: it.path, createTime: it.createTime, size: it.fileSize, hubVersion: it.hubVersion, hubName: it.hubName] }
+            // The list covers every hub on the account; thisHub is left out when either hub id is unreadable.
+            String mine = list ? _getHub2HubData()?.hubId?.toString() : null
+            out.cloud = list.collect {
+                [path: it.path, createTime: it.createTime, size: it.fileSize, hubVersion: it.hubVersion, hubName: it.hubName] +
+                    (mine && it.hubUID ? [thisHub: it.hubUID.toString() == mine] : [:])
+            }
         } catch (Exception e) { mcpLogError("hub-admin", "list cloud hub backups failed", e); out.errors << "cloud: ${e.message}" }
     }
     return out
@@ -1313,9 +1318,15 @@ private Map _restoreFullFromBytes(String location, byte[] bytes, String fileName
         out.note = "Nothing was restored. Switch the Z-Wave stack with hub_set_zwave(zwaveJs=...) first, or restore with restoreZwave false."
     } else {
         out.error = r.message ?: "the hub did not report success"
-        out.note = "The backup uploaded but the restore did not confirm — verify hub state."
+        out += _failedRestoreNote(r, "The backup uploaded but the restore did not confirm — verify hub state.")
     }
     return out
+}
+
+// A failed cloud or full restore can still have replaced some parts; the hub's answer flags each one, and its page shows them.
+private Map _failedRestoreNote(Map r, String nothingDone) {
+    def done = [database: "database", zigbee: "Zigbee", zwave: "Z-Wave", fileManager: "File Manager files"].findAll { k, v -> r.get(k) == true }.values() as List
+    return done ? [restoredParts: done, note: "The restore failed, but the hub reports these parts as restored: ${done.join(', ')}. Check the hub before retrying.".toString()] : [note: nothingDone]
 }
 
 // A restore request that threw. An HTTP 4xx means the hub refused it; after a timeout, a dropped connection,
@@ -1404,8 +1415,8 @@ private _restoreHubBackup(String location, Map args) {
                 note: "Re-check hub reachability after the reboot; the database has been replaced from the backup."]
     }
     return [success: false, type: "hub-db", location: location,
-            error: parsed.message ?: parsed.error ?: "hub reported failure",
-            note: "Nothing was restored. Verify the backup exists with hub_list_backups${location == 'hub_cloud' ? ', and cloudBackupPassword if the backup has one' : ''}."]
+            error: parsed.message ?: parsed.error ?: "hub reported failure"] +
+            _failedRestoreNote(parsed, "Nothing was restored. Verify the backup exists with hub_list_backups${location == 'hub_cloud' ? ', and cloudBackupPassword if the backup has one' : ''}.")
 }
 
 def toolDeleteHubBackup(args) {

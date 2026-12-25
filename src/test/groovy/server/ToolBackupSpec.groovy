@@ -32,8 +32,8 @@ class ToolBackupSpec extends ToolSpecBase {
         triggers.clear()
         backupLands = true
         hubGet.register('/hub2/localBackups') { params ->
-            '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00+0000","size":1024}' +
-                (triggers && backupLands ? ',{"name":"local-2.lzf","createTimeOrig":"2026-06-02T00:00:00+0000","size":1024}' : '') + ']'
+            '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00+0000","fileSize":"1 MB"}' +
+                (triggers && backupLands ? ',{"name":"local-2.lzf","createTimeOrig":"2026-06-02T00:00:00+0000","fileSize":"1 MB"}' : '') + ']'
         }
         hubGet.register('/hub2/cloudBackups') { params -> '{"backups":[{"path":"cloud/abc.lzf","createTime":"2026-06-02","fileSize":"24 MB","hubVersion":"2.5.0","hubName":"CrameHub"}]}' }
         ['/hub2/restoreLocalBackup', '/hub2/restoreCloudBackup', '/hub2/restoreUploadedBackup',
@@ -109,6 +109,27 @@ class ToolBackupSpec extends ToolSpecBase {
         r.hubCloudBackups[0].size == '24 MB'
         hubGet.calls.find { it.path == '/hub2/cloudBackups' }.params == [reload: false]
         r.schedule.localBackupFrequency == 1
+    }
+
+    @spock.lang.Unroll
+    def "the cloud list says which backups are this hub's own (#label)"() {
+        given: 'the list holds every hub on the account, two with the same name'
+        hubGet.register('/hub2/cloudBackups') { params ->
+            '{"backups":[{"path":"a/uid-1_x","hubName":"Home","hubUID":"uid-1"},{"path":"a/uid-2_x","hubName":"Home","hubUID":"uid-2"},{"path":"a/old","hubName":"Home"}]}'
+        }
+        hubGet.register('/hub2/hubData') { params -> hubData }
+
+        when:
+        def r = script.toolListItemBackups([scope: 'hub_cloud'])
+
+        then:
+        r.hubCloudBackups.collect { it.path } == ['a/uid-1_x', 'a/uid-2_x', 'a/old']
+        r.hubCloudBackups.collect { it.containsKey('thisHub') ? it.thisHub : 'absent' } == expected
+
+        where:
+        label             | hubData              || expected
+        'hub id known'    | '{"hubId":"uid-1"}'  || [true, false, 'absent']
+        'hub id unknown'  | '{}'                 || ['absent', 'absent', 'absent']
     }
 
     def "scope=all returns the source section AND both hub-DB sections AND the schedule"() {
@@ -898,6 +919,35 @@ class ToolBackupSpec extends ToolSpecBase {
         r.success == false
         r.error == 'Wrong password'
         r.note.contains('cloudBackupPassword if the backup has one')
+        r.note.startsWith('Nothing was restored')
+        !r.containsKey('restoredParts')
+    }
+
+    @spock.lang.Unroll
+    def "a failed #kind restore names the parts the hub reports as restored"() {
+        given:
+        enableWrite()
+        def answer = { params -> '{"success":false,"message":"Restore failed","database":true,"zigbee":false,"zwave":false,"fileManager":true}' }
+        hubGet.register('/hub2/restoreCloudBackup', answer)
+        hubGet.register('/hub2/restoreFullLocalBackup', answer)
+        script.metaClass._probeUrl = { String u, long cap -> [size: 4L] }
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> ([0x1f, 0x8b, 8, 0] as byte[]) }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> [success: true] }
+
+        when:
+        def r = script.toolRestoreItemBackup(args + [confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'Restore failed'
+        r.restoredParts == ['database', 'File Manager files']
+        r.note.contains('database, File Manager files')
+        !r.note.contains('Nothing was restored')
+
+        where:
+        kind    | args
+        'cloud' | [scope: 'hub_cloud', path: 'cloud/abc.lzf']
+        'full'  | [scope: 'hub_uploaded', backupUrl: 'https://h/x/full.tar.gz']
     }
 
     def "scope=hub_cloud with path + password succeeds (sends fileName + restorePassword)"() {

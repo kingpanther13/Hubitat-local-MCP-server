@@ -16098,8 +16098,8 @@ def updated() {}
         assert "hubCloudBackups" in cloud or "hubBackupErrors" in cloud, \
             f"scope=hub_cloud missing hubCloudBackups/hubBackupErrors: {sorted(cloud.keys())}"
         for entry in cloud.get("hubCloudBackups") or []:
-            assert entry.get("path") and entry.get("size") is not None, \
-                f"a cloud backup entry must carry its path and size: {entry}"
+            assert entry.get("path") and entry.get("size") is not None and isinstance(entry.get("thisHub"), bool), \
+                f"a cloud backup entry must carry its path, size and thisHub flag: {entry}"
 
         # The default scope=source (code backups) still works unchanged.
         src = self.client.call_tool("hub_manage_backup", {"tool": "hub_list_backups", "args": {}})
