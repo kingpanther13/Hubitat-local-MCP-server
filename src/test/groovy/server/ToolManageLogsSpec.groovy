@@ -3641,7 +3641,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.reply == 'done, reboot hub to restart logging'
         result.note.contains('no new past-log rows until it reboots')
         result.note.contains('hub_reboot(confirm=true)')
-        result.note.contains('at its next read if it has not been read since the last app update or hub restart, otherwise at the next app update or hub restart')
+        result.note.contains('those from before the last app update or hub restart at its next read, if it has not been read since, and the rest at the next app update or hub restart')
         !result.note.contains('unaffected')
 
         and: 'a kept read and a pending one nobody waits on are dropped; one a caller waits on and a device read stay'

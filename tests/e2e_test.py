@@ -17471,7 +17471,8 @@ def updated() {}
         listed = self.client.call_tool("hub_list_files", {"filter": name})
         if any(f.get("name") == name for f in listed["files"]):
             saved = self.client.call_tool("hub_read_file", {"fileName": name, "length": 60000})
-            assert saved.get("hasMore") is not True, f"{name} is too long to put back, so it was not touched: {saved.get('totalLength')}"
+            assert saved.get("hasMore") is False and isinstance(saved.get("content"), str), \
+                f"{name} was not read whole, so it was not touched: {redact_hub_payload(saved, 'saved')}"
         copies = []
         try:
             copies.append(self.client.call_tool("hub_write_file", {"fileName": name, "content": foreign, "confirm": True}).get("backupFile"))
