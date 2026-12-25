@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * and lets AI assistants control devices and create automations.
  *
- * Version: 6.2.0 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.2.1 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -11664,7 +11664,7 @@ private void _requireUiNavigationValid(Integer appId, String action, Map schema,
  *       string after the next updateRule click (looks correct in storage
  *       but downstream readers expecting List get a String). The native UI
  *       uses JSON-array exclusively for any <select multiple> element
- *       (appUI.js:579 `JSON.stringify($(this).val())`), so matching that is
+ *       (appUI.js `JSON.stringify($(this).val())`), so matching that is
  *       the canonical path.
  *
  * Omitting the .multiple=true sidecar on capability.* silently flips the
@@ -11860,7 +11860,7 @@ private Map _rmForceDeleteApp(Integer appId) {
 
 
 def currentVersion() {
-    return "6.2.0"
+    return "6.2.1"
 }
 
 
@@ -12179,7 +12179,7 @@ The destructive/confirm-tier write tools require these steps (ordinary writes ne
 **hub_call_zwave (action=repair_start)** - 5-30 min duration, Z-Wave devices may be unresponsive. Best during off-peak hours. exclusion_start and node_remove unpair/disrupt devices (confirm=true).
 Only run Z-Wave radio operations when the user explicitly asks for them.
 
-**hub_call_destructive_ops** - IRREVERSIBLE / DISRUPTIVE, by `target`. target=zwave|zigbee|matter: reset unpairs EVERY device on that radio; a Z-Wave or Zigbee firmware flash can brick hardware if interrupted. target=thread: reset erases the hub's Thread network (the only Thread action here); its Thread devices must be re-paired. target=network: disconnect_wifi/disconnect_ethernet drop that link (the hub may go unreachable). target=cloud: disable severs Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features until enable restores them. Backup <24h, explicit target+action+confirm=true, never power-cycle during a flash.
+**hub_call_destructive_ops** - IRREVERSIBLE / DISRUPTIVE, by `target`. target=zwave|zigbee|matter: reset unpairs EVERY device on that radio; a Z-Wave or Zigbee firmware flash can brick hardware if interrupted. target=thread: reset erases the hub's Thread network (the only Thread action here); its Thread devices must be re-paired. target=network: disconnect_wifi/disconnect_ethernet drop that link (the hub may go unreachable). target=cloud: disable severs Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features until enable restores them. Backup <24h, explicit target+action+confirm=true, never power-cycle during a flash. An action the hub does not carry out returns success:false with the hub's answer; hub_get_radio_details shows the radio's state.
 
 **hub_delete_device** - MOST DESTRUCTIVE, NO UNDO. For ghost/orphaned devices, stale DB records, stuck virtual devices.
 - Use hub_get_device to verify correct device

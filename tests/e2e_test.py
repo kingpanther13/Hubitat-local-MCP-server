@@ -4075,7 +4075,8 @@ class TestRunner:
         # reset wipes a network and a firmware flash can brick hardware; the network target
         # (disconnect_wifi/disconnect_ethernet) and the cloud target (disable) would sever the test
         # hub's own connectivity / cloud MCP endpoint -- so NONE of those live actions are exercised
-        # here (they are manual-only; see tests/BAT-v2.md). Assert only refusals made before any hub call. First, the
+        # here (see tests/BAT-v2.md; the ephemeral lane's radio-less hub runs the refusals in the next
+        # test). Assert only refusals made before any hub call. First, the
         # radio reset WITHOUT confirm is refused. confirm is a REQUIRED schema param, so the refusal
         # surfaces as an isError result ("Missing required parameter: confirm") that call_tool raises,
         # OR a raised McpError/-32602 -- accept either. Nothing is ever actually reset.
@@ -4120,6 +4121,30 @@ class TestRunner:
         # The Thread network reset is refused by the same gate before anything is erased.
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "thread", "action": "reset", "confirm": False},
                                   "SAFETY CHECK FAILED")
+
+    @test("diagnostics", ephemeral_only=True)
+    def test_radio_ops_report_the_hubs_refusal(self) -> None:
+        """A Z-Wave reset and a device firmware abort the hub does not carry out are reported as
+        failed, with the hub's answer. A Zigbee firmware update the hub does not offer is refused
+        before anything is sent.
+        Ephemeral lane only: its hub has no radios, so nothing is reset or flashed. On a hub with
+        a radio a confirmed reset unpairs every device, and a hub that supports the Zigbee update
+        would flash its radio."""
+        def refused(args: dict) -> dict:
+            return self.client.call_tool_failure("hub_manage_destructive_ops", {
+                "tool": "hub_call_destructive_ops", "args": {**args, "confirm": True}})
+
+        reset = refused({"target": "zwave", "action": "reset"})
+        assert reset.get("response") is False and "zwave reset failed" in str(reset.get("error")), \
+            f"a Z-Wave reset the hub answered false to was not reported as failed: {reset}"
+        abort = refused({"target": "zwave", "action": "device_firmware_abort", "nodeId": "5"})
+        assert (abort.get("response") or {}).get("success") is False and str(abort.get("error")).startswith("Abort failed: "), \
+            f"a firmware abort the hub refused was not reported as failed: {abort}"
+        flash = refused({"target": "zigbee", "action": "zigbee_firmware"})
+        assert str(flash.get("error")).startswith("Not started: ") and "Nothing was changed." in str(flash.get("error")), \
+            f"a Zigbee firmware update on a hub without a Zigbee radio was not refused before sending: {flash}"
+        print("    RADIO_OPS the hub's refusals of a reset and a firmware abort are reported as failures; "
+              "a Zigbee update the hub does not offer is refused before sending")
 
     @test("native_apps")
     def test_set_native_app_guide_meta_call_via_gateway(self) -> None:

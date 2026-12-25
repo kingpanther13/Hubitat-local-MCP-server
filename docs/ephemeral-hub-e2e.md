@@ -219,8 +219,10 @@ session. It then reads `hub_get_info` with health alerts once and masks the hub'
 value is written into the workflow source, because the runner prints step scripts to the public
 log. Uploaded logs bypass log masking, so the job replaces the same values in them before upload.
 
-`E2E_LANE=ephemeral` changes what the scripts print and registers the tests marked `ephemeral_only`,
-which hold a live token that only this lane scrubs from its logs. The suite labels the hub "ephemeral test
+`E2E_LANE=ephemeral` changes what the scripts print and registers the tests marked `ephemeral_only`.
+A test carries that mark when it holds a live token that only this lane scrubs from its logs, when
+the shared test hub answers too slowly for it, or when it is safe only on a hub with no radios (a
+confirmed radio reset). The suite labels the hub "ephemeral test
 hub", prints health alerts as counts, and drops `localIP`, `hubData`, `hubUID`, `zigbeeId` and the
 network block from failure messages. A stream filter also removes MAC addresses, tunnel hostnames
 and the identity values read at startup from every line. Apart from the `ephemeral_only` tests,

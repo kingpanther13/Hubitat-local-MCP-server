@@ -278,17 +278,58 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.warning?.toLowerCase()?.contains('unresponsive')
     }
 
-    def "hub_call_destructive_ops reset zwave hits /hub/zwave/resetJson with an irreversible warning"() {
+    // Answers hubs gave on 2.5.3.161: Z-Wave true with the radio on and false on a hub with no
+    // Z-Wave radio; Zigbee and Matter {"success":true}.
+    def "hub_call_destructive_ops reset #target reports the hub's answer #answer"() {
         given:
         enableWrite()   // recent backup so requireDestructiveConfirm passes
-        // The Z-Wave page needs a JSON answer and ignores its content; the real body is not captured.
-        hubGet.register('/hub/zwave/resetJson') { p -> '{"success":true}' }
+        hubGet.register(path) { p -> answer }
         when:
-        def r = script.toolCallDestructiveOps([target: 'zwave', action: 'reset', confirm: true])
+        def r = script.toolCallDestructiveOps([target: target, action: 'reset', confirm: true])
         then:
-        r.success == true
-        r.target == 'zwave'
-        r.warning?.toLowerCase()?.contains('irreversible')
+        r.success == ok
+        r.target == target
+        r.response == new JsonSlurper().parseText(answer)
+        if (ok) {
+            assert r.warning.toLowerCase().contains('irreversible')
+        } else {
+            assert r.error == "The hub reported that the ${target} reset failed."
+            assert r.note == "hub_get_radio_details(radio='${target}') shows whether the radio is enabled and which devices are still paired."
+            assert !r.containsKey('message') && !r.containsKey('warning')
+        }
+        where:
+        target   | path                   | answer             | ok
+        'zwave'  | '/hub/zwave/resetJson' | 'true'             | true
+        'zwave'  | '/hub/zwave/resetJson' | 'false'            | false
+        'zigbee' | '/hub/zigbee/reset'    | '{"success":true}' | true
+        'matter' | '/hub/matter/reset'    | '{"success":true}' | true
+    }
+
+    def "hub_call_destructive_ops reset refuses an unknown target before any hub call"() {
+        given:
+        enableWrite()
+        when:
+        script.toolCallDestructiveOps([target: 'bogus', action: 'reset', confirm: true])
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "Unknown target 'bogus'. Valid: zwave, zigbee, matter, thread, network, cloud."
+        hubGet.calls.isEmpty()
+    }
+
+    def "a Z-Wave reset the hub answers false to is an isError result through dispatch (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        hubGet.register('/hub/zwave/resetJson') { p -> 'false' }
+        when:
+        def response = mcpDriver.callTool('hub_call_destructive_ops', [target: 'zwave', action: 'reset', confirm: true])
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).success == false
+        mcpDriver.parseInner(response).response == false
+        where:
+        useGateways << [true, false]
     }
 
     // ---- target=network (disconnect) + target=cloud (disable/enable) ----
@@ -481,15 +522,15 @@ class RadioGatewaySpec extends ToolSpecBase {
         outcome == null || r.note.startsWith("The outcome is unknown. Read hub_get_radio_details(radio='${target}') before repeating it.")
         !r.toString().contains('Internal error')
 
-        where: 'the Z-Wave and Matter pages need JSON; the Zigbee page ignores the answer (reply bodies not captured live)'
+        where: 'only true (Z-Wave) or {"success":true} counts as done, the answers captured on 2.5.3.161'
         target   | path                  | label                 | reply                                        | ok    | outcome   | error
         'zwave'  | '/hub/zwave/resetJson' | 'a text answer'      | 'Internal error'                             | false | 'unknown' | "The hub's answer to the zwave reset was not recognised."
         'zwave'  | '/hub/zwave/resetJson' | 'no answer'          | ''                                           | false | 'unknown' | "The hub's answer to the zwave reset was empty."
         'zwave'  | '/hub/zwave/resetJson' | 'a JSON list'        | '[1]'                                        | false | 'unknown' | "The hub's answer to the zwave reset was not recognised."
-        'matter' | '/hub/matter/reset'    | 'a JSON refusal'     | '{"success":false,"error":"Matter is off"}' | false | null      | 'The hub did not accept the matter reset: Matter is off'
+        'matter' | '/hub/matter/reset'    | 'a JSON refusal'     | '{"success":false,"error":"Matter is off"}' | false | null      | 'The hub reported that the matter reset failed: Matter is off'
         'matter' | '/hub/matter/reset'    | 'a text answer'      | 'Internal error'                             | false | 'unknown' | "The hub's answer to the matter reset was not recognised."
-        'zigbee' | '/hub/zigbee/reset'    | 'a text answer'      | 'ok'                                         | true  | null      | null
-        'zigbee' | '/hub/zigbee/reset'    | 'a JSON refusal'     | '{"success":false,"message":"busy"}'        | false | null      | 'The hub did not accept the zigbee reset: busy'
+        'zigbee' | '/hub/zigbee/reset'    | 'a text answer'      | 'ok'                                         | false | 'unknown' | "The hub's answer to the zigbee reset was not recognised."
+        'zigbee' | '/hub/zigbee/reset'    | 'a JSON refusal'     | '{"success":false,"message":"busy"}'        | false | null      | 'The hub reported that the zigbee reset failed: busy'
     }
 
     def "device_firmware_abort reads {success} as the Z-Wave page does: #label"() {
@@ -510,7 +551,7 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         where:
         label            | reply                                                   | ok    | text
-        'a refusal'      | [success: false, message: 'No update in progress']      | false | 'The hub did not abort the firmware update: No update in progress'
+        'a refusal'      | [success: false, message: 'No update in progress']      | false | 'Abort failed: No update in progress'
         'a success'      | [success: true, progress: [status: 'Aborted']]         | true  | 'Aborted'
         'no status'      | [success: true]                                        | true  | 'Firmware update aborted for node 12.'
     }
@@ -772,7 +813,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         where:
         label            | args                                                          | error
         'a GET reset'    | [target: 'zwave', action: 'reset']                            | "The hub's answer to the zwave reset was not recognised."
-        'a POST abort'   | [target: 'zwave', action: 'device_firmware_abort', nodeId: '5'] | 'The hub did not abort the firmware update: it answered with a web page'
+        'a POST abort'   | [target: 'zwave', action: 'device_firmware_abort', nodeId: '5'] | 'Abort failed: it answered with a web page'
     }
 
     def "hub_call_zwave node_ping refuses a nodeId that is not a decimal node number before any hub call: #nodeId"() {
@@ -899,12 +940,15 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "a hub fault on a destructive reset returns success:false (no fabricated 'unpaired')"() {
         given:
         enableWrite()
-        // /hub/zwave/resetJson not registered -> throws -> success:false.
+        // A hub whose Z-Wave radio is turned off answers the reset with HTTP 500.
+        hubGet.register('/hub/zwave/resetJson') { p -> throw new FakeHttpException(500) }
         when:
         def r = script.toolCallDestructiveOps([target: 'zwave', action: 'reset', confirm: true])
 
         then:
         r.success == false
+        r.error.contains('HTTP 500')
+        r.note.startsWith('The outcome is unknown: read the state (hub_get_radio_details')
     }
 
     // ---- POST-path verification (verb + path + body shape) ----

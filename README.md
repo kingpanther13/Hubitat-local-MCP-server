@@ -1038,6 +1038,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.1** - docs: bot findings are answered before a PR is marked ready; no waiting on CodeRabbit's review limit; fix: destructive radio operations report the hub's answer; hub UI reference scripts refreshed for firmware 2.5.3.161. PRs: [#687](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/687), [#686](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/686)
 - **v6.2.0** - ci: run the jvm hub's tests on an external hub host, with the provider as fallback; feat: hide the legacy custom rule engine by default, with an opt-in read-only mode. PRs: [#684](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/684), [#682](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/682)
 - **v6.1.5** - fix: one source reader for apps, drivers and libraries, and file and dashboard tools that no longer lose data or settings (#561). PRs: [#670](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/670)
 - **v6.1.4** - docs: a secret an app prints itself is the app's to fix, not a masking finding; feat: Visual Rules tools use the hub's own rule document. PRs: [#680](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/680), [#673](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/673)

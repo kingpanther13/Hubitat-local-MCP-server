@@ -3231,13 +3231,13 @@ def toolCallDestructiveOps(args) {
         requireDestructiveConfirm(_confirmFlag(args.confirm))
 
         String guide = "See hub_get_tool_guide(section='hub_admin_write_destructive')."
-        Closure refused = { String what, r, String note ->
+        Closure refused = { String what, r, String note, String lead = null ->
             // A login or error page is neither echoed nor returned (the log keeps its start); short text is the hub's own words.
             String text = r instanceof Map ? (r._unparseable ? r.message?.toString() : null) : r?.toString()
             boolean page = text != null && (text =~ /<[^>]+>/)
             if (page) mcpLog("warn", "hub-admin", "hub_call_destructive_ops ${target}/${action}: the hub answered ${text.take(200)}")
             [success: false, target: target, action: action,
-             error: "The hub did not ${what}: ${page ? 'it answered with a web page' : r != null && !(r instanceof Map) ? "it answered ${text.take(200)}" : _radioReason(r)}",
+             error: "${lead ?: "The hub did not ${what}"}: ${page ? 'it answered with a web page' : r != null && !(r instanceof Map) ? "it answered ${text.take(200)}" : _radioReason(r)}",
              note: note, response: r instanceof Map && !page ? r : null]
         }
         // An answer that is neither an acceptance nor a refusal: the hub may have acted, so it is not called a refusal.
@@ -3253,13 +3253,18 @@ def toolCallDestructiveOps(args) {
             switch (action) {
                 case "reset":
                     resp = target == "thread" ? _radioPost("/hub/thread/network/reset", "{}") : _radioGet("/hub/${target}/${target == 'zwave' ? 'resetJson' : 'reset'}")
-                    // At least as strict as the hub's pages: Z-Wave, Matter and Thread need a JSON object that is not a refusal
-                    // (their pages only need JSON), and Zigbee refuses only an explicit refusal (its page ignores the answer).
-                    // Any other Z-Wave, Matter or Thread answer (none, text, a list, a page) leaves the outcome unknown.
-                    if (target != "zigbee" && !(resp instanceof Map && !resp._unparseable)) return unknown("${target} reset", resp, "hub_get_radio_details(radio='${target}')")
-                    if (target == "thread" && _radioRefused(resp)) return [target: target] + _threadRefusal(action, resp, "the Thread network reset")
-                    if (_radioRefused(resp instanceof Map ? resp : null)) {
-                        return refused("accept the ${target} reset", resp, "Read hub_get_radio_details(radio='${target}') before repeating it. ${guide}")
+                    // Z-Wave answers a bare true or false, Zigbee and Matter {success}. Thread's success answer was never
+                    // captured, so any JSON that is not a refusal counts. Any other answer leaves the outcome unknown.
+                    boolean json = resp instanceof Map && !resp._unparseable
+                    boolean accepted = target == "thread" ? json && !_radioRefused(resp) : resp == true || (json && resp.success == true)
+                    if (!accepted) {
+                        if (target == "thread" && json) return [target: target] + _threadRefusal(action, resp, "the Thread network reset")
+                        if (resp == false || (json && _radioRefused(resp))) {
+                            mcpLog("warn", "hub-admin", "${target} reset via MCP: the hub answered ${resp}")
+                            return [success: false, target: target, action: action, error: "The hub reported that the ${target} reset failed${json ? ': ' + _radioReason(resp) : '.'}",
+                                    note: "hub_get_radio_details(radio='${target}') shows whether the radio is enabled and which devices are still paired.", response: resp]
+                        }
+                        return unknown("${target} reset", resp, "hub_get_radio_details(radio='${target}')")
                     }
                     mcpLog("warn", "hub-admin", "DESTRUCTIVE: ${target} reset via MCP")
                     String radioName = [zwave: "Z-Wave", zigbee: "Zigbee", matter: "Matter", thread: "Thread network"][target]
@@ -3289,7 +3294,11 @@ def toolCallDestructiveOps(args) {
                 case "device_firmware_batch_abort":
                     boolean one = action == "device_firmware_abort"
                     resp = _radioPost("/hub/zwave/deviceFirmware/" + (one ? "abort" : "abortBatch"), one ? groovy.json.JsonOutput.toJson([nodeId: node]) : "{}")
-                    if (_radioRefused(resp, true)) return refused("abort the firmware update", resp, guide)
+                    if (_radioRefused(resp, true)) {
+                        if (!one) return refused("abort the firmware update", resp, guide)
+                        return refused("abort the firmware update", resp,
+                            "hub_get_radio_details(radio='zwave', includeFirmware=true, nodeId='${node}') shows the radio's state and the node's firmware progress.", "Abort failed")
+                    }
                     def st = one ? resp.progress : resp.batch
                     return [success: true, target: target, action: action,
                             message: (st instanceof Map && st.status) ? st.status.toString() : (one ? "Firmware update aborted for node ${node}." : "Stopping the batch firmware update."),
