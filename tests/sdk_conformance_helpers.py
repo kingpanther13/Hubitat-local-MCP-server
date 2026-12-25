@@ -297,12 +297,12 @@ async def read_native_document_sections(
         last_identity = None
         cursor, seen_cursors = "", set()
         while True:
-            result = await fetch(section, cursor, 50)
+            result = await fetch(section, cursor, 100)
             assert isinstance(result, dict), "Native section page is not an object"
             page = result.get("page")
             assert isinstance(page, dict), "Native section page metadata is missing"
             assert type(page.get("offset")) is int and page["offset"] == offset, "Native page offset differs"
-            assert type(page.get("limit")) is int and page["limit"] == 50, "Native page limit differs"
+            assert type(page.get("limit")) is int and page["limit"] == 100, "Native page limit differs"
             page_total = page.get("total")
             assert type(page_total) is int and page_total >= 0, "Native page total is invalid"
             page_revision = page.get("revision")
@@ -326,7 +326,7 @@ async def read_native_document_sections(
                 assert identities == sorted(identities), "Native section page order differs"
                 assert last_identity is None or last_identity < identities[0], "Native section page order regressed"
                 last_identity = identities[-1]
-            assert len(rows) <= 50 and offset + len(rows) <= total, "Native page exceeds declared bounds"
+            assert len(rows) <= 100 and offset + len(rows) <= total, "Native page exceeds declared bounds"
             if section == "conditions":
                 merged.update(rows)
             else:

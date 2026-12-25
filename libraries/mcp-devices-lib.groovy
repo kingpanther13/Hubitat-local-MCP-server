@@ -3975,8 +3975,8 @@ def toolDeleteDevice(args) {
         }
     }
 
-    // Step 5: Check if any MCP rules reference this device
-    try {
+    // Step 5: Check if any legacy MCP rules reference this device
+    if (_legacyEngineShown()) try {
         def childApps = getChildApps()
         def referencingRules = []
         // Recursive search for device ID references without serializing to JSON
@@ -4066,9 +4066,9 @@ def toolCallDeviceSwap(args) {
     boolean reviewOnly = args?.review == true
     if (!reviewOnly) {
         try {
-            requireDestructiveConfirm(args?.confirm as Boolean)
+            requireDestructiveConfirm(args?.confirm)
         } catch (IllegalArgumentException e) {
-            if (args?.confirm as Boolean) throw e
+            if (args?.confirm == true) throw e
             throw new IllegalArgumentException("${e.message} Or pass review: true to preview the swap without changing anything.".toString())
         }
     }

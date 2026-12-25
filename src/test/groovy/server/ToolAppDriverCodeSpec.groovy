@@ -2119,7 +2119,28 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         ex.message.contains("own OAuth")
     }
 
-    def "hub_update_app self-OAuth guard catches the Apps Code CLASS id, not just the instance id"() {
+    @spock.lang.Unroll
+    def "hub_update_app refuses an OAuth change when its own class id cannot be resolved: #why"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/userAppTypes') { params -> answer() }
+
+        when:
+        script.toolUpdateAppCode([appId: '42', oauth: [enabled: true, clientId: 'c', clientSecret: 's'], confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('OAuth settings were not changed')
+        !hubGet.calls.any { it.path.contains('updateOAuth') }
+
+        where:
+        why                       | answer
+        'the list read fails'     | { -> throw new RuntimeException('timeout') }
+        'the app code is renamed' | { -> '[{"id":178,"namespace":"mcp","name":"Renamed"}]' }
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_app self-OAuth guard catches the Apps Code CLASS id written as '#appId', not just the instance id"() {
         // OAuth targets the Apps Code CLASS id (178 here), which differs from app.id (instance 1).
         // The REAL _resolveSelfAppClassId resolves it from /hub2/userAppTypes -- an instance-id-only
         // guard would miss this and let a self-OAuth (which would break the live /mcp token) through.
@@ -2128,11 +2149,14 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         hubGet.register('/hub2/userAppTypes') { params -> '[{"id":178,"namespace":"mcp","name":"MCP Rule Server"}]' }
 
         when:
-        script.toolUpdateAppCode([appId: '178', oauth: [enabled: true], confirm: true])
+        script.toolUpdateAppCode([appId: appId, oauth: [enabled: true], confirm: true])
 
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains("own OAuth")
+
+        where: 'the hub reads a padded id as the same app'
+        appId << ['178', '0178', 178]
     }
 
     def "hub_update_app updates source AND enables OAuth in one call"() {
