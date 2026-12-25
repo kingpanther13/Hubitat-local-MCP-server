@@ -13415,6 +13415,11 @@ def updated() {}
         assert ran.get("success") is True and ran.get("rmAction") == "ruleBuilderRun", ran
         dark = self._wait_attribute(switch_id, "switch", "off", timeoutMs=8000)
         assert dark.get("converged") is True, f"the Visual Rule's actions did not turn the switch off: {dark}"
+        # The hub answers success:true for a paused rule's run too and runs nothing, so the tool refuses it.
+        self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": "pause"})
+        held = self.client.call_tool_failure("hub_call_rule", {"ruleId": int(rule_id), "action": "actions"})
+        assert held.get("paused") is True and "is paused" in str(held.get("error")), held
+        self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": "resume"})
 
     def _check_visual_rule_health(self, rule_id: Any) -> None:
         # hub_get_rule reports a Visual Rule's engine-native verdict instead of refusing it.

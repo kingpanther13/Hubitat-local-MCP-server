@@ -177,7 +177,8 @@ abstract class VisualRuleSpecBase extends ToolSpecBase {
 
     /** The one refusal of a 1.0 rule. */
     protected static boolean isClassicRefusal(Object text, int id) {
-        text.contains("${id} ") && text.contains('Visual Rule Builder 1.0 rule') && text.contains('Migrate a 1.0 rule page')
+        text.contains("${id} ") && text.contains('Visual Rule Builder 1.0 rule') && text.contains('Migrate a 1.0 rule page') &&
+            text.contains("delete it on the hub's Apps page")
     }
 
     protected List<String> warnings() {

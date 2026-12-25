@@ -1347,6 +1347,36 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "action=actions on a Visual Rule that is #label #outcome"() {
+        given: 'the hub answers success:true to every run request, whether or not the rule runs'
+        appTypes[172] = 'Visual Rule Builder 2.0'
+        hubGet.register('/app/ruleBuilderJson/172') { params -> '{}' }
+        hubGet.register('/app/ruleBuilder20Json/172') { params ->
+            if (state == null) throw new IOException('read timed out')
+            JsonOutput.toJson([name: 'Porch', rulePaused: false, ruleJson: '', validationErrors: []] + state)
+        }
+        hubGet.register('/app/ruleBuilderRun/172') { params -> '{"success":true}' }
+
+        when:
+        def result = script.toolRunRmRule([ruleId: 172, action: 'actions'])
+
+        then:
+        result.success == runs
+        result.dispatched == (runs ? null : false)
+        result.paused == (label == 'paused' ? true : null)
+        (result.error ?: result.note ?: '').contains(text)
+        hubGet.calls*.path.count { it == '/app/ruleBuilderRun/172' } == (runs ? 1 : 0)
+
+        where:
+        label                        | state                                                                                  | runs  | text
+        'paused'                     | [rulePaused: true, runtimeGraph: [:]]                                                  | false | 'is paused, and the hub does not run'
+        'never saved'                | [runtimeGraph: null, validationErrors: ['Rule JSON is empty']]                         | false | 'is not active (Rule JSON is empty)'
+        'active with a lost device'  | [runtimeGraph: [:], validationErrors: ["Node 'a1' references missing device '9'"]]     | true  | ''
+        'unreadable'                 | null                                                                                   | true  | 'could not be read (read timed out)'
+        outcome = runs ? 'is run' : 'is refused before the run request'
+    }
+
+    @spock.lang.Unroll
     def "action=#action naming a Visual Rule Builder 1.0 rule is refused before anything runs (#ruleId, useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways

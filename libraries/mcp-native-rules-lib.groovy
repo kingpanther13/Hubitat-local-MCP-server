@@ -1964,7 +1964,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         // populated graphDocument. The key keeps its name so existing backups still restore.
         def doc = vrb.definition
         snapshot.vrbRuleJson = (doc instanceof Map && doc.nodes instanceof List && !doc.nodes.isEmpty()) ?
-                groovy.json.JsonOutput.toJson(doc) : vrb.ruleJson?.toString()
+                _vrbText(doc) : vrb.ruleJson?.toString()
         // A rule that was never saved is a legitimate thing to delete, so this is a marker rather than a
         // refusal: it lets restore say the rule had no document instead of blaming the snapshot's age.
         if (!snapshot.vrbRuleJson) {
@@ -2048,7 +2048,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     else if (snapshot.vrbRefusal instanceof List) {
         scope = "This backup cannot restore rule ${ruleId} as it is: the hub already refuses its document (${snapshot.vrbRefusal.join('; ')}). " +
                 "Correct the document first: read vrbRuleJson in ${fileName} with hub_read_file and send the corrected document with hub_set_visual_rule."
-    } else if (snapshot.vrbRefusal) scope += " The hub could not check its document (it checks none on a disabled rule), so the restore may still be refused."
+    } else if (snapshot.vrbRefusal) scope += " The hub could not check its document${snapshot.configJson?.app?.disabled == true ? ' (it checks none on a disabled rule)' : ''}, so the restore may still be refused."
     Map reply = (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
         (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
         (snapshot.nativeExportSkipped ? [nativeExportSkipped: snapshot.nativeExportSkipped] : [:]) +

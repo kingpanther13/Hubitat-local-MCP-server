@@ -70,7 +70,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         then:
         result.backupKey.startsWith('rm-rule_31_')
         result.rollbackScope.startsWith('Restoring this baseline returns rule 31 to its state at')
-        result.rollbackScope.contains('The hub could not check its document') == disabled
+        result.rollbackScope.contains('The hub could not check its document (it checks none on a disabled rule)') == disabled
         backupIndex[result.backupKey].type == 'rm-rule'
         backupIndex[result.backupKey].appLabel == 'Hall'
         with(uploads[0]) {
