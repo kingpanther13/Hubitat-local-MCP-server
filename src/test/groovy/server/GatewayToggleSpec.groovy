@@ -372,6 +372,7 @@ class GatewayToggleSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = false
         settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         def names = script.getToolDefinitions()*.name as Set
@@ -398,6 +399,7 @@ class GatewayToggleSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = true
         settingsMap.enableCustomRuleEngine = false  // customEngineMode = readonly
+        settingsMap.enableCustomRuleReadOnly = true
 
         when:
         def tools = script.getToolDefinitions()

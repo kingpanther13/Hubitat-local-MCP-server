@@ -340,7 +340,7 @@ def toolGetVisualRule(args) {
 }
 
 def toolSetVisualRule(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     String name = args?.name?.toString()?.trim()
     Map doc = args?.definition != null ? _vrbDocument(args.definition) : null
     // Compact: the hub stores the text as sent and caps it at 100,000 bytes.

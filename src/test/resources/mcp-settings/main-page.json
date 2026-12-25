@@ -93,6 +93,13 @@
       "defaultValue": false
      },
      {
+      "name": "enableCustomRuleReadOnly",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     },
+     {
       "name": "useGateways",
       "type": "bool",
       "multiple": false,

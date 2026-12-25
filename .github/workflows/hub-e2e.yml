@@ -928,8 +928,8 @@ jobs:
 
       - name: Configure test environment (enable toggles)
         if: steps.gate.outputs.available == 'true'
-        # Enables Developer Mode through the standing watchdog if needed, verifies it, then enables
-        # the legacy engine and gateway mode.
+        # Enables Developer Mode through the standing watchdog if needed, verifies it, then turns
+        # the legacy rule engine off and gateway mode on.
         run: bash .github/scripts/mcp_setup_env.sh
 
       - name: Run E2E tests

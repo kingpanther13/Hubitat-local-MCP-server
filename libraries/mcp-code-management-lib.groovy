@@ -1981,7 +1981,8 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
         result = [success: true, appId: args.appId.toString(), message: "OAuth settings updated (no source change)."]
     }
 
-    def oauthRes = _updateAppOAuth(args.appId, args.oauth)
+    // As a number: the hub reads "0163" as 163, so a padded id would pass the own-app check as text.
+    def oauthRes = _updateAppOAuth(args.appId.toString().toInteger(), args.oauth)
     result.oauth = oauthRes
     if (oauthRes.success != true) {
         result.success = false
@@ -2026,6 +2027,9 @@ private Map _updateAppOAuth(appId, oauth) {
             isSelf = true
         } else {
             def selfClassId = _resolveSelfAppClassId()
+            if (selfClassId == null && !settings.enableDeveloperMode) {
+                throw new IllegalArgumentException("hub_update_app cannot verify that appId ${appId} is not the MCP server's own app: the server's Apps Code class id could not be resolved. The OAuth settings were not changed. Retry when the app-code list is available.")
+            }
             if (selfClassId != null && appId?.toString() == selfClassId.toString()) isSelf = true
         }
         if (isSelf && !settings.enableDeveloperMode) {

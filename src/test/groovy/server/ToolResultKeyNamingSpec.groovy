@@ -137,7 +137,7 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
         def tools = script.getAllToolDefinitions()
         keys.addAll(tools*.name)
         keys.addAll(script.getGatewayConfig().keySet()*.toString())
-        keys.addAll(script.getToolGuideSections().keySet()*.toString())
+        keys.addAll(script._servedGuideSections().keySet()*.toString())
         script.getToolGuideSubSections().values().each { keys.addAll(it.keySet()*.toString()) }
         keys.addAll(script._appTypeRegistry().keySet()*.toString())
         tools.each { enumValues(it.inputSchema, keys) }
@@ -147,6 +147,9 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
     }
 
     def "every tool result key the server or its libraries write is camelCase"() {
+        given:
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         Set<String> ok = allowed()
         List<String> offenders = sources().collectMany { nonCamelKeys(it.name, parseable(it)) }

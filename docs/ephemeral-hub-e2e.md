@@ -1,8 +1,8 @@
 # Ephemeral hub E2E
 
 The ephemeral lane runs the full `tests/e2e_test.py` registry and then
-`tests/sdk_conformance_test.py` against a disposable test hub. An external workflow boots that hub
-for one run and ends it when the run completes. The lane runs on every pull request, forks
+`tests/sdk_conformance_test.py` against a disposable test hub. An external host boots that hub for one
+run, runs both scripts next to it and deletes it when they end. The lane runs on every pull request, forks
 included, on pushes to `main`, and on manual dispatch of a branch. It has no label gate of its
 own; a first-time contributor's hub waits for an [approval](#first-time-contributors). `e2e:skip` holds only the physical-hub lane. Docs-only PRs and
 verified dependency-only bot PRs skip it.
@@ -46,11 +46,12 @@ re-run by hand.
 
 ## Hub kinds
 
-The provider offers two kinds of hub, one matrix job per kind:
+There are two kinds of hub, one matrix job per kind:
 
-- `jvm` is a lighter hub that finishes in about ten minutes. Every automatic run (PRs, pushes to
-  `main`) tests it.
-- `os` boots the hub's own OS image on an ARM runner. It is paused in automatic runs: GitHub's
+- `jvm` is a lighter hub. Every automatic run (PRs, pushes to `main`) tests it. The hub host runs up
+  to four at once; further runs wait for a free one.
+- `os` boots the hub's own OS image on an ARM runner, through a separate [external
+  workflow](#the-provider). It is paused in automatic runs: GitHub's
   ARM runner pool now includes Neoverse-V3 machines, which cannot run 32-bit ARM programs, so
   its hub fails to boot on a share of runs. A manual dispatch of `hub-e2e-ephemeral.yml` or
   `hub-e2e-ephemeral-beta.yml` with `include_os` tests it alongside `jvm`.
@@ -66,30 +67,27 @@ requested, or a hub boots that no test job uses.
 ## Two workflows
 
 - `.github/workflows/hub-e2e-ephemeral.yml` ("Hub E2E (ephemeral test hub)") is the test
-  workflow. It runs on `pull_request`, push and dispatch, holds no secrets in the job that runs
-  the head's code, and is the only place in this repository's Actions where PR code runs.
+  workflow. It runs on `pull_request`, push and dispatch and holds no secrets in its `e2e` job, the
+  only job in this repository's Actions that can run the head's code.
 - `.github/workflows/hub-e2e-ephemeral-request.yml` ("Hub E2E (ephemeral test hub) request") is
-  the trusted side for pull requests. It runs on `pull_request_target`, checks out the base branch
-  only, and never decrypts anything.
+  the trusted side for pull requests. It runs on `pull_request_target` and checks out the base branch
+  only.
 
 The split exists because a `pull_request_target` job runs in the base branch's Actions cache
 scope. A job there that checked out and ran PR code could write a cache entry that `main`'s
 workflows later restore, which CodeQL reports as cache poisoning. Under `pull_request`, PR code
 gets a read-only token, no secrets and its own cache scope.
 
-`.github/scripts/request_ephemeral_hub.sh` holds the steps both sides share: waiting for the
-revision's published release files, finding the test run, fetching its public key, dispatching
-the external workflow and downloading the encrypted session.
+`.github/scripts/request_ephemeral_hub.sh` holds the steps both sides share, such as waiting for the
+revision's published release files. `.github/scripts/ephemeral_hub_mailbox.py` asks the hub host for a run.
 
-## How a hub is requested
+## How a run is requested
 
-These steps describe hold mode, where the test run drives the hub. The default
-[provider-run suite](#provider-run-suite) shares steps 1 to 3.
-
-1. The test workflow's `e2e` job generates a throwaway RSA-4096 keypair and uploads only the
-   public key as artifact `ephemeral-hub-public-key-<attempt>-<kind>`.
+1. The test workflow's `e2e` job starts and waits. It also publishes a throwaway public key as artifact
+   `ephemeral-hub-public-key-<attempt>-<kind>`, which marks the run as ready and is used by the
+   [provider](#the-provider).
 2. For a pull request, the request workflow's `gate` job applies the dependency-only bot
-   exemption from `.github/scripts/lane_gate.js`, checks that both secrets are set and skips PRs
+   exemption from `.github/scripts/lane_gate.js`, checks that the secrets are set and skips PRs
    that change no file `.github/scripts/hub_relevant_paths.json` lists for this lane. When the lane should not run, it uploads artifact
    `ephemeral-hub-unavailable` with the reason, once for every kind. Its `approve` job then
    holds a first-time contributor's PR for [approval](#first-time-contributors), and its
@@ -98,19 +96,48 @@ These steps describe hold mode, where the test run drives the hub. The default
 3. For a fork head, the `publish` job publishes its release files once, for every kind, with
    `.github/scripts/publish_fork_bundle.sh`. `request-hub` waits until the revision's files are served. For a pull request it then finds the running
    `pull_request` test run for the same head SHA, waiting up to 10 minutes.
-4. It dispatches the external workflow with the public key, head SHA, head repository, the
-   test run's ID and its kind, and finds that provider run by the run ID and kind in its name. It
-   waits up to 25 minutes for the hub's session and relays it, still encrypted, as artifact
-   `ephemeral-hub-session-<test run id>-<attempt>-<kind>`.
-5. `e2e` waits up to 35 minutes for its own kind's artifact, in its own run or in the request run
-   for its head SHA. A request run that reports the lane unavailable makes `e2e` skip with that reason.
-   A request run that ends without either artifact fails `e2e`. While the default branch has no
+4. `request-hub` opens a mailbox: a small HTTP server behind a temporary Cloudflare tunnel. It creates
+   a git ref, `refs/ci-runner/<time>-<sealed pointer>`, whose name holds the mailbox's address sealed
+   with `EPHEMERAL_HUB_KEY`. The hub host lists those refs over anonymous git, reads the sealed request
+   from the mailbox and answers there: queued, starting, testing, then the results. The ref is
+   deleted at the first answer.
+   While the tests run, their result lines appear in this job's log a few seconds after each test.
+5. The host fetches the head revision, installs its app on a new hub, and runs `tests/e2e_test.py` and
+   `tests/sdk_conformance_test.py` from the same revision next to it. It sends back three files:
+   - `results.json`, with `schema_version`, `kind`, `public_sha`, `public_repo`, `finished_at`, and an
+     `e2e` and an `sdk` object. Each carries `status`, `exit_code`, the counts and `failed_tests`.
+   - `e2e.log` and `sdk.log`, the scrubbed output of the two scripts.
+6. `request-hub` relays them as artifact `ephemeral-hub-results-<test run id>-<attempt>-<kind>`. For a pull
+   request it then posts the host's answer, or the provider run's conclusion, as the head's
+   `Ephemeral e2e verdict (<kind>)` commit status, from base code, and failure when neither ran the suite. The
+   PR's own `e2e` job cannot change that status.
+7. `e2e` waits up to two hours for its own kind's artifact, in its own run or in the request run
+   for its head SHA; a request can wait for a free hub, its run can be
+   started again, and it can move to the provider. A request run that
+   reports the lane unavailable makes `e2e` skip with that reason. A request run that ends without the
+   artifact fails `e2e`. While the default branch has no
    request workflow the lane skips on PRs, because `pull_request_target` always runs the default
    branch's workflows and nothing would request the hub, whatever the PR's base branch.
-6. `e2e` decrypts the session, masks it, reads `hub_get_info` once to mask the hub's identity,
-   checks out the head, runs both scripts and uploads their redacted logs.
+8. `e2e` rejects an artifact with any other entry, prints the logs with workflow commands disabled, writes
+   the counts and failed tests to the step summary, and uploads the files as its results. It passes only
+   when `e2e.status` and `sdk.status` are both `passed`. An SDK leg that did not run fails the job, because
+   conformance may not skip. The job also fails when `results.json` is missing, has another schema version
+   or names another revision or another kind.
 
-There is no teardown call: the hub ends with the test run. To retry one kind on a pull request,
+`request-hub` stays until the results are there. The host ends a run whose mailbox has been gone for
+three minutes, so a cancelled run needs no cleanup of its own.
+
+### When the hub host is away
+
+The suite does not need the internet, so a run on the host goes on while its connection is down, and
+`request-hub` waits for the results, up to an hour in all. When the host lost the run, for example to a restart,
+or could not finish it, `request-hub` asks for it once more.
+
+The [provider](#the-provider) runs the suite only when the host does not take a request within 5 minutes, fails a
+run twice, has no free hub for an hour, or has brought no result after that hour. It returns the same three files.
+A suite that ran and failed is a result and is not run again.
+
+To retry one kind on a pull request,
 re-run that kind's `e2e (ephemeral hub, <kind>)` job in the test run, then right away re-run
 `Request ephemeral hub (<kind>)` in the request run, or its `Fast CI prerequisites` job if that
 run deferred the hubs. The request job pairs with the test run still
@@ -119,56 +146,27 @@ the test run gets no hub: it fails once it sees the request run stay finished. P
 closing and reopening the PR also restarts both workflows. To retry a push or dispatch, use
 **Re-run all jobs**.
 
-## Provider-run suite
+### What the pull request's code can reach
 
-The workflow-level value `EPHEMERAL_RUN_SUITE` selects the mode for every kind. Both workflows
-carry it and must keep it equal. It is `'true'` by default, and `'false'` restores hold mode.
+The head's app is installed on the hub and the head's tests run beside it, each in its own sandbox
+without credentials. Neither has a network. The tests see the test files, an access token for this one
+hub and the hub's `/apps/api/` endpoints, and nothing else.
 
-The shared script receives it as `RUN_SUITE` and the job's matrix kind as `HUB_KIND`, and
-dispatches them as the provider's `run_suite` and `kind` inputs.
+## The provider
 
-With `EPHEMERAL_RUN_SUITE: 'true'`, the provider runs `tests/e2e_test.py` and
-`tests/sdk_conformance_test.py` at the head revision next to the hub, so the suite no longer
-crosses a tunnel. The provider run ends with the suite, and its results artifact
-`ephemeral-hub-results-<provider run id>` appears when it completes. `request-hub` waits up to 40
-minutes for that artifact (five minutes before the first read, then once a minute; a provider run
-that ends without it fails the wait), downloads it and relays it as
-`ephemeral-hub-results-<test run id>-<attempt>-<kind>`. The artifact holds:
+A `jvm` run whose host is away, a manual dispatch with `include_os`, and the [manual beta
+lane](#manual-beta-lane) dispatch an external workflow through `request_ephemeral_hub.sh hub`. `EPHEMERAL_RUN_SUITE` selects how its `os` hub is used. With
+`'true'`, the default, that workflow runs both test scripts next to the hub and returns the same three
+files. With `'false'` it returns the hub's address and token, encrypted to the public key from step 1, as
+artifact `ephemeral-hub-session-<test run id>-<attempt>-<kind>`. `e2e` then decrypts and masks them, checks
+out the head and runs both scripts itself through the hub's tunnel. `e2e` takes whichever artifact arrives.
 
-- `results.json`, with `schema_version`, `kind`, `public_sha`, `public_repo`, `started_at`,
-  `finished_at`, and an `e2e` and an `sdk` object. Each carries `status`, `exit_code`, the
-  counts and `failed_tests`.
-- `e2e.log` and `sdk.log`, the scrubbed output of the two scripts.
+`request-hub` rejects results that hold any other entry or a name outside `[A-Za-z0-9._-]`. It then
+replaces its own secret values in each expected file, because an artifact bypasses log masking.
 
-`request-hub` rejects the artifact when it holds any other entry or a name outside
-`[A-Za-z0-9._-]`. It then replaces its own secret values in each expected file, because an
-artifact bypasses log masking.
-
-With `EPHEMERAL_RUN_SUITE: 'true'`, `request-hub` also posts the provider run's conclusion as the
-head's `Ephemeral e2e verdict (<kind>)` commit status, from base code, after the artifact relay:
-that step waits up to 15 more minutes for the provider run to complete. The verdict is success
-only when the provider run succeeded, failure when it did not complete within that wait, could
-not be read, or was never started while that job ran. The PR's own `e2e` job cannot change that
-status.
-
-The provider run is a separate run in another repository, so cancelling the requesting run, by
-hand or by a later commit, does not stop it. Each `request-hub` job therefore ends with a step that
-runs only on cancellation and cancels the unfinished provider runs it dispatched, found by the
-test run's ID and kind in their names (`request_ephemeral_hub.sh cancel`).
-
-The `e2e` job waits up to 35 minutes for that artifact and applies the same entry check. It prints
-the three logs with workflow commands disabled, writes the counts and failed tests to the step
-summary, and uploads the files as its results. It passes only when `e2e.status` and `sdk.status`
-are both `passed`. An SDK leg that did not run fails the job, because conformance may not skip.
-The job also fails when `results.json` is missing, has another schema version or names another
-revision or another kind. In this mode it does not check out the head, install Python or
-read `hub_get_info`. It still scrubs tunnel hostnames and MAC-shaped values from the files, as the
-session path masks them.
-
-Under the provider-run suite, PR test code runs inside the provider's isolated environment, which
-holds no credentials, and only scrubbed logs come back. The request side still runs base code
-only, and the `e2e` job still holds no secrets. The `e2e` job takes whichever artifact arrives, so
-a PR keeps working while the default branch still requests the other mode.
+The external workflow's run is separate, so cancelling the requesting run does not stop it. Each job that
+dispatches one ends with a step that runs only on cancellation and cancels it, found by the test run's ID
+and kind in its name (`request_ephemeral_hub.sh cancel`).
 
 ## First-time contributors
 
@@ -179,12 +177,12 @@ run, but `pull_request_target` runs regardless of it, so the request workflow ga
 reviewer-protected `e2e-approval` environment otherwise. No hub boots and none of the PR's code
 runs until a maintainer approves both: **Approve workflows to run** on the PR, then **Review
 deployments** on the request run. A request run approved before fast CI is green is deferred and
-resumes by itself, with no second approval. The test run waits 35 minutes for results once its
+resumes by itself, with no second approval. The test run waits two hours for results once its
 own gate has passed, so approve the two together; after a timeout, re-run both jobs as described above. A rejected deployment fails `e2e`.
 
-The hub is disposable and serves only the test run that requested it. The job that runs PR code
+The hub is disposable and serves only the test run that requested it. The `e2e` job
 holds no secrets. Its token can only read this repository's contents and Actions artifacts and
-run status. The two secrets reach only `request-hub`, which never executes PR code. Never add a
+run status. The secrets reach only `request-hub`, which never executes PR code. Never add a
 secret, a write permission or a cache to the `e2e` job, and never check out or run PR code in the
 request workflow.
 
@@ -194,7 +192,7 @@ Under `pull_request` the test workflow comes from the PR's merge commit with the
 so its changes run in-PR. The
 request workflow and the copy of the shared script it runs come from `main`. A dispatch,
 `gh workflow run hub-e2e-ephemeral.yml --ref <branch>`, exercises the branch's test workflow,
-its copy of the shared script and the provider contract through the push/dispatch request job;
+its copy of the shared scripts and the hub host through the push/dispatch request job;
 it never runs `hub-e2e-ephemeral-request.yml`, whose only trigger is `pull_request_target`,
 which always runs `main`'s copy. A change to that file is therefore proven only after it is on `main`, by the
 next PR's run. The same holds for `ephemeral-fast-ci-completed.yml`, `resume_ephemeral_ci.rb` and the
@@ -204,15 +202,18 @@ gate is exercised by its tests and by the first PR and push after it merges.
 
 ## Repository secrets
 
-- `PRIVATE_CI_TOKEN` can dispatch the external workflow, list its runs and download its artifacts.
+- `EPHEMERAL_HUB_KEY` seals the requests for the `jvm` hub and the answers. The hub host holds the same key.
+- `PRIVATE_CI_TOKEN` can dispatch the external workflow, list its runs and download its artifacts. That workflow
+  provides the `os` and beta hubs, and the `jvm` hub when its host is away.
 - `SOFTWARE_HUB_PROVIDER` names the repository (`owner/name`) that hosts that workflow.
 
-When either is empty, the lane prints `Ephemeral hub lane not configured.` and skips without
+When a kind's secrets are empty, the lane prints `Ephemeral hub lane not configured.` and skips without
 failing.
 
 ## Masking
 
-The `e2e` job masks the hub URL, its hostname, the access token and the gate password from the
+The host scrubs the hub's token, addresses and identifiers from the files it returns. When `e2e` drives an
+`os` hub itself, it masks the hub URL, its hostname, the access token and the gate password from the
 session. It then reads `hub_get_info` with health alerts once and masks the hub's `hubUID`,
 `zigbeeId`, `localIP`, every MAC-shaped value and every health-alert message text. No hub
 value is written into the workflow source, because the runner prints step scripts to the public
@@ -232,7 +233,8 @@ SDK. It does not cover radios, physical devices, the cloud relay, or the watchdo
 purge path, whose tests skip without `WATCHDOG_URL`. The physical-hub lane in `hub-e2e.yml` keeps
 that evidence and its required `Full e2e (runs with label)` gate.
 
-The lane sets `E2E_MRTR_ACTION_COUNT=36` and `E2E_WRITE_CAP_VARIABLE_COUNT=120` so the MRTR
+The lane sets `E2E_MRTR_ACTION_COUNT` (72 next to a `jvm` hub, 36 when `e2e` drives an `os` hub
+itself) and `E2E_WRITE_CAP_VARIABLE_COUNT=120` so the MRTR
 continuation and write-cap proofs outlast one HTTP leg on a fast hub, and the watchdog-dependent
 tests, `test_endpoint_access_toggles_block_their_own_transport` and
 `test_bps_refusal_is_error_logged_at_error_and_debug_thresholds`, skip.

@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 
-# Keep this and the kind matrices in lockstep with hub-e2e-ephemeral-request.yml. EPHEMERAL_RUN_SUITE
+# Keep the kind matrices in lockstep with hub-e2e-ephemeral.yml. EPHEMERAL_RUN_SUITE
 # 'false' hands the hub to `e2e`.
 env:
   EPHEMERAL_RUN_SUITE: 'true'

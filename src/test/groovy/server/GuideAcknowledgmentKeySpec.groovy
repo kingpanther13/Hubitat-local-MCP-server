@@ -19,7 +19,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
     }
 
     private Set servedKeys() {
-        (script.getToolGuideSections().keySet() as Set) +
+        (script._servedGuideSections().keySet() as Set) +
             (script.getToolGuideSubSections().values().collectMany { it.keySet().toList() } as Set)
     }
 
@@ -32,7 +32,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
     }
 
     private String rawBody(String key) {
-        script.getToolGuideSections()[key] ?: script.guideSubSectionLookup(key).content
+        script._servedGuideSections()[key] ?: script.guideSubSectionLookup(key).content
     }
 
     private String keyLine(String section, boolean named) {
@@ -50,7 +50,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
 
     def "best_practice_reference lists exactly the write tools with a dedicated section (drift guard)"() {
         given:
-        def body = script.getToolGuideSections()['best_practice_reference'] as String
+        def body = script._servedGuideSections()['best_practice_reference'] as String
         def pairs = body.readLines().collect { it =~ /^- (hub_\w+) -> ([a-z_]+)$/ }
             .findAll { it.matches() }
             .collect { [it.group(1), it.group(2)] }

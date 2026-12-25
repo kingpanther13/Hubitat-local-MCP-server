@@ -764,6 +764,34 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "hub_delete_device warns about a legacy rule only while the legacy engine is shown (shown=#shown)"() {
+        given:
+        enableWrite()
+        settingsMap.enableCustomRuleReadOnly = shown
+        def rule = new support.TestChildApp(id: 5L, label: 'Uses 42')
+        rule.ruleData = [id: '5', name: 'Uses 42', actions: [[type: 'device_command', deviceId: '42']]]
+        childAppsList << rule
+        def lookupCalls = 0
+        hubGet.register('/device/fullJson/42') { params ->
+            lookupCalls++
+            lookupCalls == 1
+                ? '{"device":{"id":42,"label":"Old Switch","name":"Generic Switch","deviceTypeName":"Virtual Switch","deviceTypeNamespace":"hubitat","deviceNetworkId":"mcp-virtual-123"},"commands":[]}'
+                : '{"device":null}'
+        }
+        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == true
+        result.warnings.any { it.contains('MCP RULE') } == shown
+
+        where:
+        shown << [false, true]
+    }
+
+    @spock.lang.Unroll
     def "hub_delete_device via dispatch force-deletes and verifies (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways

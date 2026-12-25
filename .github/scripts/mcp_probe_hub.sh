@@ -97,7 +97,7 @@ done
 echo ""
 
 section "hub_list_rules (Rule Machine and Visual Rules)" "$MCP_URL" "$(gw_rpc hub_manage_rule_machine hub_list_rules '{}')"
-section "hub_list_variables (hub + rule-engine)" "$MCP_URL" "$(gw_rpc hub_manage_variables hub_list_variables '{}')"
+section "hub_list_variables" "$MCP_URL" "$(gw_rpc hub_manage_variables hub_list_variables '{}')"
 section "hub_list_files (File Manager)" "$MCP_URL" "$(gw_rpc hub_read_files hub_list_files '{}')"
 # Targeted count: the unfiltered listing routinely exceeds the 99KB response cap on a
 # hub with many files. `total` is the count after filtering, even when the page is truncated.

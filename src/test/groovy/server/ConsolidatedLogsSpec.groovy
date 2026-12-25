@@ -15,7 +15,7 @@ class ConsolidatedLogsSpec extends ToolSpecBase {
         readLogs[0].inputSchema.properties.mode.anyOf == [[type: 'string', enum: tabs], [type: 'array', items: [type: 'string', enum: tabs]]]
         tabs == script._logsModeArgs().keySet() as List
         readLogs[0].inputSchema.properties.component != null
-        readLogs[0].inputSchema.properties.ruleId != null
+        !readLogs[0].inputSchema.properties.containsKey('ruleId')   // the legacy engine's filter, hidden with it
         script.getGatewayConfig().hub_read_diagnostics.tools.contains('hub_get_logs')
         !script.getGatewayConfig().values().any { gw -> ['hub_get_debug_logs', 'hub_get_jobs', 'hub_get_performance_stats', 'hub_delete_debug_logs'].any { gw.tools.contains(it) } }
         script.getGatewayConfig().hub_manage_logs.tools == ['hub_get_logs', 'hub_delete_logs', 'hub_set_log_level']

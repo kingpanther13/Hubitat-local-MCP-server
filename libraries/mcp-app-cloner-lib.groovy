@@ -331,7 +331,7 @@ private void _appClonerClickClone(Integer clonerAppId, String referrer, String c
 }
 
 def toolCloneNativeApp(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     def _srcRaw = (args?.sourceAppId != null) ? args.sourceAppId : args?.appId
     if (_srcRaw == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
     def sourceAppId = normalizeRuleId(_srcRaw)
@@ -558,7 +558,7 @@ private String _appClonerExtractJsonFromResponse(String responseBody) {
 }
 
 def toolImportNativeApp(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    requireDestructiveConfirm(args?.confirm)
     if (args?.parentHintAppId == null) {
         throw new IllegalArgumentException("parentHintAppId is required (any existing rule's id under the target parent — used to seed the cloner)")
     }
@@ -1897,7 +1897,7 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
     // before the slice decides what to store.
     Map cp = (rec.checkpoint instanceof Map) ? _mrtrCopyMap(rec.checkpoint as Map) : null
     if (cp == null) {
-        requireDestructiveConfirm(args?.confirm as Boolean)
+        requireDestructiveConfirm(args?.confirm)
         def rawSource = (args?.sourceAppId != null) ? args.sourceAppId : args?.appId
         if (rawSource == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
         Integer sourceAppId = normalizeRuleId(rawSource)
@@ -1985,7 +1985,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
     // before the slice decides what to store.
     Map cp = (rec.checkpoint instanceof Map) ? _mrtrCopyMap(rec.checkpoint as Map) : null
     if (cp == null) {
-        requireDestructiveConfirm(args?.confirm as Boolean)
+        requireDestructiveConfirm(args?.confirm)
         if (args?.parentHintAppId == null) {
             throw new IllegalArgumentException("parentHintAppId is required (any existing rule's id under the target parent — used to seed the cloner)")
         }

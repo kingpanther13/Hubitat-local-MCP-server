@@ -134,12 +134,12 @@ else
 fi
 
 # Enable the toggles the e2e suite needs. Read/Write are masters (default ON in the deployed PR
-# app). enableCustomRuleEngine supports the remaining legacy rule tests;
+# app). Both legacy rule-engine toggles go OFF, their default: nothing here tests that engine;
 # useGateways pins GATEWAY MODE ON for the
 # e2e hub: the suite is meant to exercise the production gateway-routed surface (the catalog real
 # clients see), so we set it explicitly rather than relying on the null->on default in case a prior
 # run left it off.
-mcp_call '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hub_manage_mcp","arguments":{"tool":"hub_update_mcp_settings","args":{"settings":{"enableCustomRuleEngine":true,"useGateways":true},"confirm":true}}}}' hub_manage_mcp \
+mcp_call '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hub_manage_mcp","arguments":{"tool":"hub_update_mcp_settings","args":{"settings":{"enableCustomRuleEngine":false,"enableCustomRuleReadOnly":false,"useGateways":true},"confirm":true}}}}' hub_manage_mcp \
   | jq -e '.result.content[0].text | fromjson | .success == true' >/dev/null
 
-echo "Test environment configured: enableCustomRuleEngine=true, useGateways=true (gateway mode ON; Read/Write masters default ON)"
+echo "Test environment configured: legacy rule engine OFF, useGateways=true (gateway mode ON; Read/Write masters default ON)"
