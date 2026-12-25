@@ -1105,6 +1105,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         def result = script.toolGetZwaveDetails([:])
 
         then:
+        result.success == false
         result.source == 'sdk_only'
         result.error == 'Z-Wave query failed: Read timed out'
         result.note.contains('not a missing or disabled radio')
@@ -1240,6 +1241,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         def result = script.toolGetZigbeeDetails([:])
 
         then:
+        result.success == false
         result.source == 'sdk_only'
         result.error == 'Zigbee query failed: 500 Internal Server Error'
         result.zigbeeChannel == 20

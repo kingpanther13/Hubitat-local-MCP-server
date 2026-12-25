@@ -31,7 +31,13 @@ def toolGetRadioDetails(args) {
     else if (radio == "thread") result = toolGetThreadDetails()
     // OMIT (both-shape) is deliberately Z-Wave + Zigbee only -- Matter and Thread are opt-in
     // so existing callers that omit radio keep their shape.
-    else result = [zwave: toolGetZwaveDetails(args), zigbee: toolGetZigbeeDetails(args)]
+    else {
+        result = [zwave: toolGetZwaveDetails(args), zigbee: toolGetZigbeeDetails(args)]
+        if (result.zwave.success == false || result.zigbee.success == false) {
+            result.success = false
+            result.error = [result.zwave.error, result.zigbee.error].findAll().join("; ")
+        }
+    }
     _attachRadioIncludes(result, args, radio)
     return result
 }
@@ -360,6 +366,7 @@ private void _radioDetailsRead(String endpoint, Map result, String dataKey, Stri
     try { text = hubInternalGet(endpoint) }
     catch (Exception e) {
         mcpLog("warn", "hub-admin", "${label} endpoint ${endpoint} failed: ${e.message}")
+        result.success = false
         result.source = "sdk_only"
         result.error = "${label} query failed: ${e.message}"
         result.note = "The hub's ${label} details read failed, so this is not a missing or disabled radio. Retry; if it keeps failing, check the hub's ${label} page."
