@@ -580,6 +580,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         def files = [:]
         script.metaClass.uploadHubFile = { String name, byte[] content -> files[name] = content; writes << name }
         script.metaClass.downloadHubFile = { String name -> files[name] }
+        script.metaClass.getAppByAppId = { Long id -> writes.contains("/installedapp/forcedelete/${id}/quiet".toString()) ? null : [id: id] }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 43, force: true, confirm: true])
