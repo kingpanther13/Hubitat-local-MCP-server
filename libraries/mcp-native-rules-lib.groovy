@@ -3925,7 +3925,7 @@ String _naGuide() {
 
 hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and community apps included; Rule Machine rules use hub_set_rule and Visual Rules hub_set_visual_rule. With write access, call it without operation for help; a write operation without confirm returns its schema. Without write access the tool is hidden and this reference is its full description. Top-level appId names the app, except for create and for config with args.roomId. Writes need confirm=true and a recent hub backup. When mandatory guide acknowledgment is enabled, pass this section's key as top-level bestPracticeKey.
 
-update and form save a recovery point first while pre-edit backups are on; group, set_type and config never do. Their results return what they replaced, to send back: previousGroups, previousTypeId and previousConfig.
+update and form save a recovery point first while pre-edit backups are on; group, set_type and config never do. Their results return what they replaced, to send back: previousGroups (see group below), previousTypeId and previousConfig.
 
 ### create
 
@@ -3945,7 +3945,7 @@ operation:"form" with args:{steps:[...],optionsFor?,controlsFor?} runs the nativ
 
 ### group
 
-operation:"group" with appId (the parent) and args:{groups:[{id?,name,appIds}]} saves the parent's child-app groups, as the group editor on the hub's Apps page does. It replaces the whole list: a group left out is removed and its apps become ungrouped, and groups:[] removes every group. Take childAppGroups from hub_get_app_config(appId), which has exactly this shape, change it and send all of it back; leave id out for a new group. The hub checks the groups and its refusal is relayed: a child of another app, an app in two groups, a blank name, or a group id of another parent. The result gives groups as the hub now holds them and previousGroups.
+operation:"group" with appId (the parent) and args:{groups:[{id?,name,appIds}]} saves the parent's child-app groups, as the group editor on the hub's Apps page does. It replaces the whole list: a group left out is removed and its apps become ungrouped, and groups:[] removes every group. Take childAppGroups from hub_get_app_config(appId), which has exactly this shape, change it and send all of it back; leave id out for a new group. The hub checks the groups and its refusal is relayed: a child of another app, an app in two groups, a blank name, or a group id of another parent. The result gives groups as the hub now holds them and previousGroups. To undo, send previousGroups back without the id of any group the change removed: the hub refuses a removed id and gives that group a new one.
 
 ### set_type
 

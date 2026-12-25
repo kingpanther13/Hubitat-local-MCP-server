@@ -3962,6 +3962,13 @@ class TestRunner:
                 refused = self._native_app("group", {"groups": bad}, parent, refused=True)
                 assert reason in refused["error"] and not refused.get("partial"), refused
             assert self.client.call_tool("hub_get_app_config", {"appId": parent})["childAppGroups"] == stored, "a refused list changed the groups"
+            # Undoing a removal: the hub refuses the removed group's old id and takes the same group without it.
+            before = self._native_app("group", {"groups": [g for g in stored if g != made]}, parent)["previousGroups"]
+            refused = self._native_app("group", {"groups": before}, parent, refused=True)
+            assert "App collection does not belong to this parent" in refused["error"], refused
+            undone = self._native_app("group", {"groups": [{k: v for k, v in g.items() if g != made or k != "id"} for g in before]}, parent)
+            again = next(g for g in undone["groups"] if g["name"] == name)
+            assert again["appIds"] == made["appIds"] and len(undone["groups"]) == len(stored), undone
             missing = self._native_app("group", {"groups": []}, 999999999, refused=True)
             assert "could not be read: Installed app not found" in missing["error"], missing
         finally:
