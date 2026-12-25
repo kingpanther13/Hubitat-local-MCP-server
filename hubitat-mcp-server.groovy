@@ -5579,8 +5579,7 @@ private boolean _appConfigEmptyValue(value) {
 
 // Credential-shaped setting names. The name is split into lowercase words at camelCase, acronym,
 // digit, and punctuation boundaries ("HPMPassword" -> hpm|password, "api_key2" -> api|key), and
-// each word is tested on its own (an S2 key is matched on the whole name),
-// so substrings inside unrelated words do not match: "bypass",
+// each word is tested on its own, so substrings inside unrelated words do not match: "bypass",
 // "passThrough", "compass", "tokenizer", "secretary" are not secrets. A hit is ignored when the
 // next word marks metadata ABOUT the secret ("passwordSet", "tokenCount", "tokenExpiry").
 private boolean _appConfigSecretName(name) {
@@ -5629,7 +5628,7 @@ private boolean _appConfigSecretName(name) {
                 w.endsWith("token") || w.endsWith("tokens") || w.startsWith("credential") || w in ["psk", "psw", "pw", "jwt"] ||
                 // A session cookie or bearer string is a live login ("hubSecurityCookie", "sessionId", "bearerAuth").
                 w.endsWith("cookie") || w.endsWith("cookies") || w == "session" || w == "sessions" || w.startsWith("bearer") ||
-                // An auth header or Basic auth string is a login too ("authHeader", "authorizationHeader", "basicAuth").
+                // An auth header or Basic auth string is a login too ("authHeader", "basicAuth"); its username is not ("basicAuthUser").
                 (w in ["auth", "authorization"] && next in ["header", "headers"]) || (w == "auth" && prev in ["basic", "digest"] && !(next in ["user", "username"])) ||
                 // "pass" alone is a password only as the final word ("mqttPass") or split from its
                 // own suffix ("passWord"); "passThrough", "passMode", and "byPass" are not.
