@@ -97,6 +97,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         'hub_set_rule' | [operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true]     || 'set_rule_reference'
         'hub_set_native_app' | [operation: 'update', appId: 42, args: [fields: [comments: 'x']], confirm: true] || 'set_native_app_reference'
         'hub_set_hsm'        | [armCommand: 'armHome']                  || 'best_practice_reference'
+        'hub_delete_logs'    | [mode: 'mcp']                            || 'performance_diagnostics'
     }
 
     def "the calling tool's section key passes; another section's key is refused -- #tool"() {
@@ -104,6 +105,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = true
         script.metaClass.toolCallAppForm = { Map m -> [success: true, stubbed: true] }
         script.metaClass.toolCallAppForm = { Map m, String caller -> [success: true, stubbed: true] }
+        script.metaClass.toolDeleteLogs = { Map m -> [success: true, stubbed: true] }
 
         when: 'the right section key'
         def ok = script.executeTool(tool, args + [bestPracticeKey: key(own)])
@@ -124,6 +126,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         'hub_set_hsm'        | [armCommand: 'armHome']              | 'best_practice_reference' | 'set_rule_reference'
         'hub_set_rule' | [operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true] | 'set_rule_reference' | 'builtin_app_tools_rules'
         'hub_set_native_app' | [operation: 'form', appId: 42, args: [steps: [[kind: 'open']]], confirm: true] | 'set_native_app_reference' | 'builtin_app_tools_crud'
+        'hub_delete_logs'    | [mode: 'mcp']                        | 'performance_diagnostics' | 'best_practice_reference'
     }
 
     /** The value a caller offers for each refusal variant; the clock is the harness default T0. */

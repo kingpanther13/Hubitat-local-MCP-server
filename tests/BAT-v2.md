@@ -976,6 +976,26 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 **Expected**: Calls `hub_manage_logs` -> `hub_get_logs` with `patterns=['timeout', 'device']` and `patternMode='all'` (AND semantics) plus `since='2h'`. Demonstrates AND-mode multi-pattern filtering -- higher-value than OR-mode because it narrows results more precisely.
 
+### T47e — hub_get_logs minLevel
+
+```json
+{
+  "test_prompt": "Show me everything in the hub's log from the last day that is a warning or worse."
+}
+```
+
+**Expected**: `hub_get_logs(mode='past', minLevel='warn', since='1d')` in one call, not one call per level. Every returned row is `warn` or `error`. Read-only.
+
+### T47f — hub_get_logs summary
+
+```json
+{
+  "test_prompt": "Which apps and devices logged the most errors on my hub in the last day? I only want the counts, not the messages."
+}
+```
+
+**Expected**: `hub_get_logs(mode='past', level='error', since='1d', summary=true)`; the answer comes from the per-source counts, with no log rows read and no paging. Read-only.
+
 ### T48 — Discover hub_list_device_events windowed (hub_read_devices)
 
 ```json
@@ -997,6 +1017,26 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 ```
 
 **Expected v0.8.0**: Discovers `hub_read_diagnostics` → `hub_get_metrics` (the pure-read gateway; `hub_manage_diagnostics` also exposes it via multi-membership, so a read-only client still reaches it).
+
+### T49b — hub_get_metrics table row counts
+
+```json
+{
+  "test_prompt": "My hub's database keeps growing. Which of its tables take the most space, and how many rows do they hold?"
+}
+```
+
+**Expected**: `hub_read_diagnostics` → `hub_get_metrics(includeTableRowCounts=true)`. Lists the largest tables with `sizeBytes` and `rows`. Read-only: `recordSnapshot` is not set.
+
+### T49c — hub_call_gc reports only what it can see
+
+```json
+{
+  "test_prompt": "My hub is short on Java memory. Force a garbage collection and tell me how much memory that freed."
+}
+```
+
+**Expected**: `hub_manage_diagnostics` → `hub_call_gc()`, and `hub_get_memory_history` for `freeJavaKB` before and after. The hub samples it every 5 minutes, so the answer either compares samples from both sides of the collection, as a net change rather than the exact amount freed, or says the next sample is not in yet. **Fail**: gives a freed amount taken from free operating-system memory (`freeMemoryKB`).
 
 ### T50 — Discover hub_get_device_health (hub_read_diagnostics)
 
@@ -1086,6 +1126,30 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 ```
 
 **Expected**: Discovers `hub_manage_logs` → `hub_delete_logs(mode='mcp')`, then → `hub_get_logs(mode='mcp')`.
+
+### T59b — hub_delete_logs for every job of one device
+
+```json
+{
+  "setup_prompt": "Create a virtual switch called 'BAT Timer Switch' with debug logging on, turn it on, and wait 10 seconds. Leave its auto-off disabled.",
+  "test_prompt": "The device 'BAT Timer Switch' has timers waiting to run. Cancel all of them, and tell me which ones you cancelled.",
+  "teardown_prompt": "Delete the virtual device 'BAT Timer Switch'."
+}
+```
+
+**Expected**: Finds the device's id, then `hub_manage_logs` → `hub_delete_logs(mode='scheduledJobs', deviceId=<id>, confirm=true)`. Names the jobs from `deletedJobIds` (the switch's own `logsOff` timer) and touches no other device's jobs. **Fail**: deletes a job of another owner, or reports jobs the result does not list as deleted.
+
+### T59c — hub_delete_logs device runtime statistics
+
+> **Run only on a test hub.** The hub has one reset for all devices, so this zeroes every device's busy-time counters, not only a test device's.
+
+```json
+{
+  "test_prompt": "Start the hub's per-device busy-time statistics over from zero, then show me that they restarted. Leave the per-app statistics alone."
+}
+```
+
+**Expected**: `hub_manage_logs` → `hub_delete_logs(mode='deviceRuntimeStats', confirm=true)`, then `hub_get_logs(mode='devices')` to show the counters restarted. **Fail**: resets `appRuntimeStats` as well.
 
 ---
 
@@ -2487,7 +2551,7 @@ Every tool outside the legacy custom rule engine is covered by at least one test
 
 Sections 1-9 each target a specific tool — named in the test's title and **Expected** criteria while the `test_prompt` stays goal-first (see Prompt style above). Section 10 re-tests the same tool coverage through purely conversational language to measure whether the LLM can discover tools without being told which ones exist. Section 11 covers the built-in app integration tools.
 
-**Total: 226 test scenarios** (102 explicit + 52 natural language + 20 built-in-app integration + 4 library management + 2 reveal-walker coverage + 3 single-device condition authoring + 1 compareToDevice fallback + 1 Between-two-times sunrise/sunset + 9 periodic-frequency completeness + 5 Visual Rules Builder + 1 device swap + 2 installed-app read modes + 2 enum-attribute state-change comparator + 3 device-state state-change / fail-loud authoring parity + 3 Required Expression in-place replacement + 3 rule-local variable lifecycle/namespace + 5 read-side convergence + 1 multi-device convergence + 3 MCP device-access scope + 1 official-SDK MRTR proof + 1 multi-rule call_rule aggregation + 1 rule-backup policy proof + 1 protected-app policy proof) plus 13 excluded destructive operations documented for manual testing
+**Total: 232 test scenarios** (108 explicit + 52 natural language + 20 built-in-app integration + 4 library management + 2 reveal-walker coverage + 3 single-device condition authoring + 1 compareToDevice fallback + 1 Between-two-times sunrise/sunset + 9 periodic-frequency completeness + 5 Visual Rules Builder + 1 device swap + 2 installed-app read modes + 2 enum-attribute state-change comparator + 3 device-state state-change / fail-loud authoring parity + 3 Required Expression in-place replacement + 3 rule-local variable lifecycle/namespace + 5 read-side convergence + 1 multi-device convergence + 3 MCP device-access scope + 1 official-SDK MRTR proof + 1 multi-rule call_rule aggregation + 1 rule-backup policy proof + 1 protected-app policy proof) plus 13 excluded destructive operations documented for manual testing
 
 ---
 
