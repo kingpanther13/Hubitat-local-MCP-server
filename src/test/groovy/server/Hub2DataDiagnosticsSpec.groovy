@@ -173,6 +173,7 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         result.platformUpdate.note.toLowerCase().contains('unreadable')
         !result.containsKey('safeMode')
         !result.containsKey('healthAlerts')
+        result.activeAlerts == 'unavailable'
     }
 
     def "hub_get_info surfaces platformUpdate always, plus the MCP-app version check under appUpdate when includeAppUpdate=true"() {
@@ -441,7 +442,7 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
 
     // -------- includeNetwork: the folded network-config read --------
     // The network-config read (GET /hub2/networkConfiguration) is folded into hub_get_info as the opt-in
-    // includeNetwork flag. Field names RE'd from resources/hub2-source/vue-hub2.min.js. The planted
+    // includeNetwork flag. Field names RE'd from resources/hub2-source/vue-hub2-network-settings.min.js. The planted
     // psk/wifiPassword keys below are NOT sent by the real endpoint; they prove the allowlist drops them.
     // The endpoint returns the SSID (wifiNetwork) but NEVER the password. currentLanAddress is
     // deliberately absent from the block -- hub_get_info already reports it as localIP.
