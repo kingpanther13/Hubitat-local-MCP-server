@@ -40,14 +40,41 @@ class HubInfoDataQualitySpec extends ToolSpecBase {
         info.databaseSizeMB == 25L
         !info.containsKey('databaseSizeKB')
         !info.containsKey('databaseWarning')
+        info.databaseAlertThresholdMB == 'unavailable'
     }
 
-    def "a database over 500 MB carries the warning"() {
+    def "a database over the hub's own alert threshold carries the warning"() {
+        given:
+        hubGet.register('/hub/advanced/databaseSize') { p -> '301' }
+        hubGet.register('/hub/advanced/databaseAlertThreshold') { p -> '300' }
+
+        when:
+        def info = script.toolGetHubInfo([:])
+
+        then:
+        info.databaseAlertThresholdMB == 300L
+        info.databaseWarning.contains("301 MB, over the hub's 300 MB alert threshold")
+    }
+
+    def "an empty database size reply reads unavailable"() {
+        given:
+        hubGet.register('/hub/advanced/databaseSize') { p -> '' }
+        hubGet.register('/hub/advanced/databaseAlertThreshold') { p -> '300' }
+
+        when:
+        def info = script.toolGetHubInfo([:])
+
+        then:
+        info.databaseSizeMB == 'unavailable'
+        !info.containsKey('databaseWarning')
+    }
+
+    def "a large database carries no warning when the threshold is unreadable"() {
         given:
         hubGet.register('/hub/advanced/databaseSize') { p -> '612' }
 
         expect:
-        script.toolGetHubInfo([:]).databaseWarning.contains('612 MB')
+        !script.toolGetHubInfo([:]).containsKey('databaseWarning')
     }
 
     def "mcpDeviceCount counts the selected devices and the MCP-managed virtual devices once each"() {
