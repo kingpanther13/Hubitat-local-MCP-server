@@ -16297,8 +16297,10 @@ def updated() {}
             taken = str(mode("create", name=anchor_name).get("modeId"))
             made = {str(m["id"]): m.get("name") for m in listed() if str(m["id"]) not in known}
             assert made == {early: early_name, taken: anchor_name}, f"the creates returned ids {early} and {taken}: {made}"
-            if taken in {str(m.get("name")) for m in modes}:
-                raise SkipTest(f"this hub already has a mode named {taken}, the id the anchor mode got")
+            # Both ids: `early` takes the anchor's name below, so the next run's cleanup would read it as an anchor too.
+            clash = {early, taken} & {str(m.get("name")) for m in modes}
+            if clash:
+                raise SkipTest(f"this hub already has a mode named like an id this test got: {sorted(clash)}")
             mode("rename", mode=early, name=taken)
             # `early` is now named like the anchor's id: the id must still pick the anchor.
             mode("rename", mode=taken, name=anchor_name)
