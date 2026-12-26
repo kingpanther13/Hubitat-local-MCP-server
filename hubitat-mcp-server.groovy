@@ -12239,8 +12239,8 @@ Each action takes only the arguments listed for it besides `target`, `action` an
   - `zigbee_firmware` — update the Zigbee radio to the latest firmware, only while Zigbee is enabled, hub_get_radio_details(radio='zigbee') shows `firmwareUpdateAvailable: true` and no update is already running. Like the hub's page it stops Zigbee, flashes, then starts Zigbee; a failed step may leave Zigbee stopped (the result says so; hub_set_zigbee(enabled=true) restarts it).
 - `device_firmware_abort` — abort an in-progress Z-Wave device flash. Requires `nodeId`.
 - `local_backup_restore` (target=zwave) — replaces the hub's Z-Wave network with an imported backup (`importId` from hub_call_zwave local_backup_import, READY with every key supplied). Z-Wave devices are unavailable while Z-Wave JS restarts; poll the returned `jobId` with hub_get_radio_details(backupJobId=...).
-- `disconnect_wifi` / `disconnect_ethernet` (target=network): the hub's links are read first, as its Network page does. Wi-Fi is disconnected only while connected; any answer the hub gives is its refusal. Ethernet is shut down only while Wi-Fi is also connected; the `warning` names the address that stays reachable.
-- `disable` / `enable` (target=cloud): the cloud setting is read back as `cloudDisabled`; one that did not change is `success:false`, and repeating the call is safe.
+- `disconnect_wifi` / `disconnect_ethernet` (target=network): the hub's links are read first, as its Network page does. Wi-Fi is disconnected only while connected; any answer the hub gives is its refusal. Ethernet is shut down only while Wi-Fi is also connected. The `warning` names the address that stays reachable, or says the hub may be unreachable when Wi-Fi was its only link.
+- `disable` / `enable` (target=cloud): the cloud setting is read back as `cloudDisabled`; one that did not change is `success:false`, and repeating the call is safe. When the setting cannot be read back, the result has no `cloudDisabled` and a `note` says so: check the cloud setting before relying on it.
 
 ### hub_update_app (modify existing app code, and/or enable/configure OAuth)
 

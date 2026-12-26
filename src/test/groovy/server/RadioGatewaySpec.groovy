@@ -369,6 +369,19 @@ class RadioGatewaySpec extends ToolSpecBase {
         hubGet.calls*.path == ['/hub2/networkConfiguration', '/hub/advanced/disconnectWiFi']
     }
 
+    def "hub_call_destructive_ops network disconnect_wifi on a Wi-Fi-only hub warns it may be unreachable"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/networkConfiguration') { p -> '{"hasEthernet":false,"lanAddr":null,"hasWiFi":true,"wlanAddr":"192.168.1.21"}' }
+        hubGet.register('/hub/advanced/disconnectWiFi') { p -> '' }
+        when:
+        def r = script.toolCallDestructiveOps([target: 'network', action: 'disconnect_wifi', confirm: true])
+        then:
+        r.success == true
+        r.warning == 'The hub has no Ethernet link and may be unreachable until Wi-Fi is joined again.'
+        hubGet.calls*.path == ['/hub2/networkConfiguration', '/hub/advanced/disconnectWiFi']
+    }
+
     def "hub_call_destructive_ops network disconnect_ethernet hits /hub/advanced/disconnectEthernet"() {
         given:
         enableWrite()
