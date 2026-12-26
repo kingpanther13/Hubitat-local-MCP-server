@@ -250,10 +250,8 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
     def "annotationsForGateway: hidden sub-tool drops out of the aggregation, flipping a mixed gateway to read-only"() {
         // Pins the load-bearing claim in the header comment: visibleSubTools drives
         // the label, so if a feature toggle hides every write sub-tool, the remaining
-        // read-only sub-tools relabel the gateway to read-only. No current toggle
-        // exercises this end-to-end (it requires a gateway whose writes are all
-        // toggle-hidden while at least one read sub-tool stays visible), so this
-        // unit-level test pins the helper contract directly.
+        // read-only sub-tools relabel the gateway to read-only. The next test
+        // covers the same through the settings.
         when:
         def readOnly = ['hub_list_rooms', 'hub_get_room', 'hub_list_devices'] as Set
         def withWrites = script.annotationsForGateway(['hub_list_rooms', 'hub_delete_room'], readOnly, [] as Set, [] as Set)
@@ -266,25 +264,28 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         writesHidden.containsKey('destructiveHint') == false
     }
 
-    def "gateway aggregation survives toggle-driven sub-tool hiding"() {
-        // Smoke-tests the end-to-end path: the Write master OFF feeds getHiddenToolNames(),
-        // which also filters gateway sub-tools. hub_manage_diagnostics is a mixed gateway --
-        // with every write sub-tool (hub_call_gc, hub_delete_captured_state)
-        // hidden, its surviving read sub-tools relabel the gateway to read-only. The gateway
-        // still appears (it keeps reads), proving the aggregation re-derives the label from the
-        // visible sub-tools rather than the static config.
+    @spock.lang.Unroll
+    def "hub_manage_diagnostics is labelled by its visible sub-tools (legacy engine #legacy, Write #write)"() {
+        // hub_call_gc keeps it a write gateway without the legacy engine; Write off hides both of its writes.
         given:
         settingsMap.remove('useGateways')
-        settingsMap.enableWrite = false  // Write master OFF -> all write sub-tools hidden
+        settingsMap.enableCustomRuleEngine = legacy
+        settingsMap.enableWrite = write
 
         when:
-        def tools = script.getToolDefinitions()
-        def diag = tools.find { it.name == 'hub_manage_diagnostics' }
+        def diag = script.getToolDefinitions().find { it.name == 'hub_manage_diagnostics' }
 
         then:
         diag != null
-        diag.annotations.readOnlyHint == true
-        diag.annotations.containsKey('destructiveHint') == false
+        diag.annotations.readOnlyHint == readOnly
+        diag.annotations.containsKey('destructiveHint') == !readOnly
+
+        where:
+        legacy | write || readOnly
+        true   | true  || false
+        false  | true  || false
+        true   | false || true
+        false  | false || true
     }
 
     def "every name in getIdempotentWriteToolNames() resolves to a real WRITE tool"() {
