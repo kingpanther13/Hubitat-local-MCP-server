@@ -126,7 +126,10 @@ class AppCodeClient:
             self.settings = {**getattr(self, "settings", {}), **args["settings"]}
             result = {"success": True}
         elif tool == "hub_get_backup":
-            result = {"source": self.backups[args["backupKey"]]}
+            key = args["backupKey"]
+            if key not in self.backups:
+                return {"success": False, "error": f"No backup found for key '{key}'"}
+            result = {"source": self.backups[key]}
         elif tool == "hub_delete_item":
             unknown = sorted(set(args) - DELETE_ITEM_ARGS)
             if unknown:
