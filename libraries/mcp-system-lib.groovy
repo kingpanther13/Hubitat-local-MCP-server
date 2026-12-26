@@ -65,8 +65,7 @@ def _platformUpdateFromHub2(hub2) {
     return out
 }
 
-// healthAlerts block: the hub's own active health determinations -- complementary to, NOT
-// duplicating, the locally-derived memory/temp/DB warnings. `active` lists the currently-firing
+// healthAlerts block: the hub's own active health determinations. `active` lists the currently-firing
 // alerts; `details` is the full alert map. Firmware 2.5.2.129+ reports alerts as alertItems
 // [{key, message, dismissible, version}] and drops the per-alert boolean flags older firmware sends,
 // so `active` comes from the item keys when present. On that firmware this also reads the hub's own
@@ -96,13 +95,19 @@ def _healthAlertsFromHub2(hub2) {
     return out
 }
 
+// The firing alerts of a hub alert block, as the hub words them; "unavailable" when it was not readable.
+def _activeHubAlerts(alerts) {
+    if (!(alerts instanceof Map && alerts.alertItems instanceof List)) return "unavailable"
+    return alerts.alertItems.findAll { it instanceof Map && it.key }.collect { [key: it.key, message: stripAppConfigHtml(it.message)] }.unique()
+}
+
 private Map _hubAlertsJson() {
     try {
         def raw = hubInternalGet("/hub/alertsJson", null, 10)
         def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
         return (parsed instanceof Map && parsed.alertItems instanceof List) ? parsed : null
     } catch (Exception e) {
-        mcpLog("debug", "server", "/hub/alertsJson unavailable (${e.message}); using the hub data alert block")
+        mcpLog("warn", "server", "/hub/alertsJson unavailable (${e.message})")
         return null
     }
 }
@@ -199,14 +204,6 @@ def toolGetHubInfo(args = null) {
         def freeMemory = hubInternalGet("/hub/advanced/freeOSMemory")
         if (freeMemory) {
             info.freeMemoryKB = _hubNumber(freeMemory)
-            try {
-                def memKB = freeMemory.trim() as Integer
-                if (memKB < 50000) {
-                    info.memoryWarning = "LOW MEMORY: ${memKB}KB free. Consider rebooting the hub."
-                } else if (memKB < 100000) {
-                    info.memoryNote = "Memory is moderate: ${memKB}KB free."
-                }
-            } catch (NumberFormatException nfe) { /* non-numeric */ }
         }
     } catch (Exception e) { info.freeMemoryKB = "unavailable" }
 
@@ -214,27 +211,10 @@ def toolGetHubInfo(args = null) {
         def tempC = hubInternalGet("/hub/advanced/internalTempCelsius")
         if (tempC) {
             info.internalTempCelsius = _hubNumber(tempC)
-            try {
-                def temp = tempC.trim() as Double
-                if (temp > 70) {
-                    info.temperatureWarning = "HIGH TEMPERATURE: ${temp}°C. Hub may need better ventilation."
-                } else if (temp > 60) {
-                    info.temperatureNote = "Temperature is warm: ${temp}°C."
-                }
-            } catch (NumberFormatException nfe) { /* non-numeric */ }
         }
     } catch (Exception e) { info.internalTempCelsius = "unavailable" }
 
-    // The hub reports its database size in MB (its own alerts render it as "<n>m").
-    try {
-        def dbSize = hubInternalGet("/hub/advanced/databaseSize")
-        if (dbSize) {
-            info.databaseSizeMB = _hubNumber(dbSize)
-            if (info.databaseSizeMB instanceof Number && info.databaseSizeMB > 500) {
-                info.databaseWarning = "LARGE DATABASE: ${info.databaseSizeMB} MB. Consider cleaning up old data."
-            }
-        }
-    } catch (Exception e) { info.databaseSizeMB = "unavailable" }
+    _putDatabaseSize(info)
 
     // Native log history can be temporarily unavailable independently of these stats.
     info.mcpServerVersion = currentVersion()
@@ -327,11 +307,12 @@ def toolGetHubInfo(args = null) {
     }
 
     // Pending hub firmware update + hub health alerts from /hub2/hubData (one fetch; not PII-gated --
-    // these are hub-health, not location data). platformUpdate + safeMode always; the full alerts
-    // block only when asked (it is the diagnostics surface, lives in full on hub_get_metrics too).
+    // these are hub-health, not location data). platformUpdate, safeMode and activeAlerts always; the full
+    // alerts block only when asked (it needs a second read, and lives in full on hub_get_metrics too).
     def hub2 = _getHub2HubData()
     info.platformUpdate = _platformUpdateFromHub2(hub2)
     if (hub2 instanceof Map) info.safeMode = (hub2.safeMode == true)
+    info.activeAlerts = _activeHubAlerts(hub2 instanceof Map ? hub2.alerts : null)
     if (args?.includeHealthAlerts == true) {
         def ha = _healthAlertsFromHub2(hub2)
         if (ha != null) info.healthAlerts = ha

@@ -227,7 +227,7 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.toLowerCase().contains('numeric')
+        ex.message.contains("appId must be a positive whole number of at most 9 digits (got 'not-a-number')")
     }
 
     def "rejects deviceId and appId together (mutual-exclusion regression)"() {
@@ -535,34 +535,32 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         result.entries.size() == 3
     }
 
-    def "time-window filter uses entry.name as timestamp when entry.time is empty (firmware 2.5.0.126+ shape)"() {
+    def "time-window filter reads the time a current row starts with"() {
         given:
         settingsMap.enableRead = true
-        // Firmware 2.5.0.126+ puts the timestamp in parts[0] (entry.name) and leaves parts[3] (entry.time) empty.
-        // Two log lines in that firmware shape: one within the window, one before it.
+        // A current row is time, level, message; the time is hub-local, so both rows keep a day's distance.
         registerLogs([
-            '2024-01-14 23:59:59.000\tinfo\tBefore cutoff -- should be excluded\t\ttype',
-            '2024-01-15 00:00:01.000\tinfo\tAfter cutoff -- should be included\t\ttype'
+            '2024-01-13 23:59:59.000\tinfo\tBefore cutoff -- should be excluded',
+            '2024-01-16 00:00:01.000\tinfo\tAfter cutoff -- should be included'
         ])
 
         when:
         def result = script.toolGetHubLogs([since: '2024-01-15T00:00:00Z'])
 
-        then: 'timestamp parsed from name field, window filter applied correctly'
+        then:
         result.entries.size() == 1
         result.entries[0].message == 'After cutoff -- should be included'
     }
 
-    def "time-window filter handles mixed firmware log shapes in the same response"() {
+    def "time-window filter handles five-column and current rows in the same response"() {
         given:
         settingsMap.enableRead = true
-        // Mix of documented format (time in parts[3]) and firmware 2.5.0.126+ format (time in parts[0]).
-        // Both should be filtered correctly against the same window.
+        // Five-column rows carry the time in the fourth column, current rows in the first.
         registerLogs([
-            'App 1\tinfo\tDocumented format in window\t2024-01-15 01:00:00.000\ttype',      // time in parts[3]
-            'App 1\tinfo\tDocumented format outside window\t2024-01-14 22:00:00.000\ttype', // time in parts[3], too old
-            '2024-01-15 02:00:00.000\tinfo\tFirmware shape in window\t\ttype',              // time in parts[0]
-            '2024-01-14 23:00:00.000\tinfo\tFirmware shape outside window\t\ttype'          // time in parts[0], too old
+            'App 1\tinfo\tFive-column row in window\t2024-01-15 01:00:00.000\ttype',
+            'App 1\tinfo\tFive-column row outside window\t2024-01-14 22:00:00.000\ttype', // too old
+            '2024-01-16 02:00:00.000\tinfo\tCurrent row in window',
+            '2024-01-13 23:00:00.000\tinfo\tCurrent row outside window'
         ])
 
         when:
@@ -570,8 +568,8 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
 
         then: 'one from each format passes the window; two are excluded as too old'
         result.entries.size() == 2
-        result.entries*.message.contains('Documented format in window')
-        result.entries*.message.contains('Firmware shape in window')
+        result.entries*.message.contains('Five-column row in window')
+        result.entries*.message.contains('Current row in window')
     }
 
     // ==================== timezone correctness ====================
@@ -998,6 +996,13 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         then: '5 valid + 2 unparseable = 7 total entries returned'
         result.entries.size() == 7
         result.timeFilterUnparseable == 2
+
+        when: 'the same window as a summary'
+        def summary = script.toolGetHubLogs([since: '2024-01-15T00:00:00Z', summary: true])
+
+        then: 'its counts include the 2 rows and say so'
+        summary.matched == 7
+        summary.timeFilterUnparseable == 2
     }
 
     def "timeFilterUnparseable is absent from response when no time filter is active"() {
@@ -1257,13 +1262,13 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         page1.entries.size() == 100
         page1.total == 300               // rows read
         page1.matched == 300             // rows that passed the (absent) filters; limit then keeps 150
-        page1.nextCursor == '100'
+        page1.nextCursor ==~ /100@\d+\.\d+/   // past pages carry the newest row's time and how many rows had it
 
         when: 'last page within the limit pool'
-        def page2 = script.toolGetHubLogs([limit: 150, cursor: '100'])
+        def page2 = script.toolGetHubLogs([limit: 150, cursor: page1.nextCursor])
 
-        then:
-        page2.entries.size() == 50
+        then: 'candidates 101-150, newest first'
+        page2.entries*.message == (199..150).collect { "msg ${it}".toString() }
         !page2.containsKey('nextCursor')
     }
 

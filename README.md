@@ -351,8 +351,8 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). |
-| `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; does not record a new snapshot) |
+| `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, backups, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). For `past` and `mcp`, `minLevel` keeps a level and above and `summary=true` counts entries instead of listing them. For `past` and the stats, job and hub-action tabs, `fresh=true` reuses a cached read only if it is under about 5 s old. Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). |
+| `hub_get_metrics` | Retrieve hub metrics (memory, temperature, database size, CPU load, optional database table row counts) with CSV trend history (read-only by default; does not record a new snapshot) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
@@ -532,8 +532,8 @@ Whole-hub backup *creation* is the flat core tool `hub_create_backup`.
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). (also in `hub_read_diagnostics`) |
-| `hub_delete_logs` | Clear the MCP log (`mode='mcp'`), delete one scheduled job like the Delete button on the Logs page (`mode='scheduledJobs'`, `jobId`, `confirm=true`), or reset every app's runtime statistics, the busy time the per-app load limiter counts (`mode='appRuntimeStats'`, `confirm=true`; returns this app's App Stats row before and after). Past logs have no delete; the Reboot dialog's log purge is `hub_reboot(confirm=true, purgeLogs=true)` |
+| `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, backups, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). For `past` and `mcp`, `minLevel` keeps a level and above and `summary=true` counts entries instead of listing them. For `past` and the stats, job and hub-action tabs, `fresh=true` reuses a cached read only if it is under about 5 s old. Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). (also in `hub_read_diagnostics`) |
+| `hub_delete_logs` | Clear the MCP log (`mode='mcp'`); delete the hub's past logs (`mode='past'`, `confirm=true`; the hub writes no new past-log rows until it reboots, and the MCP log, rebuilt from the past log, loses every entry written before that reboot; `hub_reboot(confirm=true, purgeLogs=true)` clears them and keeps logging); delete one scheduled job like the Delete button on the Logs page (`mode='scheduledJobs'`, `jobId`, `confirm=true`) or every job of one app or device (`appId` or `deviceId` instead of `jobId`; reports the hub's answer for each job); or reset every app's runtime statistics, the busy time the per-app load limiter counts (`mode='appRuntimeStats'`, `confirm=true`; returns this app's App Stats row before and after), or every device's (`mode='deviceRuntimeStats'`, `confirm=true`) |
 | `hub_set_log_level` | Set MCP log level (debug/info/warn/error) |
 
 Read tools are gated by the Read master; the delete and set-level writes by the Write master (both ON by default).
@@ -545,9 +545,9 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; pass `recordSnapshot=true` to also record a new snapshot). (also in `hub_read_diagnostics`) |
+| `hub_get_metrics` | Retrieve hub metrics (memory, temperature, database size, CPU load, optional database table row counts) with CSV trend history (read-only by default; pass `recordSnapshot=true` to also record a new snapshot). (also in `hub_read_diagnostics`) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) (also in `hub_read_diagnostics`) |
-| `hub_call_gc` | Force JVM garbage collection; returns before/after free memory (Write master) |
+| `hub_call_gc` | Force a Java garbage collection; `freeJavaKB` in `hub_get_memory_history` shows the effect (Write master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) (also in `hub_read_diagnostics`) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
 | `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default; also in `hub_read_diagnostics`) |
@@ -872,7 +872,7 @@ When you use `hub_update_app`, `hub_update_driver`, `hub_update_library`, or `hu
 - Downloadable at `http://<your-hub-ip>/local/<filename>`
 - 1-hour protection window: multiple edits preserve the pre-edit original
 - No count limit: backups are removed only when all MCP backups together exceed the **Backup storage budget (MB)** advanced setting (default 10, range 1 to 1000000), oldest first across every item and kind. Only the backup being taken and an active restore target are never removed; nothing else is protected, so an item's only backup goes when it is the oldest. When those alone exceed the budget nothing is removed, and the backups stay over it until a later backup's removal reaches them, oldest first. `hub_list_backups` shows the budget
-- **Take a fresh snapshot before every edit** (advanced setting, off by default): a native app edit takes its own snapshot instead of reusing that app's snapshot from the last hour
+- **Take a fresh snapshot for every update to other classic apps** (advanced setting, off by default): an update to a classic app other than a Rule Machine rule or Button Rule takes its own snapshot instead of reusing that app's snapshot from the last hour
 - `hub_write_file` and `hub_delete_file` keep the newest 5 `<name>_backup_<timestamp>` copies of each file
 
 **Restore via MCP:**

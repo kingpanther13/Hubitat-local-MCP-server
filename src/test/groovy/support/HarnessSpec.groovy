@@ -597,7 +597,7 @@ abstract class HarnessSpec extends Specification {
         // internal maps get reset() between tests, so a single wire-up
         // in setupSpec routes all tests to a fresh-feeling stub.
         target.metaClass.hubInternalGet = { String p, Map pp = [:], Integer t = 30 ->
-            hubGetRef.call(p, pp)
+            hubGetRef.call(p, pp, t)
         }
         // An already-encoded path goes to the same stub, registered under its encoded form.
         target.metaClass.hubInternalGetEncoded = { String p, Integer t = 30 ->

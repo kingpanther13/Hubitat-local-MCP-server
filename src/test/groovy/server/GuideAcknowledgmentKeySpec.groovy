@@ -102,7 +102,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
 
         where:
         section << ['best_practice_reference', 'set_rule_reference', 'hub_admin_write_devices',
-                    'builtin_app_tools_crud', 'hub_admin_write_radios', 'rooms']
+                    'builtin_app_tools_crud', 'hub_admin_write_radios', 'rooms', 'performance_diagnostics']
     }
 
     def "a parent serves one named key per gated sub-section -- #parent"() {
@@ -122,12 +122,23 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         'builtin_app_tools' | ['builtin_app_tools_rules', 'builtin_app_tools_crud']
     }
 
+    def "a parent with one gated sub-section serves that sub-section's named key with the single-key note"() {
+        when:
+        def lines = (script.toolGetToolGuide('performance').content as String).readLines()
+
+        then:
+        lines[0] == keyLine('performance_diagnostics', true)
+        lines[1].startsWith(NOTE_PREFIX)
+        lines[2] == ''
+        (script.toolGetToolGuide('performance').content as String).endsWith(rawBody('performance'))
+    }
+
     def "an ungated section is served verbatim -- #section"() {
         expect:
         script.toolGetToolGuide(section).content == rawBody(section)
 
         where:
-        section << ['tool_access', 'performance', 'performance_overview', 'device_authorization']
+        section << ['tool_access', 'performance_overview', 'device_authorization']
     }
 
     def "a gated admin sub-section serves its own key -- #section"() {

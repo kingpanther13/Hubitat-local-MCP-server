@@ -37,12 +37,17 @@ def test_jobs_cursor_checks_multiple_pages_without_pinning_expired_snapshot(refe
         "entries": [{"name": "last"}], "count": 1, "matched": 7 if refetched else 6,
         "snapshot": {"fetchedAt": 32000 if refetched else 1000},
     }
+    changed = {"snapshotChanged": True, "note": "The list was read again; start again with cursor ''."}
+    if refetched:
+        second.update(changed)
     calls = []
 
     def call_tool(gateway, args):
         calls.append(args)
         if args["args"]["mode"] == "devices":
             return {"uptime": "1d"}
+        if args["args"]["cursor"] == "0@1":
+            return {**first, **changed}
         return first if args["args"]["cursor"] == "" else second
 
     runner = object.__new__(et.TestRunner)
@@ -55,6 +60,10 @@ def test_jobs_cursor_checks_multiple_pages_without_pinning_expired_snapshot(refe
         second["count"] = 0
         with pytest.raises(AssertionError, match="pages summed"):
             runner.test_get_logs_scheduled_jobs_cursor()
+    else:
+        del second["snapshotChanged"]
+        with pytest.raises(AssertionError, match="page 2 at 32000"):
+            runner.test_get_logs_scheduled_jobs_cursor()
 
 
 @pytest.mark.parametrize("refetched", [False, True])
@@ -66,9 +75,17 @@ def test_jobs_provenance_accepts_shared_snapshot_from_another_transport(refetche
         "fetchedAt": 2000 if refetched else 1000, "ageMs": 0 if refetched else 600,
         "background": True if refetched else False, "budgeted": True,
     }}
+
+    def call_tool(gateway, args):
+        query = args["args"]
+        if query.get("fresh") and query.get("cursor"):
+            raise et.McpToolError(gateway, "fresh applies to the first page only")
+        if query.get("summary"):
+            return {"mode": "past", "total": 0, "matched": 0, "byLevel": {}, "bySource": {}}
+        return stats if query["mode"] == "apps" else jobs
+
     runner = object.__new__(et.TestRunner)
-    runner.client = SimpleNamespace(call_tool=lambda gateway, args:
-                                    jobs if args["args"]["mode"] == "scheduledJobs" else stats)
+    runner.client = SimpleNamespace(call_tool=call_tool)
     runner.test_get_logs_snapshot_provenance()
     stats["snapshot"]["ageMs"] = 30001
     with pytest.raises(AssertionError, match="stale snapshot"):
@@ -546,7 +563,13 @@ def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_nam
                 log_bypasses.append(bypass)
                 return {"entries": [{"deviceId": "10", "message": "Unselected device log"}]}
             if name == "hub_manage_logs":
-                assert not bypass and arguments["args"]["jobId"] == "dev10Once.x"
+                delete_args = arguments["args"]
+                assert not bypass
+                if "deviceId" in delete_args:
+                    assert delete_args["deviceId"] == "10"
+                    raise et.McpToolError("hub_delete_logs", "Device 10 is outside this server's device access, "
+                                          "so its scheduled jobs cannot be deleted here.")
+                assert delete_args["jobId"] == "dev10Once.x"
                 raise et.McpToolError("hub_delete_logs", "Job dev10Once.x belongs to device 10, which is outside "
                                       "this server's device access, so it cannot be deleted here.")
             if name == "hub_manage_rooms":
@@ -725,8 +748,8 @@ def test_room_stale_device_checks_clean_up_a_device_still_selected_when_setup_fa
 
 
 @pytest.mark.parametrize("native_label", ["Native original", ""])
-@pytest.mark.parametrize("failure", ["reported", "exception"])
-def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_failure(native_label, failure):
+@pytest.mark.parametrize("failure", ["reported", "exception", "restore-lost", "restore-reply-lost"])
+def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_failure(native_label, failure, monkeypatch):
     current_label = native_label
     label_attempts = []
     bypass_changes = []
@@ -747,7 +770,13 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
                 log_bypasses.append(bypass)
                 return {"entries": [{"deviceId": "10", "message": "Unselected device log"}]}
             if name == "hub_manage_logs":
-                assert not bypass and arguments["args"]["jobId"] == "dev10Once.x"
+                delete_args = arguments["args"]
+                assert not bypass
+                if "deviceId" in delete_args:
+                    assert delete_args["deviceId"] == "10"
+                    raise et.McpToolError("hub_delete_logs", "Device 10 is outside this server's device access, "
+                                          "so its scheduled jobs cannot be deleted here.")
+                assert delete_args["jobId"] == "dev10Once.x"
                 raise et.McpToolError("hub_delete_logs", "Job dev10Once.x belongs to device 10, which is outside "
                                       "this server's device access, so it cannot be deleted here.")
             if name == "hub_manage_rooms":
@@ -781,10 +810,14 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
             if name == "hub_list_device_events":
                 return {"events": [], "count": 0}
             if name == "hub_update_device" and "label" in arguments.get("fields", {}):
+                label_attempts.append(arguments["fields"]["label"])
+                if failure == "restore-lost" and len(label_attempts) == 2:
+                    raise et.RelayLostResponseError("504 on the restore, which never reached the hub")
                 current_label = arguments["fields"]["label"]
-                label_attempts.append(current_label)
+                if failure == "restore-reply-lost" and len(label_attempts) == 2:
+                    raise et.RelayLostResponseError("504 on the restore, which the hub applied")
                 if len(label_attempts) == 1:
-                    if failure == "exception":
+                    if failure != "reported":
                         raise et.McpError("Reply lost after committed rename")
                     return {"success": False}
                 return {"success": True}
@@ -800,11 +833,15 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
     runner.client = FakeClient()
     runner.created_device_dnis = []
     runner._driver_type_ids = {"Virtual Switch": "9"}
-    error_type = et.McpError if failure == "exception" else AssertionError
+    settles = []
+    monkeypatch.setattr(runner, "_settle_before_504_retry", settles.append)
+    error_type = AssertionError if failure == "reported" else et.McpError
     with pytest.raises(error_type, match=r"Reply lost|rename did not succeed"):
         runner._bypass_boundary_checks("10", set_bypass)
 
-    assert label_attempts == [f"{native_label} _BWTEST", native_label]
+    restores = 2 if failure == "restore-lost" else 1
+    assert label_attempts == [f"{native_label} _BWTEST"] + [native_label] * restores
+    assert len(settles) == (1 if failure.startswith("restore") else 0)
     assert current_label == native_label
     assert log_bypasses == [False, True]
     assert dashboard_calls == _BOUNDARY_DASHBOARD_CALLS
@@ -3655,6 +3692,11 @@ def test_install_bundle_unfetchable_zip_runs_only_on_the_ephemeral_lane():
     registered = {name for _, name, _ in et.TEST_REGISTRY}
     assert "test_delete_bundle" in registered
     assert ("test_install_bundle_unfetchable_zip" in registered) == (os.environ.get("E2E_LANE") == "ephemeral")
+
+
+def test_past_log_delete_runs_after_the_hub_error_check():
+    source = Path(et.__file__).read_text(encoding="utf-8")
+    assert source.index("def test_no_hub_errors(") < source.index("def test_delete_logs_past_ephemeral(")
 
 
 def test_delete_bundle_requires_the_id_on_a_clean_install(monkeypatch):
