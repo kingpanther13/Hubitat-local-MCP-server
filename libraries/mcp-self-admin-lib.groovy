@@ -167,50 +167,61 @@ private Map _mcpClientTokenOperation(op) {
 
 private Map _mcpClientTokenResult(op) {
     if (!(op instanceof Map)) throw new IllegalArgumentException("clientToken must be an object: {action: list|create|update|rotate|revoke|revokeUntracked, clientId?, label?, access?}")
-    String action = op.action?.toString()
-    String id = op.clientId?.toString()
-    if (action in ["update", "rotate", "revoke"]) {
-        if (!id) throw new IllegalArgumentException("clientToken.clientId is required for action '${action}' (see action 'list').")
-        if (!_clientTokens().containsKey(id)) throw new IllegalArgumentException("No client token with clientId ${id} (see action 'list').")
-    }
-    if (op.access != null && !(op.access instanceof Map)) throw new IllegalArgumentException("clientToken.access must be an object: {tools, read, write, local, cloud, toolNumber}.")
-    switch (action) {
-        case "revokeUntracked":
-            return _revokeUntrackedAccessTokens()
-        case "list":
-            def clients = _clientTokens().collect { cid, c ->
-                [clientId: cid.toString(), label: c?.label, token: c?.token, access: _clientAccessView(cid.toString())]
-            }
-            return [success: true, clients: clients.sort { it.clientId.isInteger() ? (it.clientId as Integer) : 0 },
-                    untrackedTokens: _untrackedAccessTokens().size()]
-        case "create":
-            // Validated before the token exists, so a bad access map creates nothing.
-            if (op.access) _clientAccessWrites("0", op.access as Map)
-            def created = _createClientToken(op.label?.toString())
-            if (!created.success) return created
-            String newId = created.clientId.toString()
-            if (op.access) _clientAccessWrites(newId, op.access as Map).each { name, value -> app.updateSetting(name, value) }
-            mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: created client '${created.label}' (id ${newId})")
-            return created + [access: _clientAccessView(newId),
-                              localUrl: "${getFullLocalApiServerUrl()}/mcp?access_token=${created.token}".toString(),
-                              cloudUrl: "${getFullApiServerUrl()}/mcp?access_token=${created.token}".toString()]
-        case "update":
-            if (!op.access) throw new IllegalArgumentException("clientToken.access is required for action 'update'.")
-            def writes = _clientAccessWrites(id, op.access as Map)
-            writes.each { name, value -> app.updateSetting(name, value) }
-            mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: updated access of client id ${id}: ${writes.keySet().sort()}")
-            return [success: true, clientId: id, label: _clientTokens().get(id)?.label, access: _clientAccessView(id)]
-        case "rotate":
-            def rotated = _rotateClientToken(id)
-            if (rotated.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: rotated client id ${id}")
-            return rotated
-        case "revoke":
-            def revoked = _revokeClientToken(id)
-            if (revoked.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: revoked client id ${id}")
-            return revoked
-        default:
-            throw new IllegalArgumentException("clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: ${action}).")
-    }
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def unknownKeys = op.keySet().findAll { !(it in ["action", "clientId", "label", "access"]) }
+        if (unknownKeys) throw new IllegalArgumentException("Unknown clientToken keys: ${unknownKeys.sort()}. Allowed: action, clientId, label, access. Nothing was changed.")
+        String action = op.action?.toString()
+        String id = op.clientId?.toString()
+        // A key the action does not use would be dropped while the call reports success.
+        def takes = [create: ["action", "label", "access"], update: ["action", "clientId", "access"],
+                     rotate: ["action", "clientId"], revoke: ["action", "clientId"],
+                     list: ["action"], revokeUntracked: ["action"]].get(action)
+        def unused = takes ? op.keySet().findAll { !(it in takes) } : null
+        if (unused) throw new IllegalArgumentException("clientToken action '${action}' does not take: ${unused.sort().join(', ')}. It takes: ${takes.join(', ')}. Nothing was changed.")
+        if (action in ["update", "rotate", "revoke"]) {
+            if (!id) throw new IllegalArgumentException("clientToken.clientId is required for action '${action}' (see action 'list').")
+            if (!_clientTokens().containsKey(id)) throw new IllegalArgumentException("No client token with clientId ${id} (see action 'list').")
+        }
+        if (op.access != null && !(op.access instanceof Map)) throw new IllegalArgumentException("clientToken.access must be an object: {tools, read, write, local, cloud, toolNumber}.")
+        switch (action) {
+            case "revokeUntracked":
+                return _revokeUntrackedAccessTokens()
+            case "list":
+                def clients = _clientTokens().collect { cid, c ->
+                    [clientId: cid.toString(), label: c?.label, token: c?.token, access: _clientAccessView(cid.toString())]
+                }
+                return [success: true, clients: clients.sort { it.clientId.isInteger() ? (it.clientId as Integer) : 0 },
+                        untrackedTokens: _untrackedAccessTokens().size()]
+            case "create":
+                // Validated before the token exists, so a bad access map creates nothing.
+                if (op.access) _clientAccessWrites("0", op.access as Map)
+                def created = _createClientToken(op.label?.toString())
+                if (!created.success) return created
+                String newId = created.clientId.toString()
+                if (op.access) _clientAccessWrites(newId, op.access as Map).each { name, value -> app.updateSetting(name, value) }
+                mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: created client '${created.label}' (id ${newId})")
+                return created + [access: _clientAccessView(newId),
+                                  localUrl: "${getFullLocalApiServerUrl()}/mcp?access_token=${created.token}".toString(),
+                                  cloudUrl: "${getFullApiServerUrl()}/mcp?access_token=${created.token}".toString()]
+            case "update":
+                if (!op.access) throw new IllegalArgumentException("clientToken.access is required for action 'update'.")
+                def writes = _clientAccessWrites(id, op.access as Map)
+                writes.each { name, value -> app.updateSetting(name, value) }
+                mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: updated access of client id ${id}: ${writes.keySet().sort()}")
+                return [success: true, clientId: id, label: _clientTokens().get(id)?.label, access: _clientAccessView(id)]
+            case "rotate":
+                def rotated = _rotateClientToken(id)
+                if (rotated.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: rotated client id ${id}")
+                return rotated
+            case "revoke":
+                def revoked = _revokeClientToken(id)
+                if (revoked.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: revoked client id ${id}")
+                return revoked
+            default:
+                throw new IllegalArgumentException("clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: ${action}).")
+        }
+    }.call(null)
 }
 
 // VALIDATE + COMPUTE a device-access scope change to selectedDevices (no write). Used by
@@ -242,6 +253,8 @@ private Map _validateMcpDeviceScope(scopeValue) {
     if (scopeValue instanceof List) {
         rawIds = scopeValue
     } else if (scopeValue instanceof Map) {
+        def unknownKeys = scopeValue.keySet().findAll { !(it in ["mode", "ids", "allowEmpty"]) }
+        if (unknownKeys) throw new IllegalArgumentException("Unknown selectedDevices keys: ${unknownKeys.sort()}. Allowed: mode, ids, allowEmpty. Nothing was changed.")
         mode = (scopeValue.mode == null) ? "replace" : scopeValue.mode.toString().trim()
         rawIds = scopeValue.ids
         allowEmpty = (scopeValue.allowEmpty == true)
@@ -996,8 +1009,8 @@ def _getAllToolDefinitions_partSelfAdmin() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"debugLogging\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key is refused with the list of settings. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]]. backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per native rule edit batch or form workflow. backupEveryRuleWrite (bool, default OFF): take a fresh snapshot before every edit instead of reusing the app's snapshot from the last hour.[[FLAT_TRIM]] backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
-                    clientToken: [type: "object", description: "Per-client tokens, instead of settings: see hub_get_tool_guide(section='hub_admin_write_system').[[FLAT_TRIM]] {action: list|create|update|rotate|revoke, ...}. Shape: clientId (update/rotate/revoke), label (create), access? {tools: [names]|\"all\", read, write, local, cloud, toolNumber: main|none|0-9}. create and rotate return the new token; a new client starts with every grantable tool on and access narrows it.[[/FLAT_TRIM]]"],
+                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"debugLogging\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key or bad value is refused with what is accepted. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices. selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings], allowEmpty?}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system')."],
+                    clientToken: [type: "object", description: "Per-client tokens, instead of settings: see hub_get_tool_guide(section='hub_admin_write_system').[[FLAT_TRIM]] {action: list|create|update|rotate|revoke|revokeUntracked, ...}. Shape: clientId (update/rotate/revoke), label (create), access? {tools: [names]|\"all\", read, write, local, cloud, toolNumber: main|none|0-9}. create and rotate return the new token; a new client starts with every grantable tool on and access narrows it.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED: must be true to confirm the operation"]
                 ],
                 required: ["confirm"]

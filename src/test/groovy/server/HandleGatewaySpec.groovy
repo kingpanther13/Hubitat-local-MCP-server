@@ -278,6 +278,26 @@ class HandleGatewaySpec extends ToolSpecBase {
         ex.message.contains("not a JSON object")
     }
 
+    def "inner args that are not an object are refused by name, not run as {}: #label"() {
+        given:
+        def handled = false
+        script.metaClass.getRooms = { -> handled = true; [] }
+
+        when:
+        script.handleGateway('hub_manage_rooms', 'hub_list_rooms', value)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "Gateway arg 'args' must be a JSON object of the tool's arguments; got ${kind}.".toString()
+        !handled
+
+        where:
+        label    | value | kind
+        'array'  | [1]   | 'an array'
+        'false'  | false | 'a boolean'
+        'zero'   | 0     | 'a number'
+    }
+
     def "Map args (existing happy path) is unaffected by the defensive parse"() {
         given:
         script.metaClass.getRooms = { ->

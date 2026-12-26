@@ -104,9 +104,15 @@ class MasterVisibilitySpec extends ToolSpecBase {
         then:
         !served.containsKey('rules')
         served.collectEntries { key, text -> [(key): legacyWordsIn(text)] }.findAll { it.value } == [:]
-        script.toolGetToolGuide('rules').success == false
         !script._resourceCatalog()*.uri.contains('hubitat://guide/rules')
         script.guideSubSectionLookup('performance_diagnostics').content.contains('hub_call_gc')
+
+        when: 'the hidden section is asked for by name'
+        script.toolGetToolGuide('rules')
+
+        then: 'it is an unknown section, refused like any other'
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('Unknown section: rules.')
     }
 
     @spock.lang.Unroll

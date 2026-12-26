@@ -2,7 +2,11 @@ package server
 
 import support.ToolSpecBase
 
-/** Each parent block must belong to exactly one discoverable sub-section. */
+/**
+ * Each parent block must belong to exactly one discoverable sub-section. Also covers the section
+ * argument checks (non-string and unknown sections are refused, direct and through dispatch) and the
+ * order of the section enum.
+ */
 class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     private String headingOf(String block) {
@@ -173,14 +177,92 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         script.toolGetToolGuide('HUB_ADMIN_WRITE_RADIOS').section == 'hub_admin_write_radios'
     }
 
-    def "an unknown section lists the sub-sections alongside the sections"() {
+    @spock.lang.Unroll
+    def "a non-string section #section is refused as a bad argument, never served as the whole guide"() {
         when:
-        def result = script.toolGetToolGuide('hub_admin_write_nope')
+        script.toolGetToolGuide(section)
 
-        then: 'the error hands the caller both levels of the key space'
-        result.success == false
-        (result.availableSections as List).contains('hub_admin_write')
-        (result.availableSubSections['hub_admin_write'] as List).contains('hub_admin_write_radios')
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "section must be a string, e.g. 'hub_admin_write_system'."
+
+        where:
+        section << [5, 0, false, [], [:]]
+    }
+
+    def "a falsy non-string section is refused before the separate-lookups check for platformApiSearch"() {
+        when:
+        script.toolGetToolGuide(false, null, [platformApiSearch: 'x', platformApiPage: null])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('section must be a string')
+    }
+
+    def "an empty section string still reads as omitted and serves the full guide"() {
+        expect:
+        script.toolGetToolGuide('').section == 'full'
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_tool_guide via dispatch maps section #section to an isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_get_tool_guide', [section: section])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('section must be a string')
+
+        where:
+        [useGateways, section] << [[true, false], [0, false, [], [:]]].combinations()
+    }
+
+    def "an unknown section is refused, naming it and listing the sections and sub-sections"() {
+        when:
+        script.toolGetToolGuide('hub_admin_write_nope')
+
+        then: 'the refusal hands the caller both levels of the key space'
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('Unknown section: hub_admin_write_nope. Sections: set_rule_reference, ')
+        e.message.contains('hub_admin_write, ')
+        e.message.contains('Sub-sections: hub_admin_write_overview, ')
+        e.message.contains('hub_admin_write_radios')
+        e.message.contains('builtin_app_tools_crud')
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_tool_guide via dispatch maps an unknown section to an isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_get_tool_guide', [section: 'no_such_section'])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('Unknown section: no_such_section. Sections: ')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "the section enum is every section key in order, each split parent followed by its sub-keys"() {
+        given:
+        def subs = script.getToolGuideSubSections()
+        def expected = script._servedGuideSections().keySet().collectMany { k -> [k] + (subs[k]?.keySet() ?: []) }
+
+        def enumKeys = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }.inputSchema.properties.section.enum
+
+        expect:
+        enumKeys == expected
+        enumKeys[0] == 'set_rule_reference'
+        enumKeys.indexOf('hub_admin_write_overview') == enumKeys.indexOf('hub_admin_write') + 1
+        enumKeys.indexOf('virtual_devices') == enumKeys.indexOf('hub_admin_write_system') + 1
+        enumKeys.indexOf('builtin_app_tools_overview') == enumKeys.indexOf('builtin_app_tools') + 1
+        enumKeys.last() == 'slow_ops'
     }
 
     def "the preamble sub-key serves the section intro and none of the ### blocks"() {

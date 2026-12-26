@@ -2836,6 +2836,15 @@ class TestRunner:
         rooms = next((e for e in entries if e.get("name") == "hub_list_rooms"), None)
         assert rooms is not None, "hub_list_rooms not found in catalog"
         assert rooms["title"] == "List Rooms", f"hub_list_rooms catalog title unexpected: {rooms['title']!r}"
+        # Inner args that are not an object are refused by name instead of running the tool with no arguments.
+        for bad, kind in (([1], "an array"), (False, "a boolean"), (0, "a number")):
+            try:
+                self.client.call_tool("hub_read_rooms", {"tool": "hub_list_rooms", "args": bad})
+                raise AssertionError(f"hub_read_rooms(args={bad!r}) should be refused (-32602)")
+            except McpError as e:
+                assert (e.rpc_error or {}).get("code") == -32602, f"args={bad!r} should be a -32602 refusal: {e}"
+                assert f"Gateway arg 'args' must be a JSON object of the tool's arguments; got {kind}." in str(e), \
+                    f"wrong refusal for args={bad!r}: {e}"
 
     @test("infrastructure")
     def test_gateway_route_map_covers_every_gateway_sub_tool(self) -> None:
@@ -3051,6 +3060,15 @@ class TestRunner:
         # Raise the ceiling if the real catalog ever grows past it.
         assert total <= 120, \
             f"totalToolsSearched={total} looks inflated by multi-gateway duplicate rows"
+        # A non-string query, a query with no searchable word and a maxResults below 1 are refused as bad arguments.
+        for bad, expected in (({"query": ""}, "query must hold at least one word"),
+                              ({"query": 42}, "query must be a string"),
+                              ({"query": "list rooms", "maxResults": 0}, "maxResults must be an integer from 1 to 1000")):
+            try:
+                self.client.call_tool("hub_search_tools", bad)
+                raise AssertionError(f"hub_search_tools({bad}) should be refused")
+            except McpToolError as e:
+                assert expected in str(e), f"wrong refusal for {bad}: {e}"
 
     @test("infrastructure")
     def test_health_endpoint(self) -> None:
@@ -5275,6 +5293,12 @@ class TestRunner:
         rows = [r for r in info.get("recentWrites") or [] if r.get("tool") == "hub_manage_virtual_device"
                 and str(r.get("deviceId")) == str(self.virtual_switch_id)]
         assert rows and rows[0].get("status") == "finished", f"recentWrites lacks the finished create: {info.get('recentWrites')}"
+        # A refused write is on record too, with success false and why it was refused.
+        self._expect_tool_refusal("hub_call_device_command", {"deviceId": self.virtual_switch_id}, "command is required")
+        refused = [r for r in self.client.call_tool("hub_get_info", {}).get("recentWrites") or []
+                   if r.get("tool") == "hub_call_device_command"]
+        assert refused and refused[0].get("status") == "finished_with_error" and refused[0].get("success") is False \
+            and "command is required" in str(refused[0].get("error")), f"recentWrites must say why the write was refused: {refused}"
         logs = self.client.call_tool("hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100})
         records = [e.get("details") or {} for e in logs.get("entries", [])
                    if (e.get("details") or {}).get("tool") == "hub_manage_virtual_device"
@@ -19102,6 +19126,25 @@ def updated() {}
                 msg = str(e)
                 assert f"'{key}' can only be changed on the MCP Rule Server app page" in msg, f"wrong refusal for {key}: {msg}"
                 assert "protectedAppIds" in msg, f"the refusal did not list the UI-only settings: {msg}"
+        # clientToken names an unknown key instead of ignoring it.
+        try:
+            self.client.call_tool("hub_manage_mcp", {
+                "tool": "hub_update_mcp_settings",
+                "args": {"clientToken": {"action": "list", "clientID": "1"}, "confirm": True},
+            })
+            raise AssertionError("an unknown clientToken key should be refused")
+        except McpToolError as e:
+            assert "Unknown clientToken keys: [clientID]" in str(e), f"wrong refusal for an unknown clientToken key: {e}"
+        # A key the action does not take is refused too, before the clientId lookup, so this writes nothing.
+        try:
+            self.client.call_tool("hub_manage_mcp", {
+                "tool": "hub_update_mcp_settings",
+                "args": {"clientToken": {"action": "update", "clientId": "999999", "access": {"read": True}, "label": "x"},
+                         "confirm": True},
+            })
+            raise AssertionError("a clientToken key the action does not take should be refused")
+        except McpToolError as e:
+            assert "clientToken action 'update' does not take: label" in str(e), f"wrong refusal for label on update: {e}"
 
         # A malformed value for a writable key names the expected type (the old message read
         # value.class.simpleName, which a Map value resolves as a missing key) and changes nothing.
@@ -19830,9 +19873,19 @@ def updated() {}
             msg = str(e)
             assert "999999999" in msg, f"error didn't name the offending id: {msg}"
             assert "Unknown device" in msg, f"error didn't say 'Unknown device': {msg}"
+        # A wrong key in place of mode would otherwise read as the default replace. The id does not
+        # exist, so a regression that ignores the key is refused as an unknown device and writes nothing.
+        try:
+            self.client.call_tool("hub_manage_mcp", {
+                "tool": "hub_update_mcp_settings",
+                "args": {"settings": {"selectedDevices": {"action": "add", "ids": ["999999999"]}}, "confirm": True},
+            })
+            assert False, "Expected an isError refusal for an unknown selectedDevices key"
+        except McpToolError as e:
+            assert "Unknown selectedDevices keys: [action]" in str(e), f"refusal didn't name the unknown key: {e}"
         after = self._device_allowlist_inventory()
         after_auth = {str(d["id"]) for d in (after.get("devices") or []) if d.get("mcpAuthorized")}
-        assert after_auth == before_auth, "scope changed despite an unknown-id rejection"
+        assert after_auth == before_auth, "scope changed despite a refused selectedDevices value"
 
     @test("developer_mode")
     def test_mcp_settings_device_scope_empty_refused(self) -> None:
@@ -20903,6 +20956,19 @@ def updated() {}
         assert "set_rule_reference" in (first.get("availableSections") or [])
         sub_map = first.get("availableSubSections") or {}
         assert "builtin_app_tools_rules" in (sub_map.get("builtin_app_tools") or [])
+        # An unknown key is refused and the refusal lists both levels.
+        try:
+            self.client.call_tool("hub_get_tool_guide", {"section": "no_such_section"})
+            raise AssertionError("an unknown guide section should be refused")
+        except McpToolError as e:
+            assert "Unknown section: no_such_section" in str(e) and "builtin_app_tools_rules" in str(e), \
+                f"the refusal did not name the key and list the sub-sections: {e}"
+        for bad_section in (5, 0):
+            try:
+                self.client.call_tool("hub_get_tool_guide", {"section": bad_section})
+                raise AssertionError(f"a non-string guide section ({bad_section!r}) should be refused")
+            except McpToolError as e:
+                assert "section must be a string" in str(e), f"wrong refusal for section {bad_section!r}: {e}"
 
         cursor = first.get("nextCursor")
         assert cursor, f"guide is larger than one page but no nextCursor was returned: {first.keys()}"
@@ -20925,6 +20991,8 @@ def updated() {}
             page = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": hit["pageId"]})
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
+        self._expect_tool_refusal("hub_get_tool_guide", {"platformApiSearch": {}}, "platformApiSearch must be a string")
+        self._expect_tool_refusal("hub_get_tool_guide", {"platformApiPage": 5}, "platformApiPage must be a string")
 
     # -----------------------------------------------------------------------
     # GROUP 11: waitFor on hub_get_device / hub_list_devices (wall-clock coverage, I7)
