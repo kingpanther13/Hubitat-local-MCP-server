@@ -172,6 +172,7 @@
   "_bugReportScrubSecrets | /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/": "arg",
   "_bugReportScrubSecrets | /[0-9=+\\/_~.)\\]}]/": "arg",
   "_bugReportScrubSecrets | /\\G${code}(?:\\s*+(?:(?:[,;&]|and\\b)\\s*+)?+${code})*+/": "arg",
+  "_bugReportScrubSecrets | /\\G${code}/": "arg",
   "_bugReportScrubSecrets | /\\G${looseGap}name\\\\*+'?+\\s*+:\\s*+\\\\*+'?+([\\w. -]++)/": "arg",
   "_bugReportScrubSecrets | /\\G${rowGap}name\\\\*+\"\\s*+:\\s*+\\\\*+\"([\\w. -]++)\\\\*+\"/": "arg",
   "_bugReportScrubSecrets | /\\G(?:[^,\\]\\r\\n]|,(?![ \\t]*+[\\w.-]++[ \\t]*+:))++/": "arg",

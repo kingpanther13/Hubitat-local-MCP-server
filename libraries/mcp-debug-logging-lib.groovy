@@ -876,6 +876,12 @@ private String _bugReportScrubSecrets(String text) {
             at < 1 ? all : head + "<redacted>" + (rest.substring(0, at).contains("=") ? "" : rest.substring(at))
         }
         Map verdicts = [:]
+        // find(from) on a \G pattern that fails still tries every later start, so each failed test cost the rest of the
+        // text and a long paste of many names took quadratic time. Match at `from` only; the lookbehinds still see before it.
+        def matchAt = { m, int from ->
+            m.useTransparentBounds(true).region(from, src.length())
+            m.lookingAt()
+        }
         // The second test takes what the shared check leaves out: access tokens, which have their own setting there, authorization and signature.
         def secret = { String name ->
             if (!verdicts.containsKey(name)) verdicts.put(name, _appConfigSecretName(name) || name ==~ /(?i)(?:.*[._ -])?(?:access_?token|signature)|.*authorization/)
@@ -901,10 +907,10 @@ private String _bugReportScrubSecrets(String text) {
         // With no closing quote (a cut-off line), JSON goes to the line end and prose (secret: 'twas fine) to the next space.
         def word = src =~ /\G[ \t]*+\S*+/
         def quoted = { int from, boolean json ->
-            if (!quoteOpen.find(from)) return null
+            if (!matchAt(quoteOpen, from)) return null
             int start = quoteOpen.end()
             int end = quoteEnd(start, quoteOpen.group(1).length(), quoteOpen.group(2))
-            if (end < 0) end = json ? quoteOrLine.start() : word.find(start) ? word.end() : start
+            if (end < 0) end = json ? quoteOrLine.start() : matchAt(word, start) ? word.end() : start
             [start, end]
         }
         // A list or object ends at its matching bracket, brackets in strings aside, or at the end of the text when it was cut off.
@@ -928,11 +934,22 @@ private String _bugReportScrubSecrets(String text) {
         // Several codes pasted after one name, on one line or several, each with a bullet or a slot number.
         String code = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)?+\d{3,}+(?!\w|[.:\/-]\w)[^\s"',;&})\]\\]*+/
         def codeList = src =~ /\G${code}(?:\s*+(?:(?:[,;&]|and\b)\s*+)?+${code})*+/
+        def oneCode = src =~ /\G${code}/
         def scheme = src =~ /\G(?i:Bearer|Basic|Digest|Token)(?![^\s"'])[ \t]*+/
         def cookie = src =~ /\G[^"'\r\n]++/
         def assigned = src =~ /\G[^&\s"']++/
         def spaced = src =~ /\G[^\s"']++/
         def field = src =~ /\G(?:[^\s"',;]|[,;](?!${nextField}))++/
+        // Each run ends where it ends from any start inside it, so a name nested in a value (pw=pw=pw=) reuses the end found.
+        // A list of codes does too, from the start of any code in it.
+        Map runs = [:]
+        def runEnd = { m, int from ->
+            def seen = runs.get(m)
+            if (seen != null && from >= seen[0] && from < seen[1] && (!m.is(codeList) || (matchAt(oneCode, from) && oneCode.end() <= seen[1]))) return seen[1]
+            if (!matchAt(m, from)) return -1
+            runs.put(m, [from, m.end()])
+            m.end()
+        }
         // The [start, end] to hide in the value at `from`, or null to keep it. `json`: the name was quoted.
         def valueSpan = { String name, int from, String sep, boolean json ->
             def ending = name =~ /(?i)(?:(authorization|(?:basic|digest)[._ -]?auth)|(cookies?)|codes?|pins?)\z/
@@ -941,25 +958,24 @@ private String _bugReportScrubSecrets(String text) {
             boolean header = cookies || (ends && ending.group(1) != null)
             boolean codes = ends && !header
             boolean password = name =~ /(?i)pass|pwd|psw|pw\z|(?:wi-?fi|wpa|wep|preshared|network)[._ -]?keys?\z/
-            if (!header && flag.find(from)) return null
+            if (!header && matchAt(flag, from)) return null
             def span = quoted(from, json)
             if (span != null) return span
             if ((src.startsWith("{", from) || src.startsWith("[", from)) && (json || codes || name.toLowerCase().endsWith("s"))) return [from, structureEnd(from)]
-            int listed = codes && codeList.find(from) ? codeList.end() : -1
+            int listed = codes ? runEnd(codeList, from) : -1
             // Past a line break, an unquoted value counts only as a list of codes, unless the name is JSON.
             if (!json && (sep.contains("\n") || sep.contains("\r"))) return listed < 0 ? null : [from, listed]
-            if (cookies) return cookie.find(from) ? [from, cookie.end()] : null
+            if (cookies) return matchAt(cookie, from) ? [from, cookie.end()] : null
             // After a scheme word (Bearer), which stays, any value goes. A password may itself be such a word, so there both go.
-            int start = scheme.find(from) ? scheme.end() : from
+            int start = matchAt(scheme, from) ? scheme.end() : from
             boolean any = header || start > from
             def run = sep == "=" ? assigned : password || any ? spaced : field
-            boolean found = run.find(start)
+            int end = runEnd(run, start)
             if (password) {
                 start = from
-                found = found || run.find(from)
+                if (end < 0) end = runEnd(run, from)
             }
-            if (!found) return null
-            int end = run.end()
+            if (end < 0) return null
             if (sep != "=" && !header) {
                 // Only a tight = rules out prose, so here the value must look like a credential: a digit or a mark, 16 characters,
                 // or six for a password, a closing mark included. An X-...-Secret style header names nothing else.
@@ -1000,19 +1016,19 @@ private String _bugReportScrubSecrets(String text) {
             // pin == 1234 compares; password==abc, written tight, may still be a value that starts with an =.
             if (sep.endsWith("=") && src.startsWith("=", pos)) {
                 while (src.startsWith("=", pos)) pos++
-                if (sep != "=" || flag.find(pos)) continue
+                if (sep != "=" || matchAt(flag, pos)) continue
             }
             def span = null
             // A quoted key reads the JSON form first; a key that is not double-quoted (none, or single) reads the loose form.
             boolean loose = !key.group(2).contains('"')
-            def row = name != "name" ? null : json && rowValue.find(pos) ? rowValue : loose && looseValue.find(pos) ? looseValue : null
+            def row = name != "name" ? null : json && matchAt(rowValue, pos) ? rowValue : loose && matchAt(looseValue, pos) ? looseValue : null
             if (row != null && secret(row.group(1))) {
-                def rowSpan = row.is(rowValue) ? valueSpan(row.group(1), row.end(), ":", true) : quoted(row.end(), true) ?: (mapValue.find(row.end()) ? [row.end(), mapValue.end()] : null)
+                def rowSpan = row.is(rowValue) ? valueSpan(row.group(1), row.end(), ":", true) : quoted(row.end(), true) ?: (matchAt(mapValue, row.end()) ? [row.end(), mapValue.end()] : null)
                 if (rowSpan != null) spans << rowSpan
             } else if (name in ["value", "currentValue"]) {
-                boolean map = !json && mapValue.find(pos)
-                span = quoted(pos, true) ?: map ? [pos, mapValue.end()] : (atom.find(pos) ? [pos, atom.end()] : null)
-                row = span == null ? null : json && rowName.find(span[1]) ? rowName : loose && looseName.find(span[1]) ? looseName : null
+                boolean map = !json && matchAt(mapValue, pos)
+                span = quoted(pos, true) ?: map ? [pos, mapValue.end()] : (matchAt(atom, pos) ? [pos, atom.end()] : null)
+                row = span == null ? null : json && matchAt(rowName, span[1]) ? rowName : loose && matchAt(looseName, span[1]) ? looseName : null
                 if (row == null || !secret(row.group(1))) span = null
             } else if (secret(name)) {
                 span = valueSpan(name, pos, sep, json)
@@ -1020,7 +1036,7 @@ private String _bugReportScrubSecrets(String text) {
                 def ordinary = name =~ /(?i)(?:.*([._ -]))?(?:sig|auth|(key))/
                 if (ordinary.matches()) {
                     boolean bare = ordinary.group(1) == null || ordinary.group(1) == " "
-                    if (quoteOpen.find(pos) ? bare : !(bare && ordinary.group(2) != null && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+                    if (matchAt(quoteOpen, pos) ? bare : !(bare && ordinary.group(2) != null && matchAt(plain, pos))) span = valueSpan(name, pos, sep, json)
                 }
             }
             // pos stays: a name inside the hidden value may own a value that runs past it. A list or object holds its names.
@@ -1035,8 +1051,8 @@ private String _bugReportScrubSecrets(String text) {
             int at = 0
             while (finder.find(at)) {
                 at = finder.end()
-                def span = quoted(at, true) ?: (atom.find(at) ? [at, atom.end()] : null)
-                if (span != null && (!commandLast || isSetCode.find(span[1]))) spans << span
+                def span = quoted(at, true) ?: (matchAt(atom, at) ? [at, atom.end()] : null)
+                if (span != null && (!commandLast || matchAt(isSetCode, span[1]))) spans << span
             }
         }
         // A scheme word with no header name needs a credential's shape: "Token expired at midnight" is prose. Found in the

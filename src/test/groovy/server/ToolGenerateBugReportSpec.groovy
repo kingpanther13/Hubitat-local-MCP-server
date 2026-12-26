@@ -3064,12 +3064,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     @Unroll
     def "a long run of key-like characters is scrubbed in linear time: #shape"() {
         given:
-        String text = (unit * (20000 / unit.size())) + tail + ' then token=s3cretQ9 here'
+        String text = (unit * (60000 / unit.size())) + tail + ' then token=s3cretQ9 here'
 
         // Warm up class loading and the JIT first, so elapsed measures the scan, not start-up.
         script._bugReportScrubSecrets('warm-up token=abc')
 
-        when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), and a repeated hyphen group overflowed the stack'
+        when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), a repeated hyphen group overflowed the stack, and each failed test at one spot scanned the rest of the text'
         long started = System.currentTimeMillis()
         String out = script._bugReportScrubSecrets(text)
         long elapsed = System.currentTimeMillis() - started
@@ -3108,6 +3108,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'queries'                     | '?a=1&token='                     | ''
         'code words'                  | 'userpin'                         | ''
         'URL passwords'               | 'a://u:p@'                        | ''
+        'nested short passwords'      | 'pw='                             | ''
+        'one password each'           | 'pw=x '                           | ''
+        'password colons'             | 'password: '                      | ''
+        'unclosed quoted passwords'   | 'password="'                      | ''
         'setCode backslashes'         | '\\'                            | 'setCode(1,' + ('\\' * 10000) + 'x)'
         'lockCodes over lines'        | 'lockCodes:\n'                   | ''
         'spaced lock codes'           | 'lock codes:'                     | ''
