@@ -1338,6 +1338,7 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         result.success == true
         result.status == 'armingAway'
+        !result.containsKey('outcomeUnknown')
     }
 
     def "hub_set_hsm fails with the status seen when HSM does not reach the target"() {
@@ -1376,6 +1377,7 @@ class ToolModeSpec extends ToolSpecBase {
         pauses == 0
         result.success == true
         result.status == 'armedAway'
+        result.outcomeUnknown == true
         result.note.contains('not confirmed')
 
         where:
@@ -1505,6 +1507,7 @@ class ToolModeSpec extends ToolSpecBase {
         events == [[name: 'hsmSetArm', value: 'disarmAll']]
         result.success == true
         result.status == 'allDisarmed'
+        result.outcomeUnknown == true
         result.note.contains('not confirmed')
     }
 

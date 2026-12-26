@@ -15756,6 +15756,10 @@ def updated() {}
                 sent = self.client.call_tool("hub_set_hsm", {"armCommand": "cancelAlerts"})
                 assert sent.get("success") is True and sent.get("status") == hsm.get("status"), f"cancelAlerts: {sent}"
                 assert "not confirmed" in (sent.get("note") or ""), f"cancelAlerts should say it is not confirmed: {sent}"
+                assert sent.get("outcomeUnknown") is True, f"cancelAlerts should return outcomeUnknown: {sent}"
+                rows = [r for r in self.client.call_tool("hub_get_info", {}).get("recentWrites") or []
+                        if r.get("tool") == "hub_set_hsm"]
+                assert rows and rows[0].get("outcomeUnknown") is True, f"recentWrites hides the unconfirmed command: {rows}"
 
     @test("system_tools")
     def test_get_network_settings(self) -> None:

@@ -107,6 +107,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'validation throw'     | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }    | { it == 'validation refused the call' }
         'runtime throw'        | 'unknown'   | { Map a -> throw new IllegalStateException('hub said no') }            | { it == 'tool threw IllegalStateException' }
         'outcomeUnknown'       | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }         | { it == 'the hub did not confirm the write' }
+        'sent, unconfirmed'    | 'unknown'   | { Map a -> [success: true, outcomeUnknown: true, note: 'x'] }          | { it == 'the hub did not confirm the write' }
         'state readback error' | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }         | { it?.contains('resulting state failed') }
         'null result'          | 'unknown'   | { Map a -> null }                                                      | { it == 'tool returned no result' }
     }
@@ -309,7 +310,25 @@ class WriteAuditLogSpec extends ToolSpecBase {
 
         and: 'hub_get_info lists both writes, newest first'
         ((script._mrtrRecentOperations() as List)*.tool as Set) == ['hub_create_variable', 'hub_call_rule'] as Set
-        (script._mrtrRecentOperations() as List).every { it.status == 'finished' && it.success == true }
+        (script._mrtrRecentOperations() as List).every { it.status == 'finished' && it.success == true && !it.containsKey('outcomeUnknown') }
+    }
+
+    def "recentWrites says when the hub did not confirm a sent write"() {
+        given:
+        settingsMap.useGateways = false
+        script.metaClass.toolSetVariable = { Map a -> [success: true, outcomeUnknown: true, note: 'sent'] }
+
+        when:
+        def sent = modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
+
+        then:
+        !sent.result.isError
+        writeRecords()[-1].details.outcome == 'unknown'
+        with((script._mrtrRecentOperations() as List)[0]) {
+            status == 'finished'
+            success == true
+            outcomeUnknown == true
+        }
     }
 
     def "a modern write refused on a later slice still leaves its finished record"() {

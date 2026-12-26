@@ -1408,8 +1408,10 @@ def toolSetHsm(args) {
             status = location.hsmStatus
         }
         def result = [success: true, armCommand: cmd, previousStatus: previous, status: status]
-        if (targets == null || already) result.note = "${cmd} was sent. The HSM status does not show its effect, so it is not confirmed; check the HSM app in the hub UI, or the hsmRules and hsmAlert events in hub_get_logs(mode='locationEvents').".toString()
-        else if (status.toString().startsWith("arming")) result.note = exitDelay
+        if (targets == null || already) {
+            result.outcomeUnknown = true
+            result.note = "${cmd} was sent. The HSM status does not show its effect, so it is not confirmed; check the HSM app in the hub UI, or the hsmRules and hsmAlert events in hub_get_logs(mode='locationEvents').".toString()
+        } else if (status.toString().startsWith("arming")) result.note = exitDelay
         if (targets != null && !targets.contains(status)) {
             result.success = false
             result.outcomeUnknown = true
