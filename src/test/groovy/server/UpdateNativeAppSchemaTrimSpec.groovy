@@ -131,6 +131,29 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         !catalogJson.contains(CLOSE_MARKER)
     }
 
+    def "the flat #tool text keeps its warning and drops only detail the guide has"() {
+        given:
+        enableEveryToggle()
+        settingsMap.enableDeveloperMode = true
+        settingsMap.useGateways = false
+
+        when:
+        def flat = JsonOutput.toJson(script.getToolDefinitions().find { it.name == tool })
+        def full = JsonOutput.toJson(script.getAllToolDefinitions().find { it.name == tool })
+        def guide = script.toolGetToolGuide(section).content as String
+
+        then:
+        kept.every { flat.contains(it) }
+        !flat.contains(trimmed)
+        full.contains(trimmed)
+        guide.contains(guideText)
+
+        where:
+        tool                      | section                   | kept                                                        | trimmed                 | guideText
+        'hub_delete_logs'         | 'performance_diagnostics' | ['cannot be undone', 'no new past-log rows until it reboots', 'can lose every entry written before that reboot'] | 'purgeLogs=true' | 'The MCP log, rebuilt from the past log, loses every entry written before that reboot'
+        'hub_update_mcp_settings' | 'hub_admin_write_system'  | ['except the UI-only ones', 'bypassDeviceAllowlist (bool, default OFF): DANGEROUS']    | 'backupEveryRuleWrite'  | '`backupEveryRuleWrite` (default OFF)'
+    }
+
     def "gateway-mode tools/list catalog does not leak [[FLAT_TRIM]] tokens"() {
         given: 'gateway-mode entries are short prose + sub-tool summaries (no markers expected today, but pin this anyway)'
         settingsMap.useGateways = true
