@@ -1144,7 +1144,7 @@ private _modeActivate(target) {
         String sent = sendError ? " (the request reported: ${sendError})" : ""
         if (!(after instanceof Map)) {
             return failed + [outcomeUnknown: true, error: "The change to '${name}' was attempted${sent} but the active mode could not be read back: ${after}".toString(),
-                             note: "Check the active mode with hub_list_modes; activating the same mode again is safe. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                             note: "The rules for '${name}' may already have run: check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system').".toString()]
         }
         def nowId = after.currentModeId?.toString()
         if (nowId == modeId.toString()) return result

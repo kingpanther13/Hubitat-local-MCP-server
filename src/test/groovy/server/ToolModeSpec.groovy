@@ -329,7 +329,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.success == false
         result.outcomeUnknown == true
         result.error.contains('could not be read back')
-        result.note.contains('hub_list_modes')
+        result.note.startsWith("The rules for 'Night' may already have run: check with hub_list_modes before retrying.")
     }
 
     def "hub_manage_mode activate confirms a change whose reply was lost"() {

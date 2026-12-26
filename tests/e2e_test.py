@@ -16269,7 +16269,7 @@ def updated() {}
         # picks the mode with that id, and a create reports the NEW mode's id. A name the hub refuses
         # changes nothing. The id used as the name belongs to an anchor mode this test makes, so modes
         # left by a run stopped midway are recognisable.
-        anchor_name, early_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly"
+        anchor_name, early_name, new_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly", f"{PREFIX}ModeNew"
         too_long = "x" * 600
 
         def listed() -> list:
@@ -16287,20 +16287,21 @@ def updated() {}
 
         modes = listed()
         anchors = {str(m["id"]) for m in modes if m.get("name") == anchor_name}
-        delete_made(modes, anchors | {anchor_name, early_name})
+        delete_made(modes, anchors | {anchor_name, early_name, new_name})
         modes = listed()
         known = {str(m.get("id")) for m in modes}
         taken = None
         try:
             # Made before the anchor, so it is listed before it: a lookup that takes the first match finds this one.
             early = str(mode("create", name=early_name).get("modeId"))
-            taken = str(mode("create", name=anchor_name).get("modeId"))
+            taken = str(mode("create", name=new_name).get("modeId"))
             made = {str(m["id"]): m.get("name") for m in listed() if str(m["id"]) not in known}
-            assert made == {early: early_name, taken: anchor_name}, f"the creates returned ids {early} and {taken}: {made}"
-            # Both ids: `early` takes the anchor's name below, so the next run's cleanup would read it as an anchor too.
+            assert made == {early: early_name, taken: new_name}, f"the creates returned ids {early} and {taken}: {made}"
+            # Checked before any mode gets the anchor's name: cleanup deletes every mode named like an anchor's id.
             clash = {early, taken} & {str(m.get("name")) for m in modes}
             if clash:
                 raise SkipTest(f"this hub already has a mode named like an id this test got: {sorted(clash)}")
+            mode("rename", mode=taken, name=anchor_name)
             mode("rename", mode=early, name=taken)
             # `early` is now named like the anchor's id: the id must still pick the anchor.
             mode("rename", mode=taken, name=anchor_name)
@@ -16326,7 +16327,7 @@ def updated() {}
         finally:
             # A failed delete stops here with the anchor still in place, so the next run can finish the job.
             try:
-                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, taken, too_long})
+                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, new_name, taken, too_long})
             except Exception as exc:
                 print(f"    [WARN] numeric-name mode cleanup failed: {exc}")
 
