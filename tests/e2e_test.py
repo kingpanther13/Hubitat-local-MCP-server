@@ -14471,7 +14471,7 @@ def updated() {}
         while cursor is not None and hpm is None:
             page = self.client.call_tool("hub_list_apps", {"scope": "instances", "filter": "user", "cursor": cursor})
             hpm = next((a for a in (page.get("apps") or [])
-                        if "package manager" in f"{a.get('name') or ''} {a.get('label') or ''}".lower()), None)
+                        if a.get("type") == "Hubitat Package Manager"), None)
             cursor = page.get("nextCursor")
         self._expect_tool_refusal("hub_list_hpm_packages", {"includeDrift": "true"}, "includeDrift must be true or false")
         self._expect_tool_refusal("hub_list_hpm_packages", {"packageFilter": "x"}, "packageFilter needs includeDrift=true")
