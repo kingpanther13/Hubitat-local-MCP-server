@@ -7085,10 +7085,13 @@ def updated() {}
             # a Vue-SPA redirect that would silently swallow writes).
             cfg = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": app_id}})
             assert (cfg.get("app") or {}).get("name") == "Basic Rule-1.0", f"unexpected Basic Rule config: {cfg}"
-            # The App Cloner cannot take a Basic Rule before its page is finished: the refusal says so.
-            for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
-                refused = self.client.call_tool_failure("hub_manage_native_rules_and_apps", {"tool": tool, "args": {"appId": app_id, **args}})
-                assert f"App {app_id} has no name yet" in str(refused.get("error")), refused
+            # A Basic Rule takes its name when its page is finished, so a named clone of this one says it has none yet.
+            named = self.client.call_tool_result("hub_manage_native_rules_and_apps", {"tool": "hub_clone_native_app", "args": {
+                "appId": app_id, "newName": f"{PREFIX}BasicCopy", "confirm": True}})
+            if named.get("newAppId"):
+                self.created_native_app_ids.append(str(named["newAppId"]))
+            assert named.get("success") is True and named.get("partial") is True, named
+            assert "takes its name when its page is finished" in named["note"], named
 
             # hub_get_rule reads a Basic Rule: its health (broken is null -- a Basic Rule has no broken flag;
             # a new one was never paused) and its settings, with no note sending the caller elsewhere.
@@ -8709,15 +8712,15 @@ def updated() {}
             assert str(rule_id) in {str(r.get("id")) for r in by_type.get("apps") or []}, by_type
             listed_rules = self.client.call_tool("hub_list_rules", {})
             assert str(rule_id) not in {str(r.get("id")) for r in listed_rules.get("rules") or []}, listed_rules
-            # Hubitat's App Cloner offers a Button Rule neither a copy nor an export.
+            # A Button Rule copied alone would come back under a new controller of no parent.
             for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
                 refused = self.client.call_tool_failure(tool, {"appId": rule_id, **args})
-                assert "through its Button Controller" in str(refused.get("error")), refused
-            # The built-in parent app has nothing to export: depending on the hub, its page offers no export or
-            # writes an empty file. Either way the call is refused.
+                assert "belongs to a 'Button Controller-5.1' app" in str(refused.get("error")) \
+                    and f"app {controller_id} instead" in str(refused.get("error")), refused
+            # The hub holds the built-in parent app only once.
             top = next(r["parentId"] for r in self._installed_app_rows() if str(r.get("id")) == str(controller_id))
-            refused = self.client.call_tool_failure("hub_export_native_app", {"appId": top})
-            assert str(refused.get("error")).startswith("The export failed") and "jsonContent" not in refused, refused
+            refused = self.client.call_tool_failure("hub_clone_native_app", {"appId": top, "confirm": True})
+            assert "The hub holds only one" in str(refused.get("error")), refused
             # A Button Rule's cleared state comes back from its backup, under the same id. A disabled rule is
             # enabled first, as the clear's note says.
             self.client.call_tool("hub_set_app_disabled", {"appId": rule_id, "disabled": True})
@@ -9663,7 +9666,7 @@ def updated() {}
             self.created_native_app_ids.append(str(bare))
             assert self._rm_update(bare, [native_log("first edit")]).get("success") is True
             assert len(self._native_rule_document(bare)["actions"]) == 1
-            # Each refusal names its cause and creates nothing, a temporary cloner included.
+            # Each refusal names its cause and creates nothing.
             before = {str(row.get("id")) for row in self._installed_app_rows(includeHidden=True)}
             missing = max(int(row) for row in before) + 100000
             for tool, args, expected in (
@@ -9688,8 +9691,10 @@ def updated() {}
                     ("hub_import_native_app", {"jsonContent": '{"a": 1}', "confirm": True}, "appReplacements"),
                     ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {"appLabel": '
                                                '"***redacted (access token)***"}}}', "confirm": True}, "redaction marker"),
+                    ("hub_import_native_app", {"jsonContent": json.dumps({**json.loads(exported["jsonContent"]), "deviceReplacements": {
+                        "99999999": {"deviceLabel": "Gone"}}}), "confirm": True}, "does not have: 99999999 (Gone)"),
                     ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {}}}', "confirm": True},
-                     "did not start")):
+                     "The hub created no app from this file")):
                 try:
                     refused = self.client.call_tool(tool, args)
                 except McpToolError as exc:
@@ -11404,7 +11409,7 @@ def updated() {}
             half_key, kept = repaired["backup"]["backupKey"], self._rm_snapshot(app_id)
             copy_error = str(self._rm_restore(half_key, refused=True, preserveRuleId=False).get("error"))
             assert "unfinished native rule model" in copy_error and "nothing was restored" in copy_error, copy_error
-            # Nor does a backup whose App Cloner export failed, which is restored by its settings.
+            # Nor does a backup whose export failed, which is restored by its settings.
             file_name, original = self._rm_recovery_file(half_key)
             bare = {k: v for k, v in json.loads(original).items() if k not in ("captureFormat", "nativeExport")}
             assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(bare), "confirm": True}).get("success") is True
@@ -12432,8 +12437,7 @@ def updated() {}
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
-        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back. A paused
-        # rule's label tag makes the App Cloner ask for a file name, so this covers that prompt too.
+        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back.
         switch = self._ensure_perm_fixture("switch_a")
         names = self._ensure_perm_variables("sv_string", "sv_str_src")
         app_id, created = self._rm_rule("RestoreDeleted", [self._rm_switch_condition(switch), self._rm_switch_trigger(switch),

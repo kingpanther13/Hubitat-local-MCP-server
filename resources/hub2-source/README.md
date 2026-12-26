@@ -722,7 +722,7 @@ them.
 ## Pause/name wire observations (2026-09-07, platform 2.5.1.181)
 
 Throwaway, device-free rules read through server 4.2.2 confirmed that RM's native
-appCloner export state carries Boolean `paused`. This is distinct from the
+export state carries Boolean `paused`. This is distinct from the
 `/app/ruleBuilderJson/<id>` response: the compiled-state health reader accepts
 its `paused` field only when it is a Boolean. A newly created empty RM fixture
 with no compiled/status pause evidence reported `paused:null`; after explicit
@@ -741,33 +741,26 @@ Live BAT with PR #408 at `21370b18` additionally confirmed that **both builder J
 tags or decode entities from either builder's own name. The app list appends the
 pause span to a paused rule of either builder (see "Paused rules" above).
 
-## App Cloner, code source and trigger wire observations (2026-12-12, platform 2.5.3.149)
+## App export and import, code source and trigger wire observations (2026-12-12, platform 2.5.3.149)
 
-- App Cloner export: when the source app's label holds an apostrophe, the form refresh after
-  `exportRuleButton` carries a `fileName` text input ("File name for download") instead of
-  `filecontent`. Submitting `settings[fileName]` on page `main` returns the export. Rule Machine's
-  status tags hold an apostrophe in their markup (`<span class='text-hubitat-danger'>(Paused)</span>`),
-  so paused, stopped and Required Expression false rules all get this prompt.
-- App Cloner files: the export doubles every backslash of its JSON and the import halves them again, so a tab is
-  written `\\t` and a quote inside a value `\\"`, which makes the file itself invalid JSON. Dropping one backslash from
-  each escaped quote (a run of 4n+2 before it; a run of 4n ends the value) makes it parse and still import exactly.
-- App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label text, status tag included.
-  Rule Machine stores that text as the copy's plain name (`origLabel`) and adds the tag of the copy's own state: a
-  clone of a paused rule reads `<name> (Paused) (Paused)`, and a clone of a stopped rule runs (`stopped: false`) yet
-  still reads `<name> (Stopped)`. Rule Machine keeps the source's plain name in its `origLabel` setting, which the
-  source's configure/json `settings` and the export's `appData.<id>.appSettings` both carry; the server posts
-  the label without its status tag as the copy's name. `state.paused` survives the copy. `state.stopped` does not: the copy runs.
-- App Cloner opens at `/installedapp/sysAppApi/appCloner/app/<sourceId>`, which answers 302 with a `Location` of
-  `/apps/api/<clonerId>/app/<sourceId>?access_token=<token>`. Only a GET of that address tells the cloner its source;
-  without it the page has no source app. Source id `0` opens the import page, which needs no source. The cloner is an
-  installed app of its own, so remove it with `/installedapp/forcedelete/<clonerId>/quiet`.
-- App Cloner pages (`/installedapp/configure/json/<clonerId>`): `main` offers `exportRuleButton`, `ruleUpload` (the
-  export JSON as text) and `cloneRuleButton`. After a clone click or an upload it shows a link to page `importRule`
-  that exists only as HTML in a paragraph, named `_action_href_name|importRule|<n>`, where `<n>` varies. `importRule`
-  shows `newName<sourceId>` first and its `importNow` button from the second post on.
-- `importNow` does its work in the page GET that follows the click, not in the click. One click creates one copy.
-- The cloner places a copy under the installed top-level app of its parent's type and creates that parent when no
-  top-level app of that type is installed. It offers a Button Rule neither export nor clone; its Button Controller copies with its rules.
+- An export file from the hub's Export/Import/Clone page holds every backslash of its JSON twice and the page's import
+  halves them again, so a tab is written `\\t` and a quote inside a value `\\"`, which makes the file itself invalid
+  JSON. Dropping one backslash from each escaped quote (a run of 4n+2 before it; a run of 4n ends the value) makes it
+  parse and still import exactly. The server writes its exports in that form, so files move between the two.
+- An installed child app has two methods of the hub's own, which the server uses instead of that page (read on platform
+  2.5.3.161, 2026-12-25). Get the child with `getChildAppsByParentId`; its own type does not matter. A disabled child
+  answers null to both, and a top-level app or the running app itself does not have them.
+  - `exportAppData([<Long ids>])` returns plain JSON text `{deviceReplacements, appReplacements, appData}`, each keyed by
+    id, or null for an app that does not exist. It exports exactly the ids it is given, so name the child apps too. A
+    Dashboard child exports null.
+  - `importAppData(<JSON text>)` creates the apps and returns `{newDeviceList, newAppList, newAppMap}` as text. A copy
+    goes under the installed top-level app of its parent's type, and the hub creates that parent when there is none. A
+    top-level app the hub holds once and already has is left as it is. A child whose parent is itself a child app (a
+    Button Rule) comes back under a new controller that belongs to nothing.
+  - Each `deviceReplacements` entry needs a numeric `useThisDeviceId`. Without it the hub creates a new virtual device.
+  - The copy's name comes from the row's `appLabel` and the `origLabel` (Rule Machine) or `name` (Group, Scene) setting.
+    A name the hub has yet to set, as for a Basic Rule before its first Done, stays unset.
+  - `state.paused` survives the copy, with one status tag. A stopped rule's copy runs, and a disabled app's copy is enabled.
 - `/hub2/appsList` `systemAppTypes[]` rows carry `id`, `name`, `namespace`, `menu`, `category`, `allowNewInstances`,
   `deprecated` and `description` (read on a C-7, platform 2.5.3.161, 2026-12-25). `allowNewInstances: false` marks the
   types Add Built-In App does not offer. An installed parent's own page names the child types it creates, as

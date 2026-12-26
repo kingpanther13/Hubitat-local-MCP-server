@@ -493,7 +493,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.missingTriggers*.text == ["A turns off"]
     }
 
-    // -------- native App Cloner backup + restore --------
+    // -------- the hub's export in a backup, and its restore --------
 
     private Map nativeSnapshot(Map extra = [:]) {
         [ruleId: 100, appType: "rule_machine",
@@ -519,26 +519,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         return rec
     }
 
-    @spock.lang.Unroll
-    def "a restore names the temporary cloner its import could not remove (#scenario)"() {
-        given:
-        nativeStubs(importResult: imported + [leftoverClonerId: 4242])
-
-        when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
-
-        then:
-        out.success == works
-        out.note.contains("hub_delete_native_app(appId=4242, force=true)")
-
-        where:
-        scenario          | imported                                                          | works
-        'restored'        | [success: true, newAppId: 200, stagedDisabled: [200]]             | true
-        'copy not found'  | [success: false, clonerAppId: 4242, newAppId: null, error: "no"]  | false
-        'never started'   | [success: false, error: "no"]                                     | false
-    }
-
-    def "a backup with an App Cloner export restores as an exact new app and the old rule is deleted"() {
+    def "a backup with the hub's export restores as an exact new app and the old rule is deleted"() {
         given:
         def rec = nativeStubs()
 
@@ -1130,7 +1111,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         out.success == false
-        out.error == "The App Cloner copy of the backup does not match it: ${mismatch}." + cause
+        out.error == "The copy made from the backup does not match it: ${mismatch}." + cause
         rec.deletes == deletes
         rec.enables.isEmpty()
         rec.recorded.isEmpty()
@@ -1222,7 +1203,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
     }
 
-    def "a deleted rule restores through the App Cloner copy by default"() {
+    def "a deleted rule restores through the hub's import by default"() {
         given:
         def rec = nativeStubs()
         hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
@@ -1268,7 +1249,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         deviceGone << [false, true]
     }
 
-    // Without a usable App Cloner copy the backup's own App Status state is checked before the settings replay.
+    // Without a usable export the backup's own App Status state is checked before the settings replay.
     private Map unfinishedStatus(List tokens = ["4", "AND"], boolean rows = false) {
         Map state = [capabsfalse: ["4": "A is on"], eval: ["0": tokens]]
         [nativeExport: null, nativeExportSkipped: "the rule has a Required Expression",
@@ -1277,7 +1258,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "an unfinished backup with no App Cloner copy does not overwrite a rule that is still there (#appType, state rows: #rows)"() {
+    def "an unfinished backup with no export does not overwrite a rule that is still there (#appType, state rows: #rows)"() {
         given:
         def rec = nativeStubs()
 
@@ -1299,7 +1280,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         "button_rule"  | false
     }
 
-    def "a finished backup with no App Cloner copy is replayed"() {
+    def "a finished backup with no export is replayed"() {
         given:
         def rec = nativeStubs()
         script.metaClass._rmSubmitMainPageDone = { Integer id -> [done: true] }
@@ -1514,7 +1495,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.ruleId == 100
         out.restoredVia == "settingsReplay"
         out.nativeImportSkipped.contains("no longer exist")
-        out.note.contains("App Cloner copy was not used")
+        out.note.contains("export in the backup was not used")
         rec.imports.isEmpty()
         rec.replays.size() == 1
     }
@@ -1564,18 +1545,18 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         "pause failed"       | [[name: "paused", value: true]]                                   | "click failed" || ["pause100"]
     }
 
-    def "a restore from a backup without an App Cloner export says why the exact copy was not used"() {
+    def "a restore from a backup without an export says why the exact copy was not used"() {
         given:
         def rec = nativeStubs()
-        def snapshot = nativeSnapshot(nativeExport: null, nativeExportSkipped: "appCloner export fired but its page carried no export JSON")
+        def snapshot = nativeSnapshot(nativeExport: null, nativeExportSkipped: "Hubitat exports nothing for app 100")
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
 
         then:
         out.restoredVia == "settingsReplay"
-        out.nativeImportSkipped == "the backup holds none (appCloner export fired but its page carried no export JSON)"
-        out.note.contains("The backup's App Cloner copy was not used: the backup holds none (appCloner export fired")
+        out.nativeImportSkipped == "the backup holds none (Hubitat exports nothing for app 100)"
+        out.note.contains("The hub's export in the backup was not used: the backup holds none (Hubitat exports nothing")
         rec.imports.isEmpty()
         rec.replays.size() == 1
     }
@@ -1585,14 +1566,14 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         nativeStubs()
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: null, nativeExportSkipped: "cloner failed"), true)
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: null, nativeExportSkipped: "export failed"), true)
 
         then:
         out.restoredVia == "settingsReplay"
         !out.containsKey("nativeImportSkipped")
     }
 
-    def "a non-Rule Machine backup never takes the App Cloner path"() {
+    def "a non-Rule Machine backup never goes through the hub's import"() {
         given:
         def rec = nativeStubs()
 
@@ -1760,7 +1741,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
     def "an import that ran but whose copy was not found never advises a retry"() {
         given:
-        def rec = nativeStubs(importResult: [success: false, clonerAppId: 900, newAppId: null, error: "no new child appeared"])
+        def rec = nativeStubs(importResult: [success: false, partial: true, newAppId: null, error: "the new app could not be identified"])
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(appLabel: "Porch"), false)
@@ -1777,7 +1758,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     def "an import that throws is treated as possibly having created a copy"() {
         given:
         def rec = nativeStubs()
-        script.metaClass.toolImportNativeApp = { Map a -> throw new RuntimeException("importNow rejected") }
+        script.metaClass.toolImportNativeApp = { Map a -> throw new RuntimeException("import rejected") }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
@@ -1785,7 +1766,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         then:
         out.success == false
         out.partial == true
-        out.error.contains("importNow rejected")
+        out.error.contains("import rejected")
         out.note.contains("Do not retry")
         rec.deletes.isEmpty()
     }
@@ -1904,7 +1885,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.enables.isEmpty()
     }
 
-    def "a rule backup carries the App Cloner export, with or without a Required Expression"() {
+    def "a rule backup carries the hub's export, with or without a Required Expression"() {
         given:
         def uploads = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
@@ -1929,11 +1910,11 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         tokens << [[], [1]]
     }
 
-    def "a rule whose App Cloner export fails is still backed up, with the reason"() {
+    def "a rule whose export fails is still backed up, with the reason"() {
         given:
         def uploads = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
-        script.metaClass._rmNativeExportForBackup = { Integer id -> [error: "cloner failed", leftoverClonerId: 4242] }
+        script.metaClass._rmNativeExportForBackup = { Integer id -> [error: "export failed"] }
         hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100,"label":"r","appType":{"namespace":"hubitat","name":"Rule-5.1"}},"configPage":{"sections":[]},"settings":{}}' }
         hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[],"appState":[]}' }
 
@@ -1943,13 +1924,12 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         !snap.containsKey("nativeExport")
-        snap.nativeExportSkipped == "cloner failed"
+        snap.nativeExportSkipped == "export failed"
         backup.inPlaceOnly == true
-        backup.nativeExportSkipped == "cloner failed"
-        backup.note.contains("hub_delete_native_app(appId=4242, force=true)")
+        backup.nativeExportSkipped == "export failed"
     }
 
-    def "a community app carries no App Cloner export"() {
+    def "a community app carries no export"() {
         given:
         def uploads = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
@@ -1967,7 +1947,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         exportCalls.isEmpty()
     }
 
-    def "only a Rule Machine backup carries the App Cloner export"() {
+    def "only a Rule Machine backup carries the hub's export"() {
         given:
         def uploads = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }

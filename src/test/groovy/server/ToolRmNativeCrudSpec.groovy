@@ -1,6 +1,6 @@
 package server
 
-import support.FakeAppCloner
+import support.FakeAppCopies
 import support.RMUtilsMock
 import support.TestLocation
 import support.ToolSpecBase
@@ -1896,9 +1896,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         clicks == ["2"]
     }
 
-    private FakeAppCloner fakeCloner() {
+    private FakeAppCopies fakeCopies() {
         enableWrite()
-        new FakeAppCloner(script, hubGet)
+        new FakeAppCopies(script, hubGet)
     }
 
     def "hub_clone_native_app and hub_import_native_app require confirm=true"() {
@@ -1917,9 +1917,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "clone, import and export refuse a bad argument before opening the cloner: #problem"() {
+    def "clone, import and export refuse a bad argument before asking the hub for a copy: #problem"() {
         given:
-        def cloner = fakeCloner()
+        def hub = fakeCopies()
         script.metaClass.downloadHubFile = { String name -> throw new java.nio.file.NoSuchFileException(name) }
 
         when:
@@ -1928,66 +1928,47 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains(message)
-        cloner.opened.isEmpty()
+        hub.handles.isEmpty()
 
         where:
         problem                     | tool     | args                                                  || message
         'clone without an app'      | 'Clone'  | [confirm: true]                                       || 'appId is required'
         'clone of an unknown app'   | 'Clone'  | [appId: 999, confirm: true]                           || 'App 999 not found'
         'a name with markup'        | 'Clone'  | [appId: 100, newName: 'Study <b>X</b>', confirm: true] || "'Study X'"
-        'a name of only markup'     | 'Import' | [jsonContent: FakeAppCloner.exportOf(100, 'X'), newName: '<b></b>', confirm: true] || 'cannot hold HTML markup'
+        'a name of only markup'     | 'Import' | [jsonContent: FakeAppCopies.exportOf(100, 'X'), newName: '<b></b>', confirm: true] || 'cannot hold HTML markup'
         'import without an export'  | 'Import' | [confirm: true]                                       || 'jsonContent or fromFile'
         'import of a missing file'  | 'Import' | [fromFile: 'gone.json', confirm: true]                || "Cannot read fromFile 'gone.json': File Manager has no file of that name"
-        'import from two sources'   | 'Import' | [jsonContent: FakeAppCloner.exportOf(100, 'X'), fromFile: 'gone.json', confirm: true] || 'not both'
+        'import from two sources'   | 'Import' | [jsonContent: FakeAppCopies.exportOf(100, 'X'), fromFile: 'gone.json', confirm: true] || 'not both'
         'import of non-JSON'        | 'Import' | [jsonContent: 'not-json', confirm: true]              || 'not valid JSON'
         'import of other JSON'      | 'Import' | [jsonContent: '{"foo":"bar"}', confirm: true]         || 'appReplacements'
         'import with no app id'     | 'Import' | [jsonContent: '{"appReplacements":{"x":{}}}', confirm: true] || "exported app's id"
-        'import of a hidden token'  | 'Import' | [jsonContent: FakeAppCloner.exportOf(100, 'x?access_token=***redacted (access token)***'), confirm: true] || 'jsonContent contains a redaction marker'
-        'import of a hidden secret' | 'Import' | [jsonContent: FakeAppCloner.exportOf(100, '***redacted (password)***'), confirm: true] || 'saveAs'
+        'import of a hidden token'  | 'Import' | [jsonContent: FakeAppCopies.exportOf(100, 'x?access_token=***redacted (access token)***'), confirm: true] || 'jsonContent contains a redaction marker'
+        'import of a hidden secret' | 'Import' | [jsonContent: FakeAppCopies.exportOf(100, '***redacted (password)***'), confirm: true] || 'saveAs'
         'export without an app'     | 'Export' | [:]                                                   || 'appId is required'
         'export of an unknown app'  | 'Export' | [appId: 999]                                          || 'App 999 not found'
         'export to a subfolder'     | 'Export' | [appId: 100, saveAs: 'a/b.json']                      || 'subfolder'
         'export to a bad file name' | 'Export' | [appId: 100, saveAs: 'my file.json']                  || 'Invalid file name'
     }
 
-    def "a refusal raised after the cloner opened still removes the cloner"() {
+    def "hub_clone_native_app imports the hub's own export of the app once"() {
         given:
-        def cloner = fakeCloner()
-        cloner.uploadDisabled = true
-
-        when:
-        script.toolImportNativeApp([jsonContent: FakeAppCloner.exportOf(100, 'Source Rule'), confirm: true])
-
-        then:
-        thrown(IllegalArgumentException)
-        cloner.opened == [0]
-        cloner.deleted == [4242]
-    }
-
-    def "hub_clone_native_app clones through the cloner's own pages, each button clicked once"() {
-        given:
-        def cloner = fakeCloner()
+        def hub = fakeCopies()
 
         when:
         def result = script.toolCloneNativeApp([appId: 100, confirm: true])
 
         then:
-        result == [success: true, clonerAppId: 4242, newAppId: 4250, sourceAppId: 100, note: result.note]
+        result == [success: true, newAppId: 4250, sourceAppId: 100, note: result.note]
         result.note.contains('Cloned app 100 as new app 4250')
-        cloner.opened == [100]
-        cloner.clicks('cloneRuleButton').size() == 1
-        cloner.clicks('importNow').size() == 1
-        cloner.submits('_action_href_name|importRule|55').size() == 1
-        cloner.deleted == [4242]
-
-        and: "the page's default name ('... clone') is not posted"
-        cloner.submits('settings[newName100]').isEmpty()
+        hub.exports == [[100L]]
+        hub.imports.size() == 1
+        hub.imports[0].appReplacements['100'].appLabel == 'Source Rule'
     }
 
-    def "hub_import_native_app uploads once, from the cloner opened without a source app"() {
+    def "hub_import_native_app gives the hub each value as the app held it (from a file: #fromFile)"() {
         given:
-        def cloner = fakeCloner()
-        // A multi-select value is JSON inside JSON; its backslashes must reach the hub unchanged.
+        def hub = fakeCopies()
+        // An export file holds every backslash twice, and the value here is JSON inside JSON.
         String json = '{"appReplacements":{"42":{"appLabel":"Source Rule","appTypeName":"Rule-5.1","parentAppTypeName":"Rule Machine"}},"appData":{"42":{"appSettings":[{"name":"logging","value":"[\\"Events\\"]"}]}}}'
         script.metaClass.downloadHubFile = { String name -> name == 'x.json' ? json.getBytes('UTF-8') : null }
 
@@ -2000,46 +1981,58 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.originalSourceId == 42
         result.originalLabel == 'Source Rule'
         result.contentLength == json.length()
-        cloner.opened == [0]
-        cloner.submits('settings[ruleUpload]') == [json]
-        cloner.clicks('importNow').size() == 1
-        cloner.deleted == [4242]
+        hub.exports.isEmpty()
+        hub.imports.size() == 1
+        hub.imported(42) == [logging: '["Events"]']
 
         where:
         fromFile << [false, true]
     }
 
     @spock.lang.Unroll
-    def "#tool names the copy #posted: newName #newName, source label #label"() {
-        given:
-        def cloner = fakeCloner()
-        cloner.apps[100].name = label
+    def "#tool names the copy #kept: newName #newName"() {
+        given: "Rule Machine takes its label from origLabel, a Group or Scene from name"
+        def hub = fakeCopies()
+        hub.apps[100].putAll([name: label, settings: [origLabel: 'Src', name: 'Src', comments: 'Src']])
+        String file = hub.exportJson([100])
 
         when:
         def result = tool == 'clone' ? script.toolCloneNativeApp([appId: 100, newName: newName, confirm: true]) :
-            script.toolImportNativeApp([jsonContent: FakeAppCloner.exportOf(100, label), newName: newName, confirm: true])
+            script.toolImportNativeApp([jsonContent: file, newName: newName, confirm: true])
 
         then:
         result.success == true
-        result.note.contains("renamed to") == (newName != null)
-        cloner.submits('settings[newName100]') == posted
+        !result.partial
+        result.note.contains("renamed to '${newName}'") == (newName != null)
+        hub.imports[0].appReplacements['100'].appLabel == kept
+        hub.imported(100) == [origLabel: newName ? kept : 'Src', name: newName ? kept : 'Src', comments: 'Src']
 
-        where: "a status tag in the source's label is left out, so Rule Machine does not show it twice"
-        [tool, [newName, label, posted]] << [['clone', 'import'], [
-            ["My Renamed", "Src" + FakeAppCloner.PAUSED, ["My Renamed"]],
-            [null, "Src" + FakeAppCloner.PAUSED, ["Src"]],
-            [null, "Src", []]]].combinations()
+        where: "a '<' is stored as the hub's own editor stores it, and shown back as typed"
+        [tool, [newName, label, kept]] << [['clone', 'import'], [
+            ["My Renamed", "Src" + FakeAppCopies.PAUSED, "My Renamed"],
+            ["a <3 b", "Src", "a &lt;3 b"],
+            [null, "Src" + FakeAppCopies.PAUSED, "Src" + FakeAppCopies.PAUSED]]].combinations()
+    }
+
+    def "a clone takes the app with every app below it, parents first"() {
+        given:
+        def hub = fakeCopies()
+        hub.apps.putAll([101: [name: 'child', type: 'C', parentId: 100], 102: [name: 'grandchild', type: 'G', parentId: 101], 103: [name: 'other', type: 'Rule-5.1', parentId: 21]])
+
+        when:
+        script.toolCloneNativeApp([appId: 100, confirm: true])
+
+        then:
+        hub.exports == [[100L, 101L, 102L]]
     }
 
     def "an import of an app with children takes the app itself as the source, not a child"() {
         given:
-        def cloner = fakeCloner()
-        cloner.creates = [4250: [name: 'BC', type: 'Button Controller-5.1', parentId: 21], 4251: [name: 'BR', type: 'Button Rule-5.1', parentId: 4250]]
+        def hub = fakeCopies()
+        hub.creates = [4250: [name: 'BC', type: 'Button Controller-5.1', parentId: 21], 4251: [name: 'BR', type: 'Button Rule-5.1', parentId: 4250]]
         String json = JsonOutput.toJson([appReplacements: [
             "43": [appLabel: 'BR', appTypeName: 'Button Rule-5.1', parentAppInstalledAppId: '42', parentAppTypeName: 'Button Controller-5.1'],
             "42": [appLabel: 'BC', appTypeName: 'Button Controller-5.1', parentAppInstalledAppId: '9', parentAppTypeName: 'Button Controllers']]])
-
-        cloner.importedId = 42
 
         when:
         def result = script.toolImportNativeApp([jsonContent: json, stageDisabled: true, confirm: true])
@@ -2054,8 +2047,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "stageDisabled #scenario"() {
         given: "a copy with a child and a grandchild"
-        def cloner = fakeCloner()
-        cloner.creates = [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21], 4251: [name: 'child', type: 'C', parentId: 4250], 4252: [name: 'grandchild', type: 'G', parentId: 4251]]
+        def hub = fakeCopies()
+        hub.creates = [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21], 4251: [name: 'child', type: 'C', parentId: 4250], 4252: [name: 'grandchild', type: 'G', parentId: 4251]]
         if (overBudget) settingsMap.lanBudgetMs = 6000
         script.metaClass.toolSetAppDisabled = { Map a -> a.appId in refuses ? [success: false, error: 'still enabled'] : [success: true] }
 
@@ -2071,7 +2064,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         ok ? result.note.contains('Staged inactive') : result.error.contains('do NOT re-issue')
 
         and: "the tree is read once before the copy and once after"
-        cloner.treeReads == 2
+        hub.treeReads == 2
 
         where:
         scenario                                               | refuses | overBudget || ok    | staged             | remaining
@@ -2080,27 +2073,10 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'hands back what the response budget left unattempted' | []      | true       || false | [4250]             | [4251, 4252]
     }
 
-    def "stageDisabled on an unidentified copy says it never ran"() {
-        given:
-        def cloner = fakeCloner()
-        cloner.creates = [:]
-
-        when:
-        def result = script.toolCloneNativeApp([appId: 100, stageDisabled: true, confirm: true])
-
-        then:
-        result.success == false
-        result.newAppId == null
-        result.stagedDisabled == []
-        result.error.contains("could not be identified")
-        result.error.contains("stageDisabled was requested but could NOT run")
-        result.error.contains("hub_set_app_disabled")
-    }
-
     def "hub_export_native_app returns the export and saves it on request"() {
         given:
-        def cloner = fakeCloner()
-        cloner.export = FakeAppCloner.exportOf(100, 'Source Rule')
+        def hub = fakeCopies()
+        String file = hub.exportJson([100])
         def uploaded = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] bytes ->
             if (saveFails) throw new IOException('File Manager is full')
@@ -2114,13 +2090,12 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.success == !saveFails
         result.sourceAppId == 100
         result.sourceLabel == 'Source Rule'
-        result.jsonContent == cloner.export
-        result.contentLength == cloner.export.length()
+        result.jsonContent == file
+        result.contentLength == file.length()
         result.savedAs == (saveFails ? null : saveAs)
-        uploaded == (saveAs && !saveFails ? [(saveAs): cloner.export] : [:])
+        uploaded == (saveAs && !saveFails ? [(saveAs): file] : [:])
         (result.partial == true) == saveFails
         !saveFails || result.error.contains('File Manager is full')
-        cloner.deleted == [4242]
 
         where:
         saveAs   | saveFails
@@ -2131,8 +2106,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
     def "an export too large for a response comes back as its saved file, or as lost when the save fails"() {
         given:
-        def cloner = fakeCloner()
-        cloner.export = FakeAppCloner.exportOf(100, 'x' * 100000)
+        def hub = fakeCopies()
+        hub.apps[100].name = 'x' * 100000
+        String file = hub.exportJson([100])
         def uploaded = [:]
         def lost = null
         script.metaClass.uploadHubFile = { String fn, byte[] bytes ->
@@ -2146,9 +2122,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         result.success == true
         result.savedAs == 'x.json'
-        uploaded == ['x.json': cloner.export]
+        uploaded == ['x.json': file]
         !result.containsKey('jsonContent')
-        result.contentLength == cloner.export.length()
+        result.contentLength == file.length()
         result.note.contains("only in 'x.json'")
         result.note.contains('fromFile')
 
@@ -2172,49 +2148,34 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.note.contains('saveAs')
     }
 
-    def "hub_export_native_app answers the file-name prompt a label with an apostrophe brings (a paused rule's has one)"() {
-        given:
-        def cloner = fakeCloner()
-        cloner.apps[100].name = "R" + FakeAppCloner.PAUSED
-        cloner.asksFileName = true
-        cloner.export = FakeAppCloner.exportOf(100, cloner.apps[100].name)
-
-        when:
-        def result = script.toolExportNativeApp([appId: 100])
-
-        then:
-        result.success == true
-        result.jsonContent == cloner.export
-        cloner.submits('settings[fileName]') == ['mcp-export-100']
-    }
-
     @spock.lang.Unroll
     def "hub_export_native_app fails without an export: #scenario"() {
         given:
-        def cloner = fakeCloner()
-        cloner.hiddenButtons = hidden
+        def hub = fakeCopies()
+        hub.export = { answer instanceof Exception ? { throw answer }() : answer }
 
         when:
         def result = script.toolExportNativeApp([appId: 100])
 
         then:
         result.success == false
+        result.sourceAppId == 100
         result.error.contains(message)
         result.note.startsWith('The app was not changed')
         !result.containsKey('jsonContent')
-        cloner.deleted == [4242]
 
         where:
-        scenario                        | hidden               || message
-        'the page carries none'         | []                   || 'carried no export JSON'
-        'the hub does not offer the app' | ['exportRuleButton'] || 'has no exportRuleButton'
+        scenario                      | answer                                                        || message
+        'the hub gives nothing'       | null                                                          || 'exports nothing for app 100'
+        'the export holds no app'     | '{"deviceReplacements":{},"appReplacements":{},"appData":{}}' || 'exports nothing for app 100'
+        'the call fails'              | new IOException('hub busy')                                   || 'hub busy'
     }
 
     def "hub_export_native_app returns JSON from which the hub's import reads every value back"() {
-        given: 'the page doubles every backslash of the file, and the import halves them'
+        given: 'an export file holds every backslash twice, and the import halves them'
         def values = ['m "q" one', 'C:\\dir\\', 'a","b', 'end"', '\\"', 'tab\tnl\nz', '{"k":"v\\\\"}', '["Events","Actions"]', 'plain']
-        def cloner = fakeCloner()
-        cloner.export = JsonOutput.toJson([appReplacements: ['100': [appLabel: 'X "n"']], appData: ['100': [appSettings: values.collect { [value: it] }]]])
+        def hub = fakeCopies()
+        hub.apps[100].settings = values.withIndex().collectEntries { value, i -> ["s${i}".toString(), value] }
 
         when:
         def result = script.toolExportNativeApp([appId: 100])
@@ -2223,13 +2184,19 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.success == true
         new groovy.json.JsonSlurper().parseText(result.jsonContent).appData['100'].appSettings.size() == values.size()
         new groovy.json.JsonSlurper().parseText(result.jsonContent.replace('\\\\', '\\')).appData['100'].appSettings*.value == values
+
+        when: 'the file goes back in'
+        script.toolImportNativeApp([jsonContent: result.jsonContent, confirm: true])
+
+        then:
+        hub.imported(100).values() as List == values
     }
 
     def "an export whose access token the reply hides says to import the saved file"() {
         given:
-        def cloner = fakeCloner()
+        def hub = fakeCopies()
         settingsMap.redactAccessTokens = hide
-        cloner.export = FakeAppCloner.exportOf(100, 'http://x/?access_token=abc')
+        hub.apps[100].settings = [url: 'http://x/?access_token=abc']
         script.metaClass.uploadHubFile = { String fn, byte[] bytes -> }
 
         when:
@@ -2248,9 +2215,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
     def "a failed save of an export whose token the reply hides does not point at a file"() {
         given:
-        def cloner = fakeCloner()
+        def hub = fakeCopies()
         settingsMap.redactAccessTokens = true
-        cloner.export = FakeAppCloner.exportOf(100, 'http://x/?access_token=abc')
+        hub.apps[100].settings = [url: 'http://x/?access_token=abc']
         script.metaClass.uploadHubFile = { String fn, byte[] bytes -> throw new IOException('File Manager is full') }
 
         when:
@@ -2261,35 +2228,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         !result.containsKey('savedAs')
         result.note.startsWith('No file was saved')
         !result.note.contains('Pass the saved file')
-    }
-
-    def "hub_export_native_app fails on the empty file the hub writes for a built-in parent app"() {
-        given:
-        def cloner = fakeCloner()
-        cloner.export = '{"deviceReplacements":{},"appReplacements":{},"appData":{}}'
-
-        when:
-        def result = script.toolExportNativeApp([appId: 100])
-
-        then:
-        result.success == false
-        result.error.contains('exports nothing for app 100')
-        !result.containsKey('jsonContent')
-        cloner.deleted == [4242]
-    }
-
-    def "hub_export_native_app fails on a file that is not JSON"() {
-        given:
-        def cloner = fakeCloner()
-        cloner.export = '{"appReplacements":{"100":{"appLabel":"a"b"}}}'
-
-        when:
-        def result = script.toolExportNativeApp([appId: 100])
-
-        then:
-        result.success == false
-        result.error.contains('not valid JSON')
-        !result.containsKey('jsonContent')
     }
 
     @spock.lang.Unroll
@@ -2423,7 +2361,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         [force, [flags, expected, returns]] << [[true, false], [
             [[:], "backupKey='k'", true],
             [[inPlaceOnly: true], "backupKey='k'", true],
-            [[inPlaceOnly: true, nativeExportSkipped: 'cloner failed'], 'no App Cloner copy (cloner failed)', true],
+            [[inPlaceOnly: true, nativeExportSkipped: 'export failed'], 'no full copy (export failed)', true],
             [[settingsOnly: true], 'add the app again (a built-in app with Add Built-In App, a user app from its code)', false],
             [[rollbackScope: 'This backup cannot restore rule 100: the rule had no document.'], 'cannot restore rule 100', false]]].combinations()
     }
@@ -2464,19 +2402,18 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "#tool refuses #args before it touches the app"() {
         given:
-        def cloner = fakeCloner()
+        def hub = fakeCopies()
         def backups = []
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> backups << id; [:] }
 
         when:
-        script."$tool"([appId: 100, jsonContent: FakeAppCloner.exportOf(100, 'X'), confirm: true] + args)
+        script."$tool"([appId: 100, jsonContent: FakeAppCopies.exportOf(100, 'X'), confirm: true] + args)
 
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains("${args.keySet()[0]} must be true or false")
         backups.isEmpty()
-        cloner.opened.isEmpty()
-        cloner.deleted.isEmpty()
+        hub.handles.isEmpty()
 
         where: "a flag sent as text must not fall back to a delete or to an enabled copy"
         tool                  | args
@@ -2988,8 +2925,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "clone, import, export and stateOnly run through dispatch (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
-        def cloner = fakeCloner()
-        cloner.export = FakeAppCloner.exportOf(100, 'Source Rule')
+        fakeCopies()
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] }
         hubGet.register('/installedapp/deleteState/100') { 'state deleted' }
 
@@ -3006,7 +2942,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         where:
         [useGateways, [tool, args, key, value]] << [[true, false], [
             ['hub_clone_native_app', [appId: 100, confirm: true], 'newAppId', 4250],
-            ['hub_import_native_app', [jsonContent: FakeAppCloner.exportOf(42, 'Imported'), confirm: true], 'originalSourceId', 42],
+            ['hub_import_native_app', [jsonContent: FakeAppCopies.exportOf(42, 'Imported'), confirm: true], 'originalSourceId', 42],
             ['hub_export_native_app', [appId: 100], 'sourceLabel', 'Source Rule'],
             ['hub_delete_native_app', [appId: 100, stateOnly: true, confirm: true], 'mode', 'clearState']]].combinations()
     }
@@ -3015,7 +2951,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "#tool via dispatch reports #problem as an error result (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
-        fakeCloner()
+        fakeCopies()
 
         when:
         def response = mcpDriver.callTool(tool, args)

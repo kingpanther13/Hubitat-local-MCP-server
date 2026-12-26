@@ -931,7 +931,7 @@ private Map _collectLiveApps() {
                 // coercing to == true here would erase the "field missing" signal that
                 // _rmAnnotateRuleStatus needs to classify the rule as per-entry unknown.
                 if (!(idVal.toString() ==~ /[1-9][0-9]*/)) throw new IllegalArgumentException("Invalid app ID")
-                apps.put(idVal as Integer, [name: node.data?.name, disabled: node.data?.disabled, type: node.data?.type, parentId: parentId])
+                apps.put(idVal as Integer, [name: node.data?.name, disabled: node.data?.disabled, type: node.data?.type, user: node.data?.user, parentId: parentId])
                 parentId = idVal as Integer
             } catch (Exception ignored) { complete = false }
         } else if (node.data) {
@@ -1760,7 +1760,6 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
     // Strict edit capture never renders the editor before its recovery point is saved.
     def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage)
     Map saved = _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
-    _appClonerNameLeftover(saved, built.leftoverClonerId)
     return saved
 }
 
@@ -1818,7 +1817,7 @@ private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean rul
     }
 }
 
-// The App Cloner export of a Rule Machine rule with every password-typed setting value nulled; names collects them.
+// The hub's export of a Rule Machine rule with every password-typed setting value nulled; names collects them.
 private String _rmRedactExportSecrets(String nativeExport, Set names) {
     def payload = new groovy.json.JsonSlurper().parseText(nativeExport)
     boolean changed = false
@@ -1974,20 +1973,18 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
 
     // A snapshot whose config carries no type name also lands on rule_machine above, so the export, which
     // a restore imports as a rule, is gated on the hub's own Rule Machine type name.
-    def leftoverClonerId = null
     boolean ruleMachineExport = detectedAppType == "rule_machine" && configAppName
     if (ruleMachineExport) {
         def nat = _rmNativeExportForBackup(ruleId)
-        if (nat?.leftoverClonerId != null) leftoverClonerId = nat.leftoverClonerId
         if (nat?.json) {
             // An export that cannot be parsed cannot be checked for passwords, so it is not stored.
             try { snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted) }
-            catch (Exception unreadable) { snapshot.nativeExportSkipped = "the App Cloner export could not be parsed (${unreadable.message})".toString() }
+            catch (Exception unreadable) { snapshot.nativeExportSkipped = "the hub's export could not be parsed (${unreadable.message})".toString() }
         } else if (nat?.error) snapshot.nativeExportSkipped = nat.error.toString()
     }
     if (redacted) snapshot.redactedSettings = redacted.toList().sort()
 
-    return [snapshot: snapshot, leftoverClonerId: leftoverClonerId]
+    return [snapshot: snapshot]
 }
 
 private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapshot, String protectedKey = null) {
@@ -2805,7 +2802,7 @@ def toolDeleteNativeApp(args) {
                 note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
                     noRestore ?:
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
-                        (backup.nativeExportSkipped ? " The backup holds the rule's settings but no App Cloner copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + (noRestore ? "" : _rmRetentionSuffix(backup))).toString()
+                        (backup.nativeExportSkipped ? " The backup holds the rule's settings but no full copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + (noRestore ? "" : _rmRetentionSuffix(backup))).toString()
             ]
         } catch (Exception e) {
             mcpLogError("rm-native", "hub_delete_native_app failed for app ${appId}", e)

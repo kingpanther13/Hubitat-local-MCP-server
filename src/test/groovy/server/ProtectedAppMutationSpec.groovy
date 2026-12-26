@@ -1,7 +1,7 @@
 package server
 
 import groovy.json.JsonOutput
-import support.FakeAppCloner
+import support.FakeAppCopies
 import support.HubHttpException
 import support.ToolSpecBase
 import support.RMUtilsMock
@@ -185,26 +185,6 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         appType << ['rule_machine', 'visual_rule']
     }
 
-    @Unroll
-    def 'resumed #operation refuses a newly protected parent before clone or import commits'() {
-        given:
-        def tool = "hub_${operation}_native_app".toString()
-        def rec = [outerTool: tool, leafTool: tool, checkpoint: [
-            phase: 'commit', op: operation, parentAppId: 42, clonerAppId: 900,
-            sourceAppId: 100, sourceLabel: 'Source', sourceType: 'Rule-5.1'
-        ]]
-
-        when:
-        script._mrtrAppClonerSlice(operation, rec, [:])
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.toLowerCase().contains('protected')
-        writes.every { it == '/installedapp/forcedelete/900/quiet' }
-
-        where:
-        operation << ['clone', 'import']
-    }
     @Unroll
     def 'generic protection is enforced through #gateway dispatch with Developer Mode #developerMode'() {
         given:
@@ -504,8 +484,10 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         hubGet.register('/hub2/appsList') {
             '{"apps":[{"data":{"id":42,"type":"Rule Machine"},"children":[{"data":{"id":100,"name":"Source","type":"Rule-5.1"}}]}]}'
         }
+        // The hub's export call is a method of any child app.
+        script.metaClass.getChildAppsByParentId = { Object parent -> [[id: 100, exportAppData: { List ids -> FakeAppCopies.exportOf(100, 'Source') }]] }
         def args = operation == 'clone' ? [appId: 100, confirm: true] :
-            [jsonContent: FakeAppCloner.exportOf(7, 'Source'), confirm: true]
+            [jsonContent: FakeAppCopies.exportOf(7, 'Source'), confirm: true]
         def tool = "hub_${operation}_native_app".toString()
         def rec = [outerTool: tool, leafTool: tool]
 
