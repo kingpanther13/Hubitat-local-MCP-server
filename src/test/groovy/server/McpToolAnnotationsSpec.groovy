@@ -129,7 +129,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_create_backup', 'hub_call_gc',
             'hub_reboot', 'hub_shutdown', 'hub_delete_device',
             'hub_set_zwave', 'hub_set_zigbee',
-            'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
+            'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_thread', 'hub_call_destructive_ops',
             'hub_manage_virtual_device', 'hub_update_device', 'hub_create_device',
             'hub_create_room', 'hub_delete_room', 'hub_update_room',
             'hub_create_app', 'hub_create_driver', 'hub_update_app', 'hub_update_driver',
@@ -352,7 +352,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_set_variable', 'hub_restore_backup',
             'hub_create_backup',
             'hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_call_gc',
-            'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
+            'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_thread', 'hub_call_destructive_ops',
             'hub_manage_virtual_device', 'hub_manage_mode',
             'hub_set_system_settings',
             'hub_update_hub_mesh',   // regenerateToken mints another token; refreshNow / reconnect re-fire
@@ -531,7 +531,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_delete_device',
             'hub_call_gc',
             'hub_set_zwave', 'hub_set_zigbee',
-            'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
+            'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_thread', 'hub_call_destructive_ops',
             'hub_manage_virtual_device', 'hub_update_device', 'hub_create_device',
             'hub_create_room', 'hub_delete_room', 'hub_update_room',
             'hub_create_app', 'hub_create_driver', 'hub_update_app', 'hub_update_driver',
@@ -574,7 +574,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
         names.size() == (names as Set).size()
 
         and: 'no chunk dropped — the full surface is present (bump on intentional add/remove)'
-        names.size() == 108
+        names.size() == 109
 
         and: 'sentinels from the first and last chunks survive the concatenation chain'
         names.contains('hub_list_devices')   // first chunk

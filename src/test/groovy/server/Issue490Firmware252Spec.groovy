@@ -688,7 +688,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         label                      | args                                                                              | expected
         'snake_case linkTest key'  | [action: 'link_test_start', linkTest: [interval_ms: 5000]]                       | 'Unknown linkTest field(s): interval_ms. Valid: rounds, intervalMs.'
         'snake_case cc key'        | [action: 'cc_command', cc: [command_class: 37, methodName: 'get']]               | 'Unknown cc field(s): command_class. Valid: commandClass, methodName, endpoint, args.'
-        'negative endpoint'        | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', endpoint: -1]]  | "cc.endpoint must be a whole number of 0 or more (decimal or 0x hex), got '-1'."
+        'negative endpoint'        | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', endpoint: -1]]  | "cc.endpoint must be a whole number of 0 or more (decimal or 0x hex), got -1."
         'oversized command class'  | [action: 'cc_command', cc: [commandClass: '99999999999', methodName: 'get']]     | "cc.commandClass must be a whole number of 0 or more (decimal or 0x hex), got '99999999999'."
         'unknown cc key'           | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', cmd: 'x']]      | 'Unknown cc field(s): cmd. Valid: commandClass, methodName, endpoint, args.'
     }
@@ -725,6 +725,52 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.error.contains('Job not complete')
+    }
+
+    @Unroll
+    def "#action refuses a confirm that is not a JSON boolean (#confirm) before touching the hub"() {
+        given:
+        enableWrite()
+        def calls = []
+        script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map f = null, int t = 300 -> calls << path; [status: 200, bytes: new byte[1]] }
+        script.metaClass._fetchCappedBackup = { String u, long cap -> calls << u; [bytes: new byte[1]] }
+
+        when:
+        script.toolCallZwave([action: action, confirm: confirm] + extra)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "confirm must be true or false (got ${shown}): send the JSON boolean, not text or a number."
+        calls.isEmpty()
+
+        where: 'text is quoted, a number is not'
+        action                  | extra                                          | confirm | shown
+        'local_backup_download' | [jobId: 'job-9']                               | 'false' | "'false'"
+        'local_backup_download' | [jobId: 'job-9']                               | 1       | '1'
+        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'false' | "'false'"
+        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']   | 'true'  | "'true'"
+    }
+
+    @Unroll
+    def "#action refuses confirm=false before touching the hub"() {
+        given:
+        enableWrite()
+        def calls = []
+        script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map f = null, int t = 300 -> calls << path; [status: 200, bytes: new byte[1]] }
+        script.metaClass._fetchCappedBackup = { String u, long cap -> calls << u; [bytes: new byte[1]] }
+
+        when:
+        script.toolCallZwave([action: action, confirm: false] + extra)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('pass confirm=true')
+        calls.isEmpty()
+
+        where:
+        action                  | extra
+        'local_backup_download' | [jobId: 'job-9']
+        'local_backup_import'   | [backupUrl: 'https://example.com/z.tar.gz']
     }
 
     def "a single-device firmware start reports the hub's refusal and defaults the target to 0"() {
@@ -783,6 +829,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         saved.path == '/hub/zwave/localBackup/download/job-9'
         saved.name == 'zwave-backup-job-9.tar.gz'
         saved.size == 4
+        r.note.contains('security keys') && r.note.contains('hub_delete_file')
     }
 
     def "local_backup_download refuses a reply that is not an archive"() {
@@ -815,6 +862,43 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.success == true
         r.importId == 'imp-7'
         up == [path: '/hub/zwave/localBackup/upload', fileName: 'net.tar.gz']
+    }
+
+    @Unroll
+    def "local_backup_import names #label"() {
+        given:
+        enableWrite()
+        def up = [:]
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> body }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> up.fileName = fileName; [success: true, importId: 'imp-8'] }
+
+        when:
+        script.toolCallZwave([action: 'local_backup_import', backupUrl: url, confirm: true])
+
+        then:
+        up.fileName == expected
+
+        where:
+        label                      | url                          | body                                     | expected
+        'a gzip by its content'          | 'https://h/x/download.php'   | ([0x1f, 0x8b, 8, 0] as byte[])           | 'zwave-backup.tar.gz'
+        'a zip by its content'           | 'https://h/dl?id=5'          | ([0x50, 0x4b, 3, 4] as byte[])           | 'zwave-backup.zip'
+        'another file by its link'       | 'https://h/x/net.bkp'        | 'NVM'.getBytes('UTF-8')                  | 'net.bkp'
+        'another file with no extension' | 'https://h/dl?id=6'          | 'NVM'.getBytes('UTF-8')                  | 'zwave-backup.bin'
+    }
+
+    def "local_backup_import fails when the hub accepts the upload but returns no importId"() {
+        given:
+        enableWrite()
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> 'NVM'.getBytes('UTF-8') }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> [success: true] }
+
+        when:
+        def r = script.toolCallZwave([action: 'local_backup_import', backupUrl: 'https://h/x/net.tar.gz', confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'The hub accepted the upload but returned no importId, so it cannot be inspected or restored.'
+        r.importId == null
     }
 
     def "local_backup_restore, firmware-service and batch flashes go through the destructive tool"() {
@@ -859,6 +943,8 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         given:
         enableWrite()
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [success: false, message: 'Failed to abort firmware update: Cannot invoke method getDataValue() on null object'] }
+        hubGet.register('/hub/zigbeeDetails/json') { p -> '{"enabled":true,"firmwareUpdateAvailable":true,"firmwareUpdateInProgress":false}' }
+        hubGet.register('/hub/zigbee/enable/false') { p -> '{"success":true}' }
         hubGet.register('/hub/zigbee/updateFirmware/latest') { p -> '{"message":"Zigbee firmware updates are supported on C-8 Pro hubs only","success":false}' }
 
         when:
@@ -871,7 +957,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         ab.note == "hub_get_radio_details(radio='zwave', includeFirmware=true, nodeId='5') shows the radio's state and the node's firmware progress."
         zf.success == false
         zf.error == 'The hub did not update the Zigbee firmware: Zigbee firmware updates are supported on C-8 Pro hubs only'
-        zf.note == "hub_get_radio_details(radio='zigbee') shows whether the radio is enabled."
+        zf.note.startsWith('Zigbee was stopped for the update. Turn it back on with hub_set_zigbee(enabled=true)')
         zf.response.success == false
     }
 
@@ -922,20 +1008,21 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         posts.isEmpty()
     }
 
-    def "pair on firmware before 2.5.2 uses the setup-code request"() {
+    // Only current stable firmware is supported: no setup-code-only fallback for an older version string.
+    def "pair always sends the network-credentials request, whatever firmware the hub reports"() {
         given:
         enableWrite()
         sharedLocation.hub = hubOnFirmware('2.5.1.181')
         def posts = jsonPosts()
         hubGet.register('/hub/matter/pair') { p -> '7' }
+        hubGet.register('/hub/matter/wifiCredentials') { p -> JsonOutput.toJson([selectedSsid: '', storedSsid: '', hasStoredPassword: false]) }
 
         when:
-        def r = script.toolCallMatter([action: 'pair', setupCode: '123'])
+        script.toolCallMatter([action: 'pair', setupCode: '123'])
 
         then:
-        r.success == true
-        hubGet.calls.find { it.path == '/hub/matter/pair' }.params == [setupCode: '123']
-        posts.isEmpty()
+        posts*.path == ['/hub/matter/pairWithNetworkCredentials']
+        !hubGet.calls.any { it.path == '/hub/matter/pair' }
     }
 
     def "pair with an explicit network sends it and skips the stored credentials"() {
@@ -2057,8 +2144,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def "Matter pair reads the hub's node answer: #label"() {
         given:
         enableWrite()
-        sharedLocation.hub = hubOnFirmware(firmware)
-        hubGet.register('/hub/matter/pair') { p -> answer }
+        sharedLocation.hub = hubOnFirmware('2.5.3.152')
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> new JsonSlurper().parseText(answer) }
         hubGet.register('/hub/matter/wifiCredentials') { p -> JsonOutput.toJson([selectedSsid: '', storedSsid: '', hasStoredPassword: false]) }
 
@@ -2070,12 +2156,11 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.nodeId == (ok ? '7' : null)
 
         where:
-        label                      | firmware    | answer                        | ok
-        'old bare node id'         | '2.5.1.181' | '7'                           | true
-        'old refusal'              | '2.5.1.181' | '0'                           | false
-        '2.5.2 object'             | '2.5.2.129' | '{"nodeId":7,"error":""}'     | true
-        '2.5.2 bare node id'       | '2.5.2.129' | '7'                           | true
-        '2.5.2 refusal with error' | '2.5.2.129' | '{"nodeId":0,"error":"busy"}' | false
+        label                 | answer                        | ok
+        'an object'           | '{"nodeId":7,"error":""}'     | true
+        'a bare node id'      | '7'                           | true
+        'a bare refusal'      | '0'                           | false
+        'a refusal with error' | '{"nodeId":0,"error":"busy"}' | false
     }
 
     def "a backup URL's whole body from a range-ignoring host is restored without a second fetch"() {

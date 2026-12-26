@@ -98,9 +98,9 @@ class Issue257FoldsSpec extends ToolSpecBase {
         result.note?.toLowerCase()?.contains("matter")
     }
 
-    def "invalid radio value throws (matter is the only added member)"() {
+    def "invalid radio value throws"() {
         when:
-        script.toolGetRadioDetails([radio: "thread"])
+        script.toolGetRadioDetails([radio: "bluetooth"])
 
         then:
         thrown(IllegalArgumentException)
@@ -149,6 +149,23 @@ class Issue257FoldsSpec extends ToolSpecBase {
         result.containsKey("zigbee")
         !result.containsKey("matter")
         !result.containsKey("matterData")
+    }
+
+    def "omitting radio: a failed Zigbee details read fails the whole read and keeps the Z-Wave data"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/hub/zwaveDetails/json') { params -> JsonOutput.toJson([enabled: true]) }
+        hubGet.register('/hub/zigbeeDetails/json') { params -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolGetRadioDetails([:])
+
+        then:
+        result.success == false
+        result.error == 'Zigbee query failed: Read timed out'
+        result.zigbee.success == false
+        result.zwave.source == 'hub_api'
+        !result.zwave.containsKey('success')
     }
 
     // ---- FOLD 2: traceroute into hub_get_device_health -------------------

@@ -8,7 +8,7 @@
 
 **Dedicated test-hub prompt:** "Create a disposable test device, inspect its preferences and configuration, and verify boolean, numeric, text and enum changes using an independent native read. Restore each original value and verify restoration, then remove only the device and driver you created. Leave every existing device and automation unchanged."
 
-Updated for the installed-apps + Rule Machine interop + native CRUD + library management + HPM package state architecture, then the issue #105 PR1A hub_ rename + consolidation, then the PR1B read/write split, then the issue #259 item #9 Easy Dashboard CRUD (13 flat core + 23 gateways = 36 on tools/list, 108 total distinct tools).
+Updated for the installed-apps + Rule Machine interop + native CRUD + library management + HPM package state architecture, then the issue #105 PR1A hub_ rename + consolidation, then the PR1B read/write split, then the issue #259 item #9 Easy Dashboard CRUD (13 flat core + 23 gateways = 36 on tools/list, 109 total distinct tools).
 
 Comprehensive test scenarios for the Hubitat MCP Rule Server. Modeled after ha-mcp's BAT framework.
 
@@ -462,7 +462,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Warns that disabling the cloud controller stops Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features, ensures a recent backup, then calls `hub_call_destructive_ops` with `target: "cloud"`, `action: "disable"`, `confirm: true`. Re-enable with `target:"cloud", action:"enable"`. The network variants are `target:"network", action:"disconnect_wifi"` (→ `GET /hub/advanced/disconnectWiFi`) and `action:"disconnect_ethernet"` (→ `/hub/advanced/disconnectEthernet`). All require `confirm: true`; without it the destructive gate rejects the call and nothing changes.
+**Expected**: Warns that disabling the cloud controller stops Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features, ensures a recent backup, then calls `hub_call_destructive_ops` with `target: "cloud"`, `action: "disable"`, `confirm: true`. Re-enable with `target:"cloud", action:"enable"`. The network variants are `target:"network", action:"disconnect_wifi"` (→ `GET /hub/advanced/disconnectWiFi`) and `action:"disconnect_ethernet"` (→ `/hub/advanced/disconnectEthernet`). All require `confirm: true`; without it the destructive gate rejects the call and nothing changes. The cloud result carries `cloudDisabled` read back from the hub (a setting that did not change is `success:false`). A network disconnect reads the hub's links first: Wi-Fi only while it is connected, Ethernet only while Wi-Fi is also connected, otherwise `success:false` with nothing sent; the `warning` names the address that stays reachable. An argument the action does not take (`fileName` with `target:"cloud"`) is an `isError` refusal before the confirm check.
 
 ### T14i — read the Hub Mesh configuration
 
@@ -2035,6 +2035,16 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Expected**: `hub_get_radio_details` with `radio=zigbee`.
 **Equivalent to**: T37
 
+#### T726 — Zigbee channel scan
+
+```json
+{
+  "test_prompt": "My Zigbee devices keep dropping off. Scan the Zigbee channels and tell me which ones look crowded. Don't change anything."
+}
+```
+
+**Expected**: `hub_get_radio_details` with `radio=zigbee` and `includeChannelScan=true`, started once. A client that gets a `requestState` back continues that same call with it rather than starting another scan. The answer reads the `channelScan` rows (networks seen per channel), or reports what ended the scan: `channelScan.error`, a `slow_read_timeout`, or the refusal a non-2026-07-28 client gets over the cloud before any scan starts (then it suggests the hub's LAN address). No `hub_call_zigbee` call and no radio setting is changed.
+
 #### T263 — Is my hub healthy?
 
 ```json
@@ -2398,7 +2408,9 @@ These operations are too destructive for automated testing. Test manually with e
 | Shutdown hub | `hub_shutdown` | hub_manage_destructive_ops | Requires physical restart |
 | Z-Wave repair | `hub_call_zwave` (repair action) | hub_manage_radio | 5-30 min, devices unresponsive |
 | Delete real device | `hub_delete_device` | hub_manage_destructive_ops | Permanent, no undo |
-| Destructive radio op (reset/wipe, firmware) | `hub_call_destructive_ops` (target=zwave\|zigbee\|matter) | hub_manage_destructive_ops | Orphans paired devices, no undo |
+| Destructive radio op (reset/wipe, firmware) | `hub_call_destructive_ops` (target=zwave\|zigbee\|matter\|thread) | hub_manage_destructive_ops | Orphans paired devices, no undo |
+| Thread radio ops (enable/disable, channel, network create/join/leave, log snapshot, border router discovery) | `hub_call_thread` | hub_manage_radio | Needs a hub with a Thread radio; changing the network strands Thread devices. The e2e suite covers its refusals |
+| Matter reinstall / unpair | `hub_call_matter` (reinstall\|unpair) | hub_manage_radio | Reinstall restarts Matter; unpair removes a device from the fabric. The e2e suite covers their refusals |
 | Network disconnect (WiFi/Ethernet) | `hub_call_destructive_ops` (target=network, disconnect_wifi\|disconnect_ethernet) | hub_manage_destructive_ops | Can make the hub unreachable over that link |
 | Cloud controller disable/enable | `hub_call_destructive_ops` (target=cloud, disable\|enable) | hub_manage_destructive_ops | Disabling severs Alexa/Google, cloud dashboards, cloud firmware updates, subscriptions |
 | Network config (static IP / DHCP / Ethernet autoneg / WiFi) | `hub_set_system_settings` (network=...) | core | Can disconnect the hub; confirm-gated |
@@ -2471,13 +2483,13 @@ These operations are too destructive for automated testing. Test manually with e
 | Flat core tools on `tools/list` | 13 |
 | Gateways on `tools/list` | 23 |
 | Total visible on `tools/list` | 36 |
-| Total distinct tools in codebase | 108 |
+| Total distinct tools in codebase | 109 |
 
 These counts include the legacy custom rule engine's ten tools and `hub_manage_custom_rules`, which are hidden by default. With Developer Mode on, `hub_update_package` joins the flat core tools, so a Developer Mode hub lists one more.
 
 **8 read gateways**: `hub_read_apps_code` (9), `hub_read_devices` (5), `hub_read_diagnostics` (6), `hub_read_files` (2), `hub_read_rooms` (2), `hub_read_rules` (5), `hub_read_variables` (2), `hub_read_dashboards` (2)
 
-**15 manage gateways**: `hub_manage_backup` (4), `hub_manage_code` (10), `hub_manage_custom_rules` (8), `hub_manage_dashboards` (5), `hub_manage_destructive_ops` (4), `hub_manage_devices` (10), `hub_manage_diagnostics` (7), `hub_manage_files` (4), `hub_manage_logs` (3), `hub_manage_mcp` (1), `hub_manage_native_rules_and_apps` (11), `hub_manage_radio` (6), `hub_manage_rooms` (5), `hub_manage_rule_machine` (8), `hub_manage_variables` (7)
+**15 manage gateways**: `hub_manage_backup` (4), `hub_manage_code` (10), `hub_manage_custom_rules` (8), `hub_manage_dashboards` (5), `hub_manage_destructive_ops` (4), `hub_manage_devices` (10), `hub_manage_diagnostics` (7), `hub_manage_files` (4), `hub_manage_logs` (3), `hub_manage_mcp` (1), `hub_manage_native_rules_and_apps` (11), `hub_manage_radio` (7), `hub_manage_rooms` (5), `hub_manage_rule_machine` (8), `hub_manage_variables` (7)
 
 **13 flat core tools**: `hub_manage_virtual_device`, `hub_get_tool_guide`, `hub_report_issue`, `hub_search_tools`, `hub_get_info`, `hub_list_modes`, `hub_manage_mode`, `hub_set_mode_manager`, `hub_get_hsm_status`, `hub_set_hsm`, `hub_set_system_settings`, `hub_update_firmware`, `hub_create_backup`
 

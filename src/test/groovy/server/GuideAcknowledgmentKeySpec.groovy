@@ -84,6 +84,13 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
             }
         }
 
+        and: 'the radio tools have their own top-level section, held to the same rule'
+        rawBody('hub_admin_write_radios').readLines().findAll { it.startsWith('### ') }.each { heading ->
+            (heading =~ /\bhub_\w+/).collect { it }.findAll { it in writeTools }.each { tool ->
+                if (script._bpsSectionForTool(tool) != 'hub_admin_write_radios') mismatches[tool] = 'hub_admin_write_radios publishes hub_admin_write_radios'
+            }
+        }
+
         expect:
         mismatches == [:]
     }
@@ -118,7 +125,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
 
         where:
         parent              | subs
-        'hub_admin_write'   | ['hub_admin_write_destructive', 'hub_admin_write_radios', 'hub_admin_write_devices', 'hub_admin_write_code']
+        'hub_admin_write'   | ['hub_admin_write_destructive', 'hub_admin_write_devices', 'hub_admin_write_code']
         'builtin_app_tools' | ['builtin_app_tools_rules', 'builtin_app_tools_crud']
     }
 
@@ -142,7 +149,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         content.endsWith(rawBody(section))
 
         where:
-        section << ['hub_admin_write_devices', 'hub_admin_write_radios', 'hub_admin_write_destructive']
+        section << ['hub_admin_write_devices', 'hub_admin_write_destructive']
     }
 
     def "the full guide publishes no key and says where keys are"() {

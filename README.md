@@ -1,6 +1,6 @@
 # Hubitat MCP Server
 
-A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with 108 MCP tools (36 on `tools/list` via category gateways, one fewer by default).
+A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with 109 MCP tools (36 on `tools/list` via category gateways, one fewer by default).
 
 > **BETA SOFTWARE**: This project is ~99% AI-generated ("vibe coded") using Claude. It's a work in progress — contributions and [bug reports](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues) are welcome!
 
@@ -24,7 +24,7 @@ This app lets AI assistants like Claude control your Hubitat smart home through 
 
 > "What's the hub's health status?"
 
-Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 108 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
+Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 109 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
 
 ## Requirements
 
@@ -255,9 +255,9 @@ For free remote access without a Hubitat Cloud subscription:
 
 ## Features
 
-### MCP Tools (108 total — 36 on tools/list, one fewer by default)
+### MCP Tools (109 total — 36 on tools/list, one fewer by default)
 
-The server has 108 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). With the legacy engine shown, the AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
+The server has 109 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). With the legacy engine shown, the AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
 
 Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_states` and `hub_delete_captured_state`) and the `hub_manage_custom_rules` gateway belong to the [legacy custom rule engine](#legacy-custom-rule-engine) and are hidden by default, so a default install lists one gateway, and one item, fewer.
 
@@ -355,7 +355,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; does not record a new snapshot) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) |
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. |
 | `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default) |
 
 Monitoring tools are gated by the Read master (ON by default). The network config read is available through `hub_get_info` (`includeNetwork=true`); the automatic-backup schedule is included in `hub_list_backups` (hub scopes).
@@ -487,7 +487,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | `hub_reboot` | Reboot the hub (1-3 min downtime) |
 | `hub_shutdown` | Power OFF the hub (requires physical restart) |
 | `hub_delete_device` | Permanently delete any device (**no undo**) |
-| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe + firmware (zwave/zigbee/matter), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
+| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe (zwave/zigbee/matter/thread) + firmware (zwave/zigbee), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
 
 All operations are disruptive. These tools are gated by the Write master (ON by default) and enforce a **three-layer safety gate**: Write master enabled + hub backup within 24 hours + explicit `confirm=true`.
 
@@ -549,23 +549,24 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) (also in `hub_read_diagnostics`) |
 | `hub_call_gc` | Force JVM garbage collection; returns before/after free memory (Write master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) (also in `hub_read_diagnostics`) |
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
 | `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default; also in `hub_read_diagnostics`) |
 | `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. Legacy engine, hidden by default. |
 
 </details>
 
 <details>
-<summary><b>hub_manage_radio</b> (6) — Z-Wave, Zigbee, and Matter radio administration</summary>
+<summary><b>hub_manage_radio</b> (7) — Z-Wave, Zigbee, Matter, and Thread radio administration</summary>
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
 | `hub_set_zwave` | Configure Z-Wave radio settings |
 | `hub_call_zwave` | Z-Wave radio operations including network repair (5-30 min) via `action` |
 | `hub_set_zigbee` | Configure Zigbee radio settings |
-| `hub_call_zigbee` | Zigbee radio operations via `action` |
-| `hub_call_matter` | Matter radio operations via `action` |
+| `hub_call_zigbee` | Zigbee radio reboot, network rebuild, or trust center key clear (needs `confirm`) via `action` |
+| `hub_call_matter` | Matter radio operations via `action`, including reinstall and unpair (both need `confirm`) |
+| `hub_call_thread` | Thread radio operations via `action`: enable/disable, channel, network create/join/leave, log snapshot, border router discovery |
 
 Non-destructive radio operations. Destructive radio ops (reset/wipe, firmware update) — along with network disconnects and cloud-controller disable — live in `hub_manage_destructive_ops` as `hub_call_destructive_ops`. Read tools are gated by the Read master; writes by the Write master (both ON by default).
 
