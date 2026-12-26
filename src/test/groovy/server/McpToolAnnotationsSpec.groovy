@@ -324,7 +324,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
 
         def expectedIdempotent = [
             'hub_update_custom_rule', 'hub_delete_custom_rule',
-            'hub_set_hsm', 'hub_set_mode_manager',
+            'hub_set_mode_manager',
             'hub_delete_variable', 'hub_create_connector', 'hub_delete_connector',
             'hub_set_log_level', 'hub_delete_logs',
             'hub_delete_captured_state',
@@ -353,7 +353,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
             'hub_create_backup',
             'hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_call_gc',
             'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter', 'hub_call_destructive_ops',
-            'hub_manage_virtual_device', 'hub_manage_mode',
+            'hub_manage_virtual_device', 'hub_manage_mode', 'hub_set_hsm',
             'hub_set_system_settings',
             'hub_update_hub_mesh',   // regenerateToken mints another token; refreshNow / reconnect re-fire
             'hub_create_device',

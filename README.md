@@ -271,9 +271,9 @@ Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_stat
 | `hub_get_info` | Comprehensive hub info: hardware, health, MCP stats. PII (name, IP, location) is included whenever the Read master is ON (the default) |
 | `hub_list_modes` | List location modes (with the active one) + Mode Manager state |
 | `hub_manage_mode` | Create, rename, delete, or activate a location mode (`action` enum; delete needs `confirm`) |
-| `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app) + update its per-mode conditions |
-| `hub_get_hsm_status` | Get Home Security Monitor status |
-| `hub_set_hsm` | Change HSM arm mode |
+| `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app/none) + update its per-mode conditions |
+| `hub_get_hsm_status` | Get Hubitat Safety Monitor (HSM) arm status and last alert |
+| `hub_set_hsm` | Arm or disarm HSM, or send it another command |
 | `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, admin-UI dark mode, and network config (static IP / DHCP / Ethernet autoneg / WiFi). A timeZone change reboots the hub and any network change can disconnect it; both need `confirm` |
 
 </details>
@@ -857,7 +857,7 @@ The client sees only its tools in `tools/list`, the gateway catalogs and `hub_se
 <details>
 <summary><b>Protected apps</b></summary>
 
-The **Protected apps** picker on the app's **Advanced** page blocks generic app, native-rule, and Dashboard mutations (Easy and legacy) for selected installed apps. It defaults to the MCP server itself on new installs and upgrades, and preserves later choices, including an empty list. Protection applies even with Developer Mode on. Read-only inspection and authorized dedicated Developer Mode settings/package maintenance remain available. Change the selection there, then return to the main page and click **Done** to apply it.
+The **Protected apps** picker on the app's **Advanced** page blocks generic app, native-rule, and Dashboard mutations (Easy and legacy) for selected installed apps. It also blocks `hub_set_hsm` when HSM is selected (commands that act on HSM rules also when an HSM rule is), and switching Mode Managers when a Mode Manager app is. It defaults to the MCP server itself on new installs and upgrades, and preserves later choices, including an empty list. Protection applies even with Developer Mode on. Read-only inspection and authorized dedicated Developer Mode settings/package maintenance remain available. Change the selection there, then return to the main page and click **Done** to apply it.
 
 </details>
 

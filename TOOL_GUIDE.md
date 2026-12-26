@@ -190,7 +190,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
 ## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (hub info, location modes, HSM status, system settings) AND the destructive write tools. The read-only / non-destructive entries below (e.g. hub_get_info, hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions) need no confirm; only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (hub info, location modes, HSM status, system settings) AND the destructive write tools. The read-only / non-destructive entries below (e.g. hub_get_info, hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions, hub_set_hsm) do not take the `confirm` parameter. Activating a mode, or arming or disarming HSM, runs the hub's automations, so check with the user first unless they asked for it directly. Only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 
@@ -429,35 +429,52 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 ### hub_list_modes
 
 - Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.
+- Returns `currentMode` (name) and `currentModeId`, `modes` (`id`, `name`, `icon`, and `conditions` when the hub sends them) and, when the hub reports it, a `modeManager` block: `selected` (`builtIn`, `legacy`, `app`, or `none`, the Modes page's "Other apps": no Mode Manager runs and rules or other apps set the mode), `appId`, `legacyAppId` and `easyModeManagerAppId` (`0` means not installed) and `easyConditions` (the Integrated Mode Manager's per-mode conditions). `easyConditionsUnavailable: true` means the conditions could not be read this time.
+- When the hub's mode list cannot be read the call returns `success: false`; retry after a few seconds.
 
 ### hub_manage_mode
 
-Create, rename, delete, or activate a hub location mode — the full mode-management surface in one tool. Modes (Day/Night/Away/…) are hub-wide states that apps and rules trigger on. Read the current modes + ids with `hub_list_modes` first.
+Create, rename, delete, or activate a hub location mode — the full mode-management surface in one tool. Modes (Day/Night/Away/…) are hub-wide states that apps and rules trigger on. Read the current modes + ids with `hub_list_modes` first. Send mode changes one at a time.
 
 **Actions:** `create` | `rename` | `delete` | `activate` a location mode.
 
+- **activate** takes a mode id or name and switches the hub to it the way the Modes page does, which runs every app and rule that triggers on that mode, so confirm with the user first unless they asked for it directly. It then reads the active mode back: the result carries `previousMode`, `newMode` and `modeId`. When the hub shows a different mode afterwards (a Mode Manager or rule may have changed it straight back) the call returns `success: false` with `activeMode`. Activating the mode that is already active sends nothing and says so in `note`, unless another mode has the same name (see **mode** below).
 - **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
 - **create / rename / activate** do NOT require confirm.
-- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. The hub activates by name, so activating by id is refused while another mode has the same name: rename one first.
+- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. The hub activates by name, so activating a mode, by id or by name, is refused while another mode has the same name: rename one first.
 - **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
 - A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
 
 ### hub_set_mode_manager
 
-Configure the hub's Mode Manager — select which manager runs and/or set its per-mode conditions. Mode Manager is the automation that changes the location mode automatically.
+Configure the hub's Mode Manager — select which manager runs and/or set its per-mode conditions. Mode Manager is the automation that changes the location mode automatically, so a change here changes when the hub's mode-triggered automations run.
 
 **`manager`** — which Mode Manager to activate:
 - `builtIn` — the Integrated Mode Manager
-- `legacy` — the legacy Mode Manager app
-- `app` — a 3rd-party mode-manager app, valid only when one is installed
+- `legacy` — the legacy Mode Manager app, only when it is installed
+- `app` — the Mode Manager app, only when it is installed
+- `none` — "Other apps" on the Modes page: no Mode Manager runs, and rules or other apps set the mode
 
-**`conditions`** (OPTIONAL) — per-mode automation conditions to set. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions` (keyed by mode id). Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write (read-modify-write that block).
+A manager that is not installed is refused, because the hub would accept it and then run no Mode Manager. Switching enables the chosen Mode Manager app and disables the others, so it is refused when either app is on the Protected apps list.
 
-Read state back with `hub_list_modes`.
+**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Anything other than an object, or a key that is neither for a mode on the hub nor already stored, is refused before any change. The hub keeps a deleted mode's conditions: drop its keys to clear them.
+
+When both are passed and the manager selection fails, the conditions are not applied; when only the conditions fail, the result has `partial: true` and the manager stays changed. Read state back with `hub_list_modes`.
 
 ### hub_get_hsm_status
 
-Use this to check the security-system state or to confirm a change made via hub_set_hsm.
+Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`) and `lastAlert`: the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. A `value` of `cancel` means the alert was cancelled; cancelling a rule alert leaves no entry, so a `rule` alert may already be over. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although smoke, water or rules are armed again.
+
+### hub_set_hsm
+
+Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and, from an armed state, also arms every HSM rule, even one that was disarmed before; send `disarmRules` afterwards, or use `disarmAll`, to leave the rules disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armAll` arms smoke, water and HSM rules, not intrusion.
+
+- A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled.
+- When HSM is not set up the call returns `success: false` and sends nothing.
+- After sending, the tool reads the HSM status for up to about 2 seconds and returns `previousStatus` and `status`. When `armAway`, `armHome`, `armNight`, `disarm` or `disarmAll` does not reach its state the call returns `success: false` with the status seen; check `hub_get_hsm_status` and the HSM app before retrying.
+- An `arming...` status is an exit delay: HSM is not armed yet.
+- `armAll`, `armRules`, `disarmRules` and `cancelAlerts` have no status that shows their effect, so the result says they were sent but not confirmed. Each HSM rule that arms or disarms logs an `hsmRules` event, and cancelling an intrusion alert logs an `hsmAlert` event: `hub_get_logs(mode='locationEvents')`.
+- An arm command or `disarm` when HSM is already in that state sends nothing and says so in `note`. `disarmAll` is always sent, because `allDisarmed` can hide smoke, water or rules that were armed again; from `allDisarmed` it is reported as not confirmed.
 
 ### hub_set_system_settings
 
@@ -1045,7 +1062,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 
 ## Installed-App & Native-Rule Tools
 
-Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused. The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
+Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused, and so are `hub_set_hsm` when HSM is selected (commands that act on HSM rules also when an HSM rule is) and switching Mode Managers when a Mode Manager app is. The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
 
 Tools use the universal Read/Write masters and per-client grants. Native document reads use read access; document writes and all native form operations require write access, confirm=true and a recent hub backup.
 

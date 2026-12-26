@@ -148,7 +148,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         (response.error != null) || (response.result != null)
     }
 
-    def "a thrown error from a tool with NO dedicated section gets no hint"() {
+    def "a thrown error from a tool that is not in the tool->section map gets no hint"() {
         given: "hub_set_hsm is not in the tool->section map"
         script.metaClass.toolSetHsm = { m -> throw new IllegalArgumentException("HSM not configured") }
 
@@ -288,7 +288,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
          'hub_create_dashboard', 'hub_create_backup', 'hub_write_file'
         ].every { script._guideSectionForTool(it) in served }
 
-        and: "a tool with no dedicated section maps to null (no generic fallback)"
+        and: "a tool that is not in the map gives null (no generic fallback)"
         script._guideSectionForTool('hub_set_hsm') == null
         script._guideSectionForTool(null) == null
     }

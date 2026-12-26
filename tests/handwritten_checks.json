@@ -426,6 +426,8 @@
   "_meshAlwaysFetch | (!(answer in [\"true\", \"false\"]": "reads-hub",
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
   "toolGetHubInfo | /\\((\\d+)\\)/": "reads-hub",
+  "toolSetHsm | !(cmd in [\"armAway\", \"armHome\", \"armNight\"]": "arg",
+  "toolSetHsm | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "toolGetHubMesh | (!(k in [\"hubMeshToken\", \"privateDevices\", \"localHubVariables\"]": "arg",
   "toolSetSystemSettings | !(args.temperatureScale?.toString() in [\"F\", \"C\"]": "arg"
  },
