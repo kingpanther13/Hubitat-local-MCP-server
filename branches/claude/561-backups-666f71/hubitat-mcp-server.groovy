@@ -3394,6 +3394,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
     String preRestoreFileName = null
     boolean undoAvailable = false
     String undoWarning = null
+    Map heldUndo = null
     def currentVersion = null
     Map earlyResult = _withBackupLock("restore ${args.backupKey}") {
         def manifest = _itemBackupManifest()
@@ -3483,6 +3484,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
                     if (undoBytes == null || _mrtrSha256(new String(undoBytes, "UTF-8")) != undoSourceHash) {
                         throw new IllegalStateException("Pre-restore backup upload could not be verified by reading the file back")
                     }
+                    heldUndo = _holdEarlierUndo(preRestoreBackupKey, args.backupKey.toString())
                 } catch (Exception verificationError) {
                     try { deleteHubFile(preRestoreFileName) }
                     catch (Exception cleanupError) { mcpLog("error", "hub-admin", "Unverified undo file '${preRestoreFileName}' could not be removed: ${cleanupError.message}") }
@@ -3494,7 +3496,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
                     sizeBytes: parsed.source.getBytes("UTF-8").length,
                     undoForBackupKey: args.backupKey.toString(), undoForSourceHash: restoreSourceHash,
                     sourceHash: undoSourceHash
-                ], args.backupKey.toString())
+                ], [args.backupKey.toString(), heldUndo?.key])
                 undoAvailable = true
                 mcpLog("info", "hub-admin", "Pre-restore backup saved: ${preRestoreFileName} (version ${parsed.version}, ${parsed.source.length()} chars)")
             }
@@ -3548,6 +3550,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
         boolean unconfirmed = !success && (parsed == null || (parsed instanceof Map && parsed._unparseable))
         if (isSelfRestore) _stashSelfRestore(success, success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"), unconfirmed, source, success && parsed == null)
         if (success) {
+            _settleEarlierUndo(heldUndo, "dropped")
             mcpLog("info", "hub-admin", "Restore succeeded: ${entry.type} ID ${entry.id} restored to version ${entry.version}")
             def restoreResult = [
                 success: true,
@@ -3573,7 +3576,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             return restoreResult
         } else {
             mcpLog("error", "hub-admin", "Restore failed for ${entry.type} ID ${entry.id}: ${errorMsg ?: 'unknown error'}")
-            return _restoreSaveFailed(entry, args.backupKey, errorMsg ?: 'unknown error', unconfirmed, undoAvailable ? preRestoreBackupKey : null)
+            return _restoreSaveFailed(entry, args.backupKey, errorMsg ?: 'unknown error', unconfirmed, undoAvailable ? preRestoreBackupKey : null, heldUndo)
         }
     } catch (Exception e) {
         mcpLogError("hub-admin", "Restore failed with exception for ${entry.type} ID ${entry.id}", e)
@@ -3581,7 +3584,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
         boolean unconfirmed = status == null || status >= 500
         String hubError = _hubErrorMessage(e)
         if (isSelfRestore) _stashSelfRestore(false, "Restore failed: ${hubError}", unconfirmed, source, false)
-        return _restoreSaveFailed(entry, args.backupKey, hubError, unconfirmed, undoAvailable ? preRestoreBackupKey : null)
+        return _restoreSaveFailed(entry, args.backupKey, hubError, unconfirmed, undoAvailable ? preRestoreBackupKey : null, heldUndo)
     }
 }
 private void _stashSelfRestore(boolean success, error, boolean unconfirmed, source, boolean assumed) {
@@ -3595,7 +3598,8 @@ private void _stashSelfRestore(boolean success, error, boolean unconfirmed, sour
         mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
     }
 }
-private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, undoKey) {
+private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, undoKey, Map heldUndo) {
+    _settleEarlierUndo(heldUndo, unconfirmed ? "kept" : "putBack")
     def out = [success: false, error: "Restore failed: ${error}", backupKey: backupKey,
                note: "Check the live source and confirm this backup is still available with hub_get_backup before retrying or restoring manually.",
                directDownload: "http://<HUB_IP>/local/${entry.fileName}"]
@@ -3604,9 +3608,37 @@ private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, und
         if (undoKey) {
             out.preRestoreBackup = undoKey
             out.note = "The source may have been restored. ${out.note} To put the previous source back, restore preRestoreBackup."
+            if (heldUndo) out.note += " The undo copy of the restore before this one is kept as '${heldUndo.key}'."
         }
     }
     return out
+}
+private Map _holdEarlierUndo(String undoKey, String backupKey) {
+    return { wrapped ->
+        def earlier = _itemBackupManifest().get(undoKey)
+        if (!(earlier instanceof Map) || earlier.deletePending) return null
+        String key = undoKey + "_earlier"
+        if (key == backupKey) key += "_undo"
+        _publishItemBackup(key, earlier + [sizeBytes: 0], [backupKey, undoKey])
+        return [key: key, entry: earlier, undoKey: undoKey, backupKey: backupKey]
+    }.call(null)
+}
+private _settleEarlierUndo(Map held, String action) {
+    return { wrapped ->
+        if (held == null) return null
+        try {
+            if (action == "kept") {
+                _publishItemBackup(held.key, held.entry, [held.backupKey, held.undoKey])
+            } else if (action == "putBack") {
+                _publishItemBackup(held.undoKey, held.entry, [held.backupKey, held.key])
+                unlinkItemBackupManifestFile(held.entry.fileName.toString(), held.key)
+            } else {
+                _deleteHubFileAndUnlinkBackups(held.entry.fileName.toString())
+            }
+        } catch (Exception e) {
+            mcpLog("error", "hub-admin", "The earlier undo copy '${held.key}' could not be ${action == 'putBack' ? 'put back' : action}: ${e.message}. Check it with hub_list_backups.")
+        }
+    }.call(null)
 }
 private Map _liveCodeForRestore(backupKey) {
     def target = backupKey ? _itemBackupManifest().get(backupKey) : null
@@ -3725,6 +3757,7 @@ def toolCreateHubBackup(args) {
                 if (scheduleUpdated) saved << "the backup schedule"
                 if (networkResult.settingsSaved == true) saved << "the network share settings"
                 networkResult.scheduleUpdated = scheduleUpdated
+                if (saved && !networkResult.outcome) networkResult.partial = true
                 if (willCreate) networkResult.backupCreated = false
                 networkResult.note = (saved ? "Saved: ${saved.join(' and ')}. " : networkResult.outcome ? "" : "Nothing was saved. ") +
                                      (willCreate ? "No backup was created. " : "") + (networkResult.note ?: "")
@@ -3843,7 +3876,7 @@ private Map _createCloudBackup() {
                 .findAll { k, v -> r.get(k) == false }.values()
         String error = (r.message ?: (missing ? "Backup failed, incomplete tasks: ${missing.join(', ')}." : "The hub did not report success.")).toString()
         mcpLog("warn", "hub-admin", "cloud backup failed: ${error} (parts: ${parts})")
-        return [success: false, cloud: true, parts: parts, error: error,
+        return (parts.upload ? [partial: true] : [:]) + [success: false, cloud: true, parts: parts, error: error,
                 note: parts.upload ? "The hub reports the upload as done: check hub_list_backups(scope='hub_cloud') for a new entry before retrying." :
                                      "Nothing was backed up to the cloud. Check the cloud backup subscription and the hub's internet connection (Settings > Backup and Restore), then retry."]
     }.call(null)
@@ -4088,8 +4121,13 @@ private Map _downloadCloudBackup(Map spec) {
         String name = "cloud-backup-${part}-${new Date(now()).format('yyyyMMdd-HHmmss')}${ext}"
         def total = _cloudBackupSize(spec.path.toString())
         if (part == "database" && total.size != null && total.hubUID && total.hubUID.toString() == _getHub2HubData()?.hubId?.toString()) {
-            Long db = _largestDatabaseBackupSize()
-            if (db != null) total.size = Math.min(total.size as long, db)
+            try {
+                def local = _parseJsonOrNull(hubInternalGet("/hub2/localBackups"))
+                Long db = (local instanceof List) ? local.findAll { it instanceof Map && it.fullBackup != true }.collect { _parseSizeBytes(it.fileSize ?: it.size) }.max() : null
+                if (db != null) total.size = Math.min(total.size as long, db)
+            } catch (Exception e) {
+                mcpLog("warn", "hub-admin", "local backup list unreadable (${e.message})")
+            }
         }
         if (total.size == null || total.size > 16L * 1024 * 1024) {
             return [success: false, cloudDownload: true,
@@ -4100,6 +4138,8 @@ private Map _downloadCloudBackup(Map spec) {
         try {
             def got = hubInternalBytes("POST", (part == "files") ? "/hub2/downloadCloudFilesBackup" : "/hub2/downloadCloudDatabaseBackup", null,
                                        [fileName: spec.path.toString(), password: (spec.cloudBackupPassword ?: "").toString()])
+            if (got.oversize) return [success: false, cloudDownload: true, error: "That cloud backup's ${part} part was not copied: ${got.error}.",
+                                      note: "Download it from Settings > Backup and Restore in the Hubitat web UI. Nothing was saved."]
             byte[] bytes = got.bytes
             if (!bytes || bytes.length == 0) {
                 return [success: false, cloudDownload: true, error: "The hub returned no backup for that cloud path${got.error ? ': ' + got.error : '.'}",
@@ -4161,15 +4201,6 @@ private Map _localBackupSize(String fileName) {
     if (entry == null) return [reason: "notListed"]
     Long size = _parseSizeBytes(entry.fileSize ?: entry.size)
     return (size != null) ? [size: size] : [reason: "sizeUnknown"]
-}
-private Long _largestDatabaseBackupSize() {
-    try {
-        def parsed = _parseJsonOrNull(hubInternalGet("/hub2/localBackups"))
-        return (parsed instanceof List) ? parsed.findAll { it instanceof Map && it.fullBackup != true }.collect { _parseSizeBytes(it.fileSize ?: it.size) }.max() : null
-    } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "local backup list unreadable (${e.message})")
-        return null
-    }
 }
 private Map _cloudBackupSize(String path) {
     def parsed
@@ -4272,7 +4303,7 @@ private Map _restoreFullFromBytes(String location, byte[] bytes, String fileName
 }
 private Map _failedRestoreNote(Map r, String nothingDone) {
     def done = [database: "database", zigbee: "Zigbee", zwave: "Z-Wave", fileManager: "File Manager files"].findAll { k, v -> r.get(k) == true }.values() as List
-    return done ? [restoredParts: done, note: "The restore failed, but the hub reports these parts as restored: ${done.join(', ')}. Check the hub before retrying.".toString()] : [note: nothingDone]
+    return done ? [partial: true, restoredParts: done, note: "The restore failed, but the hub reports these parts as restored: ${done.join(', ')}. Check the hub before retrying.".toString()] : [note: nothingDone]
 }
 private Map _restoreRequestFailed(String type, String location, Exception e) {
     Integer status = _httpStatusOf(e)
@@ -33720,6 +33751,12 @@ def hubInternalBytes(String method, String path, Map query = null, Map formBody 
         def d = resp?.data
         if (d instanceof Map) { out.error = (d.message ?: d.error ?: groovy.json.JsonOutput.toJson(d)).toString().take(300); return }
         if (d instanceof CharSequence) { out.error = d.toString().take(300); return }
+        def declared = resp?.headers?.'Content-Length'?.toString()
+        if (declared?.isLong() && declared.toLong() > 16L * 1024 * 1024) {
+            out.oversize = true
+            out.error = "it is ${_mbText(declared.toLong())}, over the 16 MB in-app limit".toString()
+            return
+        }
         byte[] raw = _bodyBytes(d)
         if (raw != null && raw.length > 0) out.bytes = raw
         else out.error = "the hub sent no archive (${_typeName(d)} body)".toString()
