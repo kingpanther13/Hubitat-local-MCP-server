@@ -9055,8 +9055,8 @@ private _modeActivate(target) {
             throw new IllegalArgumentException("Mode '${s}' not found. Available: ${location.modes?.collect { it.name }}")
         }
         def name = mode.name
-        if (modeId.toString() == s && location.modes.count { it.name == name } > 1) {
-            throw new IllegalArgumentException("Mode ${s} shares the name '${name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
+        if (location.modes.count { it.name == name } > 1) {
+            throw new IllegalArgumentException("Mode ${modeId} shares the name '${name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
         }
         def previousMode = location.mode
         def result = [success: true, action: "activate", previousMode: previousMode, newMode: name, modeId: modeId.toString()]
@@ -9572,7 +9572,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops kept form pages[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses): every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_system')[[/FLAT_TRIM]].""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it, so confirm with the user first unless they asked for it directly[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops kept form pages[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses): every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_system')[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -9605,7 +9605,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_hsm",
-            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status or its exit delay[[FLAT_TRIM]]; the others are sent unconfirmed[[/FLAT_TRIM]].[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
+            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status or its exit delay; the others are sent unconfirmed.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -36291,7 +36291,7 @@ Create, rename, delete, or activate a hub location mode — the full mode-manage
 - **activate** takes a mode id or name and switches the hub to it the way the Modes page does, which runs every app and rule that triggers on that mode, so confirm with the user first unless they asked for it directly. It then reads the active mode back: the result carries `previousMode`, `newMode` and `modeId`. When the hub shows a different mode afterwards (a Mode Manager or rule may have changed it straight back) the call returns `success: false` with `activeMode`. Activating the mode that is already active sends nothing and says so in `note`.
 - **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
 - **create / rename / activate** do NOT require confirm.
-- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. The hub activates by name, so activating by id is refused while another mode has the same name: rename one first.
+- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. The hub activates by name, so activating a mode, by id or by name, is refused while another mode has the same name: rename one first.
 - **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
 - A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
 
