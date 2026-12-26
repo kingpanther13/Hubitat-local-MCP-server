@@ -84,6 +84,21 @@ class ToolModeSpec extends ToolSpecBase {
         result.error.contains('/modes/json')
         result.note.contains('retry')
         !result.containsKey('modes')
+        !result.containsKey('easyConditions')
+    }
+
+    def "hub_list_modes returns the stored conditions when the hub cannot build its mode list"() {
+        given:
+        hubGet.register('/modes/json') { params -> throw new RuntimeException('status code: 500') }
+        hubGet.register('/modes/easyModeManager/json') { params -> '{"1":"x"}' }
+
+        when:
+        def result = script.toolGetModes()
+
+        then:
+        result.success == false
+        result.easyConditions == ['1': 'x']
+        result.note.contains('hub_set_mode_manager(conditions)')
     }
 
     def "hub_list_modes returns currentModeId, legacyAppId and per-mode conditions from the hub's payload"() {
@@ -1164,6 +1179,61 @@ class ToolModeSpec extends ToolSpecBase {
         'list'   | [[type: 'time']]
         'string' | '{"1":[]}'
         'number' | 5
+    }
+
+    def "hub_set_mode_manager refuses a conditions value that is not a list of objects (#label) before any request"() {
+        given:
+        enableWrite()
+        def posted = false
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> posted = true; [success: true] }
+
+        when:
+        script.toolSetModeManager([conditions: ['1': [], (key): value]])
+
+        then:
+        def error = thrown(IllegalArgumentException)
+        error.message.contains("not so for: ${key}. Nothing was changed.")
+        hubGet.calls.empty
+        !posted
+
+        where:
+        label             | key        | value
+        'string'          | '2'        | 'x'
+        'number'          | 'alt-1'    | 5
+        'object'          | 'exitAway' | [type: 'time']
+        'list of strings' | '2'        | ['x']
+        'list with null'  | '2'        | [null]
+    }
+
+    def "hub_set_mode_manager writes conditions alone while the mode list cannot be read"() {
+        given:
+        enableWrite()
+        seedModes()
+        hubGet.register('/modes/json') { params -> throw new RuntimeException('status code: 500') }
+        hubGet.register('/modes/easyModeManager/json') { params -> '{"1":"x"}' }
+        def sent = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> sent << body; [success: true] }
+
+        expect: 'a key for one of the location modes goes through'
+        script.toolSetModeManager([conditions: ['1': [], '2': null]]).conditionsUpdated == true
+        sent == ['{"1":[],"2":null}']
+
+        when: 'an unknown key is still refused'
+        script.toolSetModeManager([conditions: ['99': []]])
+
+        then:
+        def error = thrown(IllegalArgumentException)
+        error.message.contains('99')
+        sent.size() == 1
+
+        when: 'a manager change still needs the mode list'
+        def refused = script.toolSetModeManager([manager: 'builtIn', conditions: ['1': []]])
+
+        then:
+        refused.success == false
+        refused.error.contains('Nothing was changed')
+        refused.note.contains("without 'manager'")
+        sent.size() == 1
     }
 
     // ---------- hub_get_hsm_status / hub_set_hsm ----------

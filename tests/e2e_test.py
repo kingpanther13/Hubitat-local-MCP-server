@@ -16528,6 +16528,9 @@ def updated() {}
                              "JSON object", "set_mode_manager conditions not an object")
             _expect_rejected(lambda: self.client.call_tool("hub_set_mode_manager", {"conditions": {"999999": []}}),
                              "Unknown conditions key", "set_mode_manager conditions for a mode that does not exist")
+            # exitAway: if this refusal ever regressed, a bad value there would not break /modes/json.
+            _expect_rejected(lambda: self.client.call_tool("hub_set_mode_manager", {"conditions": {"exitAway": ["x"]}}),
+                             "list of objects", "set_mode_manager conditions value that is not a list of objects")
             mgr_block = _mode_call("hub_list_modes", {}, "read installed managers").get("modeManager") or {}
             for mgr, id_key in (("app", "appId"), ("legacy", "legacyAppId")):
                 if str(mgr_block.get(id_key)) == "0":

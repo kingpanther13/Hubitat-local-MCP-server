@@ -940,7 +940,10 @@ def toolGetModes() {
     return { wrapped ->
         def parsed = _modesJson()
         if (!(parsed instanceof Map)) {
-            return [success: false, error: parsed, note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. See hub_get_tool_guide(section='hub_admin_write_system')."]
+            // A malformed stored block makes the hub fail /modes/json, so return the block needed to repair it.
+            def stored = _storedModeConditions()
+            return [success: false, error: parsed] + (stored instanceof Map && stored ? [easyConditions: stored] : [:]) +
+                [note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. If it keeps failing, malformed Mode Manager conditions can be the cause: correct easyConditions and send it with hub_set_mode_manager(conditions). See hub_get_tool_guide(section='hub_admin_write_system')."]
         }
         def currentModeId = parsed.currentModeId?.toString()
         def modes = parsed.modes.collect { m ->
@@ -955,18 +958,9 @@ def toolGetModes() {
                                legacyAppId: parsed.legacyModeManagerAppId?.toString(),
                                easyModeManagerAppId: parsed.easyModeManagerAppId?.toString()]
             // The Integrated Mode Manager's per-mode conditions, whichever manager is selected ({} when none).
-            try {
-                def craw = hubInternalGet("/modes/easyModeManager/json")
-                def conditions = craw ? new groovy.json.JsonSlurper().parseText(craw) : null
-                if (conditions instanceof Map) modeManager.easyConditions = conditions
-                else {
-                    mcpLog("warn", "modes", "Integrated Mode Manager conditions did not come back as an object")
-                    modeManager.easyConditionsUnavailable = true
-                }
-            } catch (Exception ce) {
-                mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${ce.message}")
-                modeManager.easyConditionsUnavailable = true
-            }
+            def conditions = _storedModeConditions()
+            if (conditions instanceof Map) modeManager.easyConditions = conditions
+            else modeManager.easyConditionsUnavailable = true
             result.modeManager = modeManager
         }
         return result
@@ -985,6 +979,17 @@ private _modesJson() {
         mcpLog("warn", "modes", "Could not read /modes/json: ${e.message}")
         return "Could not read the hub's mode list (/modes/json): ${e.message}".toString()
     }
+}
+
+// The Integrated Mode Manager's stored conditions: the parsed Map, or a String saying why they are unusable.
+private _storedModeConditions() {
+    String why = "the hub did not return an object"
+    try {
+        def stored = new groovy.json.JsonSlurper().parseText(hubInternalGet("/modes/easyModeManager/json") ?: "null")
+        if (stored instanceof Map) return stored
+    } catch (Exception e) { why = e.message ?: e.toString() }
+    mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${why}")
+    return why
 }
 
 // The mode with this id, else the one with this name: a mode can be named like another mode's id. Null if neither.
@@ -1147,12 +1152,21 @@ def toolSetModeManager(args) {
         if (conditions != null && !(conditions instanceof Map)) {
             throw new IllegalArgumentException("conditions must be a JSON object, the shape of hub_list_modes.modeManager.easyConditions. Nothing was changed.")
         }
+        // The hub stores any value, and then fails /modes/json when a mode's value is not a list of objects.
+        def malformed = conditions?.findAll { k, v -> v != null && !(v instanceof List && v.every { it instanceof Map }) }?.keySet()
+        if (malformed) {
+            throw new IllegalArgumentException("Each conditions value must be a list of objects ([] for none); not so for: ${malformed.join(', ')}. Nothing was changed.")
+        }
         def wire = [builtin: "builtIn", legacy: "legacy", app: "app", none: "none"].get(manager)
         if (manager && !wire) throw new IllegalArgumentException("manager must be one of builtIn, legacy, app, none")
         // The hub answers success for a manager that is not installed, and then runs none. It also stores any condition key.
         def current = _modesJson()
         if (!(current instanceof Map)) {
-            return [success: false, error: "${current} Nothing was changed.".toString(), note: "Retry after a few seconds. See hub_get_tool_guide(section='hub_admin_write_system')."]
+            if (manager) {
+                return [success: false, error: "${current} Nothing was changed.".toString(), note: "Retry after a few seconds. If it keeps failing, malformed stored conditions can be the cause: send corrected 'conditions' without 'manager'. See hub_get_tool_guide(section='hub_admin_write_system')."]
+            }
+            // Conditions alone must still go through: they are what repairs a mode list the hub cannot build.
+            current = [modes: location.modes.collect { [id: it.id, name: it.name] }]
         }
         def appIdKey = [legacy: "legacyModeManagerAppId", app: "modeManagerAppId"].get(wire)
         if (appIdKey && !(current.get(appIdKey) as Long)) {
@@ -1167,13 +1181,9 @@ def toolSetModeManager(args) {
             def unknown = conditions.keySet().collect { it.toString() } - known
             // The hub keeps a deleted mode's conditions, so a block read from it and sent back whole can carry them.
             if (unknown) {
-                String why = "the hub did not return an object"
-                def stored = null
-                try { stored = new groovy.json.JsonSlurper().parseText(hubInternalGet("/modes/easyModeManager/json") ?: "null") }
-                catch (Exception e) { why = e.message ?: e.toString() }
+                def stored = _storedModeConditions()
                 if (!(stored instanceof Map)) {
-                    mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${why}")
-                    return [success: false, error: "Conditions key(s) ${unknown.join(', ')} match no current mode, and the stored conditions could not be read to check them: ${why}. Nothing was changed.".toString(),
+                    return [success: false, error: "Conditions key(s) ${unknown.join(', ')} match no current mode, and the stored conditions could not be read to check them: ${stored}. Nothing was changed.".toString(),
                             note: "Retry after a few seconds. See hub_get_tool_guide(section='hub_admin_write_system')."]
                 }
                 unknown -= stored.keySet()
