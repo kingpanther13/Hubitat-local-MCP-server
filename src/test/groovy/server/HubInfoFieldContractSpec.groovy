@@ -436,7 +436,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         def result = script.toolGetHubInfo([includeUpdateStatus: true])
 
         then:
-        hubGet.calls.find { it.path == '/hub/cloud/checkForUpdate' }.timeout == 5
+        hubGet.timeouts[hubGet.calls.findIndexOf { it.path == '/hub/cloud/checkForUpdate' }] == 5
         result.platformUpdate.installStatus == [status: 'IDLE']
         result.platformUpdate.updateCheck == 'unavailable'
     }

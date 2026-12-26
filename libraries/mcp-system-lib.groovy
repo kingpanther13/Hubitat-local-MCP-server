@@ -65,8 +65,7 @@ def _platformUpdateFromHub2(hub2) {
     return out
 }
 
-// healthAlerts block: the hub's own active health determinations -- complementary to, NOT
-// duplicating, the locally-derived memory/temp/DB warnings. `active` lists the currently-firing
+// healthAlerts block: the hub's own active health determinations. `active` lists the currently-firing
 // alerts; `details` is the full alert map. Firmware 2.5.2.129+ reports alerts as alertItems
 // [{key, message, dismissible, version}] and drops the per-alert boolean flags older firmware sends,
 // so `active` comes from the item keys when present. On that firmware this also reads the hub's own
@@ -96,13 +95,19 @@ def _healthAlertsFromHub2(hub2) {
     return out
 }
 
+// The firing alerts of a hub alert block, as the hub words them; "unavailable" when it was not readable.
+def _activeHubAlerts(alerts) {
+    if (!(alerts instanceof Map && alerts.alertItems instanceof List)) return "unavailable"
+    return alerts.alertItems.findAll { it instanceof Map && it.key }.collect { [key: it.key, message: stripAppConfigHtml(it.message)] }.unique()
+}
+
 private Map _hubAlertsJson() {
     try {
         def raw = hubInternalGet("/hub/alertsJson", null, 10)
         def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
         return (parsed instanceof Map && parsed.alertItems instanceof List) ? parsed : null
     } catch (Exception e) {
-        mcpLog("debug", "server", "/hub/alertsJson unavailable (${e.message}); using the hub data alert block")
+        mcpLog("warn", "server", "/hub/alertsJson unavailable (${e.message})")
         return null
     }
 }
@@ -218,14 +223,6 @@ def toolGetHubInfo(args = null) {
         def freeMemory = hubInternalGet("/hub/advanced/freeOSMemory")
         if (freeMemory) {
             info.freeMemoryKB = _hubNumber(freeMemory)
-            try {
-                def memKB = freeMemory.trim() as Integer
-                if (memKB < 50000) {
-                    info.memoryWarning = "LOW MEMORY: ${memKB}KB free. Consider rebooting the hub."
-                } else if (memKB < 100000) {
-                    info.memoryNote = "Memory is moderate: ${memKB}KB free."
-                }
-            } catch (NumberFormatException nfe) { /* non-numeric */ }
         }
     } catch (Exception e) { info.freeMemoryKB = "unavailable" }
 
@@ -233,27 +230,10 @@ def toolGetHubInfo(args = null) {
         def tempC = hubInternalGet("/hub/advanced/internalTempCelsius")
         if (tempC) {
             info.internalTempCelsius = _hubNumber(tempC)
-            try {
-                def temp = tempC.trim() as Double
-                if (temp > 70) {
-                    info.temperatureWarning = "HIGH TEMPERATURE: ${temp}°C. Hub may need better ventilation."
-                } else if (temp > 60) {
-                    info.temperatureNote = "Temperature is warm: ${temp}°C."
-                }
-            } catch (NumberFormatException nfe) { /* non-numeric */ }
         }
     } catch (Exception e) { info.internalTempCelsius = "unavailable" }
 
-    // The hub reports its database size in MB (its own alerts render it as "<n>m").
-    try {
-        def dbSize = hubInternalGet("/hub/advanced/databaseSize")
-        if (dbSize) {
-            info.databaseSizeMB = _hubNumber(dbSize)
-            if (info.databaseSizeMB instanceof Number && info.databaseSizeMB > 500) {
-                info.databaseWarning = "LARGE DATABASE: ${info.databaseSizeMB} MB. Consider cleaning up old data."
-            }
-        }
-    } catch (Exception e) { info.databaseSizeMB = "unavailable" }
+    _putDatabaseSize(info)
 
     info.mcpServerVersion = currentVersion()
     info.setupCurrent = SETUP_CURRENT
@@ -345,8 +325,8 @@ def toolGetHubInfo(args = null) {
     }
 
     // Pending hub firmware update + hub health alerts from /hub2/hubData (one fetch; not PII-gated --
-    // these are hub-health, not location data). platformUpdate + safeMode always; the full alerts
-    // block only when asked (it is the diagnostics surface, lives in full on hub_get_metrics too).
+    // these are hub-health, not location data). platformUpdate, safeMode and activeAlerts always; the full
+    // alerts block only when asked (it needs a second read, and lives in full on hub_get_metrics too).
     def hub2 = _getHub2HubData()
     info.platformUpdate = _platformUpdateFromHub2(hub2)
     // In a closure, whose class carries its constants: the server class sits at the JVM's constant-pool limit.
@@ -377,6 +357,7 @@ def toolGetHubInfo(args = null) {
         }
     }).call(info.platformUpdate)
     if (hub2 instanceof Map) info.safeMode = (hub2.safeMode == true)
+    info.activeAlerts = _activeHubAlerts(hub2 instanceof Map ? hub2.alerts : null)
     if (args?.includeHealthAlerts == true) {
         def ha = _healthAlertsFromHub2(hub2)
         if (ha != null) info.healthAlerts = ha
@@ -1811,7 +1792,7 @@ private String _systemSettingsGuideSection() {
 
 ### hub_get_info
 
-Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime, memory, temperature, DB size, MCP stats, security/toggle settings), it always returns three extra fields and supports five optional `include*` flags (below). Use it for health checks, version lookups, or when triaging hub performance.
+Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime, memory, temperature, DB size, MCP stats, security/toggle settings), it always returns four extra fields and supports five optional `include*` flags (below). Use it for health checks, version lookups, or when triaging hub performance.
 
 **Hardware identity (part of the default payload):**
 - `model` — the hub HARDWARE model string (e.g. "C-7", "C-8 Pro"), read from /hub/details/json (hardwareVersion). Null if that read fails or hardwareVersion is missing or blank — never a placeholder.
@@ -1824,6 +1805,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 **Always returned (regardless of the flags below):**
 - `platformUpdate` — the pending hub FIRMWARE/platform update (hub_update_firmware installs it); the running version is `firmwareVersion`. On firmware 2.5.2.129 and later, which dropped the pending-update flag, `available` comes from the hub's PLATFORM_UPDATE_AVAILABLE alert, or from the platform's latest-version check when that alert is absent or dismissed (true only when that version is newer than the running one); it is null when the hub data is unreadable or neither answers.
 - `safeMode` — whether the hub is running in Safe Mode (from /hub2/hubData; absent if /hub2/hubData was unreadable).
+- `activeAlerts` — the hub's own firing alerts, each with the hub's `key` and `message` (low memory, load, database size and others); [] when none fires, "unavailable" if the hub data was unreadable. `includeHealthAlerts=true` adds the details.
 - `mcpClient` — the client that sent THIS request, derived from the request itself and never stored: under `client`, the name/version/title as this request declared them (all null when it declared none), `wrapper` (computed from that name and version) true when the name is a stdio-to-HTTP bridge rather than the host app, the protocol version and, on an `initialize` call, the version the client asked for, plus the era (modern/legacy) and the source (cloud/local). `client` is null when the request carried no message that could name one, and an `error` key is present instead when the read failed.
 
 **On a per-client access token only:** `clientAccess` -- what this token may use: `client` (the name the hub owner gave it), `readEnabled`, `writeEnabled`, `localAccessEnabled`, `cloudAccessEnabled`, and `tools` (the tools it can call right now). `recentWrites` then lists only this token's writes. A call the token may not make is refused with a message that names the client and what blocks it, so an agent can ask the hub owner for that access instead of retrying. A client token cannot read or change the MCP Rule Server app itself, and access tokens are always masked in its results.

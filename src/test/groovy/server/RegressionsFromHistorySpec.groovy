@@ -189,55 +189,31 @@ class RegressionsFromHistorySpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    // --- hub_get_logs JSON array parsing + line-split fallback (v0.5.1) ---
+    // --- hub_get_logs JSON array parsing (v0.5.1) ---
     //
-    // v0.5.1 fixed JSON array parsing of /logs/past/json. The current
-    // toolGetHubLogs() attempts JsonSlurper first and falls back to
-    // newline-splitting when the hub returns a non-JSON body (older
-    // firmware shape).
-
-    def "hub_get_logs handles a non-JSON newline-delimited response (older-firmware fallback)"() {
-        given:
-        settingsMap.enableRead = true
-        hubGet.register('/logs/past/json') { params ->
-            // Unparseable-as-JSON — hits the line-split fallback
-            "App 1\tinfo\tFirst\t2026-04-19 10:00:00.000\ttype\n" +
-            "App 1\tinfo\tSecond\t2026-04-19 10:00:01.000\ttype"
-        }
-
-        when:
-        def result = script.toolGetHubLogs([:])
-
-        then: 'both lines parse + reverse-ordering still applies'
-        result.entries.size() == 2
-        result.entries[0].message == 'Second'
-        result.entries[1].message == 'First'
-    }
+    // /logs/past/json answers a JSON array. Any other body is an error, not an empty or guessed list.
 
     @Unroll
-    def "hub_get_logs via dispatch handles non-JSON newline-delimited response (useGateways=#useGateways)"() {
+    def "hub_get_logs via dispatch reports a past-log reply that is not a JSON array: #label (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         settingsMap.enableRead = true
-        hubGet.register('/logs/past/json') { params ->
-            "App 1\tinfo\tFirst\t2026-04-19 10:00:00.000\ttype\n" +
-            "App 1\tinfo\tSecond\t2026-04-19 10:00:01.000\ttype"
-        }
+        hubGet.register('/logs/past/json') { params -> body }
 
         when:
         def response = mcpDriver.callTool('hub_get_logs', [:])
 
         then:
-        response.jsonrpc == '2.0'
         response.error == null
-        !response.result.isError
-        def inner = mcpDriver.parseInner(response)
-        inner.entries.size() == 2
-        inner.entries[0].message == 'Second'
-        inner.entries[1].message == 'First'
+        response.result.isError == true
+        response.result.content[0].text.contains('Unexpected /logs/past/json response: expected a JSON array')
 
         where:
-        useGateways << [true, false]
+        [[label, body], useGateways] << [[
+            ['lines of text', "App 1\tinfo\tFirst\t2026-04-19 10:00:00.000\ttype\nApp 1\tinfo\tSecond\t2026-04-19 10:00:01.000\ttype"],
+            ['a login page', '<html>Login</html>'],
+            ['a JSON object', '{"error":"x"}']
+        ], [true, false]].combinations()
     }
 
     // --- hub_call_device_command parameter normalisation (v0.8.2 + v0.8.5) -------------
