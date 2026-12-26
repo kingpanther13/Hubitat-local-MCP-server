@@ -558,6 +558,7 @@ class ToolBackupSpec extends ToolSpecBase {
         r.parts == [database: true, zwave: false, upload: true]
         !r.note.contains('Nothing was backed up')
         r.note.contains("hub_list_backups(scope='hub_cloud')")
+        script._writeOutcome(r).outcome == 'partial'
     }
 
     @spock.lang.Unroll
@@ -595,6 +596,7 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         r.success == false
         r.error == 'Backup failed, incomplete tasks: Zigbee backup, backup upload.'
+        script._writeOutcome(r).outcome == 'failed'
         warnings.any { it.startsWith('cloud backup failed: Backup failed, incomplete tasks') }
     }
 
@@ -921,6 +923,7 @@ class ToolBackupSpec extends ToolSpecBase {
         r.note.contains('cloudBackupPassword if the backup has one')
         r.note.startsWith('Nothing was restored')
         !r.containsKey('restoredParts')
+        script._writeOutcome(r).outcome == 'failed'
     }
 
     @spock.lang.Unroll
@@ -941,6 +944,7 @@ class ToolBackupSpec extends ToolSpecBase {
         r.success == false
         r.error == 'Restore failed'
         r.restoredParts == ['database', 'File Manager files']
+        script._writeOutcome(r).outcome == 'partial'
         r.note.contains('database, File Manager files')
         !r.note.contains('Nothing was restored')
 

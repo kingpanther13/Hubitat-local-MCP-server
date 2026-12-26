@@ -4091,6 +4091,41 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         'a compile error' | { [success: false, message: 'boom on line 1'] }                                    | null      | 'boom on line 1'
     }
 
+    @spock.lang.Unroll
+    def "an earlier undo copy is #fate when the next restore is answered with #label"() {
+        given: 'an undo from an earlier restore, and different live source'
+        enableWrite()
+        backupIndex = [
+            app_99: [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50],
+            prerestore_app_99: [type: 'app', id: '99', fileName: 'mcp-prerestore-app-99.groovy', version: 3, timestamp: 1_233_000_000_000L, sourceLength: 13]
+        ]
+        def files = ['mcp-backup-app-99.groovy': 'old source v4'.getBytes('UTF-8'), 'mcp-prerestore-app-99.groovy': 'earlier undo'.getBytes('UTF-8')]
+        script.metaClass.downloadHubFile = { String name -> files.get(name) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        script.metaClass.deleteHubFile = { String name -> files.remove(name) }
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "current source on hub"}' }
+        def filesAtSave = null
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> filesAtSave = files.keySet().toList(); reply.call() }
+        def contentOf = { key -> backupIndex.get(key) ? new String(files.get(backupIndex.get(key).fileName.toString()), 'UTF-8') : null }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then: 'both undo copies exist while the save runs, and each index entry has its file afterwards'
+        filesAtSave.size() == 3
+        contentOf('prerestore_app_99') == undo
+        contentOf('prerestore_app_99_earlier') == earlier
+        backupIndex.values()*.fileName.toSet() == files.keySet()
+        backupIndex.values().every { it.sizeBytes != 0 }
+        (result.note ?: '').contains("kept as 'prerestore_app_99_earlier'") == (earlier != null)
+
+        where:
+        label             | reply                                                  | fate       || undo                    | earlier
+        'success'         | { [success: true, id: 99] }                            | 'replaced' || 'current source on hub' | null
+        'a compile error' | { [success: false, message: 'boom on line 1'] }        | 'put back' || 'earlier undo'          | null
+        'no answer'       | { throw new SocketTimeoutException('Read timed out') } | 'kept too' || 'current source on hub' | 'earlier undo'
+    }
+
     def "a source restore over matching live source with no undo copy that times out is unknown, with no undo key"() {
         given: 'the live source already matches the backup and no pre-restore undo is recorded'
         enableWrite()

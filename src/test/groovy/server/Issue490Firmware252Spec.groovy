@@ -1306,6 +1306,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.note.startsWith(saved)
+        script._writeOutcome(r).outcome == (saved.startsWith('Saved: ') ? 'partial' : 'failed')
         (r.backupCreated == false) == noBackup
         asyncPaths.isEmpty()
 
@@ -1330,6 +1331,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.outcome == outcome
+        script._writeOutcome(r).outcome == (outcome ?: 'partial')
         r.note.startsWith('Saved: the backup schedule. No backup was created.')
         r.note.contains('share settings may have been saved') == (outcome == 'unknown')
         !r.toString().contains('secret')
@@ -1461,6 +1463,23 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.error.contains('Invalid password')
+        saved.isEmpty()
+    }
+
+    def "cloudDownload saves nothing when the hub declares the archive over the limit"() {
+        given: 'a listed size inside the limit, so only the download itself shows the real size'
+        hubGet.register('/hub2/cloudBackups') { p -> '{"backups":[{"path":"cloud/abc","fileSize":"7 MB"}]}' }
+        def saved = []
+        httpPostHook = { Map params, Closure c -> c([status: 200, data: [1, 2] as byte[], headers: ['Content-Length': '20971520']]) }
+        script.metaClass.uploadHubFile = { String name, byte[] bytes -> saved << name }
+
+        when:
+        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc', cloudBackupPassword: 'pw'], confirm: true])
+
+        then:
+        r.success == false
+        r.error == "That cloud backup's database part was not copied: it is 20 MB, over the 16 MB in-app limit."
+        r.note.contains('Nothing was saved')
         saved.isEmpty()
     }
 
@@ -2543,6 +2562,31 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'HTML text'   | '<html>Sign in</html>'                | false
         'empty bytes' | new byte[0]                           | false
     }
+
+    @Unroll
+    def "hubInternalBytes does not read an archive the hub declares over 16 MB: #declared"() {
+        given:
+        def read = false
+        def body = [getBytes: { -> read = true; [1, 2] as byte[] }] as BodyStub
+        httpGetHook = { Map params, Closure c -> c([status: 200, data: body, headers: ['Content-Length': declared]]) }
+
+        when:
+        def got = script.hubInternalBytes('GET', '/x')
+
+        then:
+        read == !oversize
+        (got.oversize == true) == oversize
+        (got.bytes == null) == oversize
+        (got.error?.contains('over the 16 MB in-app limit') == true) == oversize
+
+        where:
+        declared   | oversize
+        '16777217' | true
+        '16777216' | false
+        null       | false
+    }
+
+    static interface BodyStub { byte[] getBytes() }
 
     def "hubInternalBytes turns an HTTP error into its status and the hub's message"() {
         given:

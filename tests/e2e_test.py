@@ -13713,6 +13713,13 @@ def updated() {}
                 "tool": "hub_get_source", "args": {"type": "app", "id": code_app_id},
             })
             assert after_redo.get("source") == before["source"], f"redo restored different source: {after_redo}"
+            # The redo took over the first undo's key; the copy held during the save is gone once it landed.
+            new_undo = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_backup", "args": {"backupKey": pre_restore_key}})
+            assert new_undo.get("source") == final_src, f"redo left the wrong undo source: {new_undo}"
+            held = self.client.call_tool_failure("hub_read_apps_code", {
+                "tool": "hub_get_backup", "args": {"backupKey": f"{pre_restore_key}_earlier"}})
+            assert "No backup found" in str(held.get("error")), f"the held undo copy was left behind: {held}"
 
             print(f"    APP_CODE_RESTORE ok -- restore + retry preserved undo {pre_restore_key}; undo + redo matched exact source")
         finally:

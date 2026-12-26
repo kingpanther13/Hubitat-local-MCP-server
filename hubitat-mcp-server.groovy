@@ -8794,7 +8794,8 @@ def hubInternalPostJson(String path, String jsonBody, int timeout = 420, boolean
 
 // Binary read of a hub admin endpoint (backup archives): the body stays raw bytes. With method POST,
 // formBody is sent form-encoded. Anything but a non-empty byte body (a JSON, text or HTML answer)
-// comes back as `error` with no bytes. A non-2xx throws with the status and the hub's own message.
+// comes back as `error` with no bytes, and so does an archive the hub declares over 16 MB, which is not
+// read (`oversize`). A non-2xx throws with the status and the hub's own message.
 def hubInternalBytes(String method, String path, Map query = null, Map formBody = null, int timeout = 300, boolean isRetry = false) {
     def params = [uri: hubBaseUri(), path: path, timeout: timeout, textParser: false, ignoreSSLIssues: true]
     if (query) params.query = query
@@ -8810,6 +8811,12 @@ def hubInternalBytes(String method, String path, Map query = null, Map formBody 
         def d = resp?.data
         if (d instanceof Map) { out.error = (d.message ?: d.error ?: groovy.json.JsonOutput.toJson(d)).toString().take(300); return }
         if (d instanceof CharSequence) { out.error = d.toString().take(300); return }
+        def declared = resp?.headers?.'Content-Length'?.toString()
+        if (declared?.isLong() && declared.toLong() > 16L * 1024 * 1024) {
+            out.oversize = true
+            out.error = "it is ${_mbText(declared.toLong())}, over the 16 MB in-app limit".toString()
+            return
+        }
         byte[] raw = _bodyBytes(d)
         if (raw != null && raw.length > 0) out.bytes = raw
         else out.error = "the hub sent no archive (${_typeName(d)} body)".toString()
