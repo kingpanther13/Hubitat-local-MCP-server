@@ -3278,9 +3278,18 @@ private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refu
 }
 
 // refused: the slice was turned away before it ran, so its stored tail is exactly what never ran.
+// Whether committed slices changed the hub: a ledger of items needs one that succeeded, since a
+// slice whose items all failed still checkpoints; a tool without one counts each committed slice.
+private boolean _mrtrAppliedSome(rec) {
+    if (!(rec instanceof Map) || ((rec.rounds ?: 0) as Integer) < 1) return false
+    Map agg = rec.aggregate instanceof Map ? rec.aggregate as Map : [:]
+    List items = ["results", "installs", "updates"].findAll { agg[it] instanceof List }.collectMany { agg[it] as List }
+    return agg.kind == null ? true : items.any { it instanceof Map && it.success == true }
+}
+
 private void _mrtrAttachLedger(Map failure, Map rec, boolean refused = false) {
     // Committed earlier slices stay applied, so the failure is partial.
-    if (rec instanceof Map && ((rec.rounds ?: 0) as Integer) > 0) failure.partial = true
+    if (_mrtrAppliedSome(rec)) failure.partial = true
     if (!(rec instanceof Map && rec.aggregate instanceof Map && !rec.aggregate.isEmpty())) return
     failure.aggregate = _mrtrCopyMap(rec.aggregate as Map)
     List tailKey = [hub_call_device_command: ["commands", "remainingCommands"], hub_call_rule: ["ruleId", "remainingRuleIds"],
@@ -5072,7 +5081,7 @@ def _mrtrRecentOperations(int limit = 10) {
             int ran = (rec.rounds ?: 0) as Integer
             row.putAll([success: false, error: rec.reason?.toString() ?: (ran > 0 ? "refused after ${ran} slice(s) had run".toString() : "refused before it ran")])
             // As the write log's partial outcome: what the earlier slices changed was not undone.
-            if (ran > 0) row.partial = true
+            if (_mrtrAppliedSome(rec)) row.partial = true
         }
         rows << row
     }
@@ -5251,7 +5260,7 @@ private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String rea
             _mrtrPutLocked(stateId, rec)
             // The write log's started record needs its finish; a refusal after committed slices is partial.
             if (rec.audit instanceof Map) {
-                finished = (rec.audit as Map) + [writeId: stateId, outcome: ((rec.rounds ?: 0) as Integer) > 0 ? "partial" : "failed",
+                finished = (rec.audit as Map) + [writeId: stateId, outcome: _mrtrAppliedSome(rec) ? "partial" : "failed",
                     durationMs: (rec.updatedAt as Long) - ((rec.startedAt ?: rec.updatedAt) as Long)]
             }
         } finally {
@@ -6714,12 +6723,18 @@ def annotationsForGateway(List visibleSubTools, Set readOnlyNames, Set idempoten
     return ann
 }
 
+private void _refuseGatewayArgs(toolArgs) {
+    throw new IllegalArgumentException("Gateway arg 'args' must be a JSON object of the tool's arguments; got ${toolArgs instanceof List ? 'an array' : toolArgs instanceof Number ? 'a number' : toolArgs instanceof Boolean ? 'a boolean' : 'a ' + _typeName(toolArgs)}.")
+}
+
 def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChecked = false) {
     def gwConfig = getGatewayConfig()
     def config = gwConfig[gatewayName]
     if (!config) {
         throw new IllegalArgumentException("Unknown gateway: ${_externalToolName(gatewayName as String)}")
     }
+    // A catalog call ignores args, but a value that could never be the tool's arguments is still refused.
+    if (toolArgs != null && !(toolArgs instanceof Map) && !(toolArgs instanceof String)) _refuseGatewayArgs(toolArgs)
 
     if (!toolName) {
         // Catalog mode: return full schemas for the VISIBLE tools in this gateway.
@@ -6789,9 +6804,7 @@ def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChec
         }
         toolArgs = parsed as Map
     }
-    if (toolArgs != null && !(toolArgs instanceof Map)) {
-        throw new IllegalArgumentException("Gateway arg 'args' must be a JSON object of the tool's arguments; got ${toolArgs instanceof List ? 'an array' : toolArgs instanceof Number ? 'a number' : toolArgs instanceof Boolean ? 'a boolean' : 'a ' + _typeName(toolArgs)}.")
-    }
+    if (toolArgs != null && !(toolArgs instanceof Map)) _refuseGatewayArgs(toolArgs)
 
     // Option D: Pre-validate required parameters and throw a helpful error listing ALL
     // of them at once (types/enums/descriptions) so a gateway-mode caller -- which sees

@@ -2837,9 +2837,10 @@ class TestRunner:
         assert rooms is not None, "hub_list_rooms not found in catalog"
         assert rooms["title"] == "List Rooms", f"hub_list_rooms catalog title unexpected: {rooms['title']!r}"
         # Inner args that are not an object are refused by name instead of running the tool with no arguments.
-        for bad, kind in (([1], "an array"), (False, "a boolean"), (0, "a number")):
+        for tool, bad, kind in (("hub_list_rooms", [1], "an array"), ("hub_list_rooms", False, "a boolean"),
+                                ("hub_list_rooms", 0, "a number"), (None, 42, "a number")):
             try:
-                self.client.call_tool("hub_read_rooms", {"tool": "hub_list_rooms", "args": bad})
+                self.client.call_tool("hub_read_rooms", {"tool": tool, "args": bad} if tool else {"args": bad})
                 raise AssertionError(f"hub_read_rooms(args={bad!r}) should be refused (-32602)")
             except McpError as e:
                 assert (e.rpc_error or {}).get("code") == -32602, f"args={bad!r} should be a -32602 refusal: {e}"

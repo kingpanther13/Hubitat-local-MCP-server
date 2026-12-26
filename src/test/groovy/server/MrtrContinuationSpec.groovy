@@ -4581,6 +4581,19 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._writeOutcome(resumed).outcome == 'partial'
     }
 
+    def "slices whose items all failed are not partial; one success or a tool without an item ledger is"() {
+        expect:
+        script._mrtrAppliedSome(rec) == applied
+        script._mrtrFailureWithLedger(rec, 'hub_create_driver', 'refused', true).partial == (applied ?: null)
+
+        where:
+        rec                                                                                                     | applied
+        [rounds: 1, aggregate: [kind: 'driver_installs', installs: [[driverId: null, success: false]]]]         | false
+        [rounds: 2, aggregate: [kind: 'driver_installs', installs: [[success: false], [driverId: 7, success: true]]]] | true
+        [rounds: 1]                                                                                             | true
+        [rounds: 0, aggregate: [kind: 'driver_installs', installs: [[success: true]]]]                          | false
+    }
+
     def "recentWrites keeps a short error whole"() {
         given:
         seedMrtrRecords([s1: [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1L, updatedAt: 2L,

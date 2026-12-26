@@ -298,6 +298,30 @@ class HandleGatewaySpec extends ToolSpecBase {
         'zero'   | 0     | 'a number'
     }
 
+    def "a catalog call refuses args that are not an object: #label"() {
+        when:
+        script.handleGateway('hub_manage_rooms', null, value)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "Gateway arg 'args' must be a JSON object of the tool's arguments; got ${kind}.".toString()
+
+        where:
+        label    | value | kind
+        'number' | 42    | 'a number'
+        'array'  | [1]   | 'an array'
+    }
+
+    def "a catalog call still accepts no args or a JSON string: #label"() {
+        expect:
+        script.handleGateway('hub_manage_rooms', null, value).mode == 'catalog'
+
+        where:
+        label    | value
+        'null'   | null
+        'string' | '{}'
+    }
+
     def "Map args (existing happy path) is unaffected by the defensive parse"() {
         given:
         script.metaClass.getRooms = { ->
