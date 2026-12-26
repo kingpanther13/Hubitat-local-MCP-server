@@ -125,16 +125,11 @@ class MrtrCleanupSpec extends ToolSpecBase {
         given:
         long at = script.now()
         Map active = [status: 'active', leafTool: 'hub_clone_native_app', expiresAt: at - 1L,
-            claimId: 'live', checkpoint: [clonerAppId: 77]]
+            claimId: 'live', checkpoint: [phase: 'stage_disable']]
         Map seededMrtr = [active: active]
         seedMrtrRecords(seededMrtr)
         (scriptStaticField('LIVE_WRITE_EXECUTIONS') as Set).add('live')
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).put('live', [stateId: 'active', started: true])
-        List paths = []
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            paths << path
-            [status: 302, data: '']
-        }
 
         when:
         script.runMrtrCleanup()
@@ -142,7 +137,6 @@ class MrtrCleanupSpec extends ToolSpecBase {
         then:
         mrtrRecords().active == active
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).containsKey('live')
-        paths.isEmpty()
         jobs().isEmpty()
 
         when: 'read traffic does not restart a timer for a stranded owner'
@@ -165,24 +159,17 @@ class MrtrCleanupSpec extends ToolSpecBase {
         then:
         mrtrRecords().isEmpty()
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).isEmpty()
-        paths == ['/installedapp/forcedelete/77/quiet']
     }
 
-    def 'a detached worker that dies on an Error settles its record at once and removes its cloner app'() {
+    def 'a detached worker that dies on an Error settles its record at once'() {
         given:
         settingsMap.enableWrite = true
         long at = script.now()
         Map seededMrtr = [active: [status: 'active', leafTool: 'hub_set_rule',
-            outerTool: 'hub_set_rule', expiresAt: at + 1000L, claimId: 'worker', generation: 1, claimedGeneration: 1,
-            checkpoint: [clonerAppId: 77]]]
+            outerTool: 'hub_set_rule', expiresAt: at + 1000L, claimId: 'worker', generation: 1, claimedGeneration: 1]]
         seedMrtrRecords(seededMrtr)
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).put('worker',
             [stateId: 'active', generation: 1, started: false, arguments: [operation: 'update', ruleId: 77, confirm: true, args: [changes: [[part: 'order', value: [ids: []]]]]]])
-        List paths = []
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            paths << path
-            [status: 302, data: '']
-        }
         script.metaClass.executeTool = { String tool, Map args, boolean bpsChecked = false ->
             throw new AssertionError('injected worker failure' as Object)
         }
@@ -194,7 +181,6 @@ class MrtrCleanupSpec extends ToolSpecBase {
         thrown(AssertionError)
         !(scriptStaticField('LIVE_WRITE_EXECUTIONS') as Set).contains('worker')
         !(scriptStaticField('MRTR_WORK_ITEMS') as Map).containsKey('worker')
-        paths == ['/installedapp/forcedelete/77/quiet']
         mrtrRecords().active.status == 'terminal'
         mrtrRecords().active.terminalResult.outcomeUnknown == true
     }
@@ -298,7 +284,6 @@ class MrtrCleanupSpec extends ToolSpecBase {
         '_cleanupRetiredToolState'       | []
         '_mrtrEnsureCleanupScheduled'    | []
         'runMrtrCleanup'                 | []
-        '_mrtrCleanupRecord'             | [[checkpoint: [clonerAppId: 'invalid']]]
     }
 
     @Unroll

@@ -93,6 +93,28 @@ class LegacyNativeRecoverySpec extends ToolSpecBase {
         new JsonSlurper().parseText(adapted.nativeExport).appData['42'].subscriptions == []
     }
 
+    def 'an unfinished backup is refused while its rule exists (#type, copy #copy, preserveRuleId #preserve)'() {
+        given: 'without a copy a settings replay would report success and bring no actions back'
+        snapshot.statusJson.appState = [[name: 'actionList', value: ['1']], [name: 'actions', value: ['1': [method: 'getIfThen', rule: null]]]]
+        snapshot.configJson.app.appType.name = type
+        if (copy) snapshot.nativeExport = JsonOutput.toJson([deviceReplacements: [:],
+            appReplacements: ['42': [appTypeNamespace: 'hubitat', appTypeName: type, parentAppInstalledAppId: '28']],
+            appData: ['42': [state: [actionList: ['1'], actions: ['1': [method: 'getIfThen']]], appSettings: [], subscriptions: []]]])
+        script.metaClass.getAppByAppId = { Long id -> [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: type]] }
+        when:
+        script._rmRestoreFromBackup([fileName: 'old.json'], snapshot, preserve, 'source')
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('unfinished native rule model')
+        refused.message.contains('nothing was restored')
+        where:
+        type              | copy  | preserve
+        'Rule-5.1'        | true  | true
+        'Rule-5.1'        | false | true
+        'Rule-5.1'        | false | false
+        'Button Rule-5.1' | false | false
+    }
+
     def 'a device row without a deviceList map plans its devices from deviceIdsForDeviceList'() {
         when:
         def plan = script._rmNativeSettingPlan([[name: 'tDev1', type: 'capability.switch', deviceList: null, deviceIdsForDeviceList: [16], multiple: true]])
@@ -112,6 +134,36 @@ class LegacyNativeRecoverySpec extends ToolSpecBase {
         then:
         state.actions['1'].indent == '\t'
         state.actLabelIndent == '\t'
+    }
+
+    def 'a legacy export gives back text with backslashes, tabs and quotes as the rule held it'() {
+        given: "the hub doubles every backslash of an export, and an escaped quote keeps one"
+        def text = 'C:\\dir\\ "q"\t\\"'
+        snapshot.nativeExport = script._appClonerQuotes(JsonOutput.toJson([
+            appReplacements: ['42': [appTypeNamespace: 'hubitat', appTypeName: 'Rule-5.1', parentAppInstalledAppId: '28']], deviceReplacements: [:],
+            appData: ['42': [state: [actions: ['1': [method: 'getLogMsg', text: text]], actionList: ['1']],
+                appSettings: [[name: 'logmsg.1', type: 'textarea', value: text]], subscriptions: []]]]).replace('\\', '\\\\'))
+        when:
+        def data = new JsonSlurper().parseText(script._rmLegacyNativeRecovery(snapshot).nativeExport).appData['42']
+        then:
+        data.appSettings[0].value == text
+        data.state.actions['1'].text == text
+    }
+
+    def 'an edit backup goes to the import in the form the hub reads'() {
+        given:
+        def text = 'C:\\dir\\ "q"\t\\"'
+        def sent = []
+        script.metaClass.toolImportNativeApp = { Map args -> sent << args.jsonContent; [success: false, error: 'stop here'] }
+        def edit = JsonOutput.toJson([appReplacements: [:], deviceReplacements: [:], appData: ['42': [appSettings: [[value: text]]]]])
+        when:
+        script._rmRestoreViaNativeImport([ruleId: 42, nativeExport: edit] + format, 42, false, 'x.json')
+        then:
+        new JsonSlurper().parseText(sent[0])
+        (sent[0] == edit) == format.isEmpty()
+        format.isEmpty() || new JsonSlurper().parseText(sent[0].replace('\\\\', '\\')).appData['42'].appSettings[0].value == text
+        where:
+        format << [[captureFormat: 'native-rule-edit-v1'], [:]]
     }
 
     private static String legacyExport(Map actions) {

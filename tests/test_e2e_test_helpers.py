@@ -260,7 +260,7 @@ def test_device_health_recently_resolved_pins_shape_transport_and_refusals(failu
         if failure == "history":
             tc["history"] = []
         if cursor is not None:
-            tc["total"] = 0
+            tc["total"] = 0 if hours is None else 1  # a resolved row counts as a paged row
         if hours is not None:
             tc["recentlyResolved"] = [{"findingId": "device:checkin:42", "findingType": "checkin",
                                        "title": "Kitchen", "firstSeenAt": 1, "resolvedAt": 2}]
@@ -1956,7 +1956,7 @@ def test_send_retains_structured_rpc_error_with_mixed_quotes(send_client):
 
 @pytest.mark.parametrize("name,args", [
     ("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
-        "operation": "create", "args": {"appType": "basic_rule", "name": "BAT"}, "confirm": True,
+        "operation": "create", "args": {"appType": "Basic Rules", "name": "BAT"}, "confirm": True,
     }}),
     ("hub_manage_virtual_device", {"action": "create", "deviceType": "Virtual Switch", "confirm": True}),
     ("hub_manage_virtual_device", {"action": "delete", "deviceNetworkId": "test-dni", "confirm": True}),

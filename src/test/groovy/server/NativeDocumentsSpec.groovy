@@ -1020,6 +1020,26 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.document.actions*.id == ['1']
     }
 
+    def 'the first edit of a rule with no action counter opens its actions page first'() {
+        given: 'a Rule Machine rule as hub_set_native_app creates it'
+        nativeState.remove('actNdx'); nativeState.remove('actions'); nativeState.remove('actionList')
+        def state = nativeState
+        script.metaClass._nrHandle = { Long id ->
+            def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings) {
+                Object selectActions(Map params) { if (state.actNdx == null) state.actNdx = 1; super.selectActions(params) }
+            }
+            child.stateOf = { -> state }
+            child
+        }
+        script.metaClass._nmUpsertAction = { Long id, Map value -> assert nativeState.actNdx == 1; events << 'action'; [success: true, id: '1'] }
+
+        when:
+        script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', fields: []]]], confirm: true])
+
+        then:
+        events.findAll { it instanceof String }.take(2) == ['selectActions', 'action']
+    }
+
     def 'existing Button Rule edits capture verified native recovery with default backups enabled'() {
         given:
         settingsMap.remove('backupBeforeRuleEdits')
@@ -3211,11 +3231,14 @@ class NativeDocumentsSpec extends ToolSpecBase {
         methods                                                                          | message
         ['getIfThen', 'getRepeat', 'getEndIf', 'getEndRepeat']                           | 'Native END-IF has no matching IF'
         ['getIfThen', 'getRepeat', 'getElse', 'getEndRepeat', 'getEndIf']                | 'Native ELSE has no matching IF'
+        ['getRepeat', 'getUntil', 'getEndRepeat']                                        | 'Native END-REP has no matching REPEAT'
+        ['getWhile', 'getLogMsg', 'getUntil']                                            | 'Native UNTIL has no matching REPEAT'
+        ['getUntil', 'getLogMsg', 'getEndRepeat']                                        | 'Native UNTIL has no matching REPEAT'
     }
 
-    def 'every Rule Machine repeat opener starts a block that END-REP closes'() {
+    def 'a #opener block is closed by #closer'() {
         when:
-        orderedBlock([opener, 'getLogMsg', 'getEndRepeat'])
+        orderedBlock([opener, 'getLogMsg', closer])
         preflightOrder()
         then:
         noExceptionThrown()
@@ -3224,9 +3247,13 @@ class NativeDocumentsSpec extends ToolSpecBase {
         preflightOrder()
         then:
         def error = thrown(IllegalArgumentException)
-        error.message.contains('Native REPEAT block has no END-REP')
+        error.message.contains(open)
         where:
-        opener << ['getRepeat', 'getWhile', 'getUntil', 'getRepeatWhile']
+        opener           | closer         | open
+        'getRepeat'      | 'getEndRepeat' | 'Native REPEAT block has no END-REP or UNTIL'
+        'getRepeat'      | 'getUntil'     | 'Native REPEAT block has no END-REP or UNTIL'
+        'getWhile'       | 'getEndRepeat' | 'Native REPEAT WHILE block has no END-REP'
+        'getRepeatWhile' | 'getEndRepeat' | 'Native REPEAT WHILE block has no END-REP'
     }
 
     def 'two edits of the same wait in one batch keep its event count'() {
@@ -3270,6 +3297,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         type         | subtype
         'delayActs'  | 'getWaitRule'
         'repeatActs' | 'getWhile'
+        'repeatActs' | 'getUntil'
     }
 
     def 'a condition Rule Machine does not list as in use passes the batch check, whatever an unticked Conditional Trigger still names'() {

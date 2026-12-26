@@ -36,7 +36,11 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
     }
 
     private void registerSoftDelete(int id) {
-        hubGet.register("/installedapp/delete/${id}") { sent << "soft delete ${id}, ${uploads.size()} backed up".toString(); '{"success":true}' }
+        hubGet.register("/installedapp/delete/${id}") {
+            sent << "soft delete ${id}, ${uploads.size()} backed up".toString()
+            goneIds << id
+            '{"success":true}'
+        }
     }
 
     private static Map snapshot(Map extra = [:]) {
@@ -66,7 +70,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         then:
         result.backupKey.startsWith('rm-rule_31_')
         result.rollbackScope.startsWith('Restoring this baseline returns rule 31 to its state at')
-        result.rollbackScope.contains('The hub could not check its document') == disabled
+        result.rollbackScope.contains('The hub could not check its document (it checks none on a disabled rule)') == disabled
         backupIndex[result.backupKey].type == 'rm-rule'
         backupIndex[result.backupKey].appLabel == 'Hall'
         with(uploads[0]) {
@@ -98,11 +102,11 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         saved << [true, false]
     }
 
-    // The registry holds the bare family name; the hub reports the child type with a version suffix.
+    // The hub reports the child type with a version suffix.
     @Unroll
-    def "the app type '#typeName' is backed up as #expected"() {
+    def "the app type '#typeName' of #namespace is backed up as #expected"() {
         given:
-        registerConfig(31, 'Hall', typeName)
+        registerConfig(31, 'Hall', typeName, [appType: [name: typeName, namespace: namespace]])
         registerRule(31)
 
         when:
@@ -114,11 +118,11 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         uploads[0].appTypeName == (expected == 'app' ? typeName : null)
 
         where:
-        typeName                     | expected
-        'Visual Rule Builder'        | 'visual_rule'
-        'Visual Rule Builder 2.0'    | 'visual_rule'
-        'Visual Rules Builder'       | 'app'
-        'Visual Rule Builder Deluxe' | 'app'
+        typeName                  | namespace       || expected
+        'Visual Rule Builder'     | 'hubitat'       || 'visual_rule'
+        'Visual Rule Builder 2.0' | 'hubitat'       || 'visual_rule'
+        'Visual Rules Builder'    | 'hubitat'       || 'app'
+        'Visual Rule Builder 2.0' | 'someDeveloper' || 'app'
     }
 
     def "a rule whose config page and status do not answer is still backed up from its builder read"() {
@@ -224,6 +228,34 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
     }
 
     @Unroll
+    def "stateOnly keeps a rule whose backup might not restore (#why)"() {
+        given:
+        registerConfig(31, 'Rule', TYPE_2_0, [disabled: why == 'disabled'])
+        why == 'disabled' ? registerDisabledRule(31, storedState()) : registerRule(31, why == 'no document' ? [ruleJson: '', runtimeGraph: null] : [:])
+        verdict = why == 'refused' ? [valid: false, validationErrors: ['config.switches references missing device'], validationIssues: []] : null
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 31, stateOnly: true, confirm: true])
+
+        then:
+        result.success == false
+        result.mode == 'clearState'
+        result.error.startsWith('Visual Rule 31 was not cleared')
+        result.error.contains(reason)
+        result.note.startsWith('Nothing was cleared')
+        result.note.contains(step)
+        result.backup.backupKey
+        sent - 'check 31' == []
+        !hubGet.calls.any { it.path.contains('deleteState') }
+
+        where:
+        why           | reason                                     | step
+        'no document' | 'the rule had no document'                 | 'hub_get_visual_rule(ruleId=31)'
+        'refused'     | 'config.switches references missing device' | 'hub_get_visual_rule(ruleId=31)'
+        'disabled'    | 'could not check its document'             | 'hub_set_app_disabled(disabled=false)'
+    }
+
+    @Unroll
     def "a rule whose document the hub already refuses is deleted, and the reply says to correct the backup first (force=#force)"() {
         given:
         registerConfig(31)
@@ -244,7 +276,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
             contains(result.backup.fileName)
             contains('hub_set_visual_rule')
         }
-        result.note == (force ? "App force-deleted. ${result.backup.rollbackScope}" : 'App deleted.')
+        result.note == "App ${force ? 'force-' : ''}deleted. ${result.backup.rollbackScope}"
 
         where:
         force << [false, true]
@@ -296,14 +328,14 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
     }
 
     @Unroll
-    def "a 1.0 rule is not backed up and not deleted (force=#force)"() {
+    def "a 1.0 rule is not backed up and not deleted or cleared (#flags)"() {
         given:
         registerConfig(31, 'Old hall', TYPE_1_0)
         registerClassicRule(31)
         registerSoftDelete(31)
 
         when:
-        script.toolDeleteNativeApp([appId: 31, confirm: true, force: force])
+        script.toolDeleteNativeApp([appId: 31, confirm: true] + flags)
 
         then:
         def ex = thrown(IllegalArgumentException)
@@ -312,7 +344,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         sent.isEmpty()
 
         where:
-        force << [false, true]
+        flags << [[:], [force: true], [stateOnly: true]]
     }
 
     @Unroll

@@ -596,7 +596,7 @@ abstract class HarnessSpec extends Specification {
         // captured hubGetRef is the @Shared HubInternalGetMock whose
         // internal maps get reset() between tests, so a single wire-up
         // in setupSpec routes all tests to a fresh-feeling stub.
-        target.metaClass.hubInternalGet = { String p, Map pp = [:], Integer t = 30 ->
+        target.metaClass.hubInternalGet = { String p, Map pp = [:], int t = 30 ->
             hubGetRef.call(p, pp)
         }
         // An already-encoded path goes to the same stub, registered under its encoded form.
@@ -611,7 +611,7 @@ abstract class HarnessSpec extends Specification {
             }
             target.metaClass._writeItemBackupIndexStore = { String json -> storeRef.json = json }
         }
-        // A backup's App Cloner export drives a whole cloner session; specs about it opt in by
+        // A backup's export needs the hub's own export call; specs about it opt in by
         // overriding this.
         target.metaClass._rmNativeExportForBackup = { Integer appId -> [error: "not exported in the test harness"] }
         // Replace HubitatAppScript's private factory closures so the

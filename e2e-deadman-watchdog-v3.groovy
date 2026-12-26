@@ -1887,7 +1887,7 @@ private Map setMcpServerSettings(int id, Map wanted, Map types, String what) {
 }
 
 // hub_set_app_disabled: toggle an installed app's disabled flag (the admin UI's red-X) via
-// POST /installedapp/disable {id, disable} -- the documented Vue wire format (vue-hub2.min.js:
+// POST /installedapp/disable {id, disable} -- the documented Vue wire format (vue-hub2-app-details.min.js:
 // `const e={id:this.appId,disable:!0};postJsonAndCallback(...)`). Remote-management aid for the
 // test hub (e.g. parking the legacy v1 watchdog without deleting it). Verified via the
 // /installedapp/json/<id> read-back: only an observed flag flip reports success.

@@ -24,6 +24,7 @@ MODERN_PROTOCOL_VERSION = "2026-07-28"
 DEFAULT_SDK_INPUT_REQUIRED_MAX_ROUNDS = 10
 RELAY_LEG_CEILING_SECONDS = 9.5
 MINIMUM_LOGICAL_SECONDS = 10.0
+RELAY_DROP_STATUSES = frozenset({502, 503, 504})
 # One name for the capacity-recovery callable in the shared hub config: the loader
 # writes it and the MRTR proof reads it through this constant, so a key typo is a
 # NameError in the fast lane instead of silently disabled recovery at hub time.
@@ -255,26 +256,30 @@ def assert_exact_native_actions(config: Any, document: Any, changes: list[dict[s
     assert actual == messages and len(set(actual)) == len(messages), "Persisted log messages differ or repeat"
 
 
+async def read_app_inventory(
+    fetch: Callable[[str, str], Awaitable[dict[str, Any]]], scope: str,
+) -> list[dict[str, Any]]:
+    """Every row of one hub_list_apps scope, all pages."""
+    cursor, seen, rows = "", set(), []
+    while True:
+        result = await fetch(scope, cursor)
+        assert isinstance(result, dict) and result.get("success") is not False, result
+        page = result.get("apps")
+        assert isinstance(page, list), "App inventory returned no app list"
+        rows.extend(page)
+        following = result.get("nextCursor")
+        if following is None:
+            return rows
+        assert isinstance(following, str) and following and following != cursor and following not in seen, "App inventory cursor repeated or invalid"
+        seen.add(following)
+        cursor = following
+
+
 async def discover_rule_machine_parent(
     fetch: Callable[[str, str], Awaitable[dict[str, Any]]],
 ) -> int:
     """Identify the built-in parent by app type, independently of label or child count."""
-    inventories = {}
-    for scope in ("types", "instances"):
-        cursor, seen, rows = "", set(), []
-        while True:
-            result = await fetch(scope, cursor)
-            assert isinstance(result, dict) and result.get("success") is not False, result
-            page = result.get("apps")
-            assert isinstance(page, list), "App inventory returned no app list"
-            rows.extend(page)
-            following = result.get("nextCursor")
-            if following is None:
-                break
-            assert isinstance(following, str) and following and following != cursor and following not in seen, "App inventory cursor repeated or invalid"
-            seen.add(following)
-            cursor = following
-        inventories[scope] = rows
+    inventories = {scope: await read_app_inventory(fetch, scope) for scope in ("types", "instances")}
     types = [row for row in inventories["types"] if row.get("system") is True and row.get("name") == "Rule Machine"]
     assert len(types) == 1, f"Expected one built-in Rule Machine app type: {types}"
     type_id = str(types[0].get("id", ""))
@@ -388,6 +393,27 @@ async def find_exact_fixture_id_with_settle(
 _LIMITER_EVIDENCE = re.compile(r"excessive hub load|load limiter|\b50[234]\b", re.IGNORECASE)
 
 
+# What the pinned SDK raises for any non-2xx answer without a JSON-RPC body; it drops the status.
+_SDK_HTTP_ERROR = "Server returned an error response"
+
+
+def with_relay_drops(detail: str, legs: list[dict[str, Any]]) -> str:
+    """Add the relay drops behind the SDK's status-free HTTP error to a failure's detail.
+
+    Left alone when the failure is anything else, or when the server itself answered an error,
+    so neither is mistaken for a relay drop."""
+    errors = [leg for leg in legs if (leg.get("status") or 0) >= 400]
+    if _SDK_HTTP_ERROR not in detail or not errors or any(leg["status"] not in RELAY_DROP_STATUSES for leg in errors):
+        return detail
+    return f"{detail} [{', '.join(describe_leg(leg) for leg in errors)}]"
+
+
+def describe_leg(leg: Mapping[str, Any]) -> str:
+    """One request as 'HTTP 504 on gateway/tool (10.1s)'."""
+    name = "/".join(part for part in (leg.get("mcp_name") or leg.get("mcp_method"), leg.get("tool")) if part)
+    return f"HTTP {leg.get('status')} on {name} ({leg.get('duration') or 0:.1f}s)"
+
+
 def failure_shows_limiter(detail: str | None) -> bool:
     """Whether a failure carries evidence of the hub's per-app load limiter: its refusal text,
     or relay 502/503/504s. Any other failure (a round limit, a wrong result) is not one."""
@@ -412,6 +438,46 @@ async def wait_for_running_writes(
             return False
         await sleep(interval_s)
         waited += interval_s
+
+
+async def delete_confirming_lost_reply(
+    delete: Callable[[], Awaitable[None]],
+    trace: RequestTrace,
+    gateway: str,
+    app_id: str,
+    read_recent_writes: Callable[[], Awaitable[list[dict[str, Any]]]],
+    read_instances: Callable[[], Awaitable[list[dict[str, Any]]]],
+    sleep: Callable[[float], Awaitable[None]],
+) -> bool:
+    """Delete an app; when the relay dropped the reply, let the hub's app list decide.
+
+    True when the reply was lost and the app is gone. Its relay errors are then marked, so the
+    served contract reports them instead of failing. A delete the server answered with a failure
+    raises its own error. One that is not confirmed raises an AssertionError, which the proof's
+    capacity retry does not cover: a retry on a fresh fixture would hide the rule left behind.
+    """
+    since = trace.mark()
+    try:
+        await delete()
+        return False
+    except Exception as error:
+        lost = [leg for leg in trace.legs[since:]
+                if leg.get("mcp_name") == gateway and leg.get("status") in RELAY_DROP_STATUSES]
+        if not lost:
+            raise
+        try:
+            settled = await wait_for_running_writes(read_recent_writes, "hub_delete_native_app", sleep)
+            rows = await read_instances()
+        except Exception as read_error:
+            raise AssertionError("the delete's reply was lost and the hub could not be read to confirm it") from read_error
+        # The server itself is an installed app, so an empty list is a failed read.
+        if not settled or not rows:
+            raise AssertionError("the delete's reply was lost and the hub did not confirm it") from error
+        if any(str(row.get("id")) == str(app_id) for row in rows):
+            raise AssertionError("the delete's reply was lost and the app is still on the hub") from error
+        for leg in lost:
+            leg["confirmed_lost_reply"] = True
+        return True
 
 
 async def cleanup_preserving_primary(
@@ -443,6 +509,7 @@ class RequestTrace:
     @staticmethod
     def _fields(request: Any) -> dict[str, Any]:
         has_request_state: bool | None = False
+        tool = None
         if request.headers.get("mcp-method") == "tools/call":
             has_request_state = None
             try:
@@ -461,11 +528,17 @@ class RequestTrace:
                         and isinstance(params.get("requestState"), str)
                         and bool(params["requestState"])
                     )
+                    arguments = params.get("arguments") if isinstance(params, dict) else None
+                    called = arguments.get("tool") if isinstance(arguments, dict) else None
+                    # Only a tool name is kept; no other argument is.
+                    if isinstance(called, str) and re.fullmatch(r"hub_[a-z0-9_]+", called):
+                        tool = called
         return {
             "method": request.method,
             "mcp_protocol_version": request.headers.get("mcp-protocol-version"),
             "mcp_method": request.headers.get("mcp-method"),
             "mcp_name": request.headers.get("mcp-name"),
+            "tool": tool,
             "has_request_state": has_request_state,
         }
 
@@ -527,7 +600,8 @@ def summarize_modern_posts(
     fact and always holds for EVERY post. The served contract (answered with 2xx) is
     hub-capacity-sensitive: `served_since` (a RequestTrace capacity-recovery boundary)
     excuses legs before a successful platform-limiter reset, whose 504s/aborts are a
-    capacity event, not a protocol verdict. Excused non-2xx legs are still counted
+    capacity event, not a protocol verdict. A delete whose reply the relay dropped is
+    excused once the hub confirmed it. Excused non-2xx legs are still counted
     and returned so the caller can report them loudly.
     """
     assert posts, "the observer recorded no SDK POST"
@@ -551,7 +625,8 @@ def summarize_modern_posts(
     assert 0 <= served_since <= len(posts), (
         f"served_since must index into the recorded posts; saw {served_since} of {len(posts)}"
     )
-    served = posts[served_since:]
+    served = [post for post in posts[served_since:] if not post.get("confirmed_lost_reply")]
+    lost_replies = [post["status"] for post in posts[served_since:] if post.get("confirmed_lost_reply")]
     assert served, "no SDK POST was observed after the capacity-recovery boundary"
     answered = [post for post in served if post.get("status") is not None]
     assert len(answered) == len(served), (
@@ -560,11 +635,13 @@ def summarize_modern_posts(
     statuses = sorted({post["status"] for post in answered})
     rejected = [status for status in statuses
                 if not isinstance(status, int) or status not in {200, 202}]
-    assert not rejected, f"the server did not serve every modern SDK POST: saw status {rejected}"
+    calls = ", ".join(describe_leg(post) for post in answered if post["status"] in rejected)
+    assert not rejected, f"the server did not serve every modern SDK POST: {calls}"
     excused = sorted({post.get("status") for post in posts[:served_since]
                       if not isinstance(post.get("status"), int)
                       or post.get("status") not in {200, 202}}, key=str)
-    return {"posts": len(posts), "statuses": statuses, "capacity_excused": excused}
+    return {"posts": len(posts), "statuses": statuses, "capacity_excused": excused,
+            "lost_replies": lost_replies}
 
 
 def summarize_mrtr_proof(

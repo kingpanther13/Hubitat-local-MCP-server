@@ -688,6 +688,22 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         script._rmCheckRuleHealth(100).broken == false
     }
 
+    def "a new Button Rule is read again once its own check has stored its state"() {
+        given:
+        int reads = 0
+        seed(100)
+        hubGet.register('/app/ruleBuilder20Json/100') { '{"success":false}' }
+        hubGet.register('/app/ruleBuilderJson/100') { reads++ ? JsonOutput.toJson([broken: false]) : '{}' }
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.broken == false
+        h.disabledActions == []
+        !h.checkErrors.any { it.contains('is not Rule Machine state') }
+    }
+
     def "a rule whose compiled read answers with no Rule Machine state is a failed check"() {
         given:
         hubGet.register('/app/ruleBuilderJson/100') { JsonOutput.toJson([lvList: [], private: true]) }
@@ -794,6 +810,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         "Away<span style='color:red'> (Required Expression false)</span>" | 'Away'
         "Away <span class='text-hubitat-danger'>(Required Expression false)</span> <span class='text-hubitat-warning'>(Repeating)</span>" | 'Away'
         "Away <span class='text-hubitat-danger'>(Paused)</span>"   | 'Away'
+        "Away <span  class='text-hubitat-danger'>Paused</span>"    | 'Away'
         'Away (Required Expression false)'                        | 'Away (Required Expression false)'
     }
 

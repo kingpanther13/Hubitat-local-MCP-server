@@ -1,6 +1,7 @@
 package server
 
 import groovy.json.JsonOutput
+import support.FakeAppCopies
 import support.HubHttpException
 import support.ToolSpecBase
 import support.RMUtilsMock
@@ -44,7 +45,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
     def '#method rejects protected target before mutation with Developer Mode #developerMode'() {
         given:
         settingsMap.enableDeveloperMode = developerMode
-        atomicStateMap.parentAppIds = [notifier: 42]
+        hubGet.register('/hub2/appsList') { '{"apps":[{"data":{"id":42,"type":"Notifications"},"children":[]}]}' }
         hubGet.register('/installedapp/statusJson/42') { dashboardStatusJson(42, 'Dashboard') }
 
         when:
@@ -61,8 +62,11 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
             ['toolCallAppForm', [appId: 42, steps: [[kind: 'open']]]],
             ['toolSetNativeApp', [operation: 'update', appId: 42, args: [fields: [comments: 'x']]]],
             ['toolSetNativeApp', [operation: 'form', appId: 42, args: [steps: [[kind: 'open']]]]],
-            ['toolSetNativeApp', [operation: 'create', args: [appType: 'button_rule', controllerId: 42, buttonNumber: 1, event: 'pushed']]],
-            ['toolSetNativeApp', [operation: 'create', args: [appType: 'notifier', name: 'x']]],
+            ['toolSetNativeApp', [operation: 'group', appId: 42, args: [groups: []]]],
+            ['toolSetNativeApp', [operation: 'set_type', appId: 42, args: [appTypeId: 9]]],
+            ['toolSetNativeApp', [operation: 'config', appId: 42, args: [config: [season: 'off']]]],
+            ['toolSetNativeApp', [operation: 'create', args: [controllerId: 42, buttonNumber: 1, event: 'pushed']]],
+            ['toolSetNativeApp', [operation: 'create', args: [appType: 'Notifications', name: 'x']]],
             ['toolUpdateRuleDocument', [ruleId: 42, changes: [[part: 'variable', value: [operation: 'create', name: 'Fixture', type: 'integer', value: 1]]]]],
             ['toolCreateRuleDocument', [parentId: 42, name: 'Fixture', changes: [[part: 'variable', value: [operation: 'create', name: 'Fixture', type: 'integer', value: 1]]]]],
             ['toolSetAppDisabled', [appId: '00042', disabled: true]],
@@ -81,6 +85,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
 
     def 'unprotected app disable still posts and verifies the requested flag'() {
         given:
+        script.metaClass.getAppByAppId = { Long id -> [id: id] }
         hubGet.register('/installedapp/json/43') { '{"id":43,"disabled":true}' }
 
         when:
@@ -180,27 +185,6 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         appType << ['rule_machine', 'visual_rule']
     }
 
-    @Unroll
-    def 'resumed #operation refuses a newly protected parent before clone or import commits'() {
-        given:
-        def tool = "hub_${operation}_native_app".toString()
-        def rec = [outerTool: tool, leafTool: tool, checkpoint: [
-            phase: "${operation}_commit".toString(), parentAppId: 42, clonerAppId: 900,
-            sourceAppId: 100, originalSourceId: 100, preIds: ['100']
-        ]]
-
-        when:
-        if (operation == 'clone') script._mrtrCloneNativeAppSlice(rec, [:])
-        else script._mrtrImportNativeAppSlice(rec, [:])
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.toLowerCase().contains('protected')
-        writes.every { it == '/installedapp/forcedelete/900/quiet' }
-
-        where:
-        operation << ['clone', 'import']
-    }
     @Unroll
     def 'generic protection is enforced through #gateway dispatch with Developer Mode #developerMode'() {
         given:
@@ -497,18 +481,19 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
     @Unroll
     def 'initial #operation refuses protected destination parent (resumable #resumable)'() {
         given:
-        hubGet.register('/installedapp/configure/json/100') {
-            '{"app":{"id":100,"parentAppId":42,"label":"Source"},"settings":{},"configPage":{"sections":[]}}'
+        hubGet.register('/hub2/appsList') {
+            '{"apps":[{"data":{"id":42,"type":"Rule Machine"},"children":[{"data":{"id":100,"name":"Source","type":"Rule-5.1"}}]}]}'
         }
-        def args = operation == 'clone' ? [sourceAppId: 100, confirm: true] :
-            [parentHintAppId: 100, jsonContent: '{"appReplacements":{"100":{"appLabel":"Source"}}}', confirm: true]
+        // The hub's export call is a method of any child app.
+        script.metaClass.getChildAppsByParentId = { Object parent -> [[id: 100, exportAppData: { List ids -> FakeAppCopies.exportOf(100, 'Source') }]] }
+        def args = operation == 'clone' ? [appId: 100, confirm: true] :
+            [jsonContent: FakeAppCopies.exportOf(7, 'Source'), confirm: true]
         def tool = "hub_${operation}_native_app".toString()
         def rec = [outerTool: tool, leafTool: tool]
 
         when:
         if (resumable) {
-            if (operation == 'clone') script._mrtrCloneNativeAppSlice(rec, args)
-            else script._mrtrImportNativeAppSlice(rec, args)
+            script._mrtrAppClonerSlice(operation, rec, args)
         } else {
             if (operation == 'clone') script.toolCloneNativeApp(args)
             else script.toolImportNativeApp(args)
@@ -577,6 +562,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         def files = [:]
         script.metaClass.uploadHubFile = { String name, byte[] content -> files[name] = content; writes << name }
         script.metaClass.downloadHubFile = { String name -> files[name] }
+        script.metaClass.getAppByAppId = { Long id -> writes.contains("/installedapp/forcedelete/${id}/quiet".toString()) ? null : [id: id] }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 43, force: true, confirm: true])

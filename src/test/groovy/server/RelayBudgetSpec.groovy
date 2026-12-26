@@ -408,7 +408,7 @@ class RelayBudgetSpec extends ToolSpecBase {
 
         when:
         def response = mcpDriver.callTool('hub_manage_native_rules_and_apps',
-            [tool: 'hub_clone_native_app', args: [sourceAppId: 1, stageDisabled: true, confirm: true]])
+            [tool: 'hub_clone_native_app', args: [appId: 1, stageDisabled: true, confirm: true]])
 
         then:
         response.error == null
@@ -426,7 +426,7 @@ class RelayBudgetSpec extends ToolSpecBase {
         when:
         def response = mcpDriver.callTool('hub_manage_native_rules_and_apps',
             [tool: 'hub_import_native_app',
-             args: [jsonContent: '{}', parentHintAppId: 1, stageDisabled: true, confirm: true]])
+             args: [jsonContent: '{}', stageDisabled: true, confirm: true]])
 
         then:
         response.error == null

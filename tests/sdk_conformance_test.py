@@ -75,15 +75,18 @@ from sdk_conformance_helpers import (  # noqa: E402  (import guard above supplie
     assert_mrtr_owner_rounds,
     build_capacity_recovery,
     cleanup_preserving_primary,
+    delete_confirming_lost_reply,
     discover_rule_machine_parent,
     extract_bps_acknowledgment_key,
     failure_shows_limiter,
     find_exact_fixture_id_with_settle,
     lane_mrtr_changes,
+    read_app_inventory,
     read_native_document_sections,
     summarize_modern_posts,
     summarize_mrtr_proof,
     wait_for_running_writes,
+    with_relay_drops,
 )
 
 # HTTP timeouts for the client this file constructs. 90s on the request leg covers a
@@ -370,6 +373,9 @@ class ModernScenarios:
         if summary["capacity_excused"]:
             print("         [CAPACITY] statuses before the successful limiter reset, excused "
                   f"from the served contract: {summary['capacity_excused']}")
+        if summary["lost_replies"]:
+            print("         [RELAY] statuses of delete replies the relay dropped, confirmed on the hub: "
+                  f"{summary['lost_replies']}")
 
 
 LEGACY_PROTOCOL_VERSION = "2025-11-25"
@@ -462,6 +468,8 @@ class ModernMrtrScenario:
         self.config = config
         self.trace = trace
         self.result: tuple[str, bool, str] | None = None
+        # (name, id) of a fixture whose cleanup failed; the capacity retry must delete it first.
+        self.leftover: tuple[str, str | None] | None = None
 
     async def run(self, client: Client) -> bool:
         name = "one high-level Client.call_tool completes a >10s modern MRTR write"
@@ -494,6 +502,7 @@ class ModernMrtrScenario:
             guide_result = await client.call_tool("hub_get_tool_guide", {"section": section})
             guide_payload = _tool_payload(guide_result, f"{section} guide read")
             bps_keys[tool] = extract_bps_acknowledgment_key(guide_payload.get("content"))
+        proof_mark = self.trace.mark()
         try:
             await self._prove_once(client, bps_keys)
             return
@@ -504,7 +513,8 @@ class ModernMrtrScenario:
             # exactly the way the suite does -- one runtime-statistics reset through the
             # watchdog -- and re-prove once on a fresh fixture. Any other failure (a round
             # limit, a wrong result) is reported as it is.
-            detail = _failure_detail(first_error, self.config["safe_endpoint"])
+            detail = with_relay_drops(
+                _failure_detail(first_error, self.config["safe_endpoint"]), self.trace.legs[proof_mark:])
             reset = self.config.get(CAPACITY_RECOVERY_CONFIG_KEY)
             if reset is None or not failure_shows_limiter(detail):
                 raise
@@ -517,19 +527,48 @@ class ModernMrtrScenario:
             self.trace.mark_capacity_recovery()
             print("         [CAPACITY] runtime statistics reset -- retrying the MRTR proof once "
                   "on a fresh fixture")
+            if self.leftover is not None:
+                # The limiter that failed the proof can fail its cleanup too. A retry that passed
+                # over the first fixture would hide the rule left behind.
+                await self._clean_leftover(client, bps_keys["hub_delete_native_app"])
         await self._prove_once(client, bps_keys)
+
+    async def _clean_leftover(self, client: Client, bps_key: str) -> None:
+        """Delete the rule a failed cleanup left. Its writes may still be running, and its delete may
+        have landed with the reply lost, so the hub is read first and a delete goes only to a rule still there."""
+        fixture_name, fixture_id = self.leftover
+        for tool in ("hub_set_rule", "hub_delete_native_app"):
+            if not await wait_for_running_writes(lambda: self._recent_writes(client), tool, anyio.sleep):
+                raise AssertionError(f"the first fixture's {tool} write was still running after 180 s")
+        if fixture_id is not None:
+            rows = await read_app_inventory(self._app_inventory(client), "instances")
+            # The server itself is an installed app, so an empty list is a failed read.
+            assert rows, "the app list came back empty, so the first fixture's cleanup cannot be confirmed"
+            if not any(str(row.get("id")) == str(fixture_id) for row in rows):
+                self.leftover = None
+                return
+        await self._cleanup_fixture(client, fixture_name, fixture_id, bps_key)
+        self.leftover = None
+
+    @staticmethod
+    def _app_inventory(client: Client):
+        async def fetch(scope: str, cursor: str) -> dict[str, Any]:
+            listed = await client.call_tool("hub_read_apps_code", {
+                "tool": "hub_list_apps", "args": {"scope": scope, "cursor": cursor},
+            })
+            return _tool_payload(listed, f"app {scope} inventory")
+        return fetch
+
+    @staticmethod
+    async def _recent_writes(client: Client) -> list[dict[str, Any]]:
+        info = _tool_payload(await client.call_tool("hub_get_info", {}), "recentWrites read")
+        return info.get("recentWrites") or []
 
     async def _native_inputs(self, client: Client) -> tuple[int, str]:
         """Use explicit fixtures or the existing suite's exact permanent sensor label."""
         parent_id = os.environ.get("NATIVE_RULE_PARENT_ID")
         if not parent_id:
-            async def inventory(scope: str, cursor: str) -> dict[str, Any]:
-                listed = await client.call_tool("hub_read_apps_code", {
-                    "tool": "hub_list_apps", "args": {"scope": scope, "cursor": cursor},
-                })
-                return _tool_payload(listed, f"Rule Machine {scope} discovery")
-
-            parent_id = str(await discover_rule_machine_parent(inventory))
+            parent_id = str(await discover_rule_machine_parent(self._app_inventory(client)))
         # An empty value (a workflow env entry mapping an unset variable) means no explicit fixtures.
         fixtures = json.loads(os.environ.get("NATIVE_RULE_FIXTURES") or "{}")
         if not isinstance(fixtures, dict):
@@ -658,31 +697,51 @@ class ModernMrtrScenario:
             primary_error = exc
             raise
         finally:
-            if primary_error is not None and fixture_id is not None:
-                # A client that gave up (a round limit, a lost leg) leaves the write applying on
-                # the hub; deleting the rule under it would fail the write for a reason of our own.
-                async def _recent_writes() -> list[dict[str, Any]]:
-                    info = _tool_payload(await client.call_tool("hub_get_info", {}), "recentWrites read")
-                    return info.get("recentWrites") or []
-                try:
-                    settled = await wait_for_running_writes(_recent_writes, "hub_set_rule", anyio.sleep)
-                except Exception as status_error:
-                    # The proof's failure stays the primary error, and cleanup still runs.
-                    print(f"         [WARN] could not read recent writes ({type(status_error).__name__}); cleaning up anyway")
-                else:
-                    if not settled:
-                        print("         [WARN] the proof's write was still running after 180 s; cleaning up anyway")
+            await self._finish_fixture(client, fixture_name, fixture_id, primary_error, bps_keys["hub_delete_native_app"])
+
+    async def _finish_fixture(
+        self,
+        client: Client,
+        fixture_name: str,
+        fixture_id: str | None,
+        primary_error: BaseException | None,
+        bps_key: str,
+    ) -> None:
+        """Delete the proof's fixture. A failure here is raised when the proof passed, and kept
+        behind the proof's own error otherwise; either way the rule is recorded for the retry."""
+        writes_ended = True
+        if primary_error is not None:
+            # A client that gave up (a round limit, a lost leg) leaves the write applying on
+            # the hub; deleting the rule under it would fail the write for a reason of our own.
+            # A create whose reply was lost can still add the rule, so it is waited for too.
+            try:
+                writes_ended = await wait_for_running_writes(
+                    lambda: self._recent_writes(client), "hub_set_rule", anyio.sleep)
+            except Exception as status_error:
+                # The proof's failure stays the primary error, and cleanup still runs.
+                writes_ended = False
+                print(f"         [WARN] could not read recent writes ({type(status_error).__name__}); cleaning up anyway")
+            else:
+                if not writes_ended:
+                    print("         [WARN] the proof's write was still running after 180 s; cleaning up anyway")
+        try:
             cleanup_error = await cleanup_preserving_primary(
                 lambda: self._cleanup_fixture(
-                    client, fixture_name, fixture_id, bps_keys["hub_delete_native_app"],
+                    client, fixture_name, fixture_id, bps_key,
+                    create_unsettled=fixture_id is None and not writes_ended,
                 ),
                 primary_error,
             )
-            if cleanup_error is not None:
-                print(
-                    "         [WARN] fixture cleanup also failed: "
-                    f"{_failure_detail(cleanup_error, self.config['safe_endpoint'])}"
-                )
+        except Exception:
+            # The proof passed and only its cleanup failed: a capacity retry must still delete this rule.
+            self.leftover = (fixture_name, fixture_id)
+            raise
+        if cleanup_error is not None:
+            self.leftover = (fixture_name, fixture_id)
+            print(
+                "         [WARN] fixture cleanup also failed: "
+                f"{_failure_detail(cleanup_error, self.config['safe_endpoint'])}"
+            )
 
     async def _cleanup_fixture(
         self,
@@ -690,6 +749,7 @@ class ModernMrtrScenario:
         fixture_name: str,
         fixture_id: str | None,
         bps_key: str,
+        create_unsettled: bool = False,
     ) -> None:
         """Delete only this run's exact UUID-named app; never sweep backups or probe apps."""
         target_id = fixture_id
@@ -708,16 +768,28 @@ class ModernMrtrScenario:
                 sleep=anyio.sleep,
             )
         if target_id is None:
+            if create_unsettled:
+                raise AssertionError(f"no rule named {fixture_name} yet, and its create had not ended, so it can still appear")
             return
-        deleted = await client.call_tool(self.GATEWAY, {
-            "tool": "hub_delete_native_app",
-            "args": {
-                "appId": target_id,
-                "confirm": True,
-                "bestPracticeKey": bps_key,
-            },
-        })
-        _tool_payload(deleted, "fixture cleanup delete")
+
+        async def _delete() -> None:
+            deleted = await client.call_tool(self.GATEWAY, {
+                "tool": "hub_delete_native_app",
+                "args": {
+                    "appId": target_id,
+                    "confirm": True,
+                    "bestPracticeKey": bps_key,
+                },
+            })
+            _tool_payload(deleted, "fixture cleanup delete")
+
+        if await delete_confirming_lost_reply(
+            _delete, self.trace, self.GATEWAY, target_id,
+            lambda: self._recent_writes(client),
+            lambda: read_app_inventory(self._app_inventory(client), "instances"),
+            anyio.sleep,
+        ):
+            print("         [RELAY] the fixture delete's reply was lost; the hub's app list shows the rule is gone")
 
 
 async def _main_async(config: dict) -> int:

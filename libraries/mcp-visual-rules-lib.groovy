@@ -195,6 +195,18 @@ private String _vrbRunUncertainNote() {
 
 private Map _vrbRunNow(Integer appId) {
     // GET /app/ruleBuilderRun/<id> -> {success, message?}: the builder's run button. Conditions still pick the branch.
+    // It answers success:true for a paused or inactive rule too and runs nothing, so the builder's own state is read
+    // first. A rule with validationErrors that is still active does run. As for a Rule Machine rule, a state that cannot
+    // be read does not block the run.
+    Map rule = null
+    String unread = null
+    try { rule = _vrbFetchGraph(appId) } catch (Exception e) { unread = e.message ?: e.toString() }
+    if (rule?.rulePaused == true) return [success: false, ruleId: appId, dispatched: false, paused: true,
+        error: "Visual Rule ${appId} is paused, and the hub does not run a paused rule's actions, so nothing was run.".toString(),
+        note: "Resume it first with action:'resume', then run its actions. See hub_get_tool_guide(section='builtin_app_tools_rules')."]
+    if (rule?.runtimeActive == false) return [success: false, ruleId: appId, dispatched: false, activated: false,
+        error: "Visual Rule ${appId} is not active${rule.validationErrors ? " (${rule.validationErrors.join('; ')})" : ''}, so nothing was run.".toString(),
+        note: "Save a valid document with hub_set_visual_rule first, then run its actions. See hub_get_tool_guide(section='visual_rule_reference')."]
     def text
     try {
         text = hubInternalGet("/app/ruleBuilderRun/${appId}")
@@ -218,6 +230,10 @@ private Map _vrbRunNow(Integer appId) {
     }
     def out = [success: true, ruleId: appId, rmAction: "ruleBuilderRun"]
     if (parsed.message) out.message = parsed.message.toString()
+    if (rule == null) {
+        out.pausedUnread = true
+        out.note = "The rule's state could not be read${unread ? " (${unread})" : ''}, so the run was sent; if the rule is paused or not active, nothing ran. Check with hub_get_visual_rule.".toString()
+    }
     return out
 }
 
@@ -237,7 +253,7 @@ private String _vrbTryCleanupShell(Integer appId) {
 
 // The one answer to a Visual Rule Builder 1.0 rule, wherever one is named.
 private String _vrbClassicText() {
-    "Visual Rule Builder 1.0 rules are not supported here, because the hub keeps them read-only. Open the Visual Rules Builder app on the hub and use its Migrate a 1.0 rule page, which makes a paused 2.0 copy to work with."
+    "Visual Rule Builder 1.0 rules are not supported here, because the hub keeps them read-only. Open the Visual Rules Builder app on the hub and use its Migrate a 1.0 rule page, which makes a paused 2.0 copy to work with. To remove a 1.0 rule, delete it on the hub's Apps page."
 }
 
 // A 2.0 rule by id: [data: <its data>], with data.disabled on a disabled one, or [result: <failure result>].
@@ -296,6 +312,15 @@ private Map _vrbDocument(def raw) {
     return doc
 }
 
+// A document as the text the hub stores and caps at 100,000 UTF-8 bytes. JsonOutput writes every non-ASCII character as
+// a six-byte unicode escape, which tripled the size of Hebrew text. An escaped backslash is matched first, so text that spells
+// out an escape is left alone. Half an emoji pair cannot be written as UTF-8 and stays escaped.
+private String _vrbText(Object doc) {
+    groovy.json.JsonOutput.toJson(doc).replaceAll(/\\\\|\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|\\u(?!00[0-7]|d[89a-f])[0-9a-f]{4}/) { String run ->
+        run == '\\\\' ? run : (run.split(/\\u/) as List).findAll { it }.collect { ((char) Integer.parseInt(it, 16)).toString() }.join('')
+    }
+}
+
 // Pauses or resumes a rule: null once the hub says it did, else why not. Never throws, so a create or
 // restore keeps track of the rule it is working on.
 private String _vrbPauseTo(Integer appId, boolean target) {
@@ -344,7 +369,7 @@ def toolSetVisualRule(args) {
     String name = args?.name?.toString()?.trim()
     Map doc = args?.definition != null ? _vrbDocument(args.definition) : null
     // Compact: the hub stores the text as sent and caps it at 100,000 bytes.
-    String ruleJson = doc != null ? groovy.json.JsonOutput.toJson(doc) : null
+    String ruleJson = doc != null ? _vrbText(doc) : null
     if (_isRedactionMarker(groovy.json.JsonOutput.toJson([args?.name, doc]))) {
         throw new IllegalArgumentException("name or definition contains a redaction marker: the stored value holds a secret that reads hide. Send the real value in its place; nothing was written.")
     }
@@ -381,7 +406,7 @@ private Map _vrbEdit(Integer ruleId, String name, String ruleJson) {
     Map d = found.data
     if (d.disabled) return _vrbDisabledRefusal(ruleId)
     // A rename re-sends the stored text, or the parsed document when the rule holds no text.
-    String sent = ruleJson ?: (d.ruleJson?.toString()?.trim() ? d.ruleJson.toString() : (d.definition != null ? groovy.json.JsonOutput.toJson(d.definition) : null))
+    String sent = ruleJson ?: (d.ruleJson?.toString()?.trim() ? d.ruleJson.toString() : (d.definition != null ? _vrbText(d.definition) : null))
     if (sent == null) {
         return [success: false, ruleId: ruleId, error: "Rename refused: rule ${ruleId} has no stored document yet; nothing was written.".toString(),
                 note: "Send the new name together with a definition."]

@@ -122,12 +122,18 @@ def toolListVariables(args = null) {
     if (!legacyShown) result.keySet().removeAll(["ruleVariables", "totalRuleVariables"])
     if (hubVarsError) result.hubVariablesError = hubVarsError
     if (detailsError) result.detailsError = detailsError
+    // Long text values can take a page of 100 past the response limit, which no smaller request could avoid.
+    while (cursor != null && paged.page.size() > 1 && _toolResultEnvelopeBytes(result) > _responseSizeLimitBytes() - 1024) {
+        paged = _paginateList(hubVariables, cursor, paged.page.size().intdiv(2), "hub_list_variables")
+        result.hubVariables = paged.page
+    }
     if (cursor != null && paged.nextCursor != null) result.nextCursor = paged.nextCursor
     return result
 }
 
 def toolGetVariable(args) {
-    String name = args?.name
+    String name = args?.name?.toString()?.trim()
+    if (!name) throw new IllegalArgumentException("name is required")
     boolean includeDependents = args?.includeDependents == true
     boolean includeHistory = args?.includeHistory == true
 
@@ -142,8 +148,9 @@ def toolGetVariable(args) {
     }
 
     if (found == null && _legacyEngineShown()) {
-        def ruleVar = state.ruleVariables?.get(name)
-        if (ruleVar != null) found = [name: name, value: ruleVar, source: "rule_engine"]
+        String key = _ruleVarKey(args.name, name)
+        def ruleVar = state.ruleVariables?.get(key)
+        if (ruleVar != null) found = [name: key, value: ruleVar, source: "rule_engine"]
     }
 
     // A failed hub read is not an absent variable: "not found" would send the caller to create one that exists.
@@ -159,6 +166,11 @@ def toolGetVariable(args) {
     if (includeDependents && found.source == "hub") _attachHubVarDependents(found, name)
     if (includeHistory && found.source == "hub") _attachHubVarHistory(found, name)
     return found
+}
+
+// A rule_engine variable stored before names were trimmed keeps its spaces, and only its exact name reaches it.
+private String _ruleVarKey(given, String name) {
+    _legacyEngineShown() && state.ruleVariables?.containsKey(given?.toString()) ? given.toString() : name
 }
 
 // The variable:<name> location events, read by the same code as hub_list_device_events over its default
@@ -1140,13 +1152,13 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     }
     // The hub accepts a rename to the same name, but the rules' Done then finds them still on variable:<name> and
     // reports a failure that did not happen. A case-only change is a real rename.
-    if (newName.toString() == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
+    String target = newName.toString().trim()
+    if (target == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
         return _hubVarsLookupFailure("hub_set_variable", name, e) + [name: name]
     }
     if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
-    String target = newName.toString()
     Map row
     try { row = _hubVarsCurrentRow(name) }
     catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
@@ -1292,10 +1304,9 @@ def toolSetVariable(Map args) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
         args = args ?: [:]
-        def name = args.name
-        if (name == null || name.toString().trim() == "") {
-            throw new IllegalArgumentException("name is required")
-        }
+        // Trimmed as create and delete trim it: an untrimmed name misses the hub variable.
+        String name = args.name?.toString()?.trim()
+        if (!name) throw new IllegalArgumentException("name is required")
         // A `value` key that is PRESENT (even null) is a value write -- omitting the key entirely is the
         // only way to skip the value leg. This preserves the legacy "set a rule_engine var to null" path
         // while still letting meshShared stand alone.
@@ -1313,17 +1324,17 @@ def toolSetVariable(Map args) {
             if (hasValue || hasMeshShared || args.containsKey("increment") || hasMeshSource) {
                 throw new IllegalArgumentException("newName runs on its own; send value, increment, meshShared or a new mesh source on a separate call.")
             }
-            return _renameHubVariable(name.toString(), args.newName, args.force == true)
+            return _renameHubVariable(name, args.newName, args.force == true)
         }
         if (args.containsKey("increment")) {
             if (hasValue || hasMeshShared || hasMeshSource) {
                 throw new IllegalArgumentException("increment runs on its own; send value, meshShared or a new mesh source on a separate call.")
             }
-            return _incrementHubVariable(name.toString(), args.increment)
+            return _incrementHubVariable(name, args.increment)
         }
         if (hasMeshSource) {
             if (hasValue || hasMeshShared) throw new IllegalArgumentException("meshSourceHubId and meshSourceName run on their own; send value or meshShared on a separate call.")
-            return _relinkMeshVariable(name.toString(), args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim(), args.force == true)
+            return _relinkMeshVariable(name, args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim(), args.force == true)
         }
         if (!hasValue && !hasMeshShared) {
             throw new IllegalArgumentException("Provide value, meshShared, or both (or increment, newName or meshSourceHubId + meshSourceName on its own).")
@@ -1356,7 +1367,7 @@ def toolSetVariable(Map args) {
             }
         }
 
-        def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
+        def result = hasValue ? _setVariableValueLeg(name, args.value, args.name) : [success: true, name: name, source: "hub"]
         if (result.success != true) return result
 
         if (hasMeshShared) {
@@ -1377,7 +1388,7 @@ def toolSetVariable(Map args) {
             // Read-back against sharedHubVariables (THIS hub's own state, so a readable disagreement is a real
             // no-op, not lag). present: true/false readable, null unreadable.
             def sharedNames = _meshSharedHubVarNames()
-            Boolean present = (sharedNames != null) ? sharedNames.contains(name.toString()) : null
+            Boolean present = (sharedNames != null) ? sharedNames.contains(name) : null
             String verb = share ? 'share' : 'unshare'
             def valueLegNote = "${valueNote ? valueNote + ' ' : ''}The value leg${hasValue ? ' committed' : ' was not requested'}"
 
@@ -1430,7 +1441,7 @@ def toolSetVariable(Map args) {
 // Value-write leg. An existing hub variable is written only as a hub variable: a write the hub refuses
 // is a failure, never a silent rule_engine copy. Any other name is refused, or, while the legacy engine is
 // shown, keeps the rule_engine fallback that engine reads.
-private Map _setVariableValueLeg(name, value) {
+private Map _setVariableValueLeg(String name, value, given) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
         mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
@@ -1438,10 +1449,10 @@ private Map _setVariableValueLeg(name, value) {
                 error: "hub_set_variable: could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}",
                 note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
     }
-    if (hubVar != null) return _setHubVariableValue(name.toString(), hubVar, value)
+    if (hubVar != null) return _setHubVariableValue(name, hubVar, value)
     if (!_legacyEngineShown()) {
         // A running legacy rule reads a hub variable before its own of the same name, so creating one would freeze what it reads.
-        boolean usedByRule = state.ruleVariables?.containsKey(name.toString())
+        boolean usedByRule = state.ruleVariables?.containsKey(name)
         throw new IllegalArgumentException("Hub variable not found: ${name}. ${usedByRule ? 'Nothing was changed.' : 'Create it with hub_create_variable.'}")
     }
     try {
@@ -1451,6 +1462,7 @@ private Map _setVariableValueLeg(name, value) {
     } catch (Exception e) {
         mcpLog("debug", "hub-vars", "setGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
     }
+    name = _ruleVarKey(given, name)
     if (!state.ruleVariables) state.ruleVariables = [:]
     state.ruleVariables.put(name, value)
     return [success: true, name: name, value: value, source: "rule_engine"]
@@ -1581,6 +1593,8 @@ def toolDeleteHubVariable(args) {
         requireDestructiveConfirm(args?.confirm)
         def varName = args?.name?.toString()?.trim()
         if (!varName) throw new IllegalArgumentException("name is required")
+        // Before the hub lookup, so deleting a leftover 'x ' never deletes the hub variable x.
+        varName = _ruleVarKey(args.name, varName)
         def force = args?.force == true
 
         // Hub variables and rule_engine variables are separate stores: a hub variable is deleted through the
@@ -1791,7 +1805,7 @@ def _getAllToolDefinitions_partVariables() {
                 type: "object",
                 properties: [
                     type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "[[FLAT_TRIM]]Optional: only hub variables of this type.[[/FLAT_TRIM]]"],
-                    cursor: [type: "string", description: "Opt-in pagination cursor for the hubVariables list.[[FLAT_TRIM]] Omit for unbounded; pass \"\" for the first page, iterate nextCursor (page size 100).[[/FLAT_TRIM]]"]
+                    cursor: [type: "string", description: "Opt-in pagination cursor for the hubVariables list.[[FLAT_TRIM]] Omit for unbounded; pass \"\" for the first page, iterate nextCursor (at most 100 a page, fewer when values are long).[[/FLAT_TRIM]]"]
                 ]
             ]
         ],

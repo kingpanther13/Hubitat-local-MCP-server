@@ -318,6 +318,35 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         !page2.containsKey('nextCursor')
     }
 
+    @spock.lang.Unroll
+    def "hub_list_variables pages long values so that every page fits one response (useGateways=#useGateways)"() {
+        given: 'text at the 1024-character limit; a quote takes the most room once escaped'
+        settingsMap.useGateways = useGateways
+        settingsMap.enableRead = true
+        def allVars = (0..<100).collectEntries { i -> ["long_${i}".toString(), [name: "long_${i}".toString(), type: 'string', value: '"' * 1024, deviceId: null, attribute: null]] }
+        script.metaClass.getAllGlobalVars = { -> allVars }
+        hubGet.register('/hub2/variables') { params -> '{"variables":[]}' }
+
+        when:
+        List names = []
+        List pages = []
+        String cursor = ''
+        while (cursor != null && pages.size() < 100) {
+            def page = mcpDriver.parseInner(mcpDriver.callTool('hub_list_variables', [cursor: cursor]))
+            pages << page
+            names.addAll(page.hubVariables*.name ?: [])
+            cursor = page.nextCursor
+        }
+
+        then:
+        pages.size() > 1 && pages.size() < 100
+        pages.every { !it.responseTooLarge && it.totalHubVariables == 100 }
+        names == allVars.keySet().toList()
+
+        where:
+        useGateways << [true, false]
+    }
+
     def "hub_list_variables surfaces a hubVariablesError field when getAllGlobalVars throws (not silent)"() {
         // Pre-fix this exception was only logged at debug level; a caller couldn't
         // distinguish "no hub variables" from "hub API broke".
@@ -540,6 +569,116 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         varPosts*.body == [[name: 'weather_state', value: ' sunny ', expectedValue: 'rain']]
         result.value == ' sunny '
         result.source == 'hub'
+    }
+
+    // A Boolean hub variable 'flag' with no connector; every other name is not a hub variable.
+    private void stubFlagVar(Map extra = [:]) {
+        script.metaClass.getGlobalVar = { String n -> n == 'flag' ? [name: 'flag', type: 'boolean', value: false] + extra : null }
+        script.metaClass.setGlobalVar = { String n, Object v -> false }
+    }
+
+    def "hub_set_variable trims the name, so a trailing space writes the hub variable"() {
+        given:
+        stubFlagVar()
+        modelRows.flag = modelRow('flag', [type: 'boolean', value: 'false'])
+        stubHubVarsPage()
+
+        when:
+        def result = script.toolSetVariable([name: 'flag ', value: true])
+
+        then:
+        result.success == true
+        result.name == 'flag'
+        result.source == 'hub'
+        varPosts*.body == [[name: 'flag', value: 'true', expectedValue: 'false']]
+        stateMap.ruleVariables == null
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: hub_set_variable with a trailing-space name writes the hub variable (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        stubFlagVar()
+        modelRows.flag = modelRow('flag', [type: 'boolean', value: 'false'])
+        stubHubVarsPage()
+
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: ' flag ', value: true])
+
+        then:
+        !response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.source == 'hub'
+        inner.name == 'flag'
+        varPosts*.body == [[name: 'flag', value: 'true', expectedValue: 'false']]
+        stateMap.ruleVariables == null
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_get_variable trims the name"() {
+        given:
+        stubFlagVar()
+
+        when:
+        def result = script.toolGetVariable([name: 'flag '])
+
+        then:
+        result.name == 'flag'
+        result.source == 'hub'
+    }
+
+    def "a rule_engine variable stored with spaces is still read, set and deleted by its exact name"() {
+        given:
+        showLegacyEngine()
+        stubFlagVar()
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        stateMap.ruleVariables = [' counter ': 1, 'flag ': 'left over']
+
+        expect: 'get and set reach the spaced key and make no trimmed copy'
+        script.toolGetVariable([name: ' counter ']).with { [it.name, it.value, it.source] } == [' counter ', 1, 'rule_engine']
+        script.toolSetVariable([name: ' counter ', value: 2]).with { [it.success, it.name] } == [true, ' counter ']
+        stateMap.ruleVariables == [' counter ': 2, 'flag ': 'left over']
+
+        when: 'a leftover copy shares its trimmed name with a hub variable'
+        def read = script.toolGetVariable([name: 'flag '])
+        def deleted = script.toolDeleteHubVariable([name: 'flag ', confirm: true])
+
+        then: 'a read answers from the hub variable, and the delete removes only the leftover'
+        read.source == 'hub'
+        [deleted.success, deleted.name, deleted.source] == [true, 'flag ', 'rule_engine']
+        stateMap.ruleVariables == [' counter ': 2]
+        varPosts.isEmpty()
+    }
+
+    def "with the legacy engine hidden, a rule-engine variable stored with spaces does not shadow the hub variable"() {
+        given:
+        stubFlagVar()
+        enableWrite()
+        stateMap.ruleVariables = ['flag ': 'left over']
+        modelRows.flag = modelRow('flag', [type: 'boolean', value: 'false'])
+        stubHubVarsPage { path, body -> script.metaClass.getGlobalVar = { String n -> null } }
+
+        when:
+        def deleted = script.toolDeleteHubVariable([name: 'flag ', confirm: true])
+
+        then:
+        [deleted.success, deleted.name, deleted.source] == [true, 'flag', 'hub']
+        stateMap.ruleVariables == ['flag ': 'left over']
+    }
+
+    def "hub_set_variable newName is trimmed before the same-name check"() {
+        given:
+        stubFlagVar()
+
+        when:
+        script.toolSetVariable([name: 'flag', newName: 'flag '])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("newName is the variable's current name")
     }
 
     // -------- toolSetVariable Hub Mesh sharing --------

@@ -1260,7 +1260,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         given:
         seed('old', 'Number', 7)
         when:
-        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        def result = script.toolSetVariable([name: ' old', newName: 'new '])
         then:
         posts()*.body == [[name: 'old', newName: 'new']]
         posts()*.path == ['/hub2/variables/rename']

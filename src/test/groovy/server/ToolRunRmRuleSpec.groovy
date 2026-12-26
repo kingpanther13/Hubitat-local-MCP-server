@@ -376,6 +376,21 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         result.note == "Rule(s) 132 were not run because they are paused; resume them with action:'resume' first. A repeat of a succeeded id runs that rule's actions again."
     }
 
+    def "a batch note tells an inactive Visual Rule from a run whose answer was lost"() {
+        given:
+        rule(133, false, false)
+        appTypes[172] = 'Visual Rule Builder 2.0'
+        hubGet.register('/app/ruleBuilderJson/172') { params -> '{}' }
+        hubGet.register('/app/ruleBuilder20Json/172') { params -> JsonOutput.toJson([name: 'Porch', rulePaused: false, ruleJson: '', runtimeGraph: null, validationErrors: ['Rule JSON is empty']]) }
+
+        when:
+        def result = script.toolRunRmRule([ruleId: [172, 133], action: 'actions'])
+
+        then:
+        result.failedRuleIds == [172]
+        result.note == "Visual Rule(s) 172 were not run because they are not active; save a valid document with hub_set_visual_rule first. A repeat of a succeeded id runs that rule's actions again."
+    }
+
     def "a batch whose rules all ran names the rules whose paused state could not be read"() {
         given:
         rule(134, false, false)
@@ -392,7 +407,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         result.success == true
         clicks('runAction')*.body.id == ['134', '135', '136']
         result.results*.pausedUnread == [null, true, true]
-        result.note == "Rule(s) 135, 136: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule."
+        result.note == "Rule(s) 135, 136: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule, or hub_get_visual_rule for a Visual Rule."
     }
 
     def "a batch note keeps the paused-rule sentence and adds the unread-state one after it"() {
@@ -408,7 +423,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         result.failedRuleIds == [137]
         clicks('runAction')*.body.id == ['138']
         result.note.startsWith("Rule(s) 137 were not run because they are paused")
-        result.note.endsWith("Rule(s) 138: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule.")
+        result.note.endsWith("Rule(s) 138: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule, or hub_get_visual_rule for a Visual Rule.")
     }
 
     def "a batch note says a paused rule was not run and keeps the lost-run warning for a click that failed"() {
@@ -1344,6 +1359,36 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         hubGet.calls*.path.count { it == '/app/ruleBuilderRun/170' } == 1
         posts.isEmpty()
         rmUtils.calls.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "action=actions on a Visual Rule that is #label #outcome"() {
+        given: 'the hub answers success:true to every run request, whether or not the rule runs'
+        appTypes[172] = 'Visual Rule Builder 2.0'
+        hubGet.register('/app/ruleBuilderJson/172') { params -> '{}' }
+        hubGet.register('/app/ruleBuilder20Json/172') { params ->
+            if (state == null) throw new IOException('read timed out')
+            JsonOutput.toJson([name: 'Porch', rulePaused: false, ruleJson: '', validationErrors: []] + state)
+        }
+        hubGet.register('/app/ruleBuilderRun/172') { params -> '{"success":true}' }
+
+        when:
+        def result = script.toolRunRmRule([ruleId: 172, action: 'actions'])
+
+        then:
+        result.success == runs
+        result.dispatched == (runs ? null : false)
+        result.paused == (label == 'paused' ? true : null)
+        (result.error ?: result.note ?: '').contains(text)
+        hubGet.calls*.path.count { it == '/app/ruleBuilderRun/172' } == (runs ? 1 : 0)
+
+        where:
+        label                        | state                                                                                  | runs  | text
+        'paused'                     | [rulePaused: true, runtimeGraph: [:]]                                                  | false | 'is paused, and the hub does not run'
+        'never saved'                | [runtimeGraph: null, validationErrors: ['Rule JSON is empty']]                         | false | 'is not active (Rule JSON is empty)'
+        'active with a lost device'  | [runtimeGraph: [:], validationErrors: ["Node 'a1' references missing device '9'"]]     | true  | ''
+        'unreadable'                 | null                                                                                   | true  | 'could not be read (read timed out)'
+        outcome = runs ? 'is run' : 'is refused before the run request'
     }
 
     @spock.lang.Unroll

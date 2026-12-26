@@ -176,7 +176,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
 
         expect:
         served == script.hubBpsGuideKey('builtin_app_tools_crud')
-        script.executeTool('hub_clone_native_app', [sourceAppId: 42, confirm: true,
+        script.executeTool('hub_clone_native_app', [appId: 42, confirm: true,
                                                   bestPracticeKey: served]).stubbed == true
     }
 
