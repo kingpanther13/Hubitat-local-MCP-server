@@ -1155,7 +1155,7 @@ def toolSetModeManager(args) {
         // The hub stores any value, and then fails /modes/json when a mode's value is not a list of objects.
         def malformed = conditions?.findAll { k, v -> v != null && !(v instanceof List && v.every { it instanceof Map }) }?.keySet()
         if (malformed) {
-            throw new IllegalArgumentException("Each conditions value must be a list of objects ([] for none); not so for: ${malformed.join(', ')}. Nothing was changed.")
+            throw new IllegalArgumentException("Each conditions value must be a list of objects ([] or null for none); not so for: ${malformed.join(', ')}. Nothing was changed.")
         }
         def wire = [builtin: "builtIn", legacy: "legacy", app: "app", none: "none"].get(manager)
         if (manager && !wire) throw new IllegalArgumentException("manager must be one of builtIn, legacy, app, none")

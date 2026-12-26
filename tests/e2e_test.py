@@ -16416,6 +16416,9 @@ def updated() {}
         original_mode = before.get("currentMode") if isinstance(before, dict) else None
         original_mode_id = str(before.get("currentModeId")) if isinstance(before, dict) and before.get("currentModeId") is not None else None
         original_mgr = (before.get("modeManager") or {}).get("selected") if isinstance(before, dict) else None
+        # A mode that shares its name cannot be activated, so it could not be restored at the end.
+        assert original_mode_id and [m.get("name") for m in before.get("modes") or []].count(original_mode) == 1, \
+            f"the active mode could not be restored after this test: {before}"
         created_id = None
         mode_deleted = False
         conds = None
@@ -16475,17 +16478,16 @@ def updated() {}
             cur = cur_list.get("currentMode")
             assert cur == renamed2, f"currentMode did not reflect the activate (got {cur!r}, expected {renamed2!r})"
             assert str(cur_list.get("currentModeId")) == created_id, f"currentModeId did not reflect the activate: {cur_list.get('currentModeId')!r}"
-            if original_mode_id:
-                # restore by numeric id: the result is confirmed against the hub's active mode
-                _time.sleep(STEP)
-                back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode by id")
-                assert back.get("success") is True and back.get("newMode") == original_mode \
-                    and str(back.get("modeId")) == original_mode_id and back.get("previousMode") == renamed2, \
-                    f"activate by id did not restore the original mode: {back}"
-                _time.sleep(STEP)
-                again = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "activate the active mode")
-                assert again.get("success") is True and "already" in (again.get("note") or ""), \
-                    f"activating the active mode should send nothing: {again}"
+            # restore by numeric id: the result is confirmed against the hub's active mode
+            _time.sleep(STEP)
+            back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode by id")
+            assert back.get("success") is True and back.get("newMode") == original_mode \
+                and str(back.get("modeId")) == original_mode_id and back.get("previousMode") == renamed2, \
+                f"activate by id did not restore the original mode: {back}"
+            _time.sleep(STEP)
+            again = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "activate the active mode")
+            assert again.get("success") is True and "already" in (again.get("note") or ""), \
+                f"activating the active mode should send nothing: {again}"
 
             # PORTION 5 -- set_mode_manager: select manager AND set conditions in a SINGLE call
             _time.sleep(PORTION)
@@ -16570,11 +16572,12 @@ def updated() {}
                 except Exception as exc:
                     print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' failed: {exc}")
             # restore the original mode (the hub deletes a current mode too, and picks another by itself), then sweep any leftover BAT mode
-            if original_mode:
-                try:
-                    _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode (finally)")
-                except Exception:
-                    pass
+            try:
+                back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode (finally)")
+                if back.get("success") is not True:
+                    print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {back}")
+            except Exception as exc:
+                print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {exc}")
             for nm in (renamed2, renamed, mode_name) if not mode_deleted else ():
                 try:
                     dl = _mode_call("hub_manage_mode", {"action": "delete", "mode": nm, "confirm": True}, f"cleanup delete {nm}")
