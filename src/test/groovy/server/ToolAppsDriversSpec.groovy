@@ -1591,9 +1591,10 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         def result = script.toolGetItemBackup([backupKey: 'app_missing'])
 
         then:
+        result.success == false
         result.error.contains("'app_missing'")
-        result.availableBackups.contains('app_1')
-        result.hint.contains('hub_list_backups')
+        !result.containsKey('availableBackups')
+        result.note.contains('hub_list_backups')
     }
 
     @spock.lang.Unroll
@@ -1610,11 +1611,12 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
         then:
         response.error == null
-        !response.result.isError
+        response.result.isError == true
         def inner = mcpDriver.parseInner(response)
+        inner.success == false
         inner.error.contains("'app_missing'")
-        inner.availableBackups.contains('app_1')
-        inner.hint.contains('hub_list_backups')
+        !inner.containsKey('availableBackups')
+        inner.note.contains('hub_list_backups')
 
         where:
         useGateways << [true, false]
@@ -1688,9 +1690,10 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         def result = script.toolGetItemBackup([backupKey: 'app_6'])
 
         then:
+        result.success == false
         result.error.contains("'mcp-backup-app-6.groovy'")
         result.backupKey == 'app_6'
-        result.suggestion.contains('File Manager')
+        result.note.contains('File Manager')
     }
 
     @spock.lang.Unroll
@@ -1708,11 +1711,12 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
         then:
         response.error == null
-        !response.result.isError
+        response.result.isError == true
         def inner = mcpDriver.parseInner(response)
+        inner.success == false
         inner.error.contains("'mcp-backup-app-6.groovy'")
         inner.backupKey == 'app_6'
-        inner.suggestion.contains('File Manager')
+        inner.note.contains('File Manager')
 
         where:
         useGateways << [true, false]
@@ -1735,6 +1739,22 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.source == null
         result.message.contains('60001')
         result.manualDownload.contains('mcp-backup-driver-9.groovy')
+    }
+
+    def "hub_get_backup measures a quote-heavy source as it is sent, so the download link survives"() {
+        given: 'under 60000 characters, but every quote grows each time the response is escaped'
+        backupIndex = ['rm-rule_5_1': [type: 'rm-rule', id: '5', fileName: 'mcp-rm-backup-5.json', timestamp: 1_234_000_000_000L, sourceLength: 0]]
+        script.metaClass.downloadHubFile = { String fileName -> ('"a":1,' * 9000).getBytes('UTF-8') }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_backup', [backupKey: 'rm-rule_5_1'])
+
+        then:
+        def inner = mcpDriver.parseInner(response)
+        !inner.containsKey('responseTooLarge')
+        inner.sourceTooLargeForResponse == true
+        !inner.containsKey('source')
+        inner.manualDownload.contains('mcp-rm-backup-5.json')
     }
 
     @spock.lang.Unroll
@@ -1764,10 +1784,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_backup library-type uses hub_update_library restore path, not hub_restore_backup"() {
+    def "hub_get_backup library-type points its restore at hub_restore_backup"() {
         given:
-        // Library backups cannot go through hub_restore_backup -- that tool only handles
-        // apps and drivers. The howToRestore text must point to hub_update_library.
         backupIndex = [
             'library_42': [type: 'library', id: '42', fileName: 'mcp-backup-library-42.groovy',
                            version: 3, timestamp: 1_234_000_000_000L, sourceLength: 50]
@@ -1787,17 +1805,14 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.source == 'library(name:"Foo")'
         result.directDownload.contains('mcp-backup-library-42.groovy')
 
-        and: 'restore path names hub_update_library as the action; hub_restore_backup mentioned only as not applicable'
-        result.howToRestore.contains('hub_update_library')
-        result.howToRestore.contains('cannot be restored via hub_restore_backup')
-
-        and: 'restore path includes the correct library ID and file reference'
-        result.howToRestore.contains("libraryId='42'")
-        result.howToRestore.contains("sourceFile='mcp-backup-library-42.groovy'")
+        and: 'restore path names hub_restore_backup with this key, and the manual route the library ID'
+        result.howToRestore.contains("hub_restore_backup' with backupKey='library_42'")
+        !result.howToRestore.contains('cannot be restored')
+        result.howToRestore.contains('library ID 42')
     }
 
     @spock.lang.Unroll
-    def "hub_get_backup via dispatch library-type uses hub_update_library restore path (useGateways=#useGateways)"() {
+    def "hub_get_backup via dispatch library-type points its restore at hub_restore_backup (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         backupIndex = [
@@ -1821,10 +1836,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         inner.version == 3
         inner.source == 'library(name:"Foo")'
         inner.directDownload.contains('mcp-backup-library-42.groovy')
-        inner.howToRestore.contains('hub_update_library')
-        inner.howToRestore.contains('cannot be restored via hub_restore_backup')
-        inner.howToRestore.contains("libraryId='42'")
-        inner.howToRestore.contains("sourceFile='mcp-backup-library-42.groovy'")
+        inner.howToRestore.contains("hub_restore_backup' with backupKey='library_42'")
+        !inner.howToRestore.contains('cannot be restored')
 
         where:
         useGateways << [true, false]

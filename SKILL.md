@@ -128,7 +128,7 @@ Manage gateways (`hub_manage_*`, contain at least one write):
 | `hub_manage_variables` | 7 | Hub and rule engine variables (CRUD + connector + Hub Mesh variable share/link/unlink) |
 | `hub_manage_rooms` | 5 | Room CRUD (list, get, create, update name and devices, delete) |
 | `hub_manage_destructive_ops` | 4 | Hub reboot, shutdown, device deletion, and destructive ops by target via `hub_call_destructive_ops` (radio reset/wipe + firmware, network disconnect, cloud-controller disable/enable) (write) |
-| `hub_manage_backup` | 4 | Backup management — list code + whole-hub DB backups (+ auto-backup schedule), get code-backup source, restore (apps/drivers/rule snapshots), delete whole-hub DB backups (write) |
+| `hub_manage_backup` | 4 | Backup management — list code + whole-hub DB backups (+ auto-backup schedule), get code-backup source, restore (apps/drivers/libraries/rule snapshots), delete whole-hub DB backups (write) |
 | `hub_manage_code` | 10 | Install/update apps+drivers+libraries, install/delete/export HPM-style bundles (delete optionally with the code it delivered), delete item (app/driver/library) (write) |
 | `hub_manage_devices` | 10 | Device command/swap/replace/create/update (writes, incl. Hub Mesh device link/unlink) + list/get devices (with an optional attribute wait), events, Hub Mesh (reads) |
 | `hub_manage_logs` | 3 | Logs page and MCP log read, delete (MCP log clear or one scheduled job), MCP log level |
@@ -308,10 +308,10 @@ Exception: `toolCreateHubBackup` checks `confirm` directly without requiring a p
 
 **Item Backup Tools** (3 tools — reads available under the Read master, restore under the Write master):
 - `hub_list_backups` — lists all backups with metadata (type, id, version, age, size) and direct download URLs
-- `hub_get_backup` — retrieves full source code from a backup via `downloadHubFile()` by key (e.g., `app_123`); returns source inline for files ≤60KB, otherwise provides download URL
-- `hub_restore_backup` — reads backup via `downloadHubFile()` and writes the source through the hub's save endpoint directly (requires the Write master); for app/driver restores, first captures the current source under a distinct pre-restore key (returned as `preRestoreBackup` / `undoHint`). A failed required capture aborts before saving. Only an already-matching retry may succeed without verified undo, with `undoAvailable=false` and a warning. Rule snapshots use their own replay path; library restores use `hub_update_library` with the saved source
-- Every tool response includes `howToRestore` and `manualRestore` instructions for user recovery without MCP
-- All operations are fully local — no cloud involvement
+- `hub_get_backup` — retrieves full source code from a backup via `downloadHubFile()` by key (e.g., `app_123`); returns source inline up to 60,000 characters when the escaped result fits the response limit, otherwise a download URL
+- `hub_restore_backup` — reads backup via `downloadHubFile()` and writes the source through the hub's save endpoint directly (requires the Write master); for app/driver/library restores, first captures the current source under a distinct pre-restore key (returned as `preRestoreBackup` / `undoHint`). A failed required capture aborts before saving. Only an already-matching retry may succeed without verified undo, with `undoAvailable=false` and a warning. Libraries are saved through `/library/saveOrUpdateJson`. Rule snapshots use their own replay path
+- `hub_list_backups` and `hub_get_backup` results say how to restore, with and without MCP
+- Code and rule backups stay on the hub; only the whole-hub scopes reach the Hubitat cloud or a `backupUrl`
 
 **File Manager Tools** (4 tools):
 - `hub_list_files` — lists files via `/hub/fileManager/json` internal API endpoint (size and date as numbers, free space, backup inclusion, one `downloadUrlBase`), optionally narrowed by a `filter` name substring or a `folder` (letters, digits, underscore and hyphen; no spaces or dots: the hub cannot create or list such a folder); available under the Read master

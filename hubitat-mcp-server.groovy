@@ -3050,7 +3050,7 @@ def handleToolsCall(msg) {
                     }
                 } else {
                     _mrtrValidateAccess(toolName, reactiveToolName, args, true)
-                    if (leafName == "hub_create_backup") _requireCreateBackupConfirm(leafArgs)
+                    if (leafName == "hub_create_backup") _validateCreateBackupArgs(leafArgs)
                 }
                 Map audit = write ? _writeAuditContext(msg, toolName, reactiveToolName, args, "modern") : null
                 def reservation = _mrtrReserve(toolName, reactiveToolName, binding, !write,
@@ -3454,7 +3454,7 @@ private Map _writeOutcome(result) {
                 : [outcome: "partial", error: "paused with remaining work in the result"]
         }
         if (r.partial == true) return [outcome: "partial", error: _writeOutcomeCode(r, "some items did not apply")]
-        if (r.outcomeUnknown == true) return [outcome: "unknown", error: _writeOutcomeCode(r, "the hub did not confirm the write")]
+        if (r.outcomeUnknown == true || r.outcome?.toString() == "unknown") return [outcome: "unknown", error: _writeOutcomeCode(r, "the hub did not confirm the write")]
         if (_isFailureResult(r)) {
             // A failure that lists applied work changed the hub before it failed.
             boolean appliedSome = r.applied instanceof List && !r.applied.isEmpty()
@@ -3571,8 +3571,8 @@ def _mrtrInRequestTools() {
     }.call(null)
 }
 
-// Also in its request: an app delete, which can target this server, and every restore but a rule
-// snapshot's (an app code restore can target this server, a hub database restore reboots the hub).
+// Also in its request: an app delete or app code restore, which can target this server, and a hub
+// database restore, which reboots the hub.
 private boolean _mrtrRunsInRequest(leaf, leafArgs) {
     return { wrapped ->
         String name = leaf?.toString()
@@ -3581,7 +3581,7 @@ private boolean _mrtrRunsInRequest(leaf, leafArgs) {
         if (name == "hub_delete_item") return a.type?.toString() == "app"
         if (name == "hub_restore_backup") {
             return !((a.scope == null || a.scope.toString() == "source") &&
-                (a.backupKey?.toString()?.startsWith("rm-rule_") || a.containsKey('sourceFile')))
+                (a.containsKey('sourceFile') || a.backupKey?.toString() ==~ /(rm-rule|(prerestore_)?(driver|library))_.*/))
         }
         return false
     }.call(null) as boolean
@@ -5975,7 +5975,7 @@ def getGatewayConfig() {
                     hub_get_source: "Get app/driver/library Groovy source with its version, read in chunks. Built-in apps and drivers have none. Args: type (app|driver|library), id, offset?, length?",
                     hub_list_libraries: "List installed Groovy libraries (id, name, namespace, version, usedByAppTypes, usedByDeviceTypes). Pair with hub_get_source(type='library', id) to read source. Args: cursor?",
                     hub_list_bundles: "List installed code bundles (the Bundle-Manager containers HPM delivers code in; distinct from Libraries Code). Returns id, name, namespace, sourceUrl, the code ids it stored (codeIds) and a contains summary of their names. Find a bundle id for hub_delete_bundle/hub_export_bundle. Args: cursor?",
-                    hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
+                    hub_list_backups: "List backups. scope=source (code and rule backups) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
                     hub_get_backup: "Get source from a backup. Args: backupKey",
                     hub_get_app_config: "Read an installed app's configuration page (sections, inputs, current values), its form controls and the pages it links to (page.hrefs). Works for Rule Machine, Room Lighting, Basic Rules, HPM, etc. includeStatus adds the app's state, subscriptions and scheduled jobs. Args: appId, pageName?, includeSettings?, includeStatus?, summary?",
                     hub_list_hpm_packages: "List all HPM-tracked packages (name, version, beta flag, apps, drivers, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
@@ -5996,10 +5996,10 @@ def getGatewayConfig() {
                 description: "Hub-database backup management plus source-code backup restore: list/restore/delete local + cloud whole-hub backups, restore an uploaded external backup, and restore source-code backups. Creating a backup and setting the automatic-backup schedule is the core hub_create_backup tool (kept top-level as the pre-flight for destructive ops); hub_list_backups (hub scopes) reports the current schedule. Hub-DB restore/delete are destructive — a hub-DB restore REBOOTS the hub — and need confirm + a recent backup. The read tools (hub_list_backups/hub_get_backup) are also in hub_read_apps_code.",
                 tools: ["hub_list_backups", "hub_get_backup", "hub_restore_backup", "hub_delete_backup"],
                 summaries: [
-                    hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
+                    hub_list_backups: "List backups. scope=source (code and rule backups) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
                     hub_get_backup: "Get source from a code backup. Args: backupKey",
-                    hub_restore_backup: "Restore a code/rule backup (scope=source + backupKey), an edited rule snapshot (scope=source + sourceFile), or the whole hub DB (hub_local + fileName | hub_cloud + cloudBackupPassword | hub_uploaded + backupUrl -- REBOOTS). Args: scope?, backupKey?/sourceFile?/fileName?/cloudBackupPassword?/backupUrl?, fullRestore?, confirm",
-                    hub_delete_backup: "Delete a whole-hub DB backup. Args: location (local|cloud), fileName?/path?, confirm"
+                    hub_restore_backup: "Restore an app/driver/library/rule backup (scope=source + backupKey), an edited rule snapshot (scope=source + sourceFile), or the whole hub DB (hub_local + fileName | hub_cloud + path, cloudBackupPassword if set | hub_uploaded + backupUrl -- REBOOTS). Args: scope?, backupKey?/sourceFile?/fileName?/cloudBackupPassword?/backupUrl?, fullRestore?, confirm",
+                    hub_delete_backup: "Delete a whole-hub DB backup. Args: scope (hub_local|hub_cloud), fileName?/path?, confirm"
                 ],
                 searchHints: [
                     hub_list_backups: "list show backups code source whole hub database local cloud full backup restore points schedule frequency automatic daily time when backups run network share smb nas",
@@ -8794,7 +8794,8 @@ def hubInternalPostJson(String path, String jsonBody, int timeout = 420, boolean
 
 // Binary read of a hub admin endpoint (backup archives): the body stays raw bytes. With method POST,
 // formBody is sent form-encoded. Anything but a non-empty byte body (a JSON, text or HTML answer)
-// comes back as `error` with no bytes. A non-2xx throws with the status and the hub's own message.
+// comes back as `error` with no bytes, and so does an archive the hub declares over 16 MB, which is not
+// read (`oversize`). A non-2xx throws with the status and the hub's own message.
 def hubInternalBytes(String method, String path, Map query = null, Map formBody = null, int timeout = 300, boolean isRetry = false) {
     def params = [uri: hubBaseUri(), path: path, timeout: timeout, textParser: false, ignoreSSLIssues: true]
     if (query) params.query = query
@@ -8810,6 +8811,12 @@ def hubInternalBytes(String method, String path, Map query = null, Map formBody 
         def d = resp?.data
         if (d instanceof Map) { out.error = (d.message ?: d.error ?: groovy.json.JsonOutput.toJson(d)).toString().take(300); return }
         if (d instanceof CharSequence) { out.error = d.toString().take(300); return }
+        def declared = resp?.headers?.'Content-Length'?.toString()
+        if (declared?.isLong() && declared.toLong() > 16L * 1024 * 1024) {
+            out.oversize = true
+            out.error = "it is ${_mbText(declared.toLong())}, over the 16 MB in-app limit".toString()
+            return
+        }
         byte[] raw = _bodyBytes(d)
         if (raw != null && raw.length > 0) out.bytes = raw
         else out.error = "the hub sent no archive (${_typeName(d)} body)".toString()
@@ -9078,31 +9085,20 @@ def _latestLocalHubBackupEpoch(String kind = "any") {
             return null
         }
         Long newest = null
-        parsed.each { entry ->
-            if (kind != "any" && entry instanceof Map && ((entry.fullBackup == true) != (kind == "full"))) return
+        def ofKind = parsed.findAll { !(kind != "any" && it instanceof Map && ((it.fullBackup == true) != (kind == "full"))) }
+        ofKind.each { entry ->
             def ts = (entry instanceof Map) ? entry.createTimeOrig?.toString() : null
             if (!ts) return
             Long epoch = null
-            // createTimeOrig carries an explicit numeric offset ("2026-04-23T07:01:24+0000");
-            // the offset-less shape is tolerated as UTC in case a firmware drops the suffix.
-            // (If such a firmware emitted LOCAL time instead, a non-UTC hub would mis-age the
-            // backup by its offset -- accepted for a defensive path no real hub exercises.)
-            try { epoch = Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", ts).time }
-            catch (Exception ignored) {
-                try {
-                    def sdf = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss")
-                    sdf.setTimeZone(TimeZone.getTimeZone("UTC"))
-                    sdf.setLenient(false)
-                    epoch = sdf.parse(ts).time
-                } catch (Exception ignored2) { }
-            }
+            // The hub sends an explicit offset, e.g. "2026-04-23T07:01:24+0000".
+            try { epoch = Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", ts).time } catch (Exception ignored) { }
             if (epoch != null && (newest == null || epoch > newest)) newest = epoch
         }
-        if (newest == null && !parsed.isEmpty()) {
+        if (newest == null && !ofKind.isEmpty()) {
             // Backups exist but no createTimeOrig parsed -- a firmware format drift would
             // silently re-break issue #361 (fallback dead, gate refusing beside real backups),
             // so this one is loud.
-            mcpLog("warn", "hub-admin", "local backup list has ${parsed.size()} entries but no parseable createTimeOrig -- backup-gate fallback is blind (timestamp format drift?)")
+            mcpLog("warn", "hub-admin", "local backup list has ${ofKind.size()} entries but no parseable createTimeOrig -- backup-gate fallback is blind (timestamp format drift?)")
         }
         return newest
     } catch (Exception e) {
@@ -9132,7 +9128,10 @@ Map backupLibrarySource(String libraryId) {
 // protectedKeys are backup keys retention must not evict while this one is published (backups an
 // operation still depends on); fetched is the [source, version] _readItemBackupSource already read.
 Map _backupCodeItem(String type, String id, Collection protectedKeys, Map fetched) {
-    return _withBackupLock("backup ${type} ${id}") { _backupItemSourceLocked(type, id, protectedKeys, fetched) }
+    // Read before the lock, with few frames on the stack: see _liveCodeForRestore.
+    Map src = fetched
+    if (src == null && !_isReusableItemBackup(_itemBackupManifest().get("${type}_${id}".toString()))) src = _readItemBackupSource(type, id)
+    return _withBackupLock("backup ${type} ${id}") { _backupItemSourceLocked(type, id, protectedKeys, src) }
 }
 
 private Map _backupItemSourceLocked(String type, String id, Collection protectedKeys, Map fetched) {
@@ -9349,8 +9348,6 @@ private Map _rebuildItemBackupIndex() {
         def rule = name =~ /^mcp-rm-backup-(\d+)-((\d{8}-\d{6}-\d{3})${uuid})\.json$/
         if (code.matches()) {
             List g = code[0] as List
-            // Library restores go through hub_update_library and take no pre-restore copy.
-            if (g[1] == "prerestore" && g[2] == "library") return
             String base = (g[1] == "prerestore" ? "prerestore_" : "") + "${g[2]}_${g[3]}"
             if (f.size == null) unsized++
             found << [base: base, entry: [type: g[2], id: g[3].toString(), fileName: name, timestamp: listedAt ?: 0L,
@@ -11960,7 +11957,7 @@ def _guideSectionForTool(toolName) {
     if (t == 'hub_manage_virtual_device') return 'virtual_devices'
     if (t in ['hub_create_dashboard', 'hub_update_dashboard', 'hub_delete_dashboard']) return 'dashboards'
     if (t in ['hub_create_room', 'hub_update_room']) return 'rooms'
-    if (t in ['hub_create_backup', 'hub_restore_backup']) return 'backup'
+    if (t in ['hub_create_backup', 'hub_delete_backup', 'hub_restore_backup']) return 'backup'
     if (t in ['hub_install_bundle', 'hub_delete_bundle', 'hub_export_bundle']) return 'bundles'
     if (t in ['hub_write_file', 'hub_delete_file']) return 'file_manager'
     if (t in ['hub_call_zwave', 'hub_set_zwave', 'hub_call_zigbee', 'hub_set_zigbee',
@@ -12061,6 +12058,7 @@ and (if needed) toggle the gate off.
 
 If you are calling one of these tools, you must read its section for that section's key:
 - hub_create_backup -> backup
+- hub_delete_backup -> backup
 - hub_restore_backup -> backup
 - hub_clone_native_app -> builtin_app_tools_crud
 - hub_delete_native_app -> builtin_app_tools_crud
@@ -12347,7 +12345,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **After a reboot, and the self-deploy record:**
 - Right after a reboot the hub can take a few minutes to answer its internal reads: `model` may be null, readings such as `freeMemoryKB` missing or "unavailable", and the first call may fail. When `uptimeSeconds` is under about 300, wait and read again.
-- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `status: "saving"` means the compile is still running, and `assumed: true` that the hub's answer was lost, so `success` is inferred until `confirmedVersion` appears or the source is read back. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
+- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `outcome: "unknown"` (hub_restore_backup only) means the save was not confirmed (no answer, a server error or an unreadable one), so read the source back; `status: "saving"` means the compile is still running, and `assumed: true` that `success` is inferred: for an update until `confirmedVersion` appears, for a restore until you read the source back. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
 
 **Always returned (regardless of the flags below):**
 - `platformUpdate` — the pending hub FIRMWARE/platform update (see the hub_update_firmware entry above, which installs it). On firmware 2.5.2.129 and later, which dropped the pending-update flag, `available` comes from the hub's PLATFORM_UPDATE_AVAILABLE alert, or from the platform's latest-version check when that alert is absent or dismissed (true only when that version is newer than the running one); it is null when the hub data is unreadable or neither answers.
@@ -12746,7 +12744,7 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
         backup: '''## Backup System
 
 ### Hub Backups
-- hub_create_backup creates a hub database backup, or a full local backup with full=true
+- hub_create_backup creates a hub database backup, a full local backup with full=true, or a cloud backup with cloud=true
 - A hub backup within 24 hours is required by the destructive/confirm-tier write tools (ordinary writes need only the Write master); the gate accepts this app's own record OR any backup in the hub's local backup list (scheduled/UI backups count)
 - hub_create_backup itself is exempt from the prior-backup requirement (it IS the backup)
 
@@ -12762,7 +12760,7 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 - Where each response says it:
   - Rule Machine writes and deletes: the `backup` object carries `retentionNote`, and the restoreHint ends with that note.
   - hub_delete_item / library deletes: `backupRetentionNote`; the restoreHint ends with the note.
-  - hub_restore_backup (app/driver source): `backupRetentionNote` accompanies the `preRestoreBackup` undo entry; the `undoHint` ends with the note.
+  - hub_restore_backup (app/driver/library source): `backupRetentionNote` accompanies the `preRestoreBackup` undo entry; the `undoHint` ends with the note.
   - hub_write_file / hub_delete_file: `backupRetention: "copies"` and `backupRetentionNote` for the `<name>_backup_<ts>` copy.
   - hub_list_backups: `storageBudget` (`usedBytes` / `limitBytes`, pending deletions excluded), `retentionPolicy`, and each entry's `sizeBytes`.
 - If the index file is missing, it is rebuilt from the File Manager listing, which also brings backup files left by older versions under retention. An index file that is listed but cannot be read is never rebuilt over: backup reads and backup-taking writes return `success: false` until it reads again. An index file that is not valid JSON is copied to `mcp-backup-index.corrupt-<time>.json` before the rebuild.
@@ -12777,36 +12775,44 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 [[/LEGACY]]
 ### hub_create_backup
 
-Also sets the hub's automatic-backup schedule. Pass a `schedule` object {hour 0-23, minute 0-59, localBackupFrequency, cloudBackupFrequency (days; enum 0,1,2,3,5,7,14,21,28; 0=off)}. `scheduleOnly=true` (with a schedule) sets the schedule only and creates no backup. Omitted schedule fields are read-merged (keep their current value). If cloud backup is or stays enabled you MUST pass `cloudBackupPassword` (the hub does not expose it for read-back), or pass `cloudBackupFrequency=0` to disable cloud backup -- otherwise the call is refused (a wholesale write would blank the password).
+Also sets the hub's automatic-backup schedule. Pass a `schedule` object {hour 0-23, minute 0-59, localBackupFrequency, cloudBackupFrequency (days; enum 0,1,2,3,5,7,14,21,28; 0=off), cloudBackupPassword}. An empty object, an unknown field or a bad value is refused before anything is sent. `scheduleOnly=true` (with a schedule) sets the schedule only and creates no backup. Omitted schedule fields are read-merged (keep their current value). `cloudBackupPassword` is optional: without it the stored password is kept, and a hub with none set stays without one; a blank one is refused. Remove a stored password in Settings > Backup and Restore. A schedule save the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: read the schedule with hub_list_backups(scope='hub_local') before retrying.
 
-- **`full=true`** creates a full local backup (firmware 2.5.2+, Full Local Backup subscription): a `.tar.gz` with the database, File Manager files up to 100 MiB, and the Zigbee and Z-Wave radio data. It is confirmed by a new `fullBackup:true` entry in the local list and stamps the 24h gate like a database backup. A hub without the feature (`hasFullLocalBackup:false` in the schedule block) is refused before anything is sent. A large file set can take longer than the ~60s confirmation window; the result then says so and the backup may still appear (a hub refusal is logged in the MCP log). `mock=true` with `full=true` stamps the gate without any backup, like a database mock.
-- **`networkBackup={enabled, networkPath, username, password}`** sets the network-share (SMB) copy the hub makes of each full backup. Omitted fields keep their value, the password included; the password is never returned. `enabled=true` with no share path (given or stored) is refused before anything, the schedule included, is changed. **`testNetworkBackup=true`** tests the share connection (after applying `networkBackup` when both are given). With `scheduleOnly=true` the call changes these settings without creating a backup.
-- **`cloudDownload={path, cloudBackupPassword, part?}`** copies a cloud backup into File Manager without creating a backup: `part='database'` (default) is the `.lzf` database, `part='files'` the File Manager archive. Send it alone, with confirm=true (it writes a file). The copy lands at `http://<HUB_IP>/local/cloud-backup-<part>-<time>.lzf` (`.tar.gz` for files); a reply that is not a backup (an error page or message) is refused, not saved. The copy is held in memory, so a cloud backup over 16 MB, or one the cloud list gives no size for, is refused before the download.
+A local backup, database or full, is waited for up to 150 seconds (57 for a 2025-11-25 client); after that the call returns `outcome: "unknown"` and the backup may still finish.
+
+- **`cloud=true`** runs "Back up to the cloud now" (the cloud backup subscription): the hub makes a backup and uploads it, and answers when the upload ends. Send it alone, with confirm=true (other options only as an explicit false). A hub whose schedule block says `hasCloudBackupEntitlements:false` is refused before anything is sent. A completed backup returns `success:true` with `parts` (database, zigbee, zwave, fileManager, upload: which parts the hub reports done); `degraded:true` with a `warning` means the hub finished with a problem it reported. A failed one returns the same `parts`. This call does not update this app's own 24h backup record. The upload can take several minutes. If the call's answer is lost, or it returns `outcome: "unknown"` (the hub never answered, or answered with a server error (HTTP 5xx) or something unreadable), check hub_list_backups(scope='hub_cloud') for the new entry before retrying.
+- **`full=true`** creates a full local backup (Full Local Backup subscription): a `.tar.gz` with the database, File Manager files up to 100 MiB, and the Zigbee and Z-Wave data of radios that are on. It succeeds once the hub has finished writing a new `fullBackup:true` entry in the local list, and stamps the 24h gate like a database backup. The hub keeps only the newest full backup made this way: a new one replaces the last (scheduled ones stay). A hub without the feature (`hasFullLocalBackup:false` in the schedule block) is refused before anything is sent. The hub lists the archive before it is complete, so after an `outcome: "unknown"` rely on the new entry only once its `size` stops changing (a hub refusal is logged in the MCP log). `mock=true` with `full=true` stamps the gate without any backup, like a database mock.
+- **`networkBackup={enabled, networkPath, username, password}`** sets the network-share (SMB) copy the hub makes of each full backup. Omitted fields keep their value, the password included; the password is never returned. A share save the hub does not confirm returns `outcome: "unknown"`, like a schedule save. `enabled=true` with no share path (given or stored) is refused before anything, the schedule included, is changed. **`testNetworkBackup=true`** tests the share connection (after applying `networkBackup` when both are given). With `scheduleOnly=true` the call changes these settings without creating a backup.
+- **`cloudDownload={path, cloudBackupPassword?, part?}`** (`path` from hub_list_backups(scope='hub_cloud'), the password only if the backup has one) copies a cloud backup into File Manager without creating a backup: `part='database'` (default) is the `.lzf` database, `part='files'` the File Manager archive. Send it alone, with confirm=true (it writes a file). The copy lands at `http://<HUB_IP>/local/cloud-backup-<part>-<time>.lzf` (`.tar.gz` for files); a reply that is not a backup (an error page or message) is refused, not saved. The copy is held in memory, so a part estimated at over 16 MB is refused before the download, as is a backup the cloud list gives no size for. The list gives only the total `size`, so the estimate is that total; for the `database` of this hub's own backup it is the largest local database backup when that is smaller. A hub with no local database backup listed can make one with hub_create_backup and retry.
 
 ### hub_list_backups
 
-`scope=source` (default) lists auto-created code backups, each with a `backupKey`. `scope=hub_local` / `hub_cloud` / `hub` / `all` return whole-hub DB backups under `hubLocalBackups` / `hubCloudBackups`. A local backup's `name` and a cloud backup's `path` feed hub_restore_backup and hub_delete_backup. Local entries carry `size`, `platformVersion` and `fullBackup`; a full backup (`fullBackup:true`, a .tar.gz that also holds File Manager files and the radio data flagged by `hasZigbee` / `hasZWave`) restores through hub_restore_backup's full-restore flow (`fullRestore`).
+`scope=source` (default) lists auto-created code and rule backups, each with a `backupKey`. `scope=hub_local` / `hub_cloud` / `hub` / `all` return whole-hub DB backups under `hubLocalBackups` / `hubCloudBackups`. A local backup's `name` and a cloud backup's `path` feed hub_restore_backup and hub_delete_backup. The cloud list covers every hub on the account: `thisHub:true` marks this hub's own backups (absent when the hub's id cannot be read), so filter on it before choosing "the latest". Cloud entries also carry `size` (database and files together). Local entries carry `size`, `platformVersion` and `fullBackup`; a full backup (`fullBackup:true`, a .tar.gz that also holds File Manager files and the radio data flagged by `hasZigbee` / `hasZWave`) restores through hub_restore_backup's full-restore flow (`fullRestore`).
 
-The hub scopes (`hub_local` / `hub_cloud` / `hub` / `all`) also return the current automatic-backup `schedule` block: `localBackupFrequency` and `cloudBackupFrequency` (both in DAYS, 0=off), the daily `hour`/`minute`, the `localBackupEnabled`/`cloudBackupEnabled` convenience flags, the `hasCloudBackupEntitlements`/`hasCloudRestoreEntitlements` cloud flags, and on firmware 2.5.2 `hasFullLocalBackup`, `fullLocalBackupSupported`, `fileManagerBackupExcludedCount` (files left out of full backups by the 100 MiB limit), `lastCloudBackupMessage`, `lastNetworkBackupMessage`, `zwaveJsEnabled`, `zigbeeDisabled` and `zwaveDisabled`. They also return `networkBackup` `{enabled, networkPath, username, passwordSet}` (`{available: false}` on a hub without the Full Local Backup subscription, which the share settings come with). No password is **ever** returned. A failed schedule read is reported under `hubBackupErrors` with `partial:true` rather than failing the listing; a failed share read is an `error` inside `networkBackup` only. To CHANGE them, call hub_create_backup with a `schedule` or `networkBackup` object.
+The hub scopes (`hub_local` / `hub_cloud` / `hub` / `all`) also return the current automatic-backup `schedule` block: `localBackupFrequency` and `cloudBackupFrequency` (both in DAYS, 0=off), the daily `hour`/`minute`, the `localBackupEnabled`/`cloudBackupEnabled` convenience flags, the `hasCloudBackupEntitlements`/`hasCloudRestoreEntitlements` cloud flags, `hasFullLocalBackup`, `fullLocalBackupSupported`, `fileManagerBackupExcludedCount` (files left out of full backups by the 100 MiB limit), `lastCloudBackupMessage`, `lastNetworkBackupMessage`, `zwaveJsEnabled`, `zigbeeDisabled` and `zwaveDisabled`. They also return `networkBackup` `{enabled, networkPath, username, passwordSet}` (`{available: false}` on a hub without the Full Local Backup subscription, which the share settings come with). No password is **ever** returned. A failed schedule read is reported under `hubBackupErrors` with `partial:true` rather than failing the listing; a failed share read is an `error` inside `networkBackup` only. To CHANGE them, call hub_create_backup with a `schedule` or `networkBackup` object.
 
 ### hub_get_backup
 
-Reads the saved source from one backup -- use it to inspect or diff a prior version before restoring (to re-apply, use hub_restore_backup, not this tool). Large sources are omitted from the response (`sourceTooLargeForResponse=true`) with a File Manager download link instead.
+Reads the saved source from one backup -- use it to inspect or diff a prior version before restoring (to re-apply, use hub_restore_backup, not this tool). Large sources are omitted from the response (`sourceTooLargeForResponse=true`) with a File Manager download link instead. An unknown backupKey, an unrecoverable pending deletion or an unreadable file returns `success:false`.
+
+### hub_delete_backup
+
+`scope=hub_local` deletes a local whole-hub backup by `fileName` (its `name` in hub_list_backups); `scope=hub_cloud` deletes a cloud backup by `path`, another hub's too, so check `thisHub`. The hub's cloud list can still show a deleted backup for about five minutes. A name the hub's list does not have is refused with that reason. A delete the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: check hub_list_backups with the same `scope` before retrying, after those five minutes for a cloud backup. Destructive: Write master, confirm=true and a backup within 24 hours.
 
 ### hub_restore_backup
 
-- `scope=source` (default) -- restore an app/driver/rule by `backupKey` (for deleted code use hub_create_*; deleted rules DO recreate).
-- App/driver source restores report `undoAvailable=true` only after verifying the pre-restore file. Use the returned `preRestoreBackup` handle to undo. A failed required pre-restore capture aborts before saving the source. Only a retry whose live source already matches the target backup may succeed without verified undo, with `undoAvailable=false` and a warning; do not rely on an older undo record for that restore.
+- `scope=source` (default) -- restore an app/driver/library/rule by `backupKey` (for deleted code use hub_create_*; deleted rules DO recreate).
+- App/driver/library source restores save over the version read with the undo capture; if the item changed in between, the hub refuses the save and nothing is restored. They report `undoAvailable=true` only after verifying the pre-restore file. Use the returned `preRestoreBackup` handle to undo. A save the hub does not confirm returns `outcome: "unknown"` with that handle: check the live source before retrying. A failed required pre-restore capture aborts before saving the source. Only a retry whose live source already matches the target backup may succeed without verified undo, with `undoAvailable=false` and a warning; do not rely on an older undo record for that restore.
 - Native rule restore requires confirmed absence from the app inventory before recreating an unreadable rule. If the config read fails and absence cannot be confirmed, inspect the rule/inventory and retry when readable.
 - Native rule snapshots made before hub_set_rule edits contain the complete native state and typed settings. Restoring one to its existing rule keeps the rule ID and rebuilds deleted rows, expressions and variables, then runs the native lifecycle and verifies the recovered configuration. The restore first saves an undo snapshot; capture or validation failure stops before changing the rule.
 - To restore an edited copy, read the backup with hub_get_backup (or hub_read_file for its full JSON), save a separate unindexed File Manager JSON file with hub_write_file, then pass `sourceFile` instead of `backupKey`. This accepts complete `native-rule-edit-v1` snapshots for their existing original rule; `preserveRuleId` must be true or omitted. Already indexed files require their `backupKey`. The copy is read without changing or indexing it. No device substitution is performed: the caller edits the nativeExport payload and keeps its device references, typed settings and compiled configuration consistent. Target identity, referenced devices, structure and recovered state still undergo native verification. A missing device refuses restoration before mutation; inspect the saved configuration and fix the copy or edit the existing rule.
 - Older snapshots use their original restore path. A settings-only replay cannot reconstruct missing actions or triggers; inspect partial results and missing rows. Do not treat a successful settings write as proof of full recovery.
 - A deleted rule cannot retain its old ID. Native import creates a new rule from an available export; `preserveRuleId:false` also explicitly selects replacement. Check the returned `ruleId` and update references when it changes. Missing devices or an unusable export can prevent complete restoration.
+- A Rule Machine or classic-app restore names the path it used in `restoredVia`, also when that path failed, so read `success` first: `nativeStateReplay` (the complete native state, into the existing rule), `nativeImport` (a copy with a new ID; `alreadyRestored` means an earlier copy was found) or `settingsReplay` (saved settings only, in place or into a recreated app). A restore refused before a path is chosen, and a Visual Rule restore, do not return it.
 - A backup of a rule left unfinished (an expression ending in AND, an IF without END-IF) is refused while its rule exists, in place or as a replacement. A deleted rule is still recreated as it was from the backup's App Cloner export: `structuralIssues` lists what to repair with hub_set_rule(operation='update').
 
-- `scope=hub_local` (`fileName`) and `scope=hub_cloud` (`path` + `cloudBackupPassword`) -- restore the WHOLE hub DB and REBOOT the hub. A full local backup (`fullBackup:true`) never goes to the database restore: it runs the full-restore flow the web UI uses (the archive is read off the hub, uploaded to the full-restore endpoint, then restored).
+- `scope=hub_local` (`fileName`) and `scope=hub_cloud` (`path`, and `cloudBackupPassword` if the backup has one) -- restore the WHOLE hub DB and REBOOT the hub. A cloud backup listed with `thisHub:false` puts another hub's database on this one (a migration): use one only when the user asks for that. When a cloud or full restore fails but the hub reports parts of it as done, they are in `restoredParts`. A full local backup (`fullBackup:true`) never goes to the database restore: it runs the full-restore flow the web UI uses (the archive is read off the hub, uploaded to the full-restore endpoint, then restored).
 - `scope=hub_uploaded` -- fetch a backup from `backupUrl` and restore it (open-world). The fetched file decides the route: a `.tar.gz` full backup runs the full-restore flow, a `.lzf` database backup the database restore, and anything else is refused. `fullRestore` needs a full backup and is refused with a `.lzf` URL. The URL's size is read first with a one-byte range request (or the declared length of a host that ignores it): a backup over 16 MB (8 MB for a `.lzf` URL), or one whose size the host does not report, is refused before it is fetched. The URL may not point at this hub (loopback or its own address) except a File Manager file under `/local/<file name>` on the hub's web port (a percent-encoded name works), which is read through the File Manager with its listed size; it must use a host name or a dotted-quad IPv4 address. A size check that fails names its reason (an HTTP status, a DNS failure). A full local backup whose size the hub's list does not give is refused rather than downloaded.
-- `fullRestore={restoreZigbee, restoreZwave, restoreFiles, deleteExistingFiles, allowZwaveFirmwareMismatch}` (booleans, all default false) picks what a full restore brings back besides the database, for a full `hub_local` backup or a `hub_uploaded` archive; `scope=hub_cloud` restores the database only and refuses it. `deleteExistingFiles` needs `restoreFiles`. A restore request the hub never answers returns `outcome: "unknown"`: the hub may be rebooting into the restore, so check it before retrying. A Z-Wave firmware or Z-Wave stack mismatch between hub and backup is refused with the reason; `allowZwaveFirmwareMismatch=true` restores over a hub whose Z-Wave firmware is newer. Full archives over 16 MB are refused in-app before they are downloaded (the web UI takes up to 150 MB).''',
+- `fullRestore={restoreZigbee, restoreZwave, restoreFiles, deleteExistingFiles, allowZwaveFirmwareMismatch}` (booleans, all default false) picks what a full restore brings back besides the database, for a full `hub_local` backup or a `hub_uploaded` archive; `scope=hub_cloud` restores the database only and refuses it. `deleteExistingFiles` needs `restoreFiles`. A restore request the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: the hub may be rebooting into the restore, so check it before retrying. A Z-Wave firmware or Z-Wave stack mismatch between hub and backup is refused with the reason; `allowZwaveFirmwareMismatch=true` restores over a hub whose Z-Wave firmware is newer. Full archives over 16 MB are refused in-app before they are downloaded (the web UI takes up to 150 MB).''',
 
         file_manager: '''## File Manager
 

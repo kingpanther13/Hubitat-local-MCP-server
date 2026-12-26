@@ -222,12 +222,10 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         stateMap.lastBackupTimestamp == null      // a stale list entry must NOT stamp the gate
     }
 
-    def "the fallback parses an offset-less createTimeOrig as UTC and skips entries without one"() {
+    def "the fallback skips entries with a missing or unreadable createTimeOrig"() {
         given:
         settingsMap.enableWrite = true
-        // First entry has no createTimeOrig (skipped); the second is suffix-less -- the
-        // SimpleDateFormat UTC fallback must resolve it to the same epoch as the +0000 form.
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"junk.lzf"},{"name":"a.lzf","createTimeOrig":"2009-02-13T20:00:00"}]' }
+        hubGet.register('/hub2/localBackups') { params -> '[{"name":"junk.lzf"},{"name":"b.lzf","createTimeOrig":"soon"},{"name":"a.lzf","createTimeOrig":"2009-02-13T20:00:00+0000"}]' }
         script.metaClass._hubReboot = { boolean rebuild, boolean purge -> 'ok' }
 
         when:
@@ -235,7 +233,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
         then:
         result.success == true
-        stateMap.lastBackupTimestamp == 1234555200000L   // == the +0000 parse of the same instant
+        stateMap.lastBackupTimestamp == 1234555200000L
     }
 
     def "a malformed backup list leaves the gate closed"() {
@@ -253,11 +251,12 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
     // -------- toolCreateHubBackup (async trigger; never slurps the .lzf) --------
 
-    def "hub_create_backup triggers /hub/backupDB asynchronously and confirms via statusJson"() {
+    def "hub_create_backup triggers /hub/backupDB asynchronously and confirms from the hub's backup list"() {
         given:
         settingsMap.enableWrite = true
         asyncCalls.clear()
         hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":false}' }
+        hubGet.register('/hub2/localBackups') { params -> asyncCalls ? '[{"name":"new.lzf","createTimeOrig":"2009-02-13T23:31:00+0000"}]' : '[]' }
 
         when:
         def result = script.toolCreateHubBackup([confirm: true])
@@ -277,7 +276,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         asyncCalls.clear()
         stateMap.remove('lastBackupTimestamp')
-        // No statusJson registration -> hubInternalGet returns null -> never confirmed. An unverified
+        // Neither statusJson nor the backup list is readable here -> never confirmed. An unverified
         // backup must report failure and leave the 24h gate UNSTAMPED (else destructive ops could run
         // believing a recovery point exists when it may not -- a silent failure).
 
@@ -314,11 +313,12 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         settingsMap.enableDeveloperMode = false
 
         when:
-        script.toolCreateHubBackup([confirm: true, mock: true])
+        script.toolCreateHubBackup([confirm: true, mock: true, schedule: [hour: 3]])
 
-        then:
+        then: 'refused before the schedule is read or saved'
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('Developer Mode')
+        hubGet.calls.isEmpty()
     }
 
     def "hub_create_backup still requires confirm"() {

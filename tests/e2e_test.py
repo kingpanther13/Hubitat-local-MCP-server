@@ -2811,6 +2811,38 @@ class TestRunner:
                 f"a missing confirm must be a validation refusal: {exc}"
         else:
             raise AssertionError(f"hub_create_backup without confirm must be refused, got: {str(refused)[:300]}")
+        # Argument refusals fire before any hub call: a schedule or cloudDownload typo is named, and
+        # cloud=true runs alone and needs confirm. None of these sends anything or starts a cloud backup.
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"hourr": 3}, "scheduleOnly": True},
+                                  "Unknown schedule field(s): hourr")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"hour": 24}, "scheduleOnly": True},
+                                  "schedule.hour must be a whole number 0-23")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {
+            "path": "p", "cloudBackupPassword": "x", "parts": "zwave"}, "confirm": True},
+                                  "Unknown cloudDownload field(s): parts")
+        self._expect_tool_refusal("hub_create_backup", {"cloud": True, "full": True},
+                                  "cloud runs on its own")
+        self._expect_tool_refusal("hub_create_backup", {"cloud": "yes"}, "cloud must be true or false")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {}, "scheduleOnly": True},
+                                  "schedule must be an object with at least one of")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"localBackupFrequency": 4}, "scheduleOnly": True},
+                                  "schedule.localBackupFrequency must be one of")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"part": "files"}},
+                                  "cloudDownload needs a path")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {
+            "path": "p", "cloudBackupPassword": "x", "part": "zwave"}}, "cloudDownload.part must be 'database' or 'files'")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": "p"}, "cloudDownload must be an object")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"cloudBackupPassword": 5}, "scheduleOnly": True},
+                                  "schedule.cloudBackupPassword must be a string")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"cloudBackupPassword": " "}, "scheduleOnly": True},
+                                  "schedule.cloudBackupPassword is blank")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": ["p"]}, "confirm": True},
+                                  "cloudDownload path must be a string")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p"}},
+                                  "cloudDownload writes the backup to File Manager")
+        self._expect_tool_refusal("hub_create_backup", {"mockEpoch": 1}, "mockEpoch applies only with mock=true")
+        self._expect_tool_refusal("hub_create_backup", {"mock": True, "mockEpoch": "soon"}, "mockEpoch must be a whole number")
+        self._expect_tool_refusal("hub_create_backup", {"cloud": True}, "cloud=true uploads a new backup")
 
     def _get_rooms_catalog(self) -> dict:
         """The hub_read_rooms({}) gateway-catalog disclosure -- a deterministic static enumeration.
@@ -13609,6 +13641,10 @@ def updated() {}
 
             final_src = after["source"]
 
+            unknown = self.client.call_tool_failure("hub_manage_backup", {
+                "tool": "hub_restore_backup", "args": {"backupKey": f"{PREFIX}no_such_backup", "confirm": True}})
+            assert "Nothing was restored" in str(unknown.get("error")) and "availableBackups" not in unknown, \
+                f"restore of an unknown backupKey: {unknown}"
             print("    [PHASE] APP_CODE_RESTORE restore V1")
             # Restore the pre-update V1 backup and retain the current V2 source as undo.
             restored = self.client.call_tool("hub_manage_backup", {
@@ -13677,6 +13713,13 @@ def updated() {}
                 "tool": "hub_get_source", "args": {"type": "app", "id": code_app_id},
             })
             assert after_redo.get("source") == before["source"], f"redo restored different source: {after_redo}"
+            # The redo took over the first undo's key; the copy held during the save is gone once it landed.
+            new_undo = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_backup", "args": {"backupKey": pre_restore_key}})
+            assert new_undo.get("source") == final_src, f"redo left the wrong undo source: {new_undo}"
+            held = self.client.call_tool_failure("hub_read_apps_code", {
+                "tool": "hub_get_backup", "args": {"backupKey": f"{pre_restore_key}_earlier"}})
+            assert "No backup found" in str(held.get("error")), f"the held undo copy was left behind: {held}"
 
             print(f"    APP_CODE_RESTORE ok -- restore + retry preserved undo {pre_restore_key}; undo + redo matched exact source")
         finally:
@@ -13688,6 +13731,52 @@ def updated() {}
                     })
                 except Exception as exc:
                     print(f"  [WARN] app-code restore cleanup: delete code class {code_app_id} failed: {exc}")
+
+    @test("app_code_update")
+    def test_large_driver_restore_answers(self) -> None:
+        """A driver restore slower than one cloud request still returns its answer, and so does its undo.
+
+        A C-7 needs longer than the relay allows to compile this driver, so the restore has to
+        continue through requestState. A faster hub may answer in one request; the outcome is the same.
+        """
+        name = f"Deadman Test Target Large Restore-{time.time_ns()}"
+        methods = "".join(
+            f'def m{i}(x) {{ def y = [a: x, b: "v${{x}}{i}"]; if (y.a) {{ state.k{i % 50} = y.b }}; '
+            'return y.collect { k, v -> "$k=$v" }.join(",") }\n' for i in range(700))
+
+        def source(marker: str) -> str:
+            return (f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") '
+                    f'{{ capability "Actuator" }} }}\n{methods}// {marker}\n')
+
+        def stored() -> str:
+            read = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {
+                "type": "driver", "id": driver_id, "offset": len(source("RESTORE-V1")) - 40}})
+            return "V1" if "RESTORE-V1" in str(read.get("source")) else "V2" if "RESTORE-V2" in str(read.get("source")) else str(read)
+
+        created = self.client.call_tool("hub_manage_code", {
+            "tool": "hub_create_driver", "args": {"source": source("RESTORE-V1"), "confirm": True}})
+        driver_id = created.get("driverId")
+        assert driver_id, f"creating the large driver failed: {created}"
+        try:
+            updated = self.client.call_tool("hub_manage_code", {"tool": "hub_update_driver", "args": {
+                "driverId": driver_id, "source": source("RESTORE-V2"), "confirm": True}})
+            assert updated.get("success") is True, f"updating the large driver failed: {updated}"
+            for key, expected in ((f"driver_{driver_id}", "V1"), (f"prerestore_driver_{driver_id}", "V2")):
+                restored = self.client.call_tool("hub_manage_backup", {
+                    "tool": "hub_restore_backup", "args": {"backupKey": key, "confirm": True}})
+                print(f"    large driver restore {expected}: rounds={self.client._last_continuation_rounds}")
+                assert restored.get("success") is True and restored.get("undoAvailable") is True, \
+                    f"restoring {key} failed: {restored}"
+                assert stored() == expected, f"restoring {key} left the wrong source: {stored()}"
+        finally:
+            # Best effort: a failed delete is reported, not raised, so it never replaces the result.
+            try:
+                res = self.client.call_tool_result("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                    "type": "driver", "itemId": driver_id, "confirm": True}})
+                if isinstance(res, dict) and res.get("success") is False:
+                    print(f"  [WARN] large driver cleanup failed: {res.get('error')}")
+            except (McpError, requests.RequestException) as exc:
+                print(f"  [WARN] large driver cleanup failed: {exc}")
 
     @test("app_code_update")
     def test_update_app_code_trigger_updated(self) -> None:
@@ -15723,12 +15812,13 @@ def updated() {}
     @test("system_tools")
     def test_hub_backup_reads(self) -> None:
         # NON-DESTRUCTIVE coverage only for the hub-DB backup surface (issue #259 item #1).
-        # Per owner direction the destructive ops (restore/delete/upload/schedule) are NEVER
-        # exercised live -- a hub-DB restore wipes + reboots the e2e hub. Those paths are proven
-        # by Spock (ToolBackupSpec) against the mocked hub. Here we only prove the read scopes of
-        # hub_list_backups reach the hub and return the expected sections (empty lists are fine).
-        print("    [E2E-GAP] hub-DB restore/delete/upload/schedule are intentionally NOT e2e-tested "
-              "(destructive to the hub); ToolBackupSpec covers them against a mocked hub.")
+        # Per owner direction no hub-DB backup is ever restored, deleted or uploaded and no schedule
+        # is saved here -- a hub-DB restore wipes + reboots the e2e hub. ToolBackupSpec proves those
+        # paths against the mocked hub. Here: the read scopes of hub_list_backups (empty lists are
+        # fine) and the refusals, which change nothing.
+        print("    [E2E-GAP] a hub-DB restore, upload, schedule save or delete of a real backup is "
+              "intentionally NOT e2e-tested; only the refusals are. ToolBackupSpec covers the rest "
+              "against a mocked hub.")
         loc = self.client.call_tool("hub_manage_backup", {"tool": "hub_list_backups", "args": {"scope": "hub_local"}})
         assert isinstance(loc, dict), f"hub_list_backups(scope=hub_local) returned {type(loc).__name__}"
         assert "hubLocalBackups" in loc or "hubBackupErrors" in loc, \
@@ -15741,6 +15831,9 @@ def updated() {}
         assert isinstance(cloud, dict), f"hub_list_backups(scope=hub_cloud) returned {type(cloud).__name__}"
         assert "hubCloudBackups" in cloud or "hubBackupErrors" in cloud, \
             f"scope=hub_cloud missing hubCloudBackups/hubBackupErrors: {sorted(cloud.keys())}"
+        for entry in cloud.get("hubCloudBackups") or []:
+            assert entry.get("path") and entry.get("size") is not None and isinstance(entry.get("thisHub"), bool), \
+                f"a cloud backup entry must carry its path, size and thisHub flag: {entry}"
 
         # The default scope=source (code backups) still works unchanged.
         src = self.client.call_tool("hub_manage_backup", {"tool": "hub_list_backups", "args": {}})
@@ -15764,6 +15857,33 @@ def updated() {}
             and "stay over it" in policy, f"source-backup listing must describe the budget-only retention policy: {src}"
         for entry in src["backups"]:
             assert "retention" not in entry, f"a backup entry must carry no retention kind: {entry}"
+
+        # An unknown backupKey is a plain failure pointing at the listing, not a dump of every key.
+        missing = self.client.call_tool_failure("hub_read_apps_code", {
+            "tool": "hub_get_backup", "args": {"backupKey": f"{PREFIX}no_such_backup"}})
+        assert "No backup found" in str(missing.get("error")) and "availableBackups" not in missing \
+            and "hub_list_backups" in str(missing.get("note")), f"unknown backupKey: {missing}"
+        # hub_delete_backup refusals that fire before anything is sent: bad scope, the removed
+        # location argument, and a missing fileName (scope is checked first).
+        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "scope": "local", "fileName": "x.lzf", "confirm": True}}, "hub_local")
+        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "location": "local", "fileName": "x.lzf", "confirm": True}}, "location")
+        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "scope": "hub_local", "confirm": True}}, "fileName")
+        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "scope": "hub_cloud", "confirm": True}}, "requires path")
+        # A name the hub does not have deletes nothing and is named as missing from its list.
+        unlisted = self.client.call_tool_failure("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "scope": "hub_local", "fileName": f"{PREFIX}no_such_backup.lzf", "confirm": True}})
+        assert "is in the hub's local backup list" in str(unlisted.get("error")), f"unlisted backup: {unlisted}"
+        # Only a hub that reports no cloud entitlement may be asked: any other would start an upload.
+        if (loc.get("schedule") or {}).get("hasCloudBackupEntitlements") is False:
+            refused = self.client.call_tool_failure("hub_create_backup", {"cloud": True, "confirm": True})
+            assert "hasCloudBackupEntitlements" in json.dumps(refused), f"cloud backup without entitlement: {refused}"
+        else:
+            print("    [E2E-GAP] this hub does not report hasCloudBackupEntitlements=false; "
+                  "the cloud backup refusal was not exercised.")
 
     @test("system_tools")
     def test_get_backup_schedule_read(self) -> None:
@@ -15791,20 +15911,21 @@ def updated() {}
         # Firmware 2.5.2 full-backup fields, and the network-share settings without a password.
         assert "hasFullLocalBackup" in sched, f"schedule lacks the 2.5.2 full-backup fields: {sorted(sched)}"
         nb = listing.get("networkBackup")
-        if self._hub_fw_at_least("2.5.2"):
-            # The hub serves the share settings only with full local backups.
-            if sched.get("hasFullLocalBackup") is True:
-                assert isinstance(nb, dict) and set(nb) == {"enabled", "networkPath", "username", "passwordSet"}, \
-                    f"networkBackup settings unreadable on a hub with full local backups: {nb}"
-            elif sched.get("hasFullLocalBackup") is False:
-                assert isinstance(nb, dict) and nb.get("available") is False, \
-                    f"a hub without full local backups must say network backups are unavailable: {nb}"
+        # The hub serves the share settings only with full local backups.
+        if sched.get("hasFullLocalBackup") is True:
+            assert isinstance(nb, dict) and set(nb) == {"enabled", "networkPath", "username", "passwordSet"}, \
+                f"networkBackup settings unreadable on a hub with full local backups: {nb}"
+        elif sched.get("hasFullLocalBackup") is False:
+            assert isinstance(nb, dict) and nb.get("available") is False, \
+                f"a hub without full local backups must say network backups are unavailable: {nb}"
         assert not any("networkBackup" in str(e) for e in listing.get("hubBackupErrors") or []), \
             f"a network-share read must not mark the listing partial: {listing.get('hubBackupErrors')}"
         self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p", "cloudBackupPassword": "x"}, "full": True},
                                   "cloudDownload runs on its own")
         self._expect_tool_refusal("hub_create_backup", {"networkBackup": {"share": "x"}, "scheduleOnly": True},
                                   "Unknown networkBackup field")
+        self._expect_tool_refusal("hub_create_backup", {"networkBackup": {"networkPath": {"a": 1}}, "scheduleOnly": True},
+                                  "networkBackup networkPath must be a string")
         # scope=source must NOT carry a schedule block.
         src = self.client.call_tool("hub_manage_backup", {"tool": "hub_list_backups", "args": {}})
         assert "schedule" not in src, f"scope=source should not carry a schedule block: {sorted(src.keys())}"

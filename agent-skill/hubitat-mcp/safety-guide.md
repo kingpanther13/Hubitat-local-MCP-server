@@ -99,7 +99,7 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 - For apps (`type="app"`): Remind user to remove app instances via Hubitat UI first
 - For drivers (`type="driver"`): Remind user to switch devices to a different driver first
 - For libraries (`type="library"`): Check that no apps or drivers reference the library via `#include namespace.LibraryName` before deleting -- deletion breaks any code that still includes it
-- Deletion is permanent; restore the source via `hub_update_app` / `hub_update_driver` / `hub_update_library` with the backup source
+- Deletion is permanent; to bring the code back, create it again with `hub_create_app` / `hub_create_driver` / `hub_create_library` and the backup source (it gets a new ID)
 
 #### hub_install_bundle / hub_delete_bundle
 - `hub_install_bundle` unpacks the .zip into Apps/Drivers/Libraries Code the way HPM does and returns the new bundle's `bundleId`; confirm the URL with the user first
@@ -184,8 +184,8 @@ Source code backups are created automatically before modify/delete operations, a
 
 - Stored in File Manager as `.groovy` files (code) and `.json` files (rule snapshots)
 - 1-hour protection: rapid edits preserve the pre-edit original
-- No count limit: backups are removed only when all MCP backups exceed the Backup storage budget setting (default 10 MB); then rolling steps go first, then the oldest pinned baselines
-- Responses say whether a backup is `pinned` or a `rolling` step and when it can be removed
+- No count limit: backups are removed only when all MCP backups exceed the Backup storage budget setting (default 10 MB); then the oldest go first, across every item and kind
+- Only the backup being taken and an active restore target are never removed, so an item's only backup can go when it is the oldest
 - Backups persist even if MCP is uninstalled
 - Accessible at `http://<HUB_IP>/local/<filename>`
 
