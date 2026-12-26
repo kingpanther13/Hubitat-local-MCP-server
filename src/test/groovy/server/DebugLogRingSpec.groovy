@@ -334,6 +334,24 @@ class DebugLogRingSpec extends ToolSpecBase {
         script.getDebugLogEntries()*.message == ['before reload', 'after reload']
     }
 
+    def "after the past log is deleted, entries logged since the last reload survive the next read and go at the next reload"() {
+        given:
+        settingsMap.mcpLogLevel = 'debug'
+        script.mcpLog('debug', 'server', 'before reload')
+        reload()
+        script.mcpLog('info', 'server', 'after reload')
+        hubGet.register('/logs/past/json') { params -> '[]' }
+
+        expect:
+        script.getDebugLogEntries()*.message == ['after reload']
+
+        when:
+        reload()
+
+        then:
+        script.getDebugLogEntries() == []
+    }
+
     def "cold native recovery deduplicates migrated rows and rejects other app envelopes"() {
         given:
         settingsMap.mcpLogLevel = 'debug'

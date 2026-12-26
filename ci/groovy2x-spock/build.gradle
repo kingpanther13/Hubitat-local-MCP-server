@@ -152,7 +152,7 @@ test {
     ['hubitat-mcp-server.groovy', 'hubitat-mcp-rule.groovy', 'e2e-deadman-watchdog-v3-1.groovy'].each { inputs.file("${repoRoot}/${it}") }
     inputs.dir("${repoRoot}/libraries")
     // As in the root build.
-    maxHeapSize = '1g'
+    maxHeapSize = '1536m'
     // Forward the same harness-debug flags the root build does, so this lane can exercise the
     // metaClass dual-wipe (HarnessSpec.checkMetaClassClean) and the gateway-toggle path under
     // Groovy 2.5 too. The workflow runs this lane with -PharnessStrictMetaClass=true.

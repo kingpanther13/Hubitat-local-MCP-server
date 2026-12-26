@@ -131,7 +131,7 @@ Manage gateways (`hub_manage_*`, contain at least one write):
 | `hub_manage_backup` | 4 | Backup management — list code + whole-hub DB backups (+ auto-backup schedule), get code-backup source, restore (apps/drivers/rule snapshots), delete whole-hub DB backups (write) |
 | `hub_manage_code` | 10 | Install/update apps+drivers+libraries, install/delete/export HPM-style bundles (delete optionally with the code it delivered), delete item (app/driver/library) (write) |
 | `hub_manage_devices` | 10 | Device command/swap/replace/create/update (writes, incl. Hub Mesh device link/unlink) + list/get devices (with an optional attribute wait), events, Hub Mesh (reads) |
-| `hub_manage_logs` | 3 | Logs page and MCP log read, delete (MCP log clear or one scheduled job), MCP log level |
+| `hub_manage_logs` | 3 | Logs page and MCP log read, delete (MCP log, past logs, one scheduled job or every job of one app or device, app or device runtime statistics), MCP log level |
 | `hub_manage_diagnostics` | 7 | Diagnostics, state capture/delete, radio details (zwave/zigbee), memory history, metrics, GC |
 | `hub_manage_files` | 4 | File Manager CRUD |
 | `hub_manage_radio` | 6 | Z-Wave/Zigbee/Matter radio admin — radio details, configure (`hub_set_zwave`/`hub_set_zigbee`), and radio ops incl. Z-Wave network repair (`hub_call_zwave`/`hub_call_zigbee`/`hub_call_matter`); destructive radio ops are in `hub_manage_destructive_ops` |
@@ -573,9 +573,10 @@ These are undocumented endpoints on the Hubitat hub at `http://127.0.0.1:8080`:
 |------|---------|
 | `/hub/advanced/freeOSMemory` | Free memory in KB (text) |
 | `/hub/advanced/internalTempCelsius` | CPU temperature (text) |
-| `/hub/advanced/databaseSize` | Database size in KB (text) |
+| `/hub/advanced/databaseSize` | Database size in MB (text) |
 | `/hub/advanced/getExcessiveLoadThreshold` | The per-app load limiter's threshold, % of uptime (stock 33). Read by the load-limiter guard once per code load and again by each check job. |
 | `/hub/advanced/resetAppRuntimeStats` | Zeroes every app's App Stats busy counter (uptime is untouched); answers `ok`. Used by the load-limiter guard, the refused-call retry in `executeTool()`, and `hub_delete_logs(mode='appRuntimeStats')`. |
+| `/hub/advanced/resetDeviceRuntimeStats` | Zeroes every Device Stats row's total and count (the rows stay listed); answers `ok`. Used by `hub_delete_logs(mode='deviceRuntimeStats')`. The other endpoints `hub_delete_logs` and `hub_get_metrics` read or call (`deletePastLogs`, `deleteScheduledJob`, `getTableRowCounts`, `databaseAlertThreshold`) are listed in `resources/hub2-source/README.md`. |
 | `/hub/advanced/blinkLED` | Fires the hub's identify-LED sequence (blue → red → green) once. Returns the literal text `true`. Single GET, no body, self-resetting. Surfaced via the opt-in `identifyHub` flag on `hub_get_info` and `hub_get_device_health`. |
 | `/hub2/userAppTypes` | Apps Code definitions (JSON array: id, name, namespace). Each entry is a code definition, NOT a running instance -- child-app templates appear here even with zero active instances. Distinct from the `userAppTypes[]` key embedded in `/hub2/appsList` (app types with their `menu` tab). Used by `hub_list_apps` and `hub_list_hpm_packages` (includeDrift=true; orphan-app detection). |
 | `/hub2/userDeviceTypes` | Drivers Code definitions (JSON array: id, name, namespace, capabilities, lastModified, usedBy[]). Despite the name, this is the Drivers Code registry (code definitions, not device instances). Used by `hub_list_drivers` and `hub_list_hpm_packages` (includeDrift=true; orphan-driver detection). Note: hub uses `userDeviceTypes` for the driver registry while apps use `userAppTypes` -- the naming asymmetry is a hub convention, not an error. |
