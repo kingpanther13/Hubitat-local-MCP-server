@@ -1571,7 +1571,7 @@ def _getAllToolDefinitions_partAppCloner() {
                 properties: [
                     appId: [type: "integer", description: "Installed-app ID of the app to clone."],
                     newName: [type: "string", description: "Label for the new cloned app.[[FLAT_TRIM]] If omitted, the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.[[/FLAT_TRIM]]"],
-                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the clone. Staged-migration safety: a clone of an ACTIVE or stopped rule lands ACTIVE, and a cloned Button Controller's child Button Rules react to live button events. Re-enable via hub_set_app_disabled(disabled=false)."],
+                    stageDisabled: [type: "boolean", description: "true = disable the new app and every descendant right after the clone. Without it, a copy of an active or stopped rule runs[[FLAT_TRIM]], and a copied Button Controller's rules react to live button events. Re-enable with hub_set_app_disabled(disabled=false)[[/FLAT_TRIM]]."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["appId", "confirm"]
@@ -1598,7 +1598,7 @@ def _getAllToolDefinitions_partAppCloner() {
                     jsonContent: [type: "string", description: "The exported JSON content. Either jsonContent or fromFile is required."],
                     fromFile: [type: "string", description: "File Manager filename to read the JSON from."],
                     newName: [type: "string", description: "Label for the imported app.[[FLAT_TRIM]] If omitted, the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.[[/FLAT_TRIM]]"],
-                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the import (staged-migration safety: an import keeps the original's pause state, so a copy of an ACTIVE or stopped rule lands running until then). Re-enable via hub_set_app_disabled(disabled=false)."],
+                    stageDisabled: [type: "boolean", description: "true = disable the new app and every descendant right after the import. Without it, a copy of an active or stopped rule runs[[FLAT_TRIM]], and a copied Button Controller's rules react to live button events. Re-enable with hub_set_app_disabled(disabled=false)[[/FLAT_TRIM]]."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 // jsonContent or fromFile: checked at runtime, because clients reject a top-level anyOf.
