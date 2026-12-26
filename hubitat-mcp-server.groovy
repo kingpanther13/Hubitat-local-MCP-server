@@ -5859,7 +5859,7 @@ def _cleanupRetiredToolState() {
         try {
             ['toolSearchCorpus', 'toolSearchTokens', 'toolSearchCorpusVersion',
              'toolSearchCorpusFingerprint', 'requiredParamsByTool',
-             'requiredParamsByToolFingerprint', 'predClearPending', 'hubVarsAppId', 'variableHistory'].each { key ->
+             'requiredParamsByToolFingerprint', 'predClearPending', 'hubVarsAppId', 'variableHistory', 'parentAppIds'].each { key ->
                 if (atomicState.containsKey(key)) atomicState.remove(key)
                 if (state.containsKey(key)) state.remove(key)
             }
@@ -5976,7 +5976,7 @@ def getGatewayConfig() {
                     hub_list_bundles: "List installed code bundles (the Bundle-Manager containers HPM delivers code in; distinct from Libraries Code). Returns id, name, namespace, sourceUrl, the code ids it stored (codeIds) and a contains summary of their names. Find a bundle id for hub_delete_bundle/hub_export_bundle. Args: cursor?",
                     hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
                     hub_get_backup: "Get source from a backup. Args: backupKey",
-                    hub_get_app_config: "Read an installed app's configuration page (sections, inputs, current values), its form controls and the pages it links to (page.hrefs). Works for Rule Machine, Room Lighting, Basic Rules, HPM, etc. includeStatus adds the app's state, subscriptions and scheduled jobs. Args: appId, pageName?, includeSettings?, includeStatus?, summary?",
+                    hub_get_app_config: "Read an installed app's configuration page (sections, inputs, current values), its form controls and the pages it links to (page.hrefs). Works for Rule Machine, Room Lighting, Basic Rules, HPM, etc. includeStatus adds the app's state, subscriptions and scheduled jobs. stateKeys reads single state entries, long ones in parts. Args: appId, pageName?, includeSettings?, includeStatus?, stateKeys?, cursor?, summary?",
                     hub_list_hpm_packages: "List all HPM-tracked packages (name, version, beta flag, apps, drivers, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
                 ],
                 searchHints: [
@@ -10171,128 +10171,60 @@ Integer _exactIntId(Object id) {
 // list-of-devices code paths. _rmBuildSettingsBody emits the full group
 // from the input schema automatically, so callers never have to remember.
 
-// Built-in app types hub_set_native_app can create, by the child appName the parent's create control
-// carries and the parent type name. Edit, delete and backup work on any app id. visual_rule stays so a
-// snapshot can name the type; VRB children are Vue-JSON apps with no classic page, served by
-// hub_get_visual_rule and hub_set_visual_rule.
-private Map _appTypeRegistry() {
-    return [
-        rule_machine: [appName: "Rule-5.1", parentTypeName: "Rule Machine"],
-        button_controller: [appName: "Button Controller-5.1", parentTypeName: "Button Controllers"],
-        groups_scenes: [appName: "Group-2.1", parentTypeName: "Groups and Scenes"],
-        notifier: [appName: "Notifier", parentTypeName: "Notifications"],
-        visual_rule: [appName: "Visual Rule Builder", parentTypeName: "Visual Rules Builder"],
-        basic_rule: [appName: "Basic Rule-1.0", parentTypeName: "Basic Rules"],
-        button_rule: [appName: "Button Rule-5.1", parentTypeName: "Button Controllers"],
-        room_lighting: [appName: "Room Lights", parentTypeName: "Room Lighting"],
-        scene: [appName: "Scene-1.2", parentTypeName: "Groups and Scenes"],
-        thermostat_scheduler: [appName: "Thermostat Scheduler 2.0", parentTypeName: "Thermostat Schedulers"],
-        thermostat_controller: [appName: "Thermostat Controller 2.0", parentTypeName: "Thermostat Controllers"]
-    ]
+// The built-in parent apps installed on this hub and the ones it can add, by the hub's own type names.
+private Map _parentAppCatalog() {
+    def text = hubInternalGet("/hub2/appsList")
+    def parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null
+    if (!(parsed instanceof Map) || !(parsed.apps instanceof List)) throw new IllegalArgumentException("The hub's app list could not be read, so no parent app was looked up")
+    List installed = []
+    def walk
+    walk = { node ->
+        // A node without an app of its own only groups the ones below it; an app's children are never parents.
+        if (node instanceof Map && node.data?.id != null) installed << node.data
+        else if (node instanceof Map) node.children?.each { walk(it) }
+    }
+    parsed.apps.each { walk(it) }
+    [installed: installed.findAll { it.hidden != true && it.user != true },
+     types: (parsed.systemAppTypes ?: []).findAll { it instanceof Map && it.name }]
 }
 
 /**
- * Discover and cache the parent app id for the given native-app type.
- * Native app creation and a recreating restore need it: createchild is addressed
- * `/installedapp/createchild/<ns>/<appName>/parent/<parentId>`, and the
- * parent id is per-hub.
- *
- * Cache in atomicState.parentAppIds[<appType>] -- one network call per type per
- * fresh install. If the app type's built-in parent is not installed yet (e.g. RM
- * or Button Controllers was never enabled on this hub), bootstrap it using the built-in catalog class ID and the Apps UI installation
- * endpoint; throws a user-actionable error if bootstrap or install confirmation fails.
+ * The installed parent app of the named built-in type, as [id, added], installed first when the hub
+ * has none (added: true), as the Apps page does. preferredId picks among several of the type; without it several are
+ * refused. exact: an app other than preferredId is refused, before anything is installed.
  */
-private Integer _discoverParentAppId(String appType) {
-    // atomicState read-modify-write: direct nested-map writes to state silently
-    // fail on Hubitat because state serializes/deserializes the whole map on each
-    // access. Always read the full map, mutate the local copy, then write back.
-    def ids = atomicState.parentAppIds ?: [:]
-    // Backward-compat shim: pre-rename code wrote parentAppIds.rm.
-    // Migrate to the new key name on first read so cached values survive.
-    // If both keys exist, prefer the newer one and drop the legacy entry.
-    if (appType == "rule_machine" && ids.rm != null && ids.rule_machine == null) {
-        ids.rule_machine = ids.rm
+private Map _discoverParentAppId(String typeName, Long preferredId = null, boolean exact = false) {
+    Map catalog = _parentAppCatalog()
+    List installed = catalog.installed.findAll { it.type == typeName }*.id*.toString()
+    if (exact && !(preferredId?.toString() in installed)) throw new IllegalArgumentException("parentId ${preferredId} is not an installed '${typeName}' app; ${installed ? installed.join(', ') + ' is' : 'none is installed, so omit it'}. Nothing was created.".toString())
+    if (installed) {
+        if (preferredId?.toString() in installed) return [id: preferredId.intValue(), added: false]
+        if (installed.size() > 1 && preferredId == null) throw new IllegalArgumentException("The hub has ${installed.size()} '${typeName}' apps (${installed.join(', ')}); pass parentId to choose one. Nothing was created.".toString())
+        return [id: installed[0].toInteger(), added: false]
     }
-    if (ids.rm != null && ids.rule_machine != null) {
-        ids.remove("rm")
-        atomicState.parentAppIds = ids
+    List matches = catalog.types.findAll { it.name == typeName }
+    if (!matches) throw new IllegalArgumentException("The hub has no built-in app named '${typeName}'. Use a name from its app list: ${_addableParentTypes(catalog).join(', ')}".toString())
+    if (matches.size() != 1 || !(matches[0].id?.toString() ==~ /[1-9][0-9]*/) || matches[0].allowNewInstances == false) {
+        throw new IllegalArgumentException("The hub does not let '${typeName}' be added, and it is not installed. Nothing was created.".toString())
     }
-    def cached = ids.get(appType)
-    if (cached != null) {
-        try { return cached.toString().toInteger() } catch (NumberFormatException e) {
-            mcpLog("warn", "rm-native", "Invalid cached parentAppId for '${appType}' ('${cached}') -- rediscovering")
-            ids.remove(appType)
-            atomicState.parentAppIds = ids
-        }
+    def body = hubInternalGet("/installedapp/sysAppByIdJson/${matches[0].id}")
+    def added = body ? new groovy.json.JsonSlurper().parseText(body) : null
+    if (!(added instanceof Map) || added.success != true || !(added.appId?.toString() ==~ /[1-9][0-9]*/)) {
+        throw new IllegalArgumentException("Cannot add '${typeName}': the hub's installation did not return a successful app id.".toString())
     }
+    Integer newId = added.appId.toString().toInteger()
+    Map commit = null
+    try { commit = _commitUserAppInstall(newId, null) }
+    catch (Exception e) { mcpLog("warn", "rm-native", "${typeName} app ${newId}: its install commit is unverified (${e.message})") }
+    if (commit?.success == false) {
+        throw new IllegalArgumentException("'${typeName}' was added (id=${newId}) but its install commit did not take (app.installed reads false). Open it in Apps, press Done, and retry.".toString())
+    }
+    mcpLog("info", "rm-native", "Added the ${typeName} app as ${newId}")
+    [id: newId, added: true]
+}
 
-    def reg = _appTypeRegistry()[appType]
-    if (!reg) {
-        throw new IllegalArgumentException("Unknown appType '${appType}'. Supported: ${_appTypeRegistry().keySet().join(', ')}")
-    }
-    def parentTypeName = reg.parentTypeName
-
-    // Search /hub2/appsList for the (non-hidden) built-in parent node by type name.
-    def findParentNode = {
-        def responseText = hubInternalGet("/hub2/appsList")
-        if (!responseText) {
-            throw new IllegalArgumentException("Cannot discover '${parentTypeName}' parent: empty response from /hub2/appsList")
-        }
-        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        def found = null
-        def recurse
-        recurse = { node ->
-            if (found != null) return
-            def d = node?.data
-            if (d?.type == parentTypeName && d?.hidden != true) { found = d; return }
-            node?.children?.each { c -> recurse(c) }
-        }
-        (parsed?.apps ?: []).each { a -> recurse(a) }
-        return found
-    }
-
-    def parentNode = findParentNode()
-    def commitUnverified = false
-    if (parentNode?.id == null) {
-        // systemAppTypes identifies built-ins; its entries do not carry a namespace.
-        def matches = _appTypeEnrichment().builtIn.findAll {
-            it.name == parentTypeName
-        }
-        if (matches.size() != 1 || !(matches[0].id?.toString() ==~ /[1-9][0-9]*/)) {
-            throw new IllegalArgumentException("Cannot bootstrap '${parentTypeName}': built-in catalog must contain one matching app type with a positive id (found ${matches.size()}).")
-        }
-        def body = hubInternalGet("/installedapp/sysAppByIdJson/${matches[0].id}")
-        def installed = body ? new groovy.json.JsonSlurper().parseText(body) : null
-        if (!(installed instanceof Map) || installed.success != true ||
-                !(installed.appId?.toString() ==~ /[1-9][0-9]*/)) {
-            throw new IllegalArgumentException("Cannot bootstrap '${parentTypeName}': built-in app installation did not return a successful app id.")
-        }
-        def newId = installed.appId.toString().toInteger()
-        try {
-            def commit = _commitUserAppInstall(newId, null)
-            if (commit?.success == false) {
-                throw new IllegalArgumentException("'${parentTypeName}' parent was created (id=${newId}) but its install commit did not take (app.installed reads false). Open it in Apps, press Done, and retry.")
-            }
-        } catch (IllegalArgumentException iae) {
-            throw iae
-        } catch (Exception ce) {
-            commitUnverified = true
-            mcpLog("warn", "rm-native", "Parent ${parentTypeName} install commit threw: ${ce.message}")
-        }
-        parentNode = [id: newId]
-    }
-
-    def id = parentNode.id.toString().toInteger()
-    if (commitUnverified) {
-        // Don't poison the permanent cache with an id whose install commit is
-        // unconfirmed -- the next call re-discovers (cheap) and re-verifies.
-        mcpLog("warn", "rm-native", "Parent ${parentTypeName} id ${id}: install commit unverified (commit call threw) -- id NOT cached; the next create re-discovers")
-    } else {
-        ids.put(appType, id)
-        atomicState.parentAppIds = ids
-    }
-    mcpLog("info", "rm-native", "Discovered ${parentTypeName} parent app id: ${id} (appType=${appType})")
-    return id
+private List _addableParentTypes(Map catalog) {
+    (catalog.types.findAll { it.allowNewInstances != false }*.name + catalog.installed*.type).findAll().unique().sort()
 }
 
 /**
@@ -11069,7 +11001,7 @@ private Map _ruleCompiledState(Integer appId) {
  * Repeat keeps the issue count flat but swaps "Repeat never closed" for
  * "END-IF closes a Repeat block — mismatched closer".)
  *
- * getEndRepeat (END-REP) closes a Repeat / Repeat-While block. getStopRepeat
+ * getEndRepeat (END-REP) or getUntil (Until) closes a Repeat / Repeat-While block. getStopRepeat
  * ("Stop Repeating Actions") is a leaf that may sit anywhere, so the walk
  * must not treat it as a closer.
  *
@@ -11115,14 +11047,15 @@ private List _rmStructuralIssuesFromSequence(List<Map> sequence) {
                 }
             }
         } else if (aType == "repeatActs") {
-            if (sType in ["getRepeat", "getWhile", "getUntil", "getRepeatWhile"]) {
+            if (sType in ["getRepeat", "getWhile", "getRepeatWhile"]) {
                 stack << [kind: "repeat", openIdx: idx]
-            } else if (sType == "getEndRepeat") {
+            } else if (sType == "getEndRepeat" || sType == "getUntil") {
+                String closerName = sType == "getUntil" ? "UNTIL" : "END-REP"
                 if (stack.isEmpty()) {
-                    issues << ("action ${idx} (END-REP) has no matching Repeat — orphaned closer".toString())
+                    issues << ("action ${idx} (${closerName}) has no matching Repeat — orphaned closer".toString())
                 } else if (stack[-1].kind != "repeat") {
                     def open = stack[-1]
-                    issues << ("action ${idx} (END-REP) closes an IF block opened at action ${open.openIdx} — mismatched block closer".toString())
+                    issues << ("action ${idx} (${closerName}) closes an IF block opened at action ${open.openIdx} — mismatched block closer".toString())
                     stack.removeAt(stack.size() - 1)
                 } else {
                     stack.removeAt(stack.size() - 1)
@@ -11132,7 +11065,7 @@ private List _rmStructuralIssuesFromSequence(List<Map> sequence) {
     }
     stack.each { open ->
         def label = open.kind == "if" ? "IF" : "Repeat"
-        def closer = open.kind == "if" ? "END-IF" : "END-REP"
+        def closer = open.kind == "if" ? "END-IF" : "END-REP or UNTIL"
         issues << ("action ${open.openIdx} (${label}) opened a block that was never closed — rule is missing an ${closer}".toString())
     }
     issues
@@ -11486,7 +11419,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
         result.structuralIssues = _ndStructuralIssues(compiled, useST)
         if (useST && !compiled.eval?.get('0')) result.requiredExpressionNote = 'Required Expression is on but empty, so Rule Machine runs the rule as if it had none.'
         if (result.structuralIssues) {
-            issues << ("structural imbalance in the rule's actions or expressions: ${result.structuralIssues.join('; ')} — if you are still building this rule (adding an IF/ELSE or Repeat block across separate calls), this is EXPECTED until you add the closer with a hub_set_rule(operation='update') terminator change (subtype endIf or endRep). An unfinished expression needs no closer: rewrite it whole, expression 0 (the Required Expression) with a {part:'required'} change and any other with {part:'expression'} and its id. Otherwise compare against hub_get_rule(sections:['actions']) before considering a restore.").toString()
+            issues << ("structural imbalance in the rule's actions or expressions: ${result.structuralIssues.join('; ')} — if you are still building this rule (adding an IF/ELSE or Repeat block across separate calls), this is EXPECTED until you add the closer with a hub_set_rule(operation='update') terminator change (subtype endIf or endRep), or with an UNTIL action where the repeat ends in one. An unfinished expression needs no closer: rewrite it whole, expression 0 (the Required Expression) with a {part:'required'} change and any other with {part:'expression'} and its id. Otherwise compare against hub_get_rule(sections:['actions']) before considering a restore.").toString()
         }
     }
     if (status != null) {
@@ -12825,7 +12758,7 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 
 ### Rule Backups (Automatic)
 - With `backupBeforeRuleEdits` enabled (default), hub_set_rule takes one fresh snapshot before an update batch and one before a native rule form workflow. Subsequent submissions in that workflow reuse its snapshot. Snapshot failure prevents the edit. Creating a new rule or navigating its parent does not have a previous child rule to restore.
-- hub_set_native_app updates and form workflows on other classic apps take one baseline snapshot first while `backupBeforeRuleEdits` is on, reused for the same app for one hour unless `backupEveryRuleWrite` is on, which takes a fresh snapshot before every edit. Its creates take none; a button_rule create takes one of its Button Controller.
+- hub_set_native_app updates and form workflows on other classic apps take one baseline snapshot first while `backupBeforeRuleEdits` is on, reused for the same app for one hour unless `backupEveryRuleWrite` is on, which takes a fresh snapshot before every edit. Its creates take none; a Button Rule create takes one of its Button Controller.
 - Password-typed settings and credential-named text or number settings are not stored in pre-write snapshots, whatever Hide passwords and credentials says: the snapshot lists them in `redactedSettings`, and their values read `***redacted (password)***` where the stored configure page's titles, descriptions, paragraphs, text and links print them, and in another app's stored state, event subscriptions and scheduled jobs (a value under four characters only where it stands as a whole word). A Rule Machine rule's or Button Rule's setting names come from the app, so only a password type leaves one out; an older snapshot that lists `valToken.<n>` (a Token action's position) in `redactedSettings` does not hold it, so restoring a deleted rule with that action returns `success: false` and keeps the copy (`importedAppId`), disabled, for the position to be set again with hub_set_rule(operation:'form'). Restore replays settings, so a non-secret setting whose value repeats a password keeps it; a Rule Machine or Button Rule's state and its App Cloner export (whose secret settings are still nulled) are not text-masked. This masking is best effort: it does not cover an app that prints, stores or defaults its own password in other places. A restore leaves a live password unchanged (`passwordsKept`); an app recreated by restore needs them re-entered in the native UI (`passwordsToReenter`); when the restored app's settings cannot be read to confirm them, they are listed in `passwordsUnverified`.
 [[LEGACY]]- hub_delete_custom_rule auto-backs up to File Manager as mcp_rule_backup_<name>_<timestamp>.json
 - Restore via: hub_read_file → hub_import_custom_rule
@@ -13079,7 +13012,7 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
   - Each input carries the fields hub_set_native_app(operation='form') returns; a device picker adds `selected`, its devices with labels. `unsupported` lists page parts a form cannot drive, such as a community app's create button. When the page cannot be modelled, `formError` says why: inputs carry no values and there are no controls.
   - `appType.namespace` and `appType.name` name the type; `appType.system` and `appType.menu` are the fields hub_list_apps(scope='types') gives for every type at once.
   - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A URL query parameter whose name looks like a credential by the same test (an HTTP action's `apikey=` or `token=`; `key=` or `sig=` reads as stored), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) and any of four or more digits on another lock or keypad action read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named text or number input reads the marker, while a toggle or picker reads as stored. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of every secret setting, on any of the app's pages (when App Status cannot be read, `pageTextNote`, here and in a form result, says a password another page declares can show, and `configPageErrorNote` that only URL secrets and lock codes are masked in `configPageError`), is masked wherever the page's display text (link URLs included) prints it too, never in an id or control id, a name, a type, a page name, or the value of an input with options, a device picker or a mode input, which are sent back as they are. A secret setting's value of 1-3 characters masks every standalone occurrence of it in display text (a PIN "13" masks "13" in titles), but not inside a longer word; a shorter `appState` or local-variable value is not searched for. Masking is best effort: a secret under an ordinary name can be missed, and harmless text equal to a masked value is masked with it. A credential-named toggle is not a secret and reads as stored, and neither is a Rule Machine rule's or Button Rule's setting by its name, which comes from the app (its password-typed settings, lock-code parameters, URL secrets and credential-named local variables stay masked); another app's credential-named text setting holding `true` or `false` stays masked. With Hide passwords and credentials turned off in the MCP app's settings, secrets read as stored too. When the setting types cannot be read the map is withheld and `settingsNote` says why.
-  - `includeStatus=true` adds the app's App Status lists, for any app and also with `summary=true`: `appState` (the app's stored state as `[{name, value}]`; a community app's working data, a webCoRE piston's definition, logs and trace), `eventSubscriptions` and `scheduledJobs`. With Hide passwords and credentials on, a value whose name looks like a credential (a session cookie included) reads `***redacted (password)***`, also inside nested maps and lists, where a key is judged on its own and after its parent's name (a bare `code` under `lockCodes`) and a `{name, value}` row by its name; in `eventSubscriptions` and `scheduledJobs` map data is masked by key name the same way, while string data (a hub stores `subscriptionData` as a string such as `"3"`) is shown as the hub stores it, except that a credential-named URL query value or a URL's `user:password@` password in it is masked, as in any `appState` string; in a rule with a lock or keypad action, that action's code (four or more digits) is masked in the `appState` texts too; every `appState` row that carries a marker (by its name, an access token, a URL secret or a lock code, nested values included) has `redacted: true`, and its value must not be written back; `statusRedactionNote` says so. Access tokens (an `accessToken` entry, each per-client token in `clientTokens`) read `***redacted (access token)***` whenever Hide access tokens is on, and always for a per-client token; `statusRedactionNote` also says whether an app's stored token is shown; for a per-client token it says both are always hidden. A status page that carried no app state reads `appState: []` with `appStateMissing: true`, unlike an app whose state is empty. When the lists would push the response past the size cap (a webCoRE piston's state can), `appState` lists names only with its values omitted, `statusTruncated` is true and `statusTruncatedNote` says what was cut; if that is still too large, `eventSubscriptions` and `scheduledJobs` are cut too, with `eventSubscriptionsTotal` / `scheduledJobsTotal` giving their full counts, and as a last resort `appState` is left out with `appStateTotal` giving its count. When the status page cannot be read the three lists are omitted and `statusNote` says why. hub_get_rule counts a rule's subscriptions and jobs from the same read.
+  - `includeStatus=true` adds the app's App Status lists, for any app and also with `summary=true`: `appState` (the app's stored state as `[{name, value}]`; a community app's working data, a webCoRE piston's definition, logs and trace), `eventSubscriptions` and `scheduledJobs`. With Hide passwords and credentials on, a value whose name looks like a credential (a session cookie included) reads `***redacted (password)***`, also inside nested maps and lists, where a key is judged on its own and after its parent's name (a bare `code` under `lockCodes`) and a `{name, value}` row by its name; in `eventSubscriptions` and `scheduledJobs` map data is masked by key name the same way, while string data (a hub stores `subscriptionData` as a string such as `"3"`) is shown as the hub stores it, except that a credential-named URL query value or a URL's `user:password@` password in it is masked, as in any `appState` string; in a rule with a lock or keypad action, that action's code (four or more digits) is masked in the `appState` texts too; every `appState` row that carries a marker (by its name, an access token, a URL secret or a lock code, nested values included) has `redacted: true`, and its value must not be written back; `statusRedactionNote` says so. Access tokens (an `accessToken` entry, each per-client token in `clientTokens`) read `***redacted (access token)***` whenever Hide access tokens is on, and always for a per-client token; `statusRedactionNote` also says whether an app's stored token is shown; for a per-client token it says both are always hidden. A status page that carried no app state reads `appState: []` with `appStateMissing: true`, unlike an app whose state is empty. When the lists would push the response past the size cap (a webCoRE piston's state can), `appState` lists names only with its values omitted, `statusTruncated` is true and `statusTruncatedNote` says what was cut; if that is still too large, `eventSubscriptions` and `scheduledJobs` are cut too, with `eventSubscriptionsTotal` / `scheduledJobsTotal` giving their full counts, and as a last resort `appState` is left out with `appStateTotal` giving its count. When the status page cannot be read the three lists are omitted and `statusNote` says why. `stateKeys=[names]` then reads just those entries (no page; every other option is ignored), masked the same way, with `stateKeysNotFound` naming any the app does not store. Entries that do not fit one response continue with `cursor=nextCursor` and the same `stateKeys`. A value too long for a response of its own, such as a webCoRE piston's, comes as `{name, valuePart, valueFormat, valueOffset, valueLength}`: join the `valuePart` texts in order (`valueFormat: "json"` means the joined text is JSON, `"text"` the string itself). If the app rewrites the value between two parts, the read says so and starts again without `cursor`. hub_get_rule counts a rule's subscriptions and jobs from the same read.
   - A type='mode' input's `value` is its stored setting. Day Lights uses ten of them for per-mode levels, gated by `useModeOverrides`; most apps use one as an "only during these modes" restriction.
   - **Mode gating in the built-in apps.** The hub has no "modes in use by" list, so read each app; resolve mode IDs with hub_list_modes.
     - **Notifier** — `modes` (mode ids) on `moreOptions`; restricts.

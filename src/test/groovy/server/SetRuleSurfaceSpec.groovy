@@ -91,9 +91,9 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         where:
         request                                                                                           || named                                         | valid
         [operation: 'form', app_id: 42, args: [steps: [[kind: 'open']]]]                                  || 'Unknown hub_set_native_app argument: app_id' | 'appId'
-        [operation: 'create', args: [app_type: 'notifier']]                                               || 'Unknown args property: app_type'             | 'Valid: appType'
-        [operation: 'create', args: [appType: 'button_rule', controller_id: 7, buttonNumber: 1]]          || 'Unknown args property: controller_id'        | 'controllerId'
-        [operation: 'create', args: [appType: 'button_rule', controllerId: 7, button_number: 1]]          || 'Unknown args property: button_number'        | 'buttonNumber'
+        [operation: 'create', args: [app_type: 'Notifications']]                                          || 'Unknown args property: app_type'             | 'Valid: appType'
+        [operation: 'create', args: [controller_id: 7, buttonNumber: 1]]                                  || 'Unknown args property: controller_id'        | 'controllerId'
+        [operation: 'create', args: [controllerId: 7, button_number: 1]]                                  || 'Unknown args property: button_number'        | 'buttonNumber'
         [operation: 'form', appId: 42, args: [steps: [[kind: 'open']], options_for: ['devices']]]         || 'Unknown args property: options_for'          | 'optionsFor'
         [operation: 'form', appId: 42, args: [steps: [[kind: 'submit', expect_page: 'mainPage']]]]        || 'Unknown args.steps[0] property: expect_page' | 'expectPage'
     }

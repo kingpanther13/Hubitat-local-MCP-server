@@ -67,7 +67,7 @@
   "_rmNoteHubBreadcrumbs | /\"configPage\"\\s*:\\s*\\{[^{}\\[]*?\"name\"\\s*:\\s*\"([^\"]+)\"/": "reads-hub",
   "_rmNoteHubBreadcrumbs | /\"pageBreadcrumbs\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"/": "reads-hub",
   "_rmStructuralIssuesFromSequence | (aType in [\"condActs\", \"repeatActs\"]": "copies-hub",
-  "_rmStructuralIssuesFromSequence | (sType in [\"getRepeat\", \"getWhile\", \"getUntil\", \"getRepeatWhile\"]": "copies-hub",
+  "_rmStructuralIssuesFromSequence | (sType in [\"getRepeat\", \"getWhile\", \"getRepeatWhile\"]": "copies-hub",
   "_rmStructuralSequenceFromSettings | (aType in [\"condActs\", \"repeatActs\"]": "copies-hub",
   "_rmStructuralSequenceFromSettings | /^act(?:Type|SubType)\\.(\\d+)$/": "reads-hub",
   "_ruleLockOnPage | /Editing: (\\w+)\\(/": "reads-hub",
@@ -95,7 +95,6 @@
   "_appClonerOpen | /\\/(?:apps\\/api|installedapp\\/configure)\\/(\\d+)/": "reads-hub",
   "_rmDeviceGone | /(?s).*status code:? 404\\b.*/": "reads-hub",
   "_rmRecreateButtonRule | !(key in ['backup', 'originalRuleId']": "arg",
-  "_rmRestoreFromBackup | /Rule-[0-9.]+/": "copies-hub",
   "_rmRestoreFromBackup | savedAppType in ['rule_machine', 'button_rule']": "arg",
   "_rmRestoreNativeEdit | /(?s).*status code:? 404\\b.*/": "reads-hub"
  },
@@ -103,7 +102,8 @@
   "_bundleIdArg | /\\d{1,10}/": "arg"
  },
  "libraries/mcp-code-management-lib.groovy": {
-  "_appConfigAttachStatus | it.name?.toString() in ['accessToken', 'clientTokens']": "arg",
+  "_appConfigStateEntries | /\\d{1,6}:\\d{1,9}:-?\\d{1,10}/": "arg",
+  "_appStateRedactionNote | it.name?.toString() in ['accessToken', 'clientTokens']": "arg",
   "_appConfigChoiceInput | type in ['enum', 'mode', 'menu', 'bool']": "copies-hub",
   "_appConfigDisabledRows | /(?i)Disabled (?:Action|Trigger)s?/": "reads-hub",
   "_appConfigDisabledRows | /(?is)<span\\s+(?:style=['\"]\\s*color:\\s*red;?\\s*['\"]|class=['\"]text-hubitat-danger['\"])\\s*>\\s*<i>(.*?)<\\/i>\\s*<\\/span>/": "reads-hub",
@@ -299,7 +299,6 @@
  },
  "libraries/mcp-native-documents-lib.groovy": {
   "_ndBlockIssues | (action.method in ['getElse', 'getElseIf']": "copies-hub",
-  "_ndBlockIssues | (action.method in ['getRepeat', 'getWhile', 'getUntil', 'getRepeatWhile']": "copies-hub",
   "_ndPreflight | !(it.part in ['action', 'terminator']": "arg",
   "_ndPreflight | (change.part in ['action', 'terminator']": "arg",
   "_ndPreflight | (change.part in ['condition', 'trigger']": "arg",
@@ -385,8 +384,6 @@
   "_naSave | k in ['labelRestored', 'labelLost']": "arg",
   "_naValidateUpdate | /[A-Za-z_][A-Za-z0-9_.-]*/": "arg",
   "_rmActionIndicesFromSettings | /^act(?:Type|SubType)\\.(\\d+)$/": "reads-hub",
-  "_rmBuildRuleSnapshot | /Rule-[0-9.]+/": "copies-hub",
-  "_rmBuildRuleSnapshot | /^(.+) [0-9]+(?:\\.[0-9]+)*$/": "reads-hub",
   "_rmCollectTriggerIndices | /^tCapab(\\d+)$/": "reads-hub",
   "_rmExpressionDeadDevices | /^[A-Za-z]+_(\\d+)$/": "reads-hub",
   "_rmLiveActionIndicesFromSettings | /^act(?:Type|SubType)\\.(\\d+)$/": "reads-hub",

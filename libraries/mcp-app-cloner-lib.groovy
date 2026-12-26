@@ -709,6 +709,23 @@ private void _rmReportOwnId(Map out, Map own, Integer savedId) {
     }
 }
 
+// The built-in parent app that creates a deleted app's type again, by the hub's name for it, or null. A backup from before
+// parentTypeName was recorded is matched by the parent it names, else by the installed parent whose page offers the type.
+private String _rmSavedParentType(Map snapshot, String kind, String typeName) {
+    return { wrapped ->
+        if (snapshot.parentTypeName) return snapshot.parentTypeName.toString()
+        Map app = snapshot.configJson?.app instanceof Map ? snapshot.configJson.app : [:]
+        def parent = app.parentAppId?.toString()?.isLong() ? getAppByAppId(app.parentAppId.toString().toLong()) : null
+        if (parent?.appType?.namespace == 'hubitat' && app.appType?.namespace == 'hubitat') return parent.appType.name.toString()
+        if (kind == 'rule_machine') return 'Rule Machine'
+        if (app.parentAppId == null || app.appType?.namespace != 'hubitat') return null
+        _parentAppCatalog().installed.find { row ->
+            try { return _nfContext(row.id as Long, _nfPage(row.id as Long)).controls.values().any { it.kind == 'create_child' && it.value == typeName } }
+            catch (Exception unreadable) { return false }
+        }?.type?.toString()
+    }.call(null)
+}
+
 // A deleted Button Rule comes back through its own Button Controller, the only app that can create one: the controller
 // makes the rule for the same button and event, and the saved state then goes into it as in an in-place restore.
 private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName, String backupKey) {
@@ -1201,14 +1218,9 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         def savedSettings = (snapshot?.configJson?.settings ?: [:]) as Map
         def savedLabel = snapshot?.appLabel
 
-        // Backup snapshots from before the appType-aware code path stored type="rm-rule" without an
-        // appType field. Treat those as RM (the only app type the original snapshots covered) for the
-        // recreate path; current snapshots carry appType, and appTypeName only for apps the registry lacks.
-        def savedAppType = snapshot?.appType ?: "rule_machine"
-        // Older snapshots recorded any app the registry lacks (user, community) as rule_machine.
+        // The hub's own type name decides; appType alone, or neither, comes from older backups.
         String savedTypeName = snapshot?.appTypeName?.toString() ?: snapshot?.configJson?.app?.appType?.name?.toString()
-        if (savedAppType == "rule_machine" && savedTypeName && !(savedTypeName ==~ /Rule-[0-9.]+/) &&
-                !_appTypeRegistry().values().any { it.appName == savedTypeName }) savedAppType = "app"
+        String savedAppType = savedTypeName ? _rmSavedKind(snapshot.configJson?.app?.appType?.namespace, savedTypeName) : (snapshot?.appType ?: "rule_machine").toString()
         if (savedAppType == "visual_rule") {
             // Visual Rules don't speak the classic createchild + settings-replay protocol below
             // (incl. the configure/json exists-probe, which Vue children may not serve); their
@@ -1232,11 +1244,9 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             }
             exists = false
         }
-        def reg = savedAppType == "app" ? [:] : _appTypeRegistry()[savedAppType]
-        if (reg == null) {
-            throw new IllegalArgumentException("Backup references unknown appType '${savedAppType}'. Supported: ${_appTypeRegistry().keySet().join(', ')}")
-        }
-        if (savedAppType == "app" && !exists) {
+        if (!exists && !savedTypeName && savedAppType != "rule_machine") throw new IllegalArgumentException("This backup of app ${savedId} does not say what type of app it was, so it cannot be restored".toString())
+        String parentType = exists ? null : _rmSavedParentType(snapshot, savedAppType, savedTypeName)
+        if (parentType == null && !exists && savedAppType != 'button_rule') {
             return [success: false, type: "rm-rule", originalRuleId: savedId,
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it. Nothing was created.".toString(),
                     note: "Add the app again (a built-in app with Add Built-In App; reinstall a user app from its code), then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
@@ -1244,8 +1254,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
         if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
-        // An edit backup records every rule as rule_machine, so the hub's own type name decides.
-        if (!exists && savedTypeName == _appTypeRegistry().button_rule.appName) return _rmRecreateButtonRule(snapshot, savedId, fileName?.toString(), backupKey)
+        if (!exists && savedAppType == 'button_rule') return _rmRecreateButtonRule(snapshot, savedId, fileName?.toString(), backupKey)
         // A deleted rule gets a new id either way, so it comes back through the exact copy when the backup has one.
         if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
             if (savedAppType != "rule_machine") {
@@ -1278,9 +1287,10 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             // changed nothing -- the restore would then claim "restored in place". Same gate as an edit.
             _rmRejectDisabledAppEdit(ruleId, "restore")
         } else {
-            def parentId = _discoverParentAppId(savedAppType)
+            def savedParent = snapshot?.configJson?.app?.parentAppId
+            Integer parentId = _discoverParentAppId(parentType, savedParent?.toString()?.isLong() ? savedParent.toString().toLong() : 0L).id
             _requireUnprotectedAppMutation(parentId, "restore a child app under")
-            ruleId = _rmCreateChildApp(parentId, "hubitat", reg.appName)
+            ruleId = _rmCreateChildApp(parentId, "hubitat", savedTypeName ?: "Rule-5.1")
             try {
                 def firstPage = _rmFetchConfigJson(ruleId)
                 def firstSchema = _rmCollectInputSchema(firstPage?.configPage)
@@ -1290,7 +1300,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 try { _rmForceDeleteApp(ruleId) } catch (Exception ce) {
                     mcpLog("warn", "rm-native", "_rmRestoreFromBackup: orphan cleanup of newly-created app ${ruleId} failed after recreate error (${ce.message}) -- app may be left in an empty-label state; clean up manually via hub_delete_native_app(appId=${ruleId})")
                 }
-                throw new IllegalArgumentException("Restore failed during app recreate (appType=${savedAppType}): ${e.message}")
+                throw new IllegalArgumentException("Restore failed during app recreate (${savedTypeName ?: savedAppType}): ${e.message}")
             }
         }
 

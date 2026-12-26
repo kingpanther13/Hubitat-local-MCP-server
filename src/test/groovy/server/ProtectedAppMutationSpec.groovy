@@ -45,7 +45,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
     def '#method rejects protected target before mutation with Developer Mode #developerMode'() {
         given:
         settingsMap.enableDeveloperMode = developerMode
-        atomicStateMap.parentAppIds = [notifier: 42]
+        hubGet.register('/hub2/appsList') { '{"apps":[{"data":{"id":42,"type":"Notifications"},"children":[]}]}' }
         hubGet.register('/installedapp/statusJson/42') { dashboardStatusJson(42, 'Dashboard') }
 
         when:
@@ -65,8 +65,8 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
             ['toolSetNativeApp', [operation: 'group', appId: 42, args: [groups: []]]],
             ['toolSetNativeApp', [operation: 'set_type', appId: 42, args: [appTypeId: 9]]],
             ['toolSetNativeApp', [operation: 'config', appId: 42, args: [config: [season: 'off']]]],
-            ['toolSetNativeApp', [operation: 'create', args: [appType: 'button_rule', controllerId: 42, buttonNumber: 1, event: 'pushed']]],
-            ['toolSetNativeApp', [operation: 'create', args: [appType: 'notifier', name: 'x']]],
+            ['toolSetNativeApp', [operation: 'create', args: [controllerId: 42, buttonNumber: 1, event: 'pushed']]],
+            ['toolSetNativeApp', [operation: 'create', args: [appType: 'Notifications', name: 'x']]],
             ['toolUpdateRuleDocument', [ruleId: 42, changes: [[part: 'variable', value: [operation: 'create', name: 'Fixture', type: 'integer', value: 1]]]]],
             ['toolCreateRuleDocument', [parentId: 42, name: 'Fixture', changes: [[part: 'variable', value: [operation: 'create', name: 'Fixture', type: 'integer', value: 1]]]]],
             ['toolSetAppDisabled', [appId: '00042', disabled: true]],

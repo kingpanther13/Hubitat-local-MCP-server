@@ -1851,15 +1851,15 @@ class TestRunner:
         "BAT_E2E_KEEP Virtual Tone": "e2e-tone-driver.groovy",
     }
 
-    # Built-in apps that RM's app-backed actions drive (label, app type name, hub_set_native_app
-    # appType). RM lists those actions only while an instance of the app type exists. Found by label,
+    # Built-in apps that RM's app-backed actions drive (label, app type name, the parent app that
+    # creates it, hub_set_native_app's appType). RM lists those actions only while an instance of the app type exists. Found by label,
     # else created and configured on first use, never deleted.
     BUILTIN_APP_FIXTURES: ClassVar[dict[str, tuple[str, str, str]]] = {
-        "room_lights": (f"{SCAFFOLD_PREFIX}RoomLights", "Room Lights", "room_lighting"),
-        "scene": (f"{SCAFFOLD_PREFIX}Scene", "Scene-1.2", "scene"),
-        "therm_ctl": (f"{SCAFFOLD_PREFIX}ThermCtl", "Thermostat Controller 2.0", "thermostat_controller"),
-        "sched_time": (f"{SCAFFOLD_PREFIX}ThermSched_Time", "Thermostat Scheduler 2.0", "thermostat_scheduler"),
-        "sched_modes": (f"{SCAFFOLD_PREFIX}ThermSched_Modes", "Thermostat Scheduler 2.0", "thermostat_scheduler"),
+        "room_lights": (f"{SCAFFOLD_PREFIX}RoomLights", "Room Lights", "Room Lighting"),
+        "scene": (f"{SCAFFOLD_PREFIX}Scene", "Scene-1.2", "Groups and Scenes"),
+        "therm_ctl": (f"{SCAFFOLD_PREFIX}ThermCtl", "Thermostat Controller 2.0", "Thermostat Controllers"),
+        "sched_time": (f"{SCAFFOLD_PREFIX}ThermSched_Time", "Thermostat Scheduler 2.0", "Thermostat Schedulers"),
+        "sched_modes": (f"{SCAFFOLD_PREFIX}ThermSched_Modes", "Thermostat Scheduler 2.0", "Thermostat Schedulers"),
     }
 
     # Scenarios that assert on an edit's recovery point or restore from it run with pre-edit backups
@@ -3936,7 +3936,7 @@ class TestRunner:
         self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": int(self.client.app_id),
                                                          "args": {"appTypeId": 1}, "confirm": False}, "cannot target the MCP Rule Server app itself")
         # An old snake_case key inside args is refused, before anything runs, with the valid keys listed.
-        refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "notifier"}},
+        refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "Notifications"}},
                                             "Unknown args property: app_type")
         assert "appType" in refusal, f"nested old-name refusal does not list appType: {refusal[:300]}"
 
@@ -7031,8 +7031,7 @@ def updated() {}
 
     @test("native_apps")
     def test_set_native_app_basic_rule_lifecycle(self) -> None:
-        # basic_rule is a registered appType (a classic dynamicPage app, not a
-        # Vue SPA). Create through the Basic Rules page, edit a setting -- which must
+        # A Basic Rule is a classic dynamicPage app, not a Vue SPA. Create through the Basic Rules page, edit a setting -- which must
         # NOT poison the page with the "For input string: updateRule" error -- then
         # delete. Its first page renders no label input, so the create takes no name
         # and a dropped response is matched by the Basic Rule it added.
@@ -7042,21 +7041,30 @@ def updated() {}
         before = basic_rules()
         # A create its first page refuses (a field the page does not render) removes the child it
         # made and returns success:false, so the hub gains no Basic Rule.
-        refused = self._native_app("create", {"appType": "basic_rule", "fields": {"nope": 1}}, refused=True)
+        refused = self._native_app("create", {"appType": "Basic Rules", "fields": {"nope": 1}}, refused=True)
         assert "removed" in str(refused.get("error")), refused
         assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
         left = basic_rules() - before
         assert not left, f"a refused Basic Rule create left app(s) {sorted(left)} behind: {refused}"
+        # The app types come from the hub: create without confirm lists them, and the parent's page names its children.
+        offered = self.client.call_tool("hub_set_native_app", {"operation": "create"}).get("appTypes") or []
+        assert {"Basic Rules", "Groups and Scenes", "Rule Machine"} <= set(offered), offered
+        for wrong, said in (({"appType": "E2E No Such App"}, "no built-in app named 'E2E No Such App'"),
+                            ({"appType": "Basic Rules", "parentId": 999999999}, "parentId 999999999 is not an installed 'Basic Rules' app"),
+                            ({"name": "x"}, "create requires appType")):
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": wrong, "confirm": True}, said)
+        unsettled = self._native_app("create", {"appType": "Groups and Scenes"}, refused=True)
+        assert "Scene-1.2" in (unsettled.get("childTypes") or []) and "childType" in str(unsettled.get("error")), unsettled
         # A label passed as name and in fields is an argument error, refused before the parent creates anything.
         twice_label = f"{PREFIX}LabelTwice"
         try:
-            self._native_app("create", {"appType": "notifier", "name": twice_label, "fields": {"origLabel": twice_label}})
+            self._native_app("create", {"appType": "Notifications", "name": twice_label, "fields": {"origLabel": twice_label}})
             raise AssertionError("a label passed twice was accepted")
         except McpToolError as exc:
             assert "Pass the label once" in str(exc), str(exc)
         assert not self._find_app_id_by_label(twice_label), "a label passed twice still created an app"
         cw = self._soft_write(
-            lambda: self._native_app("create", {"appType": "basic_rule"}),
+            lambda: self._native_app("create", {"appType": "Basic Rules"}),
             lambda: next((str(r.get("id")) for r in self._installed_app_rows()
                           if r.get("type") == "Basic Rule-1.0" and str(r.get("id")) not in before), None),
             "basic_rule create",
@@ -7229,7 +7237,7 @@ def updated() {}
         omni = self._ensure_perm_fixture("omni")
         create_label = f"{PREFIX}RoomLights"
         cw = self._soft_write(
-            lambda: self._native_app("create", {"appType": "room_lighting", "name": create_label}),
+            lambda: self._native_app("create", {"appType": "Room Lighting", "name": create_label}),
             lambda: self._find_app_id_by_label(create_label),
             "room_lighting create",
         )
@@ -8574,7 +8582,7 @@ def updated() {}
         # A Button Rule is a grandchild of a Button Controller and
         # only renders when created through the controller's add-button flow. Create
         # a controller bound to the permanent button, then create a button rule with
-        # appType=button_rule, author an action via hub_set_rule, and clean up.
+        # its number and event, author an action via hub_set_rule, and clean up.
         # The "Button Controllers" built-in parent app is auto-installed by
         # _discoverParentAppId (via the Add Built-In App / sysApp endpoint) when absent,
         # so this runs on a clean hub (e.g. the CI test hub) that doesn't have it yet.
@@ -8597,7 +8605,7 @@ def updated() {}
             # dropped response is matched by the controller it added.
             known_controllers = {str(r.get("id")) for r in self._installed_app_rows() if r.get("type") == "Button Controller-5.1"}
             ctrl = self._write_once("hub_manage_native_rules_and_apps", "hub_set_native_app",
-                {"operation": "create", "args": {"appType": "button_controller", "fields": {"buttonDev": [device_id]}}, "confirm": True},
+                {"operation": "create", "args": {"appType": "Button Controllers", "fields": {"buttonDev": [device_id]}}, "confirm": True},
                 "button controller create")
             controller_id = ctrl.get("appId")
             assert controller_id, f"button controller create did not return an appId: {ctrl}"
@@ -8635,16 +8643,14 @@ def updated() {}
 
             # Create the button rule (button 1 pushed) through the controller.
             br = self._write_once("hub_manage_native_rules_and_apps", "hub_set_native_app",
-                {"operation": "create", "args": {"appType": "button_rule", "controllerId": int(controller_id),
-                 "buttonNumber": 1, "event": "pushed"}, "confirm": True},
+                {"operation": "create", "args": {"controllerId": int(controller_id), "buttonNumber": 1, "event": "pushed"}, "confirm": True},
                 "button_rule create")
             rule_id = br.get("appId")
             assert br.get("success") and rule_id and br.get("controllerId") == int(controller_id), f"button_rule create failed: {br}"
 
             # A button number the controller's Add Button picker does not offer (the permanent button has
             # fewer than 99) is refused after the page's Cancel, with the recovery point it took first.
-            refused = self._native_app("create", {"appType": "button_rule", "controllerId": int(controller_id),
-                                                  "buttonNumber": 99, "event": "pushed"}, refused=True)
+            refused = self._native_app("create", {"controllerId": int(controller_id), "buttonNumber": 99, "event": "pushed"}, refused=True)
             assert not refused.get("partial") and "backup" in refused, \
                 f"a button number the picker does not offer should be refused with its backup: {refused}"
             # With "Back up on every rule write" off, a baseline of the last hour is reused under its own reason.
@@ -8834,7 +8840,7 @@ def updated() {}
         # A hub without the Rule Machine parent gets it the way the UI does: by creating a first rule.
         label = f"{PREFIX}RM_ParentBootstrap_{_run_artifact_suffix()}"
         created = self.client.call_tool("hub_set_native_app", {
-            "operation": "create", "args": {"appType": "rule_machine", "name": label}, "confirm": True})
+            "operation": "create", "args": {"appType": "Rule Machine", "name": label}, "confirm": True})
         assert created.get("success") is True and created.get("appId"), created
         self.created_native_app_ids.append(str(created["appId"]))
         self._delete_native(created["appId"])
@@ -9625,7 +9631,7 @@ def updated() {}
             self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
             assert states().get(str(source)) is False, "staging a copy disabled its source"
             # A Scene's label follows its name setting, so newName must reach the setting: opening the page redraws the label.
-            scene = self._native_app("create", {"appType": "scene", "name": f"{PREFIX}SceneSrc"}).get("appId")
+            scene = self._native_app("create", {"appType": "Groups and Scenes", "childType": "Scene-1.2", "name": f"{PREFIX}SceneSrc"}).get("appId")
             assert scene, "the scene create returned no appId"
             copies.append(str(scene))
             self.created_native_app_ids.append(str(scene))
@@ -9651,7 +9657,7 @@ def updated() {}
                 self.created_native_app_ids.append(copies[-1])
             assert restored.get("success") is True and "A device the app made again has a new id" in restored["note"], restored
             # A rule from hub_set_native_app has no actions page state yet; its first hub_set_rule edit still lands.
-            bare = self._native_app("create", {"appType": "rule_machine", "name": f"{PREFIX}BareRule"}).get("appId")
+            bare = self._native_app("create", {"appType": "Rule Machine", "name": f"{PREFIX}BareRule"}).get("appId")
             assert bare, "the rule create returned no appId"
             copies.append(str(bare))
             self.created_native_app_ids.append(str(bare))
@@ -9801,6 +9807,15 @@ def updated() {}
             assert all(isinstance(status.get(key), list) for key in ("appState", "eventSubscriptions", "scheduledJobs")), status
             assert len(status["eventSubscriptions"]) == health.get("eventSubscriptionCount") \
                 and len(status["scheduledJobs"]) == health.get("scheduledJobCount"), (status, health)
+            # stateKeys reads single entries without a page, names the ones the app lacks, and refuses a stray cursor.
+            stored = status["appState"][0]
+            entry = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "stateKeys": [stored["name"], "e2eNoSuchEntry"]})
+            assert entry.get("success") is True and entry.get("appState") == [stored] and "page" not in entry, entry
+            assert entry.get("stateKeysNotFound") == ["e2eNoSuchEntry"] and "nextCursor" not in entry, entry
+            none = self.client.call_tool_failure("hub_get_app_config", {"appId": str(app_id), "stateKeys": ["e2eNoSuchEntry"]})
+            assert "no entry named e2eNoSuchEntry" in str(none.get("error")), none
+            self._expect_tool_refusal("hub_get_app_config", {"appId": str(app_id), "cursor": "0:0:0"}, "cursor goes with stateKeys only")
+            self._expect_tool_refusal("hub_get_app_config", {"appId": str(app_id), "stateKeys": []}, "non-empty list")
             # A cookie-named value is a live login: a local named like one reads masked in the App Status appState
             # (nested under allLocalVars) and in hub_get_rule's localVariables.
             cookie_write = self._rm_update(app_id, [native_change("variable", operation="create", name="e2eSessionCookie", type="string", value="e2e-cookie-value")])
@@ -10425,15 +10440,16 @@ def updated() {}
 
     @test("native_apps")
     def test_set_rule_action_expression_reject_is_pre_write(self) -> None:
-        # IF, ELSE-IF, While and Wait for Expression refuse a missing condition or a malformed
+        # IF, ELSE-IF, While, Until and Wait for Expression refuse a missing condition or a malformed
         # expression before any row is opened.
         app_id, _ = self._rm_rule("ExprReject", [native_log("unchanged expression baseline")])
         try:
             self._rm_refuse_all(app_id, [
                 [native_change("action", type=type_name, subtype=subtype, fields=[], expression=tokens)]
                 for (type_name, subtype), tokens in zip(
-                    (("condActs", "getIfThen"), ("condActs", "getElseIf"), ("repeatActs", "getWhile"), ("delayActs", "getWaitRule")),
-                    (["999999"], ["("], ["AND", "999999"], ["999999"]), strict=True)])
+                    (("condActs", "getIfThen"), ("condActs", "getElseIf"), ("repeatActs", "getWhile"),
+                     ("repeatActs", "getUntil"), ("delayActs", "getWaitRule")),
+                    (["999999"], ["("], ["AND", "999999"], ["999999"], ["999999"]), strict=True)])
             assert "Broken Condition" not in self._rm_page(app_id)
         finally:
             self._delete_native(app_id)
@@ -10464,6 +10480,19 @@ def updated() {}
                                                    fields=[native_field("repeatSecond.#", "decimal", 20)])])
             page = self._rm_page(app_id)
             assert "looping" in page and "END-REP" in page and "Broken Condition" not in page, page[:600]
+            # Until closes the repeat itself: the rule reads healthy without an END-REP and still takes edits.
+            until = self._rm_update(app_id, [native_change("action", type="repeatActs", subtype="getRepeat",
+                                                           fields=[native_field("repeatSecond.#", "decimal", 10)]),
+                                             native_log("until tick"), native_change("action", type="repeatActs", subtype="getUntil",
+                                                                                     expression=[condition], fields=[])])["document"]
+            assert [row["value"]["method"] for row in until["actions"]][-3:] == ["getRepeat", "getLogMsg", "getUntil"], until["actions"]
+            until_id = until["actions"][-1]["id"]
+            assert self._rm_health(app_id).get("ok") is True, self._rm_health(app_id)
+            self._rm_update(app_id, [native_change("action", id=str(until_id), type="repeatActs", subtype="getUntil",
+                                                   expression=["NOT", condition], fields=[]), native_log("after until")])
+            assert "Until" in self._rm_page(app_id)
+            self._rm_refuse_all(app_id, [[native_delete("action", until_id)], [native_change("terminator", subtype="endRep")]])
+            assert self._rm_health(app_id).get("ok") is True, self._rm_health(app_id)
         finally:
             self._delete_native(app_id)
 
@@ -11971,13 +12000,13 @@ def updated() {}
         """A BUILTIN_APP_FIXTURES app's id: found by label, else created by appType and configured with
         `configure` (_native_app_configure steps, in order). A half-built instance is deleted, not kept,
         so the next run does not find a fixture missing part of its setup."""
-        label, _, app_type = self.BUILTIN_APP_FIXTURES[key]
+        label, app_type, parent_type = self.BUILTIN_APP_FIXTURES[key]
         found = self._app_row_by_label(rows, label)
         if found is not None:
             return str(found["id"])
         # The thermostat apps' first page renders no label input and needs its thermostat for the
         # Done, so they are created with create_fields and labelled by their last configure step.
-        create_args = {"appType": app_type, "fields": create_fields} if create_fields else {"appType": app_type, "name": label}
+        create_args = {"appType": parent_type, "childType": app_type} | ({"fields": create_fields} if create_fields else {"name": label})
         created = self.client.call_tool("hub_set_native_app", {"operation": "create", "args": create_args, "confirm": True})
         app_id = created.get("appId")
         assert app_id and created.get("appType") == app_type, created
@@ -12918,23 +12947,19 @@ def updated() {}
             # bind TARGET -- the assertions are about the controller's form, never the device's state.
             device_id = self._ensure_perm_fixture("button")
 
-            # A create without its button device is refused before anything is installed: no Button Controllers
-            # parent appears where there was none, and no controller is left.
-            apps_before = {str(r.get("id")) for r in self._installed_app_rows()}
-            try:
-                bare = self._native_app("create", {"appType": "button_controller"})
-            except McpToolError as exc:
-                assert "requires fields.buttonDev" in exc.content_text and "Nothing was created" in exc.content_text, exc.content_text
-            else:
-                raise AssertionError(f"a button_controller create without buttonDev was not refused: {bare}")
-            assert {str(r.get("id")) for r in self._installed_app_rows()} == apps_before, "a refused create installed an app"
+            # A create without its button device is refused by the first page, and no controller is left.
+            controllers = {str(r.get("id")) for r in self._installed_app_rows() if r.get("type") == "Button Controller-5.1"}
+            bare = self._native_app("create", {"appType": "Button Controllers"}, refused=True)
+            assert "removed" in str(bare.get("error")), bare
+            assert {str(r.get("id")) for r in self._installed_app_rows()
+                    if r.get("type") == "Button Controller-5.1"} == controllers, "a refused create left a controller"
 
             # An unbound controller comes from the Button Controllers page's own create control: a
             # create through hub_set_native_app presses the first page's Done, which needs the device.
             parent = next((r for r in self._installed_app_rows() if r.get("type") == "Button Controllers"), None)
             if parent is None:
                 # The parent installs with its first controller, which is removed again.
-                first = self._native_app("create", {"appType": "button_controller", "fields": {"buttonDev": [device_id]}})
+                first = self._native_app("create", {"appType": "Button Controllers", "fields": {"buttonDev": [device_id]}})
                 assert first.get("appId"), f"bootstrapping the Button Controllers parent failed: {first}"
                 self.created_native_app_ids.append(str(first["appId"]))
                 self._delete_native(first["appId"], gateway="hub_manage_native_rules_and_apps")
@@ -13736,21 +13761,21 @@ def updated() {}
             assert "missing device" in str(refused.get("error")), refused
             assert self._find_visual_rule_id_by_name(orphan_name, strict=True) is None, "a refused restore left a rule behind"
 
-        # (e) hub_set_native_app refuses appType=visual_rule and points at hub_set_visual_rule.
+        # (e) hub_set_native_app refuses appType "Visual Rules Builder" and points at hub_set_visual_rule.
         try:
             res = self.client.call_tool("hub_manage_native_rules_and_apps", {
                 "tool": "hub_set_native_app",
-                "args": {"operation": "create", "args": {"appType": "visual_rule", "name": f"{PREFIX}VisualViaNative"},
+                "args": {"operation": "create", "args": {"appType": "Visual Rules Builder", "name": f"{PREFIX}VisualViaNative"},
                          "confirm": True},
             })
             blob = res if isinstance(res, str) else json.dumps(res)
-            assert "hub_set_visual_rule" in blob, f"appType=visual_rule should redirect to hub_set_visual_rule: {res}"
+            assert "hub_set_visual_rule" in blob, f"Visual Rules Builder should redirect to hub_set_visual_rule: {res}"
         except requests.HTTPError as exc:
             if "504" not in str(exc):
                 raise
             raise SkipTest("appType=visual_rule redirect contract lost to relay 504") from exc
         except McpError as exc:
-            assert "hub_set_visual_rule" in str(exc), f"appType=visual_rule should point at hub_set_visual_rule: {exc}"
+            assert "hub_set_visual_rule" in str(exc), f"Visual Rules Builder should point at hub_set_visual_rule: {exc}"
 
     @test("visual_rules")
     def test_visual_rule_type_gate(self) -> None:
@@ -14722,7 +14747,7 @@ def updated() {}
         want = [str(m["id"]) for m in modes[:2]]
 
         label = f"{PREFIX}NotifierModes"
-        created = self._native_app("create", {"appType": "notifier", "name": label})
+        created = self._native_app("create", {"appType": "Notifications", "name": label})
         app_id = (created or {}).get("appId") or self._find_app_id_by_label(label)
         assert app_id, f"notifier create did not return an app_id: {created}"
         self.created_native_app_ids.append(str(app_id))
@@ -21437,7 +21462,7 @@ def updated() {}
         """hub_set_native_app is refused keyless and with the generic key, the refusal pointing at
         set_native_app_reference; that section's key then creates a real app."""
         label = f"{PREFIX}BPS_NativeApp_{_run_artifact_suffix()}_{time.time_ns()}"
-        args = {"operation": "create", "args": {"appType": "rule_machine", "name": label}, "confirm": True}
+        args = {"operation": "create", "args": {"appType": "Rule Machine", "name": label}, "confirm": True}
         app_id = None
         self._set_bps(enableMandatoryBPS=True)
         try:

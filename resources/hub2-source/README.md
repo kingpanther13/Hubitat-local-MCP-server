@@ -768,6 +768,10 @@ pause span to a paused rule of either builder (see "Paused rules" above).
 - `importNow` does its work in the page GET that follows the click, not in the click. One click creates one copy.
 - The cloner places a copy under the installed top-level app of its parent's type and creates that parent when no
   top-level app of that type is installed. It offers a Button Rule neither export nor clone; its Button Controller copies with its rules.
+- `/hub2/appsList` `systemAppTypes[]` rows carry `id`, `name`, `namespace`, `menu`, `category`, `allowNewInstances`,
+  `deprecated` and `description` (read on a C-7, platform 2.5.3.161, 2026-12-25). `allowNewInstances: false` marks the
+  types Add Built-In App does not offer. An installed parent's own page names the child types it creates, as
+  `app` elements with `namespace` and `appName` (Rule Machine `Rule-5.1`, Groups and Scenes several).
 - `GET /installedapp/deleteState/<id>` empties an app's stored state, keeps its settings and answers
   `state deleted`. An unknown id also answers HTTP 200, with another text.
 - `/app/ajax/code` and `/driver/ajax/code` answer `status:"success"` with an empty `source` for built-in code.

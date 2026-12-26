@@ -1779,6 +1779,107 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         rows.find { it.name == 'greeting' }.value == 'hello'
     }
 
+    private Map stateRead(List rows, Map args) {
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/statusJson/35') { params ->
+            JsonOutput.toJson([installedApp: [id: 35, label: 'Piston'], appSettings: [], eventSubscriptions: [], scheduledJobs: [], appState: rows])
+        }
+        script.toolGetAppConfig([appId: 35] + args)
+    }
+
+    def "stateKeys reads the named entries alone, masked, and names the ones the app does not store"() {
+        when:
+        def result = stateRead([[name: 'small', value: [a: 1]], [name: 'mqttPassword', value: 'hunter22secret'], [name: 'other', value: 'no']], [stateKeys: ['mqttPassword', 'small', 'nope']])
+
+        then:
+        result.success
+        result.appLabel == 'Piston'
+        result.appState == [[name: 'mqttPassword', value: '***redacted (password)***', redacted: true], [name: 'small', value: [a: 1]]]
+        result.stateKeysNotFound == ['nope']
+        result.statusRedactionNote.contains('Hide passwords')
+        !result.containsKey('nextCursor')
+        !result.containsKey('page')
+        !hubGet.calls.any { it.path.startsWith('/installedapp/configure') }
+    }
+
+    @spock.lang.Unroll
+    def "a #kind state value too long for one response comes in parts that join to the stored value"() {
+        given:
+        script.metaClass._responseSizeLimitBytes = { -> 9000 }
+        List rows = [[name: 'first', value: 1], [name: 'piston', value: value], [name: 'last', value: 2]]
+        List seen = []
+        String joined = ''
+        def cursor = null
+
+        when:
+        for (int i = 0; i < 40; i++) {
+            Map read = stateRead(rows, [stateKeys: ['first', 'piston', 'last']] + (cursor == null ? [:] : [cursor: cursor]))
+            assert read.success && script._toolResultEnvelopeBytes(read) <= 9000
+            read.appState.each { row ->
+                seen << row.name
+                if (row.valuePart != null) { assert row.valueOffset == joined.length() && row.valueFormat == format; joined += row.valuePart }
+            }
+            cursor = read.nextCursor
+            if (cursor == null) break
+        }
+
+        then:
+        cursor == null
+        seen.unique() == ['first', 'piston', 'last']
+        seen.size() >= 3
+        (format == 'json' ? new groovy.json.JsonSlurper().parseText(joined) : joined) == value
+
+        where:
+        kind   | format | value
+        'text' | 'text' | ('a "q" \\ \n \uD83D\uDE00' * 900)
+        'map'  | 'json' | [chunks: (1..20).collect { [id: it, text: 'say "hi" ' * 150] }]
+    }
+
+    def "a state value that changed between two parts is refused instead of joined"() {
+        given:
+        script.metaClass._responseSizeLimitBytes = { -> 9000 }
+        String cursor = stateRead([[name: 'piston', value: 'x' * 20000]], [stateKeys: ['piston']]).nextCursor
+
+        when:
+        def result = stateRead([[name: 'piston', value: 'y' * 20000]], [stateKeys: ['piston'], cursor: cursor])
+
+        then:
+        !result.success
+        result.error.contains('changed piston')
+        result.note.contains('start again without cursor')
+    }
+
+    def "stateKeys fails when the app stores none of the names or its status cannot be read"() {
+        expect:
+        with(stateRead([[name: 'a', value: 1]], [stateKeys: ['nope']])) { !success; error.contains('no entry named nope') }
+
+        when:
+        hubGet.register('/installedapp/statusJson/35') { params -> throw new IOException('hub busy') }
+        def unread = script.toolGetAppConfig([appId: 35, stateKeys: ['a']])
+
+        then:
+        !unread.success
+        unread.error.contains('hub busy')
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_app_config via dispatch refuses #args"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/statusJson/35') { params -> JsonOutput.toJson([installedApp: [id: 35], appSettings: [], appState: [[name: 'a', value: 1]]]) }
+
+        expect:
+        mcpDriver.callTool('hub_get_app_config', [appId: 35] + args).toString().contains(message)
+
+        where:
+        args                                   || message
+        [cursor: '0:5:1']                      || 'cursor goes with stateKeys only'
+        [stateKeys: []]                        || 'non-empty list'
+        [stateKeys: [5]]                       || 'non-empty list'
+        [stateKeys: ['a'], cursor: 'junk']     || 'nextCursor of the previous'
+        [stateKeys: ['a'], cursor: '4:0:0']    || 'past the last'
+    }
+
     def "a state value masked in an oversized status is still masked in the page text after the status is trimmed"() {
         given:
         settingsMap.enableRead = true

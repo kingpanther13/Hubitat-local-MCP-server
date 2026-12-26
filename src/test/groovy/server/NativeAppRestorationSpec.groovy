@@ -43,7 +43,7 @@ class NativeAppRestorationSpec extends ToolSpecBase {
         result.operations == ['create', 'update', 'form', 'group', 'set_type', 'config']
         result.usage.contains('set_native_app_reference')
         guide.contains('set_rule_reference')
-        guide.contains('button_rule')
+        guide.contains('controllerId')
         !guide.contains('walkStep')
         script._servedGuideSections().set_rule_reference.contains('hub_set_native_app(operation:"form"')
     }
@@ -82,7 +82,7 @@ class NativeAppRestorationSpec extends ToolSpecBase {
         failure.message.contains('Unknown')
         where:
         request << ['addTrigger', 'addAction', 'patches', 'walkStep', 'buttonRule', 'settings', 'button', 'pageName', 'stateAttribute', 'guide'].collectMany { key ->
-            [[operation: 'create', args: [appType: 'notifier', name: 'Rejected shell', (key): [:]], confirm: true],
+            [[operation: 'create', args: [appType: 'Notifications', name: 'Rejected shell', (key): [:]], confirm: true],
              [operation: 'update', appId: 42, args: [fields: [a: 1], (key): [:]], confirm: true]]
         }
     }

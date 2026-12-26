@@ -284,6 +284,8 @@ def toolGetAppConfig(args) {
 
         boolean includeSettings = args?.includeSettings == true
         boolean includeStatus = args?.includeStatus == true
+        if (args?.stateKeys != null) return _appConfigStateEntries(appIdStr as Integer, args.stateKeys, args.cursor)
+        if (args?.cursor != null) throw new IllegalArgumentException("cursor goes with stateKeys only: it continues a stateKeys read")
 
         // The thin per-app record renders no page, so it stays cheap on apps with expensive pages.
         if (args?.summary == true) {
@@ -727,25 +729,92 @@ private void _appConfigAttachStatus(Map result, Integer appId, Object fetched = 
         result.scheduledJobs = status.scheduledJobs
         // A status page with no app state is not an app with empty state.
         if (status.appStateMissing) result.appStateMissing = true
-        List redaction = []
-        // A client token hides both whatever the settings say, so the settings advice below would mislead it.
-        if (callerClient != null) redaction << "This client's token always reads credential-named appState values, URL secrets and lock codes inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
-        else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a credential-named URL query value or a URL's user:password@ password inside any appState string, and the code of a rule's lock or keypad action (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
-        // Access tokens follow their own setting, so say which way it went when the app stores one; clientTokens is
-        // also credential-named, so Hide passwords and credentials masks it whatever Hide access tokens says.
-        List held = callerClient == null ? status.appState.findAll { it.name?.toString() in ['accessToken', 'clientTokens'] }*.name*.toString() : []
-        if (held && _redactsAccessTokens()) redaction << "The app's access tokens read as redacted (Hide access tokens is on)."
-        else if (held) {
-            List shown = _redactsCredentials() ? held - ['clientTokens'] : held
-            if (shown) redaction << "The app's ${shown.join(' and ')} ${shown.size() > 1 ? 'are' : 'is'} shown, because Hide access tokens is off in the MCP app's settings.".toString()
-            if (shown.size() < held.size()) redaction << "Its clientTokens read as redacted under Hide passwords and credentials."
-        }
-        if (redaction) result.statusRedactionNote = redaction.join(' ')
+        String redaction = _appStateRedactionNote(status.appState)
+        if (redaction) result.statusRedactionNote = redaction
         _appConfigFitStatus(result)
     } catch (Exception e) {
         mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: status read failed (${e.message})")
         result.statusNote = "The app's status page could not be read (${e.message ?: e.toString()}), so appState, eventSubscriptions and scheduledJobs are omitted. Retry; the rest of this read is unaffected.".toString()
     }
+}
+
+// What is hidden in these appState rows and which setting hides it; null when nothing can be.
+private String _appStateRedactionNote(List rows) {
+    List redaction = []
+    // A client token hides both whatever the settings say, so the settings advice below would mislead it.
+    if (callerClient != null) redaction << "This client's token always reads credential-named appState values, URL secrets and lock codes inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
+    else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a credential-named URL query value or a URL's user:password@ password inside any appState string, and the code of a rule's lock or keypad action (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+    // Access tokens follow their own setting, so say which way it went when the app stores one; clientTokens is
+    // also credential-named, so Hide passwords and credentials masks it whatever Hide access tokens says.
+    List held = callerClient == null ? rows.findAll { it.name?.toString() in ['accessToken', 'clientTokens'] }*.name*.toString() : []
+    if (held && _redactsAccessTokens()) redaction << "The app's access tokens read as redacted (Hide access tokens is on)."
+    else if (held) {
+        List shown = _redactsCredentials() ? held - ['clientTokens'] : held
+        if (shown) redaction << "The app's ${shown.join(' and ')} ${shown.size() > 1 ? 'are' : 'is'} shown, because Hide access tokens is off in the MCP app's settings.".toString()
+        if (shown.size() < held.size()) redaction << "Its clientTokens read as redacted under Hide passwords and credentials."
+    }
+    redaction ? redaction.join(' ') : null
+}
+
+// stateKeys: the named appState entries alone, masked as includeStatus masks them. Entries fill one response in the order
+// asked; a value too long for a response of its own is sent as text in parts. cursor is entry:offset:hash, the hash being
+// that of the text being cut, so a value the app rewrote between two parts is refused rather than joined.
+private Map _appConfigStateEntries(Integer appId, Object requested, Object cursor) {
+    return { wrapped ->
+        if (!(requested instanceof List) || !requested || requested.any { !(it instanceof CharSequence) || !it }) throw new IllegalArgumentException("stateKeys must be a non-empty list of appState names")
+        List at = [0, 0, 0]
+        if (cursor != null && cursor.toString() != '') {
+            if (!(cursor.toString() ==~ /\d{1,6}:\d{1,9}:-?\d{1,10}/)) throw new IllegalArgumentException("cursor must be the nextCursor of the previous stateKeys read")
+            at = cursor.toString().split(':').collect { it as Long }
+        }
+        Map status
+        try { status = _appStatusRead(appId) }
+        catch (Exception e) {
+            mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: stateKeys read failed (${e.message})")
+            return [success: false, error: "The app's status page could not be read: ${e.message ?: e.toString()}".toString(), note: _appConfigNote("Retry once; if it fails again, check the id with hub_list_apps(scope='instances')"), appId: appId]
+        }
+        List names = requested*.toString().unique()
+        List rows = names.collect { name -> status.appState.find { it.name?.toString() == name } }.findAll { it != null }
+        List absent = names - rows*.name*.toString()
+        if (!rows) return [success: false, error: "The app's stored state has no entry named ${absent.take(20).join(', ')}".toString(), note: _appConfigNote('Read the names with includeStatus=true and summary=true'), appId: appId]
+        if (at[0] >= rows.size()) throw new IllegalArgumentException("cursor is past the last of the requested entries; start again without cursor")
+        Map result = [success: true, appId: appId, appLabel: status.installedApp.label, appState: []]
+        if (absent) result.stateKeysNotFound = absent
+        String redaction = _appStateRedactionNote(rows)
+        if (redaction) result.statusRedactionNote = redaction
+        int budget = _responseSizeLimitBytes() - 1024
+        int index = at[0] as int
+        int offset = at[1] as int
+        while (index < rows.size() && offset == 0) {
+            result.appState << rows[index]
+            if (_toolResultEnvelopeBytes(result) > budget) { result.appState.remove(result.appState.size() - 1); break }
+            index++
+        }
+        if (index < rows.size() && !result.appState) {
+            Map row = rows[index]
+            boolean isText = row.value instanceof CharSequence
+            String text = isText ? row.value.toString() : groovy.json.JsonOutput.toJson(row.value)
+            if (offset > 0 && (at[2] != text.hashCode() || offset >= text.length())) {
+                return [success: false, error: "The app changed ${row.name} since the previous part was read, so the parts would not fit together.".toString(), note: _appConfigNote('Drop the parts already read and start again without cursor'), appId: appId]
+            }
+            Map part = [name: row.name, valueFormat: isText ? 'text' : 'json', valueOffset: offset, valueLength: text.length()] + (row.redacted ? [redacted: true] : [:])
+            result.appState << part
+            int size = Math.min(text.length() - offset, budget)
+            while (true) {
+                // Never cut between the two halves of one character.
+                int cut = offset + size
+                if (size > 1 && cut < text.length() && Character.isHighSurrogate(text.charAt(cut - 1))) cut--
+                part.valuePart = text.substring(offset, cut)
+                if (size <= 64 || _toolResultEnvelopeBytes(result) <= budget) { offset = cut; break }
+                size = (size * 0.8) as int
+            }
+            result.valuePartNote = "This value is too long for one response. Call again with the same stateKeys and cursor=nextCursor, and join the valuePart texts of ${row.name} in order; valueFormat json means the joined text is JSON.".toString()
+            if (offset >= text.length()) { index++; offset = 0 }
+            else result.nextCursor = "${index}:${offset}:${text.hashCode()}".toString()
+        }
+        if (index < rows.size() && result.nextCursor == null) result.nextCursor = "${index}:0:0".toString()
+        result
+    }.call(null)
 }
 
 // A large appState (a webCoRE piston) can push the whole read past the tools/call size cap, which would lose all
@@ -776,7 +845,7 @@ private void _appConfigFitStatus(Map result) {
         stateText = "appState is omitted (${result.appStateTotal} entries)".toString()
     }
     result.statusTruncatedNote = ("The status lists were too large for one response, so ${stateText}" +
-        (cut ? "; ${cut.join('; ')}" : "") + ". The app's App Status page in the Hubitat UI shows the values. " +
+        (cut ? "; ${cut.join('; ')}" : "") + ". Read values with stateKeys=[names]. " +
         "See hub_get_tool_guide(section='builtin_app_tools_apps').").toString()
 }
 
@@ -2888,7 +2957,9 @@ A transport drop can lose the response while the hub still commits this write; v
                     appId: [type: "string", description: "Installed-app ID (decimal). From hub_list_apps (scope='instances'), hub_list_rules, or the numeric id in the Hubitat UI URL (/installedapp/configure/<id>)."],
                     pageName: [type: "string", description: "The page to read instead of the default page: a page.hrefs[].page name from a page of this app already read."],
                     includeSettings: [type: "boolean", description: "Include the raw app-internal settings key-value map (default false). Set true only for power-user inspection.", default: false],
-                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a credential-named URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true.", default: false],
+                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a credential-named URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true; read the values with stateKeys.", default: false],
+                    stateKeys: [type: "array", items: [type: "string"], description: "Read only these appState entries, by name, with no page; every other option is ignored. A value too long for one response comes in parts: call again with cursor=nextCursor and join the valuePart texts."],
+                    cursor: [type: "string", description: "With stateKeys: the nextCursor of the previous read."],
                     summary: [type: "boolean", description: "Fast identity-only read: returns the thin app record (id, name, type, disabled, user) and the type's namespace, no config page; pageName/includeSettings ignored.", default: false]
                 ],
                 required: ["appId"]

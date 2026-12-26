@@ -426,7 +426,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
                 [name: "trigger", type: "enum", value: "Turns on"],
                 [name: "switchDev", type: "capability.switch", multiple: true, value: null, deviceIdsForDeviceList: ["796"]]]])
         }
-        def snapshot = [ruleId: 100, appType: "basic_rule",
+        def snapshot = [ruleId: 100, appType: "app", appTypeName: "Basic Rule-1.0",
                         configJson: [app: [id: 100, appType: [name: "Basic Rule-1.0"]], configPage: [sections: []], settings: [trigCapab: "", comments: ""]],
                         statusJson: [appSettings: [[name: "trigCapab", type: "enum"], [name: "comments", type: "textarea"]]]]
 
@@ -735,7 +735,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
     private void appGone() {
         hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("status code: 404, reason phrase: Not Found") }
-        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21},"children":[]}]}' }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine"},"children":[]},{"data":{"id":22,"type":"Notifications"},"children":[]}]}' }
     }
 
     def "a deleted user or community app is never recreated as another type: #label"() {
@@ -1042,7 +1042,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         given: 'a rule that was paused and disabled when it was backed up'
         nativeStubs()
         appGone()
-        atomicStateMap.parentAppIds = [rule_machine: 21]
         List order = []
         hubGet.register('/installedapp/configure/json/200') { params -> '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapp/configure/200"] }
@@ -1067,7 +1066,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         given:
         def rec = nativeStubs()
         appGone()
-        atomicStateMap.parentAppIds = [rule_machine: 21]
         hubGet.register('/installedapp/configure/json/200') { params -> '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapp/configure/200"] }
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{"status":"success"}'] }
@@ -1124,7 +1122,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         if (!exists) {
             hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
             hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[{"data":{"id":300,"type":"Rule-5.1","installed":true},"children":[]}]}]}' }
-            atomicStateMap.parentAppIds = [rule_machine: 21]
             hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"childApps":[{"id":300}]}' }
         }
 
@@ -1230,7 +1227,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = nativeStubs()
         hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
         hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[{"data":{"id":300,"type":"Rule-5.1","installed":true},"children":[]}]}]}' }
-        atomicStateMap.parentAppIds = [rule_machine: 21]
         hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"childApps":[{"id":300}]}' }
 
         when:
@@ -1368,7 +1364,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         nativeStubs()
         hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
         hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[{"data":{"id":300,"type":"Rule-5.1","installed":true},"children":[]}]}]}' }
-        atomicStateMap.parentAppIds = [rule_machine: 21]
         hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"childApps":[{"id":300}]}' }
 
         when:
@@ -1602,7 +1597,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = nativeStubs()
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(appType: "room_lighting"), false)
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(appType: "app", appTypeName: "Room Lights"), false)
 
         then:
         rec.imports.isEmpty()
@@ -1615,7 +1610,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         given:
         nativeStubs()
         appGone()
-        atomicStateMap.parentAppIds = [notifier: 21]
         Map body = null
         List toggles = []
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapp/configure/200"] }
@@ -1624,7 +1618,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass.toolSetAppDisabled = { Map args -> toggles << args; works ? [success: true] : [success: false, error: 'hub busy'] }
         hubGet.register('/installedapp/configure/json/200') { params -> '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
         script.metaClass.hubInternalPostForm = { String path, Map posted, Integer t = 420 -> [status: 200, data: '{"status":"success"}'] }
-        def snapshot = nativeSnapshot(appType: "notifier", nativeExport: null)
+        def snapshot = nativeSnapshot(appType: "app", appTypeName: "Notifier", parentTypeName: "Notifications", nativeExport: null)
         snapshot.configJson.settings = [modes: ["2"]]
         snapshot.statusJson = [appSettings: [[name: "modes", type: "mode", multiple: true, value: '["2"]']]]
         snapshot.configJson.app = [appType: [name: "Notifier"]] + (saved.disabled ? [disabled: true] : [:])
@@ -1648,6 +1642,38 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         [disabled: true]                                           | false | true    | 'hub_set_app_disabled(appId=200, disabled=true). Do not repeat the restore'
         [childApps: [[id: 251, label: "Desk <b>1</b> pushed"]]]    | true  | true    | "does not hold: 251 'Desk 1 pushed'"
         [childDevices: [[id: 45, name: "Movie scene"]]]            | true  | false   | "child devices: 45 'Movie scene'"
+    }
+
+    @spock.lang.Unroll
+    def "a deleted app comes back under the parent #how, or is refused (#parent)"() {
+        given:
+        nativeStubs()
+        appGone()
+        List created = []
+        script.metaClass.getAppByAppId = { Object id -> id?.toString() == '22' && installed ? [id: 22, appType: [name: 'Notifications', namespace: 'hubitat']] : null }
+        hubGet.register('/installedapp/configure/json/22') { params -> groovy.json.JsonOutput.toJson([app: [id: 22, label: 'Notifications'], settings: [:], configPage: [name: 'mainPage', title: '', sections: [[title: '',
+            body: [[element: 'app', namespace: 'hubitat', appName: 'Notifier', name: 'notifierChild', appId: 22, title: 'Create New Notifier']], input: []]]]]) }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> created << path; throw new IllegalStateException('stop here') }
+        def snapshot = nativeSnapshot(appType: 'app', nativeExport: null)
+        snapshot.configJson.app = [id: 100] + app
+
+        when:
+        def out = null
+        String thrownText = null
+        try { out = script._rmRestoreFromBackup([fileName: 'f.json'], snapshot, true) }
+        catch (IllegalStateException | IllegalArgumentException e) { thrownText = e.message }
+
+        then:
+        (thrownText ?: out.error).contains(said)
+        created == (parent ? ["/installedapp/createchild/hubitat/Notifier/parent/${parent}".toString()] : [])
+
+        where:
+        how                       | installed | app                                                                              || parent | said
+        'its backup names'        | true      | [parentAppId: 22, appType: [name: 'Notifier', namespace: 'hubitat']]             || 22     | 'stop here'
+        'whose page offers it'    | false     | [parentAppId: 9, appType: [name: 'Notifier', namespace: 'hubitat']]              || 22     | 'stop here'
+        'nothing offers'          | false     | [parentAppId: 9, appType: [name: 'Unknown App', namespace: 'hubitat']]           || null   | "its type 'Unknown App' is not one this server can create"
+        'of a user app'           | true      | [parentAppId: 22, appType: [name: 'Notifier', namespace: 'someDeveloper']]       || null   | "its type 'Notifier' is not one this server can create"
+        'of a backup with no type' | true     | [parentAppId: 22]                                                                || null   | 'does not say what type of app it was'
     }
 
     def "a rule whose deletion cannot be cleared is refused before anything is imported, pointing at preserveRuleId"() {
@@ -1769,7 +1795,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = nativeStubs()
         hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
         hubGet.register('/hub2/appsList') { params -> '{"apps":[]}' }
-        atomicStateMap.parentAppIds = [rule_machine: 21]
         hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"settings":{},"childApps":[{"id":50}]}' }
 
         when:
@@ -1804,7 +1829,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = nativeStubs(importResult: [success: false, newAppId: 200, error: "could not disable 200"])
         hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
         hubGet.register('/hub2/appsList') { params -> '{"apps":[]}' }
-        atomicStateMap.parentAppIds = [rule_machine: 21]
         hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"settings":{},"childApps":[{"id":50}]}' }
 
         when:
@@ -1925,7 +1949,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         backup.note.contains("hub_delete_native_app(appId=4242, force=true)")
     }
 
-    def "a classic app the registry does not know carries no App Cloner export"() {
+    def "a community app carries no App Cloner export"() {
         given:
         def uploads = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }

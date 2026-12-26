@@ -64,7 +64,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = false
         settingsMap.backupBeforeRuleEdits = false
         stateMap.lastBackupTimestamp = 1234567890000L
-        atomicStateMap.parentAppIds = [notifier: 40, rule_machine: 43, thermostat_scheduler: 45, basic_rule: 46, button_controller: 47, groups_scenes: 48]
+        pages['/hub2/appsList'] = [apps: [40: 'Notifications', 43: 'Rule Machine', 45: 'Thermostat Schedulers', 46: 'Basic Rules', 47: 'Button Controllers', 48: 'Groups and Scenes'].collect { id, type ->
+            [data: [id: id, name: type, type: type, user: false, hidden: false], children: []] }, systemAppTypes: []]
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY', 'NATIVE_FORM_OVERSIZED'].each { name -> sharedMap(name).clear() }
         script.metaClass.getAppByAppId = { Long id -> apps[id] }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
@@ -158,12 +159,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             page(90L, notifierInputs(), [label: 'Front door', installed: true, settings: [origLabel: 'Front door', logging: 'true']])])
 
         when:
-        def result = create([appType: 'notifier', name: 'Front door', fields: [logging: true]])
+        def result = create([appType: 'Notifications', name: 'Front door', fields: [logging: true]])
 
         then:
         result.success
         result.appId == 90L
-        result.appType == 'notifier'
+        result.appType == 'Notifier'
         result.label == 'Front door'
         result.fieldsApplied == ['logging', 'origLabel']
         !result.containsKey('backup')
@@ -186,7 +187,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             page(91L, [input('origLabel', 'text', [required: true])], [label: 'Hall', installed: true, settings: [origLabel: 'Hall']])])
 
         when:
-        def result = create([appType: 'rule_machine', name: 'Hall'])
+        def result = create([appType: 'Rule Machine', name: 'Hall'])
 
         then:
         result.success
@@ -212,7 +213,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 40L, page: [name: 'mainPage']]
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         result.success == (control && !lost)
@@ -225,19 +226,94 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'the parent offers no create control' | false   | false | ['other:caller']
     }
 
-    def 'a parent page without a create control for the type refuses before anything is created'() {
+    @Unroll
+    def 'a parent page that does not settle which child to create refuses before anything is created: #offers for #childType'() {
         given:
-        pages['/installedapp/configure/json/40'] = page(40L, [[element: 'app', namespace: 'hubitat', appName: 'Notifier Plus', name: 'other', appId: 40L]])
+        pages['/installedapp/configure/json/40'] = page(40L, offers.collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 40L] })
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'] + (childType ? [childType: childType] : [:]))
 
         then:
         !result.success
-        result.error.contains('offers no control that creates Notifier')
-        result.error.contains('Notifier Plus')
+        result.error == "The Notifications page creates ${made}. Nothing was created.".toString()
+        result.childTypes == types
         raws.isEmpty()
         posts.isEmpty()
+
+        where:
+        offers                     | childType  || made                                                 | types
+        ['Notifier Plus']          | 'Notifier' || 'Notifier Plus; pass one as childType'               | ['Notifier Plus']
+        ['Group-2.1', 'Scene-1.2'] | null       || 'Group-2.1, Scene-1.2; pass one as childType'        | ['Group-2.1', 'Scene-1.2']
+        []                         | null       || 'no child apps'                                      | null
+    }
+
+    def 'childType picks among the apps a parent page creates'() {
+        given:
+        pages['/installedapp/configure/json/48'] = page(48L, ['Group-2.1', 'Scene-1.2'].collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 48L] })
+        childAt(90L, 48L, 'Scene-1.2', [page(90L, notifierInputs()), page(90L, notifierInputs(), [label: 'S', installed: true, settings: [origLabel: 'S']])])
+
+        when:
+        def result = create([appType: 'Groups and Scenes', childType: 'Scene-1.2', name: 'S'])
+
+        then:
+        result.success
+        result.appType == 'Scene-1.2'
+        raws == ['/installedapp/createchild/hubitat/Scene-1.2/parent/48']
+    }
+
+    @Unroll
+    def 'a parent installed for a create it cannot do is reported: page offers #offers, delete fails #fails'() {
+        given:
+        pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
+        pages['/installedapp/sysAppByIdJson/7'] = [success: true, appId: 40]
+        script.metaClass._commitUserAppInstall = { Integer id, String label -> [success: true] }
+        existing(40L, 'Notifications')
+        pages['/installedapp/configure/json/40'] = page(40L, offers.collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 40L] })
+        deleteFails = fails
+
+        when:
+        def result = create([appType: 'Notifications', name: 'N'])
+
+        then:
+        !result.success
+        result.error.contains('Nothing was created.')
+        result.error.contains(message)
+        deleted == removed
+
+        where:
+        offers     | fails || removed | message
+        []         | false || [40]    | 'Notifications was added to look, and removed again.'
+        []         | true  || []      | 'Notifications was added to the hub as app 40 and could not be removed: '
+        ['A', 'B'] | false || [40]    | 'Notifications was added to look, and removed again.'
+    }
+
+    @Unroll
+    def 'several installed parents need parentId, and a wrong one is refused before anything is installed: #parentId of #ids'() {
+        given:
+        pages['/hub2/appsList'] = [apps: ids.collect { [data: [id: it, type: 'Notifications', user: false, hidden: false], children: []] },
+            systemAppTypes: [[id: 7, name: 'Notifications']]]
+        ids.each { parentAt(it as Long, 'notifierChild', 'Notifier') }
+        childAt(90L, 41L, 'Notifier', [page(90L, notifierInputs()), page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
+
+        when:
+        def result = null
+        String refused = null
+        try { result = create([appType: 'Notifications', name: 'N'] + (parentId ? [parentId: parentId] : [:])) }
+        catch (IllegalArgumentException e) { refused = e.message }
+
+        then:
+        refused == message
+        (result?.success == true) == (message == null)
+        raws == (message ? [] : ['/installedapp/createchild/hubitat/Notifier/parent/41'])
+        gets == ['/hub2/appsList'] || message == null
+
+        where:
+        ids      | parentId || message
+        [40, 41] | 41       || null
+        [40, 41] | null     || "The hub has 2 'Notifications' apps (40, 41); pass parentId to choose one. Nothing was created."
+        [40, 41] | 99       || "parentId 99 is not an installed 'Notifications' app; 40, 41 is. Nothing was created."
+        []       | 99       || "parentId 99 is not an installed 'Notifications' app; none is installed, so omit it. Nothing was created."
     }
 
     @Unroll
@@ -251,27 +327,27 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         !result.success
-        result.appType == 'notifier'
+        result.appType == 'Notifier'
         !result.containsKey('appId')
         result.error.contains(message)
-        result.error.contains('The new app was removed, so no notifier was created.')
+        result.error.contains('The new app was removed, so no Notifier was created.')
         result.note.contains("hub_get_tool_guide(section='set_native_app_reference')")
         deleted == [90]
         posts.isEmpty()
 
         where:
         label                     | args                                                                   | message
-        'unknown field'           | [appType: 'notifier', name: 'N', fields: [nope: 1]]                   | 'Field is not present on the current native page: nope'
-        'button in fields'        | [appType: 'notifier', name: 'N', fields: [go: 'x']]                   | 'go is a button on the current native page'
-        'bad enum'                | [appType: 'notifier', name: 'N', fields: [devType: 'Fax']]            | 'Invalid native choice for devType'
-        'unknown device id'       | [appType: 'notifier', name: 'N', fields: [switches: ['99']]]          | 'Invalid native choice for switches'
-        'device cardinality'      | [appType: 'notifier', name: 'N', fields: [switches: '7']]             | 'Incorrect cardinality for switches'
-        'required empty for Done' | [appType: 'notifier']                                                 | 'Complete required native fields before navigating: origLabel'
+        'unknown field'           | [appType: 'Notifications', name: 'N', fields: [nope: 1]]                   | 'Field is not present on the current native page: nope'
+        'button in fields'        | [appType: 'Notifications', name: 'N', fields: [go: 'x']]                   | 'go is a button on the current native page'
+        'bad enum'                | [appType: 'Notifications', name: 'N', fields: [devType: 'Fax']]            | 'Invalid native choice for devType'
+        'unknown device id'       | [appType: 'Notifications', name: 'N', fields: [switches: ['99']]]          | 'Invalid native choice for switches'
+        'device cardinality'      | [appType: 'Notifications', name: 'N', fields: [switches: '7']]             | 'Incorrect cardinality for switches'
+        'required empty for Done' | [appType: 'Notifications']                                                 | 'Complete required native fields before navigating: origLabel'
     }
 
     def 'a label passed as name and in fields is refused from the arguments alone, before any parent is found or rendered'() {
         when:
-        create([appType: 'notifier', name: 'N', fields: [origLabel: 'M']])
+        create([appType: 'Notifications', name: 'N', fields: [origLabel: 'M']])
 
         then:
         def refused = thrown(IllegalArgumentException)
@@ -282,28 +358,19 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         gets.isEmpty()
     }
 
-    @spock.lang.Unroll
-    def 'a button_controller create without buttonDev (#label) is refused before the parent is found or installed'() {
+    def 'a Button Controller create without its button device is refused by its own first page and the app removed'() {
         given:
-        atomicStateMap.parentAppIds = [:]
+        parentAt(47L, 'childButtons', 'Button Controller-5.1')
+        childAt(92L, 47L, 'Button Controller-5.1', [page(92L, [input('buttonDev', 'capability.pushableButton', [multiple: true, required: true])])])
 
         when:
-        create(args)
+        def result = create([appType: 'Button Controllers'])
 
         then:
-        IllegalArgumentException e = thrown()
-        e.message.contains('button_controller requires fields.buttonDev')
-        e.message.contains('Nothing was created.')
-        gets.isEmpty()
-        raws.isEmpty()
+        !result.success
+        result.error.contains('Complete required native fields before navigating: buttonDev')
+        deleted == [92]
         posts.isEmpty()
-        deleted.isEmpty()
-
-        where:
-        label            | args
-        'no fields'      | [appType: 'button_controller']
-        'other fields'   | [appType: 'button_controller', fields: [origLabel: 'Kitchen']]
-        'empty buttonDev'| [appType: 'button_controller', fields: [buttonDev: []]]
     }
 
     def 'name is refused, and the new app removed, when the first page renders no label input'() {
@@ -312,12 +379,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(92L, 47L, 'Button Controller-5.1', [page(92L, [input('buttonDev', 'capability.pushableButton', [multiple: true, required: true])])])
 
         when:
-        def result = create([appType: 'button_controller', name: 'Kitchen', fields: [buttonDev: ['7']]])
+        def result = create([appType: 'Button Controllers', name: 'Kitchen', fields: [buttonDev: ['7']]])
 
         then:
         !result.success
         result.error.contains("renders no label input (origLabel, name or the app's own label)")
-        result.error.contains('The new app was removed, so no button_controller was created.')
+        result.error.contains('The new app was removed, so no Button Controller-5.1 was created.')
         deleted == [92]
         posts.isEmpty()
     }
@@ -329,7 +396,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         deleteFails = true
 
         when:
-        def result = create([appType: 'notifier', name: 'N', fields: [nope: 1]])
+        def result = create([appType: 'Notifications', name: 'N', fields: [nope: 1]])
 
         then:
         !result.success
@@ -345,7 +412,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(90L, 40L, 'Notifier', [{ -> throw new IOException('read timed out') }])
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
@@ -362,7 +429,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         postFailure = { String path, Map body -> throw new IOException('read timed out') }
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
@@ -378,7 +445,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()), { -> throw new IOException('read timed out') }])
 
         when:
-        def result = create([appType: 'notifier', name: 'N', fields: [logging: true]])
+        def result = create([appType: 'Notifications', name: 'N', fields: [logging: true]])
 
         then:
         !result.success
@@ -395,7 +462,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N', logging: 'false']])])
 
         when:
-        def result = create([appType: 'notifier', name: 'N', fields: [logging: true]])
+        def result = create([appType: 'Notifications', name: 'N', fields: [logging: true]])
 
         then:
         !result.success
@@ -414,7 +481,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [page(93L, revealed, [settings: [therm: ['7': 'Lamp']]]), DONE]
 
         when:
-        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+        def result = create([appType: 'Thermostat Schedulers', fields: [therm: ['7']]])
 
         then:
         result.success
@@ -438,7 +505,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         postFailure = { String path, Map body -> if (body._action_update == 'Done') throw new IllegalStateException('relay dropped') }
 
         when:
-        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+        def result = create([appType: 'Thermostat Schedulers', fields: [therm: ['7']]])
 
         then:
         !result.success
@@ -466,7 +533,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
 
         when:
-        def result = operation == 'create' ? create([appType: 'thermostat_scheduler', fields: [note: 'x']]) : update(93L, [fields: [note: 'x']])
+        def result = operation == 'create' ? create([appType: 'Thermostat Schedulers', fields: [note: 'x']]) : update(93L, [fields: [note: 'x']])
 
         then:
         posts.findAll { it.path == '/installedapp/update/json' }*.body*._action_update == sent
@@ -512,7 +579,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         deleteFails = removalFails
 
         when:
-        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+        def result = create([appType: 'Thermostat Schedulers', fields: [therm: ['7']]])
 
         then:
         !result.success
@@ -533,7 +600,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(94L, 46L, 'Basic Rule-1.0', [page(94L, inputs, [install: false]), page(94L, inputs, [install: false, settings: [comments: 'note']])])
 
         when:
-        def result = create([appType: 'basic_rule', fields: [comments: 'note']])
+        def result = create([appType: 'Basic Rules', fields: [comments: 'note']])
 
         then:
         result.success
@@ -551,7 +618,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         when:
         def result = script.handleGateway('hub_manage_native_rules_and_apps', 'hub_set_native_app',
-            [operation: 'create', args: [appType: 'notifier', name: 'GW'], confirm: true])
+            [operation: 'create', args: [appType: 'Notifications', name: 'GW'], confirm: true])
 
         then:
         result.isError != true
@@ -1002,7 +1069,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             openedRule(95L)]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         result.success
@@ -1028,7 +1095,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         postFailure = { String path, Map body -> if (path == '/installedapp/btn' && body.name == '1 pushed') throw new IllegalStateException('relay dropped') }
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -1045,7 +1112,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [openedRule(95L)]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'held'])
 
         then:
         result.success
@@ -1069,7 +1136,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         String refusal = null
 
         when:
-        try { result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed']) }
+        try { result = create([controllerId: 60, buttonNumber: 1, event: 'pushed']) }
         catch (IllegalArgumentException e) { refusal = e.message }
 
         then:
@@ -1097,7 +1164,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         saved.childApps == [:]
@@ -1120,7 +1187,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_OVERSIZED')['fifth:caller'] = [appId: 61L, page: 'mainPage', expires: Long.MAX_VALUE]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'held'])
 
         then:
         result.success
@@ -1138,7 +1205,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
 
         when:
-        create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         thrown(IllegalArgumentException)
@@ -1155,7 +1222,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['2', '3']]), input('cancelBtn', 'button', [title: 'Cancel'])])]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -1178,7 +1245,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 60L, page: [name: 'mainPage']]
 
         when:
-        create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -1208,7 +1275,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [first]
 
         when:
-        def result = create([appType: 'notifier', name: 'Front door'])
+        def result = create([appType: 'Notifications', name: 'Front door'])
 
         then:
         result.success
@@ -1230,7 +1297,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [first]
 
         when:
-        def result = create([appType: 'notifier', name: 'Front door'])
+        def result = create([appType: 'Notifications', name: 'Front door'])
 
         then:
         !result.success
@@ -1248,7 +1315,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [first]
 
         when:
-        def result = create([appType: 'notifier', name: 'Front door'])
+        def result = create([appType: 'Notifications', name: 'Front door'])
 
         then:
         result.committed == false
@@ -1264,7 +1331,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         if (record != null) apps[90L] = record
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
@@ -1290,13 +1357,13 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [page(93L, first + [input('heatSet', 'number', [required: true])], [settings: [therm: ['7': 'Lamp']]])]
 
         when:
-        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+        def result = create([appType: 'Thermostat Schedulers', fields: [therm: ['7']]])
 
         then:
         !result.success
         !result.containsKey('appId')
         result.error == 'The first page accepted therm, but the page that save rendered needs more before its Done (Complete required native fields before navigating: heatSet). ' +
-            'The new app was removed, so no thermostat_scheduler was created; create without therm and finish it with update or form.'
+            'The new app was removed, so no Thermostat Scheduler 2.0 was created; create without therm and finish it with update or form.'
         !result.error.contains('another call')
         !result.error.contains('saved')
         deleted == [93]
@@ -1311,7 +1378,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         deleteSilent = true
 
         when:
-        def result = create([appType: 'notifier', name: 'N', fields: [nope: 1]])
+        def result = create([appType: 'Notifications', name: 'N', fields: [nope: 1]])
 
         then:
         !result.success
@@ -1329,7 +1396,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(96L, 48L, 'Group-2.1', [page(96L, inputs), page(96L, inputs, [label: 'Hall group', installed: true, settings: [name: 'Hall group']])])
 
         when:
-        def result = create([appType: 'groups_scenes', name: 'Hall group'])
+        def result = create([appType: 'Groups and Scenes', name: 'Hall group'])
 
         then:
         result.success
@@ -1349,7 +1416,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(97L, 48L, 'Group-2.1', [page(97L, inputs, opts), page(97L, inputs, opts + [label: 'Porch group', installed: true])])
 
         when:
-        def result = create([appType: 'groups_scenes', name: 'Porch group'])
+        def result = create([appType: 'Groups and Scenes', name: 'Porch group'])
 
         then:
         result.success
@@ -1370,30 +1437,16 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [page(90L, notifierInputs() + [input('extra', 'text', [required: true])], [settings: [origLabel: 'N']])]
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
         !result.containsKey('appId')
         result.error == 'The hub rendered the first page again instead of accepting its Done, so the app was not installed; the page asks for extra. ' +
-            'The new app was removed, so no notifier was created.'
+            'The new app was removed, so no Notifier was created.'
         result.note.contains("hub_set_native_app(operation:'form', appId:40")
         posts*.body*._action_update == ['Done']
         deleted == [90]
-    }
-
-    def 'a cached parent that no longer exists is dropped and the refusal names its type'() {
-        when:
-        def result = create([appType: 'notifier', name: 'N'])
-
-        then:
-        !result.success
-        result.error.contains('The Notifications app recorded for this type no longer exists')
-        result.note.contains('Retry')
-        !atomicStateMap.parentAppIds.containsKey('notifier')
-        atomicStateMap.parentAppIds.rule_machine == 43
-        raws.isEmpty()
-        posts.isEmpty()
     }
 
     def 'a create while another form operation holds the parent is refused before anything is created'() {
@@ -1402,13 +1455,13 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_BUSY')[script._nfKey(40L)] = true
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
         result.error.contains('active form operation')
         raws.isEmpty()
-        gets.isEmpty()
+        gets == ['/hub2/appsList']
         sharedMap('NATIVE_FORM_BUSY')[script._nfKey(40L)]
     }
 
@@ -1421,7 +1474,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/installedapp/configure/json/70'] = page(70L, notifierInputs(), [settings: [origLabel: 'N']])
 
         when:
-        create([appType: 'notifier', name: 'N'])
+        create([appType: 'Notifications', name: 'N'])
 
         then:
         def refusedCreate = thrown(IllegalArgumentException)
@@ -1561,26 +1614,18 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts[1].body._action_update == 'Done'
     }
 
-    @Unroll
-    def 'a parent render that fails drops the cached parent id only when the hub reports the page not found: #label'() {
+    def 'a parent page that cannot be read refuses the create'() {
         given:
-        pages['/installedapp/configure/json/40'] = { -> throw failure }
+        pages['/installedapp/configure/json/40'] = { -> throw new IOException('read timed out') }
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
-        atomicStateMap.parentAppIds.containsKey('notifier') == kept
-        result.error.contains(message)
+        result.error.contains('read timed out')
         raws.isEmpty()
         posts.isEmpty()
-
-        where:
-        label                                | failure                                           | kept  | message
-        'a 404 status'                       | new FakeHttpException(404, 'Not Found')           | false | 'The Notifications app recorded for this type no longer exists'
-        'a timeout'                          | new IOException('read timed out')                 | true  | 'read timed out'
-        'a 500 status whose text names 404'  | new FakeHttpException(500, 'upstream /404 page')  | true  | 'upstream /404 page'
     }
 
     @Unroll
@@ -1648,7 +1693,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
-        def result = operation == 'create' ? create([appType: 'notifier', name: 'Front door']) : update(93L, [fields: [logging: true]])
+        def result = operation == 'create' ? create([appType: 'Notifications', name: 'Front door']) : update(93L, [fields: [logging: true]])
 
         then:
         !result.success
@@ -1678,7 +1723,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -1715,7 +1760,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
-        def child = create([appType: 'notifier', name: 'N'])
+        def child = create([appType: 'Notifications', name: 'N'])
 
         then: 'the log entry, its stackTrace included, carries no raw value'
         !child.success
@@ -1726,7 +1771,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         when: 'the parent page itself errors, before any child exists'
         gets.clear()
         pages['/installedapp/configure/json/40'] = erroredPage(40L, 'bad http://u:PW77@h.example/')
-        def parent = create([appType: 'notifier', name: 'N'])
+        def parent = create([appType: 'Notifications', name: 'N'])
 
         then:
         parent.error.contains('http://u:***redacted (password)***@h.example/')
@@ -1771,7 +1816,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [openedRule(95L)]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'held'])
 
         then:
         result.success
@@ -1978,7 +2023,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/installedapp/statusJson/97'] = [[installedApp: stale.app], [installedApp: kept.app]]
 
         when:
-        def result = create([appType: 'groups_scenes', name: 'Porch group', fields: ['mode[mode]': ['1']]])
+        def result = create([appType: 'Groups and Scenes', name: 'Porch group', fields: ['mode[mode]': ['1']]])
 
         then:
         !result.success
@@ -2022,7 +2067,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass._responseSizeLimitBytes = { -> 6000 }
 
         when:
-        def result = operation == 'update' ? update(70L, [fields: [(inputs[0].name): 5]]) : create([appType: 'thermostat_scheduler', fields: [(inputs[0].name): 5]])
+        def result = operation == 'update' ? update(70L, [fields: [(inputs[0].name): 5]]) : create([appType: 'Thermostat Schedulers', fields: [(inputs[0].name): 5]])
 
         then:
         result.success
@@ -2040,7 +2085,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_BUSY')[script._nfKey(60L)] = true
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -2113,7 +2158,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [pickerPage(['2', '3'])]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -2132,7 +2177,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [pickerPage(['2', '3'])]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -2149,7 +2194,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         postFailure = { String path, Map body -> if (path == '/installedapp/btn' && body.name == 'cancelBtn') throw new IOException('read timed out') }
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -2165,7 +2210,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [pickerPage(['1', '2']), controllerPage([])]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -2186,7 +2231,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [other == null ? controllerPage([]) : openedRule(other.id)]
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success

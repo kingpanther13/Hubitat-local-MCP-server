@@ -102,11 +102,11 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         saved << [true, false]
     }
 
-    // The registry holds the bare family name; the hub reports the child type with a version suffix.
+    // The hub reports the child type with a version suffix.
     @Unroll
-    def "the app type '#typeName' is backed up as #expected"() {
+    def "the app type '#typeName' of #namespace is backed up as #expected"() {
         given:
-        registerConfig(31, 'Hall', typeName)
+        registerConfig(31, 'Hall', typeName, [appType: [name: typeName, namespace: namespace]])
         registerRule(31)
 
         when:
@@ -118,11 +118,11 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
         uploads[0].appTypeName == (expected == 'app' ? typeName : null)
 
         where:
-        typeName                     | expected
-        'Visual Rule Builder'        | 'visual_rule'
-        'Visual Rule Builder 2.0'    | 'visual_rule'
-        'Visual Rules Builder'       | 'app'
-        'Visual Rule Builder Deluxe' | 'app'
+        typeName                  | namespace       || expected
+        'Visual Rule Builder'     | 'hubitat'       || 'visual_rule'
+        'Visual Rule Builder 2.0' | 'hubitat'       || 'visual_rule'
+        'Visual Rules Builder'    | 'hubitat'       || 'app'
+        'Visual Rule Builder 2.0' | 'someDeveloper' || 'app'
     }
 
     def "a rule whose config page and status do not answer is still backed up from its builder read"() {

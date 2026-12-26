@@ -133,12 +133,10 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         }
 
         expect:
-        script._discoverParentAppId('thermostat_controller') == 88
-        script._discoverParentAppId('thermostat_controller') == 88
+        script._discoverParentAppId('Thermostat Controllers') == [id: 88, added: true]
         catalogInstalls == [731]
         rawCalls.isEmpty()
         posts.any { it.path == '/installedapp/update/json' && it.body._action_update == 'Done' }
-        atomicStateMap.parentAppIds.thermostat_controller == 88
     }
 
     @Unroll
@@ -153,20 +151,21 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         }
 
         when:
-        script._discoverParentAppId('thermostat_controller')
+        script._discoverParentAppId('Thermostat Controllers')
 
         then:
         def error = thrown(IllegalArgumentException)
-        error.message.contains('built-in catalog')
+        error.message.contains(message)
         rawCalls.isEmpty()
-        !atomicStateMap.parentAppIds?.containsKey('thermostat_controller')
         !hubGet.calls.any { it.path.startsWith('/installedapp/sysAppByIdJson/') }
 
         where:
-        catalog << [[], [[id: 731, name: 'Another App']],
-                    [[id: 0, name: 'Thermostat Controllers']],
-                    [[id: 731, name: 'Thermostat Controllers'],
-                     [id: 732, name: 'Thermostat Controllers']]]
+        catalog                                                                                        | message
+        []                                                                                             | "no built-in app named 'Thermostat Controllers'"
+        [[id: 731, name: 'Another App'], [id: 5, name: 'Hidden One', allowNewInstances: false]]        | 'Use a name from its app list: Another App'
+        [[id: 0, name: 'Thermostat Controllers']]                                                      | "does not let 'Thermostat Controllers' be added"
+        [[id: 731, name: 'Thermostat Controllers', allowNewInstances: false]]                          | "does not let 'Thermostat Controllers' be added"
+        [[id: 731, name: 'Thermostat Controllers'], [id: 732, name: 'Thermostat Controllers']]         | "does not let 'Thermostat Controllers' be added"
     }
 
     @Unroll
@@ -177,63 +176,46 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         hubGet.register('/installedapp/sysAppByIdJson/731') { params -> JsonOutput.toJson(response) }
 
         when:
-        script._discoverParentAppId('thermostat_controller')
+        script._discoverParentAppId('Thermostat Controllers')
 
         then:
         def error = thrown(IllegalArgumentException)
         error.message.contains('successful app id')
-        !atomicStateMap.parentAppIds?.containsKey('thermostat_controller')
 
         where:
         response << [[success: false, appId: 88], [success: true, appId: 0], [success: true], []]
     }
 
     @Unroll
-    def "existing and legacy-cached parents avoid installation (cached #cached)"() {
+    def "an installed parent avoids installation, and a user app or a child of the same type is not one (#label)"() {
         given:
-        if (cached) atomicStateMap.parentAppIds = [rm: '88']
-        hubGet.register('/hub2/appsList') { params -> JsonOutput.toJson([apps: [[
-            data: [id: 88, type: 'Rule Machine', installed: true], children: []]]]) }
+        hubGet.register('/hub2/appsList') { params -> JsonOutput.toJson([apps: apps]) }
 
-        expect:
-        script._discoverParentAppId('rule_machine') == 88
-        atomicStateMap.parentAppIds.rule_machine == (cached ? '88' : 88)
-        !atomicStateMap.parentAppIds.containsKey('rm')
+        when:
+        def found = null
+        try { found = script._discoverParentAppId('Rule Machine', preferred) } catch (IllegalArgumentException ignored) { }
+
+        then:
+        found == (id ? [id: id, added: false] : null)
         !hubGet.calls.any { it.path.startsWith('/installedapp/sysApp') }
 
         where:
-        cached << [false, true]
+        label                  | preferred | id   | apps
+        'top level'            | null      | 88   | [[data: [id: 88, type: 'Rule Machine'], children: []]]
+        'inside a group'       | null      | 88   | [[children: [[data: [id: 88, type: 'Rule Machine']]]]]
+        'chosen of two'        | 89L       | 89   | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
+        'saved parent is gone' | 7L        | 88   | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
+        'two and no choice'    | null      | null | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
+        'a user app'           | null      | null | [[data: [id: 88, type: 'Rule Machine', user: true]]]
+        'a child app'          | null      | null | [[data: [id: 5, type: 'Other'], children: [[data: [id: 88, type: 'Rule Machine']]]]]
     }
-
-    // appsList nodes carry no installed key on firmware 2.5.2, so a pending parent is found by reading the app.
-    private List registerPendingButtonControllerParent(boolean commitTakes, boolean commitThrows) {
-        script.metaClass.getAppByAppId = { id -> [id: id, installed: false] }
-        hubGet.register('/hub2/appsList') { params -> JsonOutput.toJson([apps: [[
-            data: [id: 88, name: 'Button Controllers', type: 'Button Controllers', user: false, hidden: false], children: []]]]) }
-        ['/installedapp/configure/json/88', '/installedapp/configure/json/88/mainPage'].each { path ->
-            hubGet.register(path) { params ->
-                JsonOutput.toJson([app: [id: 88, installed: commitTakes, version: 1], configPage: [name: 'mainPage', sections: []], settings: [:]])
-            }
-        }
-        hubGet.register('/installedapp/statusJson/88') { params -> statusJson(88) }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 ->
-            posts << [path: path, body: body]
-            if (commitThrows) throw new RuntimeException('transient commit failure')
-            [status: 200, location: null, data: '{"status":"success","location":"/installedapp/list?section=automations"}']
-        }
-        posts
-    }
-
-
-
 
     def "_discoverParentAppId raises a clear IAE when the bootstrapped parent's install commit does not take (app.installed reads false)"() {
         given:
         // PENDING parent that gets committed via Done, but the post-commit
         // confirmation read (_commitUserAppInstall re-reads configure/json and
         // checks app.installed) comes back false -- an inert shell. The discovery
-        // must surface that loudly rather than caching an id whose createchild
+        // must surface that loudly rather than returning an id whose createchild
         // would hit a dead parent. configure/json/88 reports installed:false so
         // _commitUserAppInstall returns success:false.
         boolean created = false
@@ -258,22 +240,17 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         }
 
         when:
-        script._discoverParentAppId("button_controller")
+        script._discoverParentAppId("Button Controllers")
 
         then: "the install-pending parent whose commit didn't take is surfaced loudly (app.installed reads false)"
         def ex = thrown(IllegalArgumentException)
         ex.message.contains("commit did not take")
         ex.message.contains("app.installed reads false")
-        !atomicStateMap.parentAppIds?.containsKey("button_controller")
     }
 
-    def "_discoverParentAppId does NOT cache the parent id when the install commit threw (next create re-discovers)"() {
+    def "_discoverParentAppId still returns the parent when its install commit threw"() {
         given:
-        // PENDING parent: the Done commit POST throws (transient hub failure). The
-        // discovery proceeds (createchild may still work) but the id must NOT be
-        // cached -- an unverified install should be re-discovered + re-verified on
-        // the next call, not papered over in atomicState.parentAppIds. The Done POST
-        // is the only POST in this flow, so failing every POST fails exactly the commit.
+        // The Done POST is the only POST in this flow, so failing every POST fails exactly the commit.
         boolean created = false
         hubGet.register('/hub2/appsList') { params ->
             created
@@ -296,11 +273,10 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         }
 
         when:
-        def id = script._discoverParentAppId("button_controller")
+        def id = script._discoverParentAppId("Button Controllers")
 
-        then: "the id is still returned (createchild may work), but the unverified install is NOT cached"
-        id == 88
-        !(atomicStateMap.parentAppIds?.containsKey("button_controller"))
+        then: "createchild may still work"
+        id == [id: 88, added: true]
     }
 
     def "_rmSubmitMainPageDone reports a Done the hub answers by rendering the page again as not done"() {
@@ -564,11 +540,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         done != null
         done.body.currentPage == "selectActions"
         r.done == true
-    }
-
-    def "_appTypeRegistry names Button Rule-5.1 under the Button Controllers parent"() {
-        expect:
-        script._appTypeRegistry().button_rule == [appName: "Button Rule-5.1", parentTypeName: "Button Controllers"]
     }
 
     def "native document reference is available through the read guide without write gates"() {
@@ -848,48 +819,12 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "delete invalidates only matching parent cache aliases after success (force #force, outcome #outcome)"() {
-        given:
-        enableWrite()
-        hubGet.register('/installedapp/configure/json/201') { params -> ruleConfigJson(201, "owned-parent") }
-        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
-        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
-        atomicStateMap.parentAppIds = [rule_machine: 201, rm: '201', scene: 201L, thermostat_scheduler: 202]
-        def before = [:] + atomicStateMap.parentAppIds
-        hubGet.register('/installedapp/delete/201') { params ->
-            if (outcome == 'error') throw new IOException('delete unavailable')
-            if (outcome == 'success') gone << 201
-            JsonOutput.toJson([success: outcome == 'success', message: 'Cannot delete'])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
-            if (outcome == 'success') gone << 201
-            [status: outcome == 'success' ? 302 : 500, location: '/installedapps', data: '']
-        }
-
-        when:
-        def result = script.toolDeleteNativeApp([appId: 201, force: force, confirm: true])
-
-        then:
-        result.success == (outcome == 'success')
-        atomicStateMap.parentAppIds == (outcome == 'success' ? [thermostat_scheduler: 202] : before)
-
-        where:
-        force | outcome
-        false | 'success'
-        true  | 'success'
-        false | 'refusal'
-        false | 'error'
-        true  | 'error'
-    }
-
-    @Unroll
     def "a delete is judged by whether the app is gone, not by the hub's answer (force #force, answer #answer, gone #lands)"() {
         given:
         enableWrite()
         hubGet.register('/installedapp/configure/json/201') { params -> ruleConfigJson(201, "kept") }
         hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
         script.metaClass.uploadHubFile = { String fn, byte[] b -> }
-        atomicStateMap.parentAppIds = [rule_machine: 201]
         hubGet.register('/installedapp/delete/201') { params -> if (lands) gone << 201; answer }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> if (lands) gone << 201; answer }
 
@@ -900,7 +835,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.success == lands
         result.mode == (force ? 'forcedelete' : 'delete')
         result.backup.backupKey.startsWith('rm-rule_201_')
-        atomicStateMap.parentAppIds == (lands ? [:] : [rule_machine: 201])
         lands || result.error == 'The hub accepted the delete of app 201, but the app still exists'
         lands || result.note.startsWith('Check it with hub_get_app_config(appId=201) before retrying')
         lands || result.note.contains('force=true deletes the app regardless') == !force
@@ -958,25 +892,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         where:
         useGateways << [true, false]
-    }
-
-    def "successful child deletion leaves unrelated parent cache untouched"() {
-        given:
-        enableWrite()
-        hubGet.register('/installedapp/configure/json/201') { params -> ruleConfigJson(201, "owned-child") }
-        hubGet.register('/installedapp/statusJson/201') { params -> statusJson(201) }
-        hubGet.register('/installedapp/delete/201') { params -> gone << 201; '{"success":true}' }
-        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
-        def parents = [scene: 202, thermostat_scheduler: '203']
-        atomicStateMap.parentAppIds = parents
-
-        when:
-        def result = script.toolDeleteNativeApp([appId: 201, confirm: true])
-
-        then:
-        result.success
-        atomicStateMap.parentAppIds.is(parents)
-        atomicStateMap.parentAppIds == [scene: 202, thermostat_scheduler: '203']
     }
 
     private List editBackupRule504(String label, boolean everyWrite) {
@@ -1306,7 +1221,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         when:
         def result = script.toolRestoreItemBackup([backupKey: "rm-rule_350_z", confirm: true])
 
-        then: 'succeeds -- the missing appType field defaults to rule_machine so _appTypeRegistry lookup works'
+        then: 'succeeds -- the missing appType field defaults to a Rule Machine rule'
         result.success == true
         result.type == "rm-rule"
         result.recreated == true
@@ -1410,7 +1325,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "a non-RM restore whose closing Done fails points at the Done control of a form"() {
         given: "a Basic Rule replays in place, then its Done POST throws"
         enableWrite()
-        def snapshot = [schemaVersion: 1, ruleId: 362, appType: "basic_rule", reason: "pre-test", timestamp: 1000, appLabel: "br",
+        def snapshot = [schemaVersion: 1, ruleId: 362, appType: "app", appTypeName: "Basic Rule-1.0", reason: "pre-test", timestamp: 1000, appLabel: "br",
             configJson: [app: [id: 362, label: "br", appType: [name: "Basic Rule-1.0", namespace: "hubitat"]],
                          configPage: [sections: [[title: "", input: [[name: "comments", type: "text"]]]]], settings: [comments: "x"]],
             statusJson: [:]]
@@ -1860,9 +1775,11 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'UI-built REPEAT closed by END-IF' | [u(1, 'getRepeat'), a(2, 'switchActs', 'getOnOffSwitch'), u(3, 'getEndIf')] | [1, 2, 3] | ['mismatched block closer']
         'empty action list with a leftover IF row' | [a(7, 'condActs', 'getIfThen')] | [] | []
         'Repeat-While closed by END-REP' | [a(1, 'repeatActs', 'getWhile'), a(2, 'logActs', 'getLogMsg'), u(3, 'getEndRepeat')] | [1, 2, 3] | []
-        'Repeat-Until closed by END-REP' | [a(1, 'repeatActs', 'getUntil'), a(2, 'logActs', 'getLogMsg'), u(3, 'getEndRepeat')] | [1, 2, 3] | []
+        'Repeat closed by Until' | [a(1, 'repeatActs', 'getRepeat'), a(2, 'logActs', 'getLogMsg'), a(3, 'repeatActs', 'getUntil')] | [1, 2, 3] | []
+        'Repeat closed by Until and again by END-REP' | [a(1, 'repeatActs', 'getRepeat'), a(2, 'repeatActs', 'getUntil'), u(3, 'getEndRepeat')] | [1, 2, 3] | ['action 3 (END-REP) has no matching Repeat']
+        'Until inside an IF opened after the Repeat' | [a(1, 'repeatActs', 'getRepeat'), a(2, 'condActs', 'getIfThen'), a(3, 'repeatActs', 'getUntil')] | [1, 2, 3] | ['action 3 (UNTIL) closes an IF block', 'action 1 (Repeat) opened a block that was never closed']
         'Repeat (While) closed by END-REP' | [a(1, 'repeatActs', 'getRepeatWhile'), a(2, 'logActs', 'getLogMsg'), u(3, 'getEndRepeat')] | [1, 2, 3] | []
-        'Repeat-Until never closed' | [a(1, 'repeatActs', 'getUntil'), a(2, 'logActs', 'getLogMsg')] | [1, 2] | ['action 1 (Repeat) opened a block that was never closed']
+        'Until without a Repeat' | [a(1, 'repeatActs', 'getUntil'), a(2, 'logActs', 'getLogMsg')] | [1, 2] | ['action 1 (UNTIL) has no matching Repeat']
         'live IF / While / END-REP / ELSE / Stop Repeating / END-IF' | [a(1, 'condActs', 'getIfThen'), a(2, 'repeatActs', 'getWhile'), a(3, 'notificationActs', 'getMsg'), u(4, 'getEndRepeat'), u(5, 'getElse'), a(6, 'repeatActs', 'getStopRepeat'), a(7, 'notificationActs', 'getMsg'), u(8, 'getEndIf')] | [1, 2, 3, 4, 5, 6, 7, 8] | []
         'IF / Repeat / END-REP / ELSE / END-IF' | [a(1, 'condActs', 'getIfThen'), a(2, 'repeatActs', 'getRepeat'), a(3, 'logActs', 'getLogMsg'), u(4, 'getEndRepeat'), u(5, 'getElse'), a(6, 'logActs', 'getLogMsg'), u(7, 'getEndIf')] | [1, 2, 3, 4, 5, 6, 7] | []
         'Repeat never closed despite a Stop Repeating' | [a(1, 'repeatActs', 'getRepeat'), a(2, 'logActs', 'getLogMsg'), a(3, 'repeatActs', 'getStopRepeat')] | [1, 2, 3] | ['action 1 (Repeat) opened a block that was never closed — rule is missing an END-REP']
@@ -1930,13 +1847,13 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     // _ndBlockIssues already treats these as repeat openers; the delete's own walk must too.
-    def "removing the END-REP of a #opener block alone is refused before any click"() {
+    def "removing the #closerName of a #opener block alone is refused before any click"() {
         given:
         def clicks = []
         deletePreflight([
             [idx: 1, actType: "repeatActs", actSubType: opener],
             [idx: 2, actType: "logActs",    actSubType: "getLogMsg"],
-            [idx: 3,                        actSubType: "getEndRepeat"]
+            [idx: 3,                        actSubType: closer]
         ], [1, 2, 3], clicks)
 
         when:
@@ -1944,7 +1861,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message.contains("structural END-REP")
+        e.message.contains("structural ${closerName}")
         clicks.isEmpty()
 
         when: 'the opener alone'
@@ -1956,9 +1873,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         clicks.isEmpty()
 
         where:
-        opener           | kind
-        'getUntil'       | 'Repeat-Until'
-        'getRepeatWhile' | 'Repeat-While'
+        opener           | kind           | closer         | closerName
+        'getRepeat'      | 'Repeat'       | 'getUntil'     | 'UNTIL'
+        'getRepeatWhile' | 'Repeat-While' | 'getEndRepeat' | 'END-REP'
     }
 
     def "removing a Stop Repeating leaf inside a Repeat block is allowed"() {
@@ -3125,12 +3042,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         script.toolGetToolGuide('set_rule_reference').content.contains('Native enum keys')
     }
 
-    def "_appTypeRegistry keys every type by its child appName and parent type name only"() {
-        expect:
-        script._appTypeRegistry().basic_rule == [appName: "Basic Rule-1.0", parentTypeName: "Basic Rules"]
-        script._appTypeRegistry().values().every { it.keySet() == (['appName', 'parentTypeName'] as Set) }
-    }
-
     def "native Rule create has no controller alias while the native app create takes a button_rule controller"() {
         expect:
         !script._ndOperationSchema('create').properties.containsKey('controllerId')
@@ -3399,6 +3310,10 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         enableWrite()
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> throw new AssertionError('no write expected') }
 
+        hubGet.register('/hub2/appsList') { params -> JsonOutput.toJson([
+            apps: [[data: [id: 9, type: 'Old Machine', user: false]], [data: [id: 10, type: 'My App', user: true]]],
+            systemAppTypes: [[id: 1, name: 'Rule Machine', allowNewInstances: true], [id: 2, name: 'Notifications', allowNewInstances: true], [id: 3, name: 'Settings', allowNewInstances: false]]]) }
+
         when:
         def help = script.toolSetNativeApp([:])
         def schema = script.toolSetNativeApp([operation: 'update', appId: 100, args: [fields: [origLabel: 'x']]])
@@ -3411,9 +3326,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         schema.inputSchema.required == ['operation', 'args', 'confirm', 'appId']
         schema.inputSchema.properties.args.required == ['fields']
         !createSchema.inputSchema.properties.containsKey('appId')
-        createSchema.inputSchema.properties.args.properties.appType.enum.containsAll(['basic_rule', 'button_rule', 'notifier'])
-        !createSchema.inputSchema.properties.args.properties.appType.enum.contains('visual_rule')
-        hubGet.calls.isEmpty()
+        createSchema.appTypes == ['Notifications', 'Old Machine', 'Rule Machine']
+        hubGet.calls*.path == ['/hub2/appsList']
     }
 
     @Unroll
@@ -3433,16 +3347,16 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         label                         | request                                                                                       | message
         'args without an operation'   | [args: [fields: [a: 1]]]                                                                      | 'Choose an operation'
         'unknown operation'           | [operation: 'walk']                                                                           | 'Unknown native app operation'
-        'unknown args key'            | [operation: 'create', args: [appType: 'notifier', name: 'n', walkStep: [:]], confirm: true]  | 'Unknown args property'
-        'unknown appType'            | [operation: 'create', args: [appType: 'bogus_type', name: 'x'], confirm: true]               | 'Invalid args.appType'
-        'visual rule create'          | [operation: 'create', args: [appType: 'visual_rule', name: 'x'], confirm: true]              | 'hub_set_visual_rule'
-        'create with appId'          | [operation: 'create', appId: 5, args: [appType: 'notifier', name: 'x'], confirm: true]      | 'create takes no appId'
+        'unknown args key'            | [operation: 'create', args: [appType: 'Notifications', name: 'n', walkStep: [:]], confirm: true]  | 'Unknown args property'
+        'visual rule create'          | [operation: 'create', args: [appType: 'Visual Rules Builder', name: 'x'], confirm: true]     | 'hub_set_visual_rule'
+        'create with appId'          | [operation: 'create', appId: 5, args: [appType: 'Notifications', name: 'x'], confirm: true]      | 'create takes no appId'
         'update without appId'       | [operation: 'update', args: [fields: [a: 1]], confirm: true]                                  | 'appId is required'
-        'blank name'                  | [operation: 'create', args: [appType: 'notifier', name: '  '], confirm: true]                | 'Invalid args.name'
-        'button keys on another type' | [operation: 'create', args: [appType: 'notifier', name: 'n', controllerId: 7], confirm: true] | 'apply only to appType button_rule'
-        'button_rule with a name'     | [operation: 'create', args: [appType: 'button_rule', name: 'n', controllerId: 7, buttonNumber: 1, event: 'pushed'], confirm: true] | 'button_rule takes no name'
-        'button_rule without event'   | [operation: 'create', args: [appType: 'button_rule', controllerId: 7, buttonNumber: 1], confirm: true] | 'button_rule requires event'
-        'invalid button event'        | [operation: 'create', args: [appType: 'button_rule', controllerId: 7, buttonNumber: 1, event: 'wiggled'], confirm: true] | 'Invalid args.event'
+        'blank name'                  | [operation: 'create', args: [appType: 'Notifications', name: '  '], confirm: true]                | 'Invalid args.name'
+        'button keys on another type' | [operation: 'create', args: [appType: 'Notifications', controllerId: 7, buttonNumber: 1, event: 'held'], confirm: true] | 'A Button Rule takes no appType'
+        'no appType'                  | [operation: 'create', args: [name: 'n'], confirm: true]                                       | 'create requires appType'
+        'button rule with a name'     | [operation: 'create', args: [name: 'n', controllerId: 7, buttonNumber: 1, event: 'pushed'], confirm: true] | 'A Button Rule takes no name'
+        'button rule without event'   | [operation: 'create', args: [controllerId: 7, buttonNumber: 1], confirm: true] | 'A Button Rule requires event'
+        'invalid button event'        | [operation: 'create', args: [controllerId: 7, buttonNumber: 1, event: 'wiggled'], confirm: true] | 'Invalid args.event'
     }
 
     def "hub_set_native_app schema is the operation envelope shared with hub_set_rule"() {

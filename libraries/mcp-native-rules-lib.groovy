@@ -42,7 +42,7 @@ def _getAllToolDefinitions_partNativeRM() {
         ],
         [
             name: "hub_set_native_app",
-            description: "Create, update or drive the native forms of classic Hubitat apps: Room Lighting, Button Controllers and Button Rules, Basic Rules, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, and user or community apps. group replaces a parent's whole list of child-app groups, set_type moves a user app to another user app type, and config writes Climate Scheduler or Room Occupancy Lighting settings (enabled:false deletes the room's app). Omit operation for help; select a write operation without confirm for its schema. create and update run the app's own pages and Done as the browser does. Writes require confirm=true and a recent backup; partial changes can remain. A reply too long for the response limit gives its defaults reports as counts. Rule Machine rules use hub_set_rule (create appType rule_machine makes only an empty rule); guide: set_native_app_reference.",
+            description: "Create, update or drive the native forms of classic Hubitat apps: Room Lighting, Button Controllers and Button Rules, Basic Rules, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, and user or community apps. group replaces a parent's whole list of child-app groups, set_type moves a user app to another user app type, and config writes Climate Scheduler or Room Occupancy Lighting settings (enabled:false deletes the room's app). Omit operation for help; select a write operation without confirm for its schema. create and update run the app's own pages and Done as the browser does. Writes require confirm=true and a recent backup; partial changes can remain. A reply too long for the response limit gives its defaults reports as counts. create's appType is a built-in parent app's name on the hub; without confirm it lists them. Rule Machine rules use hub_set_rule (create makes only an empty one); guide: set_native_app_reference.",
             inputSchema: [type: "object", additionalProperties: false, properties: [operation: [type: "string", enum: ["create", "update", "form", "group", "set_type", "config"]], appId: [type: "integer", minimum: 1], args: [type: "object"], confirm: [type: "boolean"], bestPracticeKey: [type: "string"]]]
         ],
         [
@@ -63,7 +63,7 @@ def _getAllToolDefinitions_partNativeRM() {
             name: "hub_delete_native_app",
             description: """Delete any native automation app (RM rule, Visual Rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.). Same endpoint family across all of them.[[FLAT_TRIM]] force=false (default) refuses an app that has child apps or child devices, because the hub deletes them with it and the backup does not hold them; force=true deletes them all.[[/FLAT_TRIM]]
 
-BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] hub_restore_backup (in hub_manage_backup) with that key recreates a rule (a Visual Rule with its saved document) or another app type this server can create. Any other app, built-in or user, must be added again by hand first; the backup then gives back its settings only.[[/FLAT_TRIM]]
+BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] hub_restore_backup (in hub_manage_backup) with that key recreates a rule (a Visual Rule with its saved document) or an app a built-in parent app creates. Any other app, built-in or user, must be added again by hand first; the backup then gives back its settings only.[[/FLAT_TRIM]]
 
 Requires Write master + confirm=true + recent hub backup.""",
             inputSchema: [
@@ -1058,7 +1058,7 @@ Map _rmDeleteAction(Integer appId, Integer actionIdx, boolean skipStructuralChec
             "getEndIf": "END-IF",
             "getRepeat": "Repeat",
             "getWhile": "Repeat-While",
-            "getUntil": "Repeat-Until",
+            "getUntil": "UNTIL",
             "getRepeatWhile": "Repeat-While",
             "getEndRepeat": "END-REP"
         ][sType] ?: sType
@@ -1856,6 +1856,15 @@ private Map _rmBuildNativeEditSnapshot(Integer ruleId, String reason, String cap
     [snapshot: snapshot]
 }
 
+// How a restore treats an app of this type: a Rule Machine rule, a Button Rule, a Visual Rule or any other app. An old
+// backup may name neither (a Rule Machine rule) or the type without its namespace.
+private String _rmSavedKind(namespace, String typeName) {
+    if (!typeName) return 'rule_machine'
+    def owner = namespace ?: 'hubitat'
+    if (_rmIsRuleAppType(owner, typeName)) return typeName.startsWith('Button') ? 'button_rule' : 'rule_machine'
+    _rmIsVisualRuleType(owner, typeName) ? 'visual_rule' : 'app'
+}
+
 // activePage: the page a form workflow is on. Its render is read instead of the app's default page,
 // which resets a stateful wizard (HPM clears its pending install settings there).
 private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePage = null) {
@@ -1893,28 +1902,9 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         throw new IllegalStateException("App ${ruleId}: its settings could not be read (${cause}), so no snapshot was taken; nothing was changed. Retry; or delete it from the hub's Apps page; or turn off pre-edit backups for edits.".toString())
     }
 
-    // Detect appType from the config's appType.name so the restore path can route to the right
-    // registry entry; a type the registry lacks is recorded as "app".
-    def detectedAppType = config == null ? "visual_rule" : "rule_machine"
+    // appType is the kind of restore the app takes; appTypeName and parentTypeName are the hub's own names.
     def configAppName = config?.app?.appType?.name
-    if (configAppName) {
-        // The hub reports Visual Rule children VERSIONED ("Visual Rule Builder 1.0" / "... 2.0")
-        // while the registry holds the bare family name, so an exact-only lookup silently
-        // classified every Visual Rule as rule_machine -- the snapshot then skipped the definition
-        // capture and a restore replayed it as an RM rule. Match the name with a trailing version
-        // stripped as well; requiring the suffix to LOOK like a version keeps "Visual Rule
-        // Builder" from swallowing the "Visual Rules Builder" parent or any unrelated app.
-        def name = configAppName.toString()
-        def versioned = (name =~ /^(.+) [0-9]+(?:\.[0-9]+)*$/)
-        def bare = versioned.matches() ? (versioned[0] as List)[1].toString() : null
-        // Exact match outranks the stripped one, and the first hit wins -- a `.each` that kept
-        // assigning would let the last registry entry override an earlier exact match.
-        def exactKey = _appTypeRegistry().find { typeKey, reg -> reg.appName == name }?.key
-        def bareKey = (exactKey == null && bare != null) ? _appTypeRegistry().find { typeKey, reg -> reg.appName == bare }?.key : null
-        // Any other app (user, community, or a built-in type the registry lacks) is recorded as such,
-        // so a restore never rebuilds it as a Rule Machine rule.
-        detectedAppType = exactKey ?: bareKey ?: (name ==~ /Rule-[0-9.]+/ ? "rule_machine" : "app")
-    }
+    String detectedAppType = config == null ? "visual_rule" : _rmSavedKind(config.app?.appType?.namespace, configAppName?.toString())
     // The hub's appType record carries the app type's OAuth client credentials and passwords
     // (populated for Rule-5.1); restore never reads them, so they stay out of File Manager.
     if (config?.app?.appType instanceof Map) {
@@ -1938,6 +1928,11 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         statusJson: status
     ]
     if (detectedAppType == "app") snapshot.appTypeName = configAppName.toString()
+    if (config?.app?.appType != null) {
+        // What a restore of the deleted app needs to create it again.
+        def parent = config.app.parentAppId == null ? null : getAppByAppId(config.app.parentAppId as Long)
+        if (parent?.appType?.namespace == 'hubitat' && config.app.appType.namespace == 'hubitat') snapshot.parentTypeName = parent.appType.name.toString()
+    }
 
     // Visual Rules keep their definition in app state behind the ruleBuilder endpoints, not
     // in classic settings -- capture it so _vrbRestoreFromSnapshot can replay it. The caller deletes
@@ -1980,7 +1975,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
     // A snapshot whose config carries no type name also lands on rule_machine above, so the export, which
     // a restore imports as a rule, is gated on the hub's own Rule Machine type name.
     def leftoverClonerId = null
-    boolean ruleMachineExport = detectedAppType == "rule_machine" && config != null && (configAppName?.toString() ==~ /Rule-[0-9.]+/)
+    boolean ruleMachineExport = detectedAppType == "rule_machine" && configAppName
     if (ruleMachineExport) {
         def nat = _rmNativeExportForBackup(ruleId)
         if (nat?.leftoverClonerId != null) leftoverClonerId = nat.leftoverClonerId
@@ -2049,7 +2044,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
         scope = "This backup cannot restore rule ${ruleId} as it is: the hub already refuses its document (${snapshot.vrbRefusal.join('; ')}). " +
                 "Correct the document first: read vrbRuleJson in ${fileName} with hub_read_file and send the corrected document with hub_set_visual_rule."
     } else if (snapshot.vrbRefusal) scope += " The hub could not check its document${snapshot.configJson?.app?.disabled == true ? ' (it checks none on a disabled rule)' : ''}, so the restore may still be refused."
-    Map reply = (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
+    Map reply = (snapshot.appType == 'app' && !snapshot.parentTypeName ? [settingsOnly: true] : [:]) +
         (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
         (snapshot.nativeExportSkipped ? [nativeExportSkipped: snapshot.nativeExportSkipped] : [:]) +
         [backupKey: backupKey,
@@ -2688,15 +2683,6 @@ Map _rmRestoreRequiredExpression(Integer appId, Map snapshot) {
     }
 }
 
-// Remove every cached alias for a deleted parent, preserving unrelated parents.
-private void _rmForgetDeletedParent(Integer appId) {
-    def ids = atomicState.parentAppIds
-    if (ids instanceof Map) {
-        def remaining = ids.findAll { key, value -> value?.toString() != appId.toString() }
-        if (remaining.size() != ids.size()) atomicState.parentAppIds = remaining
-    }
-}
-
 // The child apps and child devices of an app, for a message; null when it has none. Throws when its page cannot be read.
 private String _naChildren(Integer appId) {
     // A closure, so its literals count against its own class and not the app's.
@@ -2811,7 +2797,6 @@ def toolDeleteNativeApp(args) {
             if (getAppByAppId(appId as Long) != null) return [success: false, appId: appId, mode: force ? "forcedelete" : "delete", backup: backup,
                 error: "The hub accepted the delete of app ${appId}, but the app still exists".toString(),
                 note: "${children || unread ? 'Its child apps or devices may be gone. ' : ''}Check it with hub_get_app_config(appId=${appId}) before retrying${force ? '' : '; force=true deletes the app regardless'}. The backup is kept.".toString()]
-            _rmForgetDeletedParent(appId)
             return [
                 success: true,
                 appId: appId,
@@ -2990,15 +2975,13 @@ private Map _rmBackupBeforeEditLocked(Integer appId, String reason) {
 }
 
 
-private List _naCreateTypes() { _appTypeRegistry().keySet().findAll { it != 'visual_rule' }.toList() }
-
 private List _naOperations() { ['create', 'update', 'form', 'group', 'set_type', 'config'] }
 
 private Map _naOperationSchema(String operation) {
     if (operation == 'create') return [type: 'object', additionalProperties: false, properties: [
-        appType: [type: 'string', enum: _naCreateTypes()], name: [type: 'string', minLength: 1, maxLength: 200], fields: [type: 'object'],
+        appType: [type: 'string', minLength: 1], childType: [type: 'string', minLength: 1], parentId: [type: 'integer', minimum: 1], name: [type: 'string', minLength: 1, maxLength: 200], fields: [type: 'object'],
         controllerId: [type: 'integer', minimum: 1], buttonNumber: [type: 'integer', minimum: 1],
-        event: [type: 'string', enum: ['pushed', 'held', 'doubleTapped', 'released']]], required: ['appType']]
+        event: [type: 'string', enum: ['pushed', 'held', 'doubleTapped', 'released']]]]
     if (operation == 'update') return [type: 'object', additionalProperties: false, properties: [fields: [type: 'object'], page: [type: 'string']], required: ['fields']]
     if (operation == 'form') return _ndOperationSchema('form')
     if (operation == 'group') return [type: 'object', additionalProperties: false, properties: [groups: [type: 'array', items: [type: 'object', additionalProperties: false,
@@ -3022,7 +3005,7 @@ Map toolSetNativeApp(Map request) {
     String operation = request.operation
     Map schema = _naOperationSchema(operation)
     Map arguments = request.args ?: [:]
-    if (operation == 'create' && arguments.appType == 'visual_rule') throw new IllegalArgumentException('Visual Rules Builder rules are not classic apps; create them with hub_set_visual_rule')
+    if (operation == 'create' && arguments.appType == 'Visual Rules Builder') throw new IllegalArgumentException('Visual Rules Builder rules are not classic apps; create them with hub_set_visual_rule')
     boolean execute = request.confirm == true
     _ndValidateSchema(arguments, schema, 'args', execute)
     if (operation == 'create' && request.containsKey('appId')) throw new IllegalArgumentException('create takes no appId; the new app id is returned')
@@ -3035,7 +3018,7 @@ Map toolSetNativeApp(Map request) {
         if (operation != 'create') properties.appId = [type: 'integer', minimum: 1]
         // config names its target by appId or by args.roomId.
         if (!(operation in ['create', 'config'])) required << 'appId'
-        return [operation: operation, confirmRequired: true, inputSchema: [type: 'object', additionalProperties: false, properties: properties, required: required],
+        return (operation == 'create' ? [appTypes: _addableParentTypes(_parentAppCatalog())] : [:]) + [operation: operation, confirmRequired: true, inputSchema: [type: 'object', additionalProperties: false, properties: properties, required: required],
             usage: 'Supply these arguments with confirm=true and a recent backup to execute. See set_native_app_reference.']
     }
     if (operation == 'config') {
@@ -3049,7 +3032,7 @@ Map toolSetNativeApp(Map request) {
     if (operation == 'create') {
         _naValidateCreate(arguments)
         requireDestructiveConfirm(true)
-        return _naFit(arguments.appType == 'button_rule' ? _naCreateButtonRule(arguments) : _naCreate(arguments))
+        return _naFit(arguments.containsKey('controllerId') ? _naCreateButtonRule(arguments) : _naCreate(arguments))
     }
     if (operation == 'update') _naValidateUpdate(arguments)
     requireDestructiveConfirm(true)
@@ -3072,18 +3055,15 @@ private Map _naFit(Map result) {
 
 private void _naValidateCreate(Map args) {
     List buttonKeys = ['controllerId', 'buttonNumber', 'event']
-    if (args.appType == 'button_rule') {
+    if (buttonKeys.any { args.containsKey(it) }) {
         List missing = buttonKeys.findAll { !args.containsKey(it) }
-        if (missing) throw new IllegalArgumentException("button_rule requires ${missing.join(', ')}".toString())
-        List extra = ['name', 'fields'].findAll { args.containsKey(it) }
-        if (extra) throw new IllegalArgumentException("button_rule takes no ${extra.join(' or ')}: it is created through its Button Controller, then edited with hub_set_rule".toString())
-    } else {
-        List stray = buttonKeys.findAll { args.containsKey(it) }
-        if (stray) throw new IllegalArgumentException("${stray.join(', ')} apply only to appType button_rule".toString())
-        if (args.containsKey('fields') && !args.get('fields')) throw new IllegalArgumentException('fields must name at least one input; omit it to create the app with its page defaults')
-        // A Button Controller's Done fails without its button device, after the create may have installed the parent app.
-        if (args.appType == 'button_controller' && !(args.get('fields') instanceof Map && args.get('fields').buttonDev)) throw new IllegalArgumentException("button_controller requires fields.buttonDev, the button device id list its first page saves with. Nothing was created.")
+        if (missing) throw new IllegalArgumentException("A Button Rule requires ${missing.join(', ')}".toString())
+        List extra = args*.key - buttonKeys
+        if (extra) throw new IllegalArgumentException("A Button Rule takes no ${extra.join(' or ')}: it is created through its Button Controller, then edited with hub_set_rule".toString())
+        return
     }
+    if (!args.containsKey('appType')) throw new IllegalArgumentException("create requires appType, a parent app's name from appTypes in this operation's schema; or controllerId, buttonNumber and event for a Button Rule")
+    if (args.containsKey('fields') && !args.get('fields')) throw new IllegalArgumentException('fields must name at least one input; omit it to create the app with its page defaults')
 }
 
 private void _naValidateUpdate(Map args) {
@@ -3251,12 +3231,13 @@ private Map _naBusy(IllegalStateException busy, Map target, String guide) {
 
 // What the browser does from Apps: the parent's create control, the new app's first page, then its Done.
 private Map _naCreate(Map args) {
-    String type = args.appType
-    Map reg = _appTypeRegistry()[type]
+    String parentType = args.appType, type = args.childType ?: parentType
     String name = args.name?.toString()?.trim() ?: null
     String twice = name && args.get('fields') instanceof Map ? ['origLabel', 'name', 'label'].find { args.get('fields').containsKey(it) } : null
     if (twice) throw new IllegalArgumentException("Pass the label once, as name or as fields.${twice}".toString())
-    Long parentId = _discoverParentAppId(type) as Long
+    Long wantedParent = args.parentId == null ? null : args.parentId.toString().toLong()
+    Map found = _discoverParentAppId(parentType, wantedParent, wantedParent != null)
+    Long parentId = found.id as Long
     _requireUnprotectedAppMutation(parentId, 'create a child app under')
     String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
     try { _nfAcquire(parentId) }
@@ -3267,25 +3248,17 @@ private Map _naCreate(Map args) {
         Map child = null
         Map supplied = new LinkedHashMap(args.get('fields') ?: [:])
         try {
-            Map parent
-            try { parent = _nfContext(parentId, _nfPage(parentId)) }
-            catch (Exception unreadable) {
-                if (!_naNotFound(unreadable)) throw unreadable
-                // A parent deleted in the hub's UI leaves its id cached; without it the next call finds or installs one.
-                Map ids = [:] + (atomicState.parentAppIds ?: [:])
-                ids.remove(type)
-                atomicState.parentAppIds = ids
-                mcpLog('warn', 'rm-native', "hub_set_native_app create of ${type}: parent app ${parentId} renders no page (${unreadable.message}); its cached id was dropped")
-                return [success: false, appType: type, error: "The ${reg.parentTypeName} app recorded for this type no longer exists. Nothing was created.".toString(),
-                        note: "Retry: the next create finds or installs the ${reg.parentTypeName} app again.${guide}".toString()]
-            }
-            Map create = parent.controls.values().find { it.kind == 'create_child' && it.value == reg.appName }
+            Map parent = _nfContext(parentId, _nfPage(parentId))
+            List offers = parent.controls.values().findAll { it.kind == 'create_child' }
+            Map create = args.childType || offers.size() != 1 ? offers.find { it.value == args.childType } : offers[0]
             if (!create) {
                 // The parent may have been installed for this call, so the refusal is a result.
-                List offered = parent.controls.values().findAll { it.kind == 'create_child' }*.value
-                return [success: false, appType: type, error: "The ${reg.parentTypeName} page offers no control that creates ${reg.appName}; it offers ${offered ?: 'none'}. Nothing was created.".toString(),
-                        note: "Open the ${reg.parentTypeName} app with operation:'form' to see what it offers.${guide}".toString()]
+                String left = found.added ? _naRemoveUnfinished(parentId) : null
+                String added = !found.added ? '' : left ? " ${parentType} was added to the hub as app ${parentId} and could not be removed: ${left}." : " ${parentType} was added to look, and removed again."
+                return [success: false, appType: parentType, error: "The ${parentType} page creates ${offers ? offers*.value.join(', ') + '; pass one as childType' : 'no child apps'}. Nothing was created.${added}".toString(),
+                        note: "Without confirm, create lists the app types the hub can add in appTypes.${guide}".toString()] + (offers ? [childTypes: offers*.value] : [:])
             }
+            type = create.value
             Map plan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
             createSent = true
             Map made = _nfExecute(parentId, plan)
@@ -3311,7 +3284,7 @@ private Map _naCreate(Map args) {
             Map masked = _nfFailureLogged(childId, "hub_set_native_app create of ${type} failed before its page was saved".toString(), failure)
             String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
             if (childId == null) return [success: false, appType: type, error: masked.error,
-                    note: "Check the ${reg.parentTypeName} app with hub_list_apps before retrying: the hub may have created a child anyway.${guide}${unchecked}".toString()]
+                    note: "Check the ${parentType} app with hub_list_apps before retrying: the hub may have created a child anyway.${guide}${unchecked}".toString()]
             String cleanup = _naRemoveUnfinished(childId)
             return [success: false, appType: type, appId: childId, error: masked.error, orphanCleanup: cleanup == null ? 'removed' : "failed: ${cleanup}".toString(),
                     note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide + unchecked]
@@ -3359,7 +3332,7 @@ private Map _naCreate(Map args) {
         Map result = [success: back.notLanded.isEmpty(), appId: childId, appType: type, label: back.model.app?.label?.toString(),
                       fieldsApplied: written.keySet().collect { it.toString() } - back.notLanded - back.consumed] + report
         if (back.consumed) result.fieldsConsumed = back.consumed
-        List notes = [type == 'rule_machine' ?
+        List notes = [_rmIsRuleAppType('hubitat', type) ?
             "Created Rule Machine rule ${childId}. Author its triggers and actions with hub_set_rule(operation:'update', ruleId:${childId}, args:{changes:[...]}, confirm:true)." :
             "Created ${type} app ${childId}. Set more inputs with hub_set_native_app(operation:'update', appId:${childId}, args:{fields:{...}}, confirm:true) or drive its pages with operation:'form'."]
         if (back.notLanded) {
@@ -3411,12 +3384,12 @@ Map _naCreateButtonRule(Map args) {
     String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
     _requireUnprotectedAppMutation(controllerId, 'create a button rule under')
     def controller = getAppByAppId(controllerId)
-    if (controller?.id?.toString() != controllerId.toString() || controller.appType?.namespace != 'hubitat' || controller.appType?.name != _appTypeRegistry().button_controller.appName) {
+    if (controller?.id?.toString() != controllerId.toString() || _classicAppFormat(controller.appType?.namespace, controller.appType?.name?.toString()) != 'button-controller') {
         throw new IllegalArgumentException("controllerId ${controllerId} is not an installed Button Controller".toString())
     }
     if (controller.disabled == true) throw new IllegalArgumentException('Enable the Button Controller before creating a rule under it')
     try { _nfAcquire(controllerId) }
-    catch (IllegalStateException busy) { return _naBusy(busy, [appType: 'button_rule', controllerId: controllerId], guide) }
+    catch (IllegalStateException busy) { return _naBusy(busy, [appType: 'Button Rule', controllerId: controllerId], guide) }
     Map backup = null
     boolean attempted = false
     Long openedId = null
@@ -3454,7 +3427,7 @@ Map _naCreateButtonRule(Map args) {
                 if (!after.controls.values().any { it.kind == 'button' && it.stateAttribute == 'addBut' }) {
                     throw new IllegalStateException("${refusal} Its Cancel was pressed, but the controller no longer renders its Add Button".toString())
                 }
-                return [success: false, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
+                return [success: false, appType: 'Button Rule', controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
                         error: "${refusal} The controller was left unchanged${posted ? ', apart from the page defaults in defaultsPosted' : ''}.".toString(),
                         note: "Cancel was pressed; the controller renders as before. Choose a button number the picker offers.${guide}".toString()] + _nfDefaultsReport(posted, rejected)
             }
@@ -3471,17 +3444,17 @@ Map _naCreateButtonRule(Map args) {
         Long ruleId = opened?.appId == controllerId ? null : opened?.appId
         openedId = ruleId
         def rule = ruleId == null ? null : getAppByAppId(ruleId)
-        if (rule?.parentAppId?.toString() != controllerId.toString() || rule?.appType?.name != _appTypeRegistry().button_rule.appName) {
+        if (rule?.parentAppId?.toString() != controllerId.toString() || _rmSavedKind(rule?.appType?.namespace, rule?.appType?.name?.toString()) != 'button_rule') {
             throw new IllegalStateException('The controller did not open a new Button Rule')
         }
-        return [success: true, appId: ruleId, appType: 'button_rule', label: rule.label?.toString(), controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
+        return [success: true, appId: ruleId, appType: rule.appType.name.toString(), label: rule.label?.toString(), controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
          note: "Created button rule ${ruleId}; the controller seeded its trigger (button ${number} ${event}). Author its actions with hub_set_rule(operation:'update', ruleId:${ruleId}, args:{changes:[...]}, confirm:true); it shows as not installed until it has one.${guide}".toString()] + _nfDefaultsReport(posted, rejected)
     } catch (Exception failure) {
         if (failure instanceof IllegalArgumentException && !attempted) throw failure
         Map masked = _nfFailureLogged(controllerId, "hub_set_native_app create: button rule under controller ${controllerId} failed".toString(), failure)
         String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
-        if (!attempted) return [success: false, appType: 'button_rule', controllerId: controllerId, error: masked.error, backup: backup, note: "Nothing was changed.${guide}${unchecked}".toString()]
-        Map partial = [success: false, partial: true, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, error: masked.error, backup: backup]
+        if (!attempted) return [success: false, appType: 'Button Rule', controllerId: controllerId, error: masked.error, backup: backup, note: "Nothing was changed.${guide}${unchecked}".toString()]
+        Map partial = [success: false, partial: true, appType: 'Button Rule', controllerId: controllerId, buttonNumber: number, event: event, error: masked.error, backup: backup]
         if (openedId != null) partial.openedAppId = openedId
         partial.note = ("The controller may now hold button ${number} or a new rule" + (openedId != null ? " (it opened app ${openedId})" : '') +
             ". Open it with hub_set_native_app(operation:'form', appId:${controllerId}, args:{steps:[{kind:'open'}]}, confirm:true) before retrying" +
@@ -3931,9 +3904,9 @@ update and form save a recovery point first while pre-edit backups are on; group
 
 ### create
 
-operation:"create" with args:{appType,name?,fields?} does what Apps does: it opens the type's parent app (installing it first when the hub lacks it), presses that page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. appType button_controller requires fields.buttonDev and is refused without it before anything is installed. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed; if removing it fails, the reply names it in appId with the defaults reports of its posts. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written, and, as update does, defaultsPosted and defaultsNotPosted (as counts when the reply is too long). installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType rule_machine makes only an empty rule. Only the appType values listed are created here; another built-in type that discovery lists (Mirror, for one) is added in the hub's Apps page first, then edited with update or form when it has a classic page.
+operation:"create" with args:{appType,childType?,parentId?,name?,fields?} does what Apps does. appType is a built-in parent app by the hub's own name ("Rule Machine", "Notifications", "Room Lighting"); create without confirm lists the names in appTypes. It opens that app (installing it first when the hub lacks it), presses its page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. A page that creates several kinds of app (Groups and Scenes) needs childType; without it the reply lists them in childTypes. When the hub has several apps of one parent type, parentId chooses one. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed; if removing it fails, the reply names it in appId with the defaults reports of its posts. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written, and, as update does, defaultsPosted and defaultsNotPosted (as counts when the reply is too long). installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType "Rule Machine" makes only an empty rule. An app whose page creates no child apps is refused: add it in the hub's Apps page, then edit it with update or form when it has a classic page. The result names the created type in appType, as the hub does (Rule-5.1).
 
-A button_rule takes args:{appType:"button_rule",controllerId,buttonNumber,event} and no name or fields. It runs the Button Controller's own Add Button, the button number, then that event's Create Button Rule control. The controller needs its button device assigned first. A button number the controller does not offer returns success:false after its page's Cancel, with the controller as before and the recovery point taken before the call rendered anything. The controller seeds the trigger; add the actions with hub_set_rule(operation:"update",ruleId:<returned appId>). defaultsPosted and defaultsNotPosted report the defaults the controller's own page posts sent, on success and failure alike.
+A Button Rule takes args:{controllerId,buttonNumber,event} and nothing else. It runs the Button Controller's own Add Button, the button number, then that event's Create Button Rule control. The controller needs its button device assigned first. A button number the controller does not offer returns success:false after its page's Cancel, with the controller as before and the recovery point taken before the call rendered anything. The controller seeds the trigger; add the actions with hub_set_rule(operation:"update",ruleId:<returned appId>). defaultsPosted and defaultsNotPosted report the defaults the controller's own page posts sent, on success and failure alike.
 
 ### update
 
