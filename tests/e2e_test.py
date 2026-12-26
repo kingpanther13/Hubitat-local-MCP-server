@@ -4002,7 +4002,8 @@ class TestRunner:
                     restored = self._native_app("group", {"groups": [g for g in original if g["name"] != f"{PREFIX}Group"]}, parent, tolerant=True)
                     if restored.get("success") is not True:
                         print(f"  [WARN] the child-app groups of app {parent} were not restored: {restored}")
-            self._delete_native(app_id)
+            with self._teardown_step(f"deleting app {app_id}"):
+                self._delete_native(app_id)
 
     SET_TYPE_APP = """definition(name: "BAT_E2E_SetType", namespace: "mcptest", author: "ci",
     description: "Throwaway app code for the app type change", category: "Utility", iconUrl: "", iconX2Url: "")
@@ -8714,13 +8715,11 @@ def updated() {}
             assert str(rule_id) not in {str(r.get("id")) for r in listed_rules.get("rules") or []}, listed_rules
             # A Button Rule copied alone would come back under a new controller of no parent.
             for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
-                refused = self.client.call_tool_failure(tool, {"appId": rule_id, **args})
-                assert "belongs to a 'Button Controller-5.1' app" in str(refused.get("error")) \
-                    and f"app {controller_id} instead" in str(refused.get("error")), refused
+                refused = self._expect_tool_refusal(tool, {"appId": rule_id, **args}, "belongs to a 'Button Controller-5.1' app")
+                assert f"app {controller_id} instead" in refused, refused
             # The hub holds the built-in parent app only once.
             top = next(r["parentId"] for r in self._installed_app_rows() if str(r.get("id")) == str(controller_id))
-            refused = self.client.call_tool_failure("hub_clone_native_app", {"appId": top, "confirm": True})
-            assert "The hub holds only one" in str(refused.get("error")), refused
+            self._expect_tool_refusal("hub_clone_native_app", {"appId": top, "confirm": True}, "The hub holds only one")
             # A Button Rule's cleared state comes back from its backup, under the same id. A disabled rule is
             # enabled first, as the clear's note says.
             self.client.call_tool("hub_set_app_disabled", {"appId": rule_id, "disabled": True})
@@ -8757,8 +8756,8 @@ def updated() {}
             exported = json.loads(self.client.call_tool("hub_export_native_app", {"appId": int(controller_id)})["jsonContent"])
             alone = {"deviceReplacements": exported["deviceReplacements"], **{
                 part: {str(rule_id): exported[part][str(rule_id)]} for part in ("appReplacements", "appData")}}
-            refused = self.client.call_tool_failure("hub_import_native_app", {"jsonContent": json.dumps(alone), "confirm": True})
-            assert "belongs to a 'Button Controller-5.1' app: export that app" in str(refused.get("error")), refused
+            self._expect_tool_refusal("hub_import_native_app", {"jsonContent": json.dumps(alone), "confirm": True},
+                                      "belongs to a 'Button Controller-5.1' app: export that app")
             exported["appData"][str(rule_id)]["state"]["actionList"].append("99")
             # A device id that has another name here may be another device, so the import names it.
             button_id = next(iter(exported["deviceReplacements"]))
@@ -9712,7 +9711,8 @@ def updated() {}
             assert {str(row.get("id")) for row in self._installed_app_rows(includeHidden=True)} == before, "a refused call left an app behind"
         finally:
             for app in [source, *copies]:
-                self._delete_native(app)
+                with self._teardown_step(f"deleting app {app}"):
+                    self._delete_native(app)
             with self._teardown_step(f"deleting {large_file}"):
                 self.client.call_tool("hub_delete_file", {"fileName": large_file, "confirm": True})
 
@@ -19567,7 +19567,9 @@ def updated() {}
                     assert self._app_still_present(room_app), f"the refused call deleted app {room_app}"
                 finally:
                     with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
-                        self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
+                        off = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
+                        if off.get("success") is not True:
+                            print(f"  [WARN] Room Occupancy Lighting of room {room_id} was not turned off: {off}")
                     with self._teardown_step(f"deleting room {room_id}"):
                         self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
             finally:

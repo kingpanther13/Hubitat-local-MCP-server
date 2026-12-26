@@ -239,6 +239,30 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
     }
 
     @Unroll
+    def "a backup's reply names the temporary app its export left, and its file does not (export works: #works)"() {
+        given:
+        hub.apps[100].disabled = true
+        hub.keepsHelper = true
+        if (!works) hub.export = { -> null }
+        String stored = null
+        script.metaClass.uploadHubFile = { String name, byte[] bytes -> stored = new String(bytes, 'UTF-8') }
+
+        when:
+        // The harness replaces this method on the metaClass; reflection reaches the script's own.
+        Map nat = script.class.getMethod('_rmNativeExportForBackup', Integer).invoke(script, 100) as Map
+        Map reply = script._rmWriteRuleSnapshotLocked(100, 'test', [schemaVersion: 1, ruleId: 100, appType: 'rule_machine', reason: 'test', timestamp: 1234567890000L, exportNote: nat.note])
+
+        then:
+        (nat.json != null) == works
+        (nat.error == null) == works
+        reply.note.contains('could not be removed: delete it with hub_delete_native_app(appId=900, force=true)')
+        !stored.contains('exportNote')
+
+        where:
+        works << [true, false]
+    }
+
+    @Unroll
     def "#operation makes no temporary app under #scenario"() {
         given:
         hub.apps[100].disabled = true

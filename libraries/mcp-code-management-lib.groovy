@@ -775,36 +775,44 @@ private Map _appConfigStateEntries(Integer appId, Object requested, Object curso
         }
         if (status.appStateMissing) return [success: false, error: "The hub returned no stored state for app ${appId}: it may not exist".toString(), note: _appConfigNote("Check the id with hub_list_apps(scope='instances')"), appId: appId]
         List names = requested*.toString().unique()
-        List rows = names.collect { name -> status.appState.find { it.name?.toString() == name } }.findAll { it != null }
-        List absent = names - rows*.name*.toString()
-        if (!rows) return [success: false, error: "The app's stored state has no entry named ${absent.take(20).join(', ')}".toString(), note: _appConfigNote('Read the names with includeStatus=true and summary=true'), appId: appId]
+        List rows = names.collect { name -> status.appState.find { it.name?.toString() == name } }
+        // rows keeps a null for a name the app does not store, so a cursor's index means the same entry on every read.
+        List stored = rows.findAll { it != null }
+        List absent = names - stored*.name*.toString()
+        if (!stored) return [success: false, error: "The app's stored state has no entry named ${absent.take(20).join(', ')}".toString(), note: _appConfigNote('Read the names with includeStatus=true and summary=true'), appId: appId]
         if (at[0] >= rows.size()) throw new IllegalArgumentException("cursor is past the last of the requested entries; start again without cursor")
         Map result = [success: true, appId: appId, appLabel: status.installedApp.label, appState: []]
         if (absent) result.stateKeysNotFound = absent
-        String redaction = _appStateRedactionNote(rows)
+        String redaction = _appStateRedactionNote(stored)
         if (redaction) result.statusRedactionNote = redaction
         int budget = _responseSizeLimitBytes() - 1024
         int index = at[0] as int
         int offset = at[1] as int
         while (index < rows.size() && offset == 0) {
-            result.appState << rows[index]
-            if (_toolResultEnvelopeBytes(result) > budget) { result.appState.remove(result.appState.size() - 1); break }
+            if (rows[index] != null) {
+                result.appState << rows[index]
+                if (_toolResultEnvelopeBytes(result) > budget) { result.appState.remove(result.appState.size() - 1); break }
+            }
             index++
         }
         if (index < rows.size() && !result.appState) {
             Map row = rows[index]
-            boolean isText = row.value instanceof CharSequence
-            String text = isText ? row.value.toString() : groovy.json.JsonOutput.toJson(row.value)
-            if (offset > 0 && (at[2] != text.hashCode() || offset >= text.length())) {
-                return [success: false, error: "The app changed ${row.name} since the previous part was read, so the parts would not fit together.".toString(), note: _appConfigNote('Drop the parts already read and start again without cursor'), appId: appId]
+            boolean isText = row?.value instanceof CharSequence
+            String text = isText ? row.value.toString() : groovy.json.JsonOutput.toJson(row?.value)
+            if (offset > 0 && (row == null || at[2] != text.hashCode() || offset >= text.length())) {
+                return [success: false, error: "The app changed ${names[index]} since the previous part was read, so the parts would not fit together.".toString(), note: _appConfigNote('Drop the parts already read and start again without cursor'), appId: appId]
             }
             Map part = [name: row.name, valueFormat: isText ? 'text' : 'json', valueOffset: offset, valueLength: text.length()] + (row.redacted ? [redacted: true] : [:])
             result.appState << part
             int size = Math.min(text.length() - offset, budget)
+            String tokenMarker = _accessTokenRedactedMarker()
             while (true) {
                 // Never cut between the two halves of one character.
                 int cut = offset + size
                 if (size > 1 && cut < text.length() && Character.isHighSurrogate(text.charAt(cut - 1))) cut--
+                // Nor inside an access-token marker: the response's own token masking would rewrite the half.
+                int mark = text.lastIndexOf(tokenMarker, cut - 1)
+                if (mark > offset && mark + tokenMarker.length() > cut) cut = mark
                 part.valuePart = text.substring(offset, cut)
                 if (size <= 64 || _toolResultEnvelopeBytes(result) <= budget) { offset = cut; break }
                 size = (size * 0.8) as int
@@ -813,7 +821,7 @@ private Map _appConfigStateEntries(Integer appId, Object requested, Object curso
             if (offset >= text.length()) { index++; offset = 0 }
             else result.nextCursor = "${index}:${offset}:${text.hashCode()}".toString()
         }
-        if (index < rows.size() && result.nextCursor == null) result.nextCursor = "${index}:0:0".toString()
+        if (result.nextCursor == null && rows.drop(index).any { it != null }) result.nextCursor = "${index}:0:0".toString()
         result
     }.call(null)
 }

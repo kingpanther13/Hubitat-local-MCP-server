@@ -1984,6 +1984,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
             try { snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted) }
             catch (Exception unreadable) { snapshot.nativeExportSkipped = "the hub's export could not be parsed (${unreadable.message})".toString() }
         } else if (nat?.error) snapshot.nativeExportSkipped = nat.error.toString()
+        if (nat?.note) snapshot.exportNote = nat.note
     }
     if (redacted) snapshot.redactedSettings = redacted.toList().sort()
 
@@ -1996,6 +1997,8 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     String nameExt = ".json"
     def fileName = _itemBackupFileName(namePrefix + ts + nameExt)
 
+    // About this hub now, not the rule: it goes in the reply only.
+    def exportNote = snapshot.remove('exportNote')
     def jsonBytes
     try {
         jsonBytes = groovy.json.JsonOutput.toJson(snapshot).getBytes("UTF-8")
@@ -2047,6 +2050,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     Map reply = (snapshot.appType == 'app' && !snapshot.parentTypeName ? [settingsOnly: true] : [:]) +
         (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
         (snapshot.nativeExportSkipped ? [nativeExportSkipped: snapshot.nativeExportSkipped] : [:]) +
+        (exportNote ? [note: exportNote] : [:]) +
         [backupKey: backupKey,
             baselineReused: false,
             rollbackScope: scope] +

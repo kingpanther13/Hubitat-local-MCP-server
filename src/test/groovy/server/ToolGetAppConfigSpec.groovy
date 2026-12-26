@@ -1835,6 +1835,59 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'map'  | 'json' | [chunks: (1..20).collect { [id: it, text: 'say "hi" ' * 150] }]
     }
 
+    def "a cursor keeps its place when the app drops an entry between two reads"() {
+        given:
+        script.metaClass._responseSizeLimitBytes = { -> 9000 }
+        List keys = ['first', 'piston', 'last']
+        List rows = [[name: 'first', value: 1], [name: 'piston', value: 'x' * 9000], [name: 'last', value: 2]]
+        def opened = stateRead(rows, [stateKeys: keys])
+
+        when: 'the entry already read is gone'
+        def next = stateRead(rows.drop(1), [stateKeys: keys, cursor: opened.nextCursor])
+
+        then:
+        opened.nextCursor == '1:0:0'
+        next.appState*.name == ['piston']
+        next.stateKeysNotFound == ['first']
+
+        when: 'the entry being read is gone'
+        def gone = stateRead([rows[2]], [stateKeys: keys, cursor: next.nextCursor])
+
+        then:
+        !gone.success
+        gone.error.contains('changed piston')
+
+        when: 'the entry after it is gone'
+        def end = stateRead(rows.take(2), [stateKeys: keys, cursor: next.nextCursor])
+
+        then:
+        end.appState*.name == ['piston']
+        !end.containsKey('nextCursor')
+    }
+
+    def "no part of a long value cuts through a masked access token"() {
+        given: 'masked tokens so close together that most cuts would hit one'
+        script.metaClass._responseSizeLimitBytes = { -> 9000 }
+        settingsMap.redactAccessTokens = true
+        List rows = [[name: 'urls', value: (1..900).collect { "/a?access_token=secret${it}&n=${it}" }.join(' ')]]
+        String joined = ''
+        def cursor = null
+        int parts = 0
+
+        when: 'each part is sent through the masking every response gets'
+        while (parts++ < 60) {
+            Map read = script._redactAccessTokens(stateRead(rows, [stateKeys: ['urls']] + (cursor == null ? [:] : [cursor: cursor])))
+            assert read.appState[0].valueOffset == joined.length()
+            joined += read.appState[0].valuePart
+            cursor = read.nextCursor
+            if (cursor == null) break
+        }
+
+        then:
+        parts > 5
+        joined == (1..900).collect { "/a?access_token=***redacted (access token)***&n=${it}" }.join(' ')
+    }
+
     def "a state value that changed between two parts is refused instead of joined"() {
         given:
         script.metaClass._responseSizeLimitBytes = { -> 9000 }

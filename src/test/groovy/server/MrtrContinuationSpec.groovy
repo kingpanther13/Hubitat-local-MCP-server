@@ -1759,6 +1759,39 @@ class MrtrContinuationSpec extends ToolSpecBase {
         [operation, staged] << [['clone', 'import'], [false, true]].combinations()
     }
 
+    @spock.lang.Unroll
+    def "a #operation refused before its copy is disabled names the copy (resumed by the #resumed)"() {
+        given:
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        def hub = new FakeAppCopies(script, hubGet)
+        String tool = "hub_${operation}_native_app".toString()
+        Map args = [confirm: true, stageDisabled: true] + (operation == 'clone' ? [appId: 100] : [jsonContent: FakeAppCopies.exportOf(100, 'Source Rule')])
+        String requestState = modernCall(tool, args).result.requestState
+
+        when: 'the owner turns the Write master off between the two slices'
+        settingsMap.enableWrite = false
+        if (resumed == 'server') script.runMrtrAutoContinue(new LinkedHashMap(autoContinueJobs()[0][2].data as Map))
+        def refused = modernCall(tool, args, requestState)
+        def inner = mcpDriver.parseInner(refused)
+
+        then:
+        refused.result.isError == true
+        inner.success == false
+        inner.partial == true
+        inner.error.contains('Write tools are disabled')
+        inner.newAppId == FakeAppCopies.COPY
+        inner.stagedDisabled == []
+        inner.stageRemaining == [FakeAppCopies.COPY]
+        inner.note.contains("do not repeat the call")
+        inner.note.contains("possibly running: ${FakeAppCopies.COPY}.")
+        hub.imports.size() == 1
+        hub.disabled.isEmpty()
+
+        where:
+        [operation, resumed] << [['clone', 'import'], ['client', 'server']].combinations()
+    }
+
     def "a first slice the hub refuses to schedule runs in its request"() {
         given:
         settingsMap.enableWrite = true

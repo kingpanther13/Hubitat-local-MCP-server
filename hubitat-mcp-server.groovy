@@ -3263,6 +3263,10 @@ private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refu
 
 // refused: the slice was turned away before it ran, so its stored tail is exactly what never ran.
 private void _mrtrAttachLedger(Map failure, Map rec, boolean refused = false) {
+    if (rec?.checkpoint instanceof Map && rec.checkpoint.phase == "stage_disable") {
+        _appClonerAttachStaging(failure, rec.checkpoint as Map)
+        return
+    }
     if (!(rec instanceof Map && rec.aggregate instanceof Map && !rec.aggregate.isEmpty())) return
     failure.aggregate = _mrtrCopyMap(rec.aggregate as Map)
     List tailKey = [hub_call_device_command: ["commands", "remainingCommands"], hub_call_rule: ["ruleId", "remainingRuleIds"],

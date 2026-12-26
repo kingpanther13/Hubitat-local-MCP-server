@@ -7,7 +7,7 @@ This inventory covers `hubitat-mcp-server.groovy` and all 23 libraries it includ
 The table was checked against the app's stored state on two physical hubs running server 5.3.3.
 
 - A lightly used test hub held 18 keys, 788 bytes as JSON in total. All 18 are in the table.
-- A hub that has been upgraded through many server versions held 34 keys. Nineteen are in the table. The other fifteen are leftovers that no current code reads, writes or removes: `mcpClientsRecent`, `mcpClientLastSeen`, `writeRequestLeases`, `mcpSession`, `opTokens`, `opTokensCreated`, `opTokenSweepFiles`, `opTokenSweepArmedAt`, `opTokenTerminalWrites`, `deployJobs`, `itemBackups`, `rules`, `currentRuleId`, `pendingDurationTriggers` and `delayedActionGroups`. Some hold real data (`itemBackups` held three source files, `rules` three old rule definitions). `_cleanupRetiredToolState` removes nine retired keys and none of these, so an upgraded hub carries them indefinitely.
+- A hub that has been upgraded through many server versions held 34 keys. Nineteen are in the table. The other fifteen are leftovers that no current code reads, writes or removes: `mcpClientsRecent`, `mcpClientLastSeen`, `writeRequestLeases`, `mcpSession`, `opTokens`, `opTokensCreated`, `opTokenSweepFiles`, `opTokenSweepArmedAt`, `opTokenTerminalWrites`, `deployJobs`, `itemBackups`, `rules`, `currentRuleId`, `pendingDurationTriggers` and `delayedActionGroups`. Some hold real data (`itemBackups` held three source files, `rules` three old rule definitions). `_cleanupRetiredToolState` removes ten retired keys and none of these, so an upgraded hub carries them indefinitely.
 
 ## Inventory
 

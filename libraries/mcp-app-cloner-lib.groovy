@@ -354,6 +354,20 @@ private Map _appClonerCappedStaging(Map cp) {
     return result
 }
 
+// A clone or import refused or failed while its copy was being disabled: names the copy and what is still enabled.
+private void _appClonerAttachStaging(Map failure, Map cp) {
+    Map made = (cp.baseResult instanceof Map) ? cp.baseResult as Map : [:]
+    List left = (cp.stageTargets ?: []) as List
+    def why = failure.error
+    failure.putAll(made + [success: false, partial: true, error: why, stagedDisabled: cp.stagedDisabled ?: []])
+    if (why == null) failure.remove('error')
+    if (cp.stageFailures) failure.stageFailures = cp.stageFailures
+    failure.stageRemaining = left
+    failure.note = ("The copy was created as app ${cp.newAppId}: do not repeat the call, which would create another. " +
+        "Not confirmed disabled, so possibly running: ${(left + (cp.stageFailures ?: [])*.appId).unique().join(', ')}. Disable each with hub_set_app_disabled(appId=<id>, disabled=true)." +
+        [made.error, made.note].findAll().collect { ' ' + it }.join('')).toString()
+}
+
 private Map _rmReadBackupSnapshot(Map entry) {
     def fileName = entry.fileName
     def jsonBytes
@@ -378,11 +392,17 @@ private Map _rmReadBackupSnapshot(Map entry) {
 // The hub's own export of an app, kept in its backup so a restore can bring back the app
 // state exactly. A settings replay cannot rebuild missing triggers or actions.
 Map _rmNativeExportForBackup(Integer appId) {
-    try { return [json: _appClonerExportJson(appId, _appClonerLiveApps())] }
-    catch (Exception e) {
+    Map live = [:]
+    Map result = [:]
+    try {
+        live.putAll(_appClonerLiveApps())
+        result.json = _appClonerExportJson(appId, live)
+    } catch (Exception e) {
         mcpLog("warn", "rm-native", "Backup for app ${appId}: the hub's export failed (${e.message}); this backup restores by settings replay")
-        return [error: e.message ?: e.toString()]
+        result.error = e.message ?: e.toString()
     }
+    _appDataNoteLeftovers(result, live)
+    result
 }
 
 // The copy an earlier native restore of this backup produced, when it still exists: returned rather
