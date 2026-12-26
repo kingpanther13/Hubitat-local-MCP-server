@@ -1009,6 +1009,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'fields sent with Done are saved, and Done is not, when they leave the Periodic Schedule unfinished'() {
         given:
         periodicPage(['Select the number of minutes.'])
+        model.configPage.sections[0].input << [element: 'input', name: 'startNC2', type: 'number', defaultValue: 1]
         open()
         calls.clear()
         when:
@@ -1016,6 +1017,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success == false && result.partial && result.reopenRequired
         result.error.endsWith('not complete: Select the number of minutes.')
+        result.defaultsPosted == ['startNC2']
         calls.collect { it.path ?: 'check' } == ['/installedapp/update/json', 'check']
         !calls[0].body.containsKey('_action_previous')
     }

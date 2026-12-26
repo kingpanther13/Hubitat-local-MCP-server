@@ -217,12 +217,89 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
     }
 
     @Unroll
+    def "#operation names the temporary app the hub would not remove, and never takes it for the copy"() {
+        given: 'two Rule Machine parents: either one will do for the temporary app'
+        hub.apps[100].disabled = true
+        hub.apps[22] = [name: 'Rule Machine', type: 'Rule Machine', parentId: null]
+        hubGet.register('/installedapp/configure/json/21') { params -> JsonOutput.toJson([app: [id: 21], configPage: [sections: []], childApps: []]) }
+        hub.keepsHelper = true
+
+        when:
+        Map result = operation == 'export' ? script.toolExportNativeApp([appId: 100]) : finish(era, operation, argsFor(operation, [stageDisabled: true]))
+
+        then:
+        result.success
+        result.newAppId == (operation == 'export' ? null : COPY)
+        hub.disabled == (operation == 'export' ? [] : [COPY])
+        result.note.contains("Temporary app 900, made to run the hub's own call, could not be removed: delete it with hub_delete_native_app(appId=900, force=true).")
+        result.note.count('Temporary app') == 1
+
+        where:
+        [era, operation] << [['legacy', 'export'], ['legacy', 'clone'], ['legacy', 'import'], ['modern', 'clone'], ['modern', 'import']]
+    }
+
+    @Unroll
+    def "#operation makes no temporary app under #scenario"() {
+        given:
+        hub.apps[100].disabled = true
+        if (userApp) hub.apps.putAll([21: [name: 'Mine', type: 'Mine', parentId: null, user: true], 100: [name: 'Kid', type: 'Kid', parentId: 21, user: true, disabled: true]])
+        else atomicStateMap.protectedAppsPolicy = [ids: ['21']]
+
+        when:
+        String said
+        try { said = (operation == 'export' ? script.toolExportNativeApp([appId: 100]) : start('legacy', operation, argsFor(operation))).error }
+        catch (IllegalArgumentException refused) { said = refused.message }
+
+        then:
+        said.contains(message)
+        !hub.apps.containsKey(900) && hub.deleted.isEmpty()
+
+        where:
+        operation | scenario                      | userApp || message
+        'export'  | 'a protected parent'          | false   || 'App 21 is protected'
+        'clone'   | 'a protected parent'          | false   || 'App 21 is protected'
+        'import'  | 'a protected parent'          | false   || 'App 21 is protected'
+        'export'  | "a user app's parent"         | true    || 'no enabled child app to run its own export and import calls from: enable or create one first'
+    }
+
+    def "an import is renamed by its label input, not by an unrelated input called name (#stored)"() {
+        given:
+        hub.apps[100].settings = [name: stored]
+
+        when:
+        start('legacy', 'import', [confirm: true, newName: 'New', jsonContent: hub.exportJson([100])])
+
+        then:
+        hub.imported(100).name == kept
+
+        where:
+        stored        || kept
+        'Source Rule' || 'New'
+        'Bob'         || 'Bob'
+    }
+
+    def "an import names the devices this hub knows by another name"() {
+        given:
+        hub.devices = ['8': [deviceName: 'Virtual Switch', deviceLabel: 'Lamp'], '9': [deviceName: 'Fan', deviceLabel: null]]
+        hubGet.register('/device/fullJson/8') { params -> JsonOutput.toJson([device: [id: 8, name: 'Virtual Switch', label: 'Front Door']]) }
+        hubGet.register('/device/fullJson/9') { params -> JsonOutput.toJson([device: [id: 9, name: 'Fan', label: null]]) }
+
+        when:
+        Map result = start('legacy', 'import', [confirm: true, jsonContent: hub.exportJson([100])])
+
+        then:
+        result.success
+        result.devicesDiffer == [[id: '8', inFile: 'Lamp', here: 'Front Door']]
+        result.note.contains('if the file came from another hub, they are other devices')
+    }
+
+    @Unroll
     def "#operation refuses #scenario and creates nothing"() {
         given:
         hub.apps.putAll([67: [name: 'BCs', type: 'Button Controllers', parentId: null], 70: [name: 'BC', type: 'Button Controller-5.1', parentId: 67], 71: [name: 'BR', type: 'Button Rule-5.1', parentId: 70]])
 
         when:
-        operation == 'export' ? script.toolExportNativeApp([appId: appId]) : start('legacy', operation, argsFor(operation) + (operation == 'clone' ? [appId: appId] : [jsonContent: FakeAppCopies.exportOf(5, 'RM', [appTypeName: 'Rule Machine', parentAppInstalledAppId: null, parentAppTypeName: null, singleInstance: true])]))
+        operation == 'export' ? script.toolExportNativeApp([appId: appId]) : start('legacy', operation, argsFor(operation) + (operation == 'clone' ? [appId: appId] : [jsonContent: FakeAppCopies.exportOf(5, 'X', row)]))
 
         then:
         def refused = thrown(IllegalArgumentException)
@@ -231,10 +308,13 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
 
         where:
         operation | scenario                              | appId || message
+        'import'  | "a Button Rule's own file"            | null  || "belongs to a 'Button Controller-5.1' app: export that app and import its file instead"
         'clone'   | 'a Button Rule'                       | 71    || "belongs to a 'Button Controller-5.1' app: clone app 70 instead"
         'export'  | 'a Button Rule'                       | 71    || "belongs to a 'Button Controller-5.1' app: export app 70 instead"
         'clone'   | 'a parent app the hub holds once'     | 21    || "only one 'Rule Machine' app and has it already. Clone its child apps"
         'import'  | 'a parent app the hub already holds'  | null  || "only one 'Rule Machine' app and has it already. Export and import its child apps"
+        row = scenario.startsWith('a Button') ? [appTypeName: 'Button Rule-5.1', parentAppInstalledAppId: '4', parentAppTypeName: 'Button Controller-5.1', parentAppTypeNamespace: 'hubitat'] :
+            [appTypeName: 'Rule Machine', parentAppInstalledAppId: null, parentAppTypeName: null, singleInstance: true]
     }
 
     @Unroll

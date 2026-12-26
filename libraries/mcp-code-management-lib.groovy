@@ -773,6 +773,7 @@ private Map _appConfigStateEntries(Integer appId, Object requested, Object curso
             mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: stateKeys read failed (${e.message})")
             return [success: false, error: "The app's status page could not be read: ${e.message ?: e.toString()}".toString(), note: _appConfigNote("Retry once; if it fails again, check the id with hub_list_apps(scope='instances')"), appId: appId]
         }
+        if (status.appStateMissing) return [success: false, error: "The hub returned no stored state for app ${appId}: it may not exist".toString(), note: _appConfigNote("Check the id with hub_list_apps(scope='instances')"), appId: appId]
         List names = requested*.toString().unique()
         List rows = names.collect { name -> status.appState.find { it.name?.toString() == name } }.findAll { it != null }
         List absent = names - rows*.name*.toString()

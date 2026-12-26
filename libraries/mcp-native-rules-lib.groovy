@@ -554,10 +554,12 @@ def toolRunRmRule(args) {
     List failed = []
     // A paused rule's refusal sent nothing, so it is not warned about as a lost run.
     List paused = []
+    List inactive = []
     List unread = []
     results.eachWithIndex { r, i ->
         if (r?.success != true) failed << ruleIds[i]
         if (r?.paused == true) paused << ruleIds[i]
+        if (r?.activated == false) inactive << ruleIds[i]
         if (r?.pausedUnread == true) unread << ruleIds[i]
     }
     def out = [
@@ -575,7 +577,7 @@ def toolRunRmRule(args) {
             ? "${action} failed for EVERY rule ${budgetPaused ? 'reached' : 'in the batch'} (${failed.join(', ')}); per-rule detail in results[].".toString()
             : "${action} failed for rule(s) ${failed.join(', ')} -- the other ${actionedCount} rule(s) in the batch WERE actioned; per-rule detail in results[].".toString()
         out.note = runActions
-            ? _rmRunFailedNote(failed, paused)
+            ? _rmRunFailedNote(failed, paused, inactive)
             : "Re-issue for the failed ids only. A repeat of a succeeded id is safe: the toggle no-ops rules already in the target state."
     }
     if (budgetPaused) {
@@ -584,7 +586,7 @@ def toolRunRmRule(args) {
         if (runActions) {
             // A failed run may have reached the hub, so only the un-reached rules are safe to send again.
             out.note = ("Budget checkpoint -- re-issue with ruleId=[${remaining.join(', ')}] to run the rules not yet reached; leave out the rules already run, or their actions run again." +
-                (failed ? " ${_rmRunFailedNote(failed, paused)}" : "")).toString()
+                (failed ? " ${_rmRunFailedNote(failed, paused, inactive)}" : "")).toString()
         } else {
             // Failed ids and un-reached ids are DIFFERENT sets -- the re-issue
             // guidance must carry both or a caller following it strands the failures.
@@ -593,15 +595,16 @@ def toolRunRmRule(args) {
         }
     }
     // A click sent without the paused check succeeded, so no other note would mention it.
-    if (unread) out.note = ((out.note ? "${out.note} " : "") + "Rule(s) ${unread.join(', ')}: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule.").toString()
+    if (unread) out.note = ((out.note ? "${out.note} " : "") + "Rule(s) ${unread.join(', ')}: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule, or hub_get_visual_rule for a Visual Rule.").toString()
     return out
 }
 
-// A run whose answer was lost may still have run the rule, so a failed id is not simply re-sent; a paused rule's
-// refusal sent nothing.
-private String _rmRunFailedNote(List failed, List paused) {
-    List lost = failed - paused
+// A run whose answer was lost may still have run the rule, so a failed id is not simply re-sent; the refusal of a
+// paused rule or an inactive Visual Rule sent nothing.
+private String _rmRunFailedNote(List failed, List paused, List inactive) {
+    List lost = failed - paused - inactive
     String note = paused ? "Rule(s) ${paused.join(', ')} were not run because they are paused; resume them with action:'resume' first. " : ""
+    if (inactive) note += "Visual Rule(s) ${inactive.join(', ')} were not run because they are not active; save a valid document with hub_set_visual_rule first. "
     if (lost) note += "Rule(s) ${lost.join(', ')} failed: read each one's results[] note before running it again, because a run whose answer was lost may already have run the actions. "
     (note + "A repeat of a succeeded id runs that rule's actions again.").toString()
 }
@@ -3226,14 +3229,25 @@ private Map _naBusy(IllegalStateException busy, Map target, String guide) {
     [success: false] + target + [error: busy.message, note: "Wait for the running form operation to finish, then retry.${guide}".toString()]
 }
 
-// What the browser does from Apps: the parent's create control, the new app's first page, then its Done.
+// A create that failed takes the parent it added off the hub again, unless an app is left under it.
 private Map _naCreate(Map args) {
+    Map found = [:]
+    Map result = _naCreateChild(args, found)
+    if (!found.added || result.success != false || getChildAppsByParentId(found.id as Long)) return result
+    String left = _naRemoveUnfinished(found.id as Long)
+    result.error = "${result.error.replaceFirst(/\.?$/, '.')} ${args.appType} was added to the hub for this${left ? " as app ${found.id} and could not be removed: ${left}" : ', and removed again'}.".toString()
+    result
+}
+
+// What the browser does from Apps: the parent's create control, the new app's first page, then its Done. found is
+// filled with the parent's id, and added when this call added it.
+private Map _naCreateChild(Map args, Map found) {
     String parentType = args.appType, type = args.childType ?: parentType
     String name = args.name?.toString()?.trim() ?: null
     String twice = name && args.get('fields') instanceof Map ? ['origLabel', 'name', 'label'].find { args.get('fields').containsKey(it) } : null
     if (twice) throw new IllegalArgumentException("Pass the label once, as name or as fields.${twice}".toString())
     Long wantedParent = args.parentId == null ? null : args.parentId.toString().toLong()
-    Map found = _discoverParentAppId(parentType, wantedParent, wantedParent != null)
+    found.putAll(_discoverParentAppId(parentType, wantedParent, wantedParent != null))
     Long parentId = found.id as Long
     _requireUnprotectedAppMutation(parentId, 'create a child app under')
     String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
@@ -3250,9 +3264,7 @@ private Map _naCreate(Map args) {
             Map create = args.childType || offers.size() != 1 ? offers.find { it.value == args.childType } : offers[0]
             if (!create) {
                 // The parent may have been installed for this call, so the refusal is a result.
-                String left = found.added ? _naRemoveUnfinished(parentId) : null
-                String added = !found.added ? '' : left ? " ${parentType} was added to the hub as app ${parentId} and could not be removed: ${left}." : " ${parentType} was added to look, and removed again."
-                return [success: false, appType: parentType, error: "The ${parentType} page creates ${offers ? offers*.value.join(', ') + '; pass one as childType' : 'no child apps'}. Nothing was created.${added}".toString(),
+                return [success: false, appType: parentType, error: "The ${parentType} page creates ${offers ? offers*.value.join(', ') + '; pass one as childType' : 'no child apps'}. Nothing was created.".toString(),
                         note: "Without confirm, create lists the app types the hub can add in appTypes.${guide}".toString()] + (offers ? [childTypes: offers*.value] : [:])
             }
             type = create.value
@@ -3864,7 +3876,7 @@ def _readOnlyToolNames_partNativeRM() {
     // with the tool), contributed to the app's getReadOnlyToolNames() aggregator.
     return [
         // Native rules (read) -- hub_get_rule reads the rule's state without rendering its page.
-        // (hub_export_native_app -- in McpAppClonerLib -- instantiates a cloner app + persists, so it stays write.)
+        // (hub_export_native_app -- in McpAppClonerLib -- writes a File Manager file with saveAs, and may need a temporary app, so it stays write.)
         "hub_list_rules", "hub_get_rule"
     ]
 }

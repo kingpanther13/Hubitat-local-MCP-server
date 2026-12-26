@@ -1852,7 +1852,7 @@ class TestRunner:
     }
 
     # Built-in apps that RM's app-backed actions drive (label, app type name, the parent app that
-    # creates it, hub_set_native_app's appType). RM lists those actions only while an instance of the app type exists. Found by label,
+    # creates it: hub_set_native_app's childType and appType). RM lists those actions only while an instance of the app type exists. Found by label,
     # else created and configured on first use, never deleted.
     BUILTIN_APP_FIXTURES: ClassVar[dict[str, tuple[str, str, str]]] = {
         "room_lights": (f"{SCAFFOLD_PREFIX}RoomLights", "Room Lights", "Room Lighting"),
@@ -6742,7 +6742,7 @@ def updated() {}
 
     # -----------------------------------------------------------------------
     # GROUP 4b: native_apps -- the hub_set_rule / hub_set_native_app split
-    # plus basic_rule create, button_rule create through its controller, and the
+    # plus Basic Rule create, Button Rule create through its controller, and the
     # create/update/form operations of the generic tool, end-to-end against the live hub.
     # These drive the NATIVE Rule Machine + classic SmartApp surface that appears
     # in Hubitat's own UI. The legacy custom rule engine is off for the whole suite.
@@ -7067,7 +7067,7 @@ def updated() {}
             lambda: self._native_app("create", {"appType": "Basic Rules"}),
             lambda: next((str(r.get("id")) for r in self._installed_app_rows()
                           if r.get("type") == "Basic Rule-1.0" and str(r.get("id")) not in before), None),
-            "basic_rule create",
+            "Basic Rule create",
         )
         if cw["relayDropped"]:
             assert cw["committed"], "basic_rule create lost to relay 504 and never committed"
@@ -7242,7 +7242,7 @@ def updated() {}
         cw = self._soft_write(
             lambda: self._native_app("create", {"appType": "Room Lighting", "name": create_label}),
             lambda: self._find_app_id_by_label(create_label),
-            "room_lighting create",
+            "Room Lighting create",
         )
         if cw["relayDropped"]:
             assert cw["committed"], f"room_lighting create lost to relay 504 and never committed ({create_label})"
@@ -8755,13 +8755,21 @@ def updated() {}
             # A Button Rule's backup holds no exact copy, so an unfinished one is not cleared. The import makes one: its
             # action order names an action that does not exist.
             exported = json.loads(self.client.call_tool("hub_export_native_app", {"appId": int(controller_id)})["jsonContent"])
+            alone = {"deviceReplacements": exported["deviceReplacements"], **{
+                part: {str(rule_id): exported[part][str(rule_id)]} for part in ("appReplacements", "appData")}}
+            refused = self.client.call_tool_failure("hub_import_native_app", {"jsonContent": json.dumps(alone), "confirm": True})
+            assert "belongs to a 'Button Controller-5.1' app: export that app" in str(refused.get("error")), refused
             exported["appData"][str(rule_id)]["state"]["actionList"].append("99")
+            # A device id that has another name here may be another device, so the import names it.
+            button_id = next(iter(exported["deviceReplacements"]))
+            exported["deviceReplacements"][button_id]["deviceLabel"] = "E2E other hub's button"
             imported = self._write_once("hub_manage_native_rules_and_apps", "hub_import_native_app",
                 {"jsonContent": json.dumps(exported), "newName": f"{PREFIX}Unfinished_{_run_artifact_suffix()}", "confirm": True}, "unfinished controller import")
             unfinished_id = imported.get("newAppId")
             if unfinished_id:
                 self.created_native_app_ids.append(str(unfinished_id))
             assert imported.get("success") is True and unfinished_id, imported
+            assert [(d["id"], d["inFile"]) for d in imported.get("devicesDiffer") or []] == [(button_id, "E2E other hub's button")], imported
             unfinished_rule = next(str(r.get("id")) for r in self._installed_app_rows() if str(r.get("parentId")) == str(unfinished_id))
             refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": unfinished_rule, "stateOnly": True, "confirm": True})
             assert "is unfinished" in str(refused.get("error")) and refused["note"].startswith("Nothing was cleared"), refused
@@ -9819,6 +9827,8 @@ def updated() {}
             assert entry.get("stateKeysNotFound") == ["e2eNoSuchEntry"] and "nextCursor" not in entry, entry
             none = self.client.call_tool_failure("hub_get_app_config", {"appId": str(app_id), "stateKeys": ["e2eNoSuchEntry"]})
             assert "no entry named e2eNoSuchEntry" in str(none.get("error")), none
+            missing = self.client.call_tool_failure("hub_get_app_config", {"appId": "99999999", "stateKeys": ["any"]})
+            assert "it may not exist" in str(missing.get("error")), missing
             self._expect_tool_refusal("hub_get_app_config", {"appId": str(app_id), "cursor": "0:0:0"}, "cursor goes with stateKeys only")
             self._expect_tool_refusal("hub_get_app_config", {"appId": str(app_id), "stateKeys": []}, "non-empty list")
             # A cookie-named value is a live login: a local named like one reads masked in the App Status appState

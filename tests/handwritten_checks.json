@@ -91,7 +91,6 @@
   "normalizeTrigger | normalized.time in [\"sunrise\", \"sunset\"]": "frozen"
  },
  "libraries/mcp-app-cloner-lib.groovy": {
-  "_appClonerCopy | it.name in ['origLabel', 'name']": "reads-hub",
   "_rmDeviceGone | /(?s).*status code:? 404\\b.*/": "reads-hub",
   "_rmRecreateButtonRule | !(key in ['backup', 'originalRuleId']": "arg",
   "_rmRestoreFromBackup | savedAppType in ['rule_machine', 'button_rule']": "arg",

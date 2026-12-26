@@ -27,6 +27,8 @@ class FakeAppCopies {
     final List<Integer> deleted = []
     int treeReads = 0
 
+    /** The hub leaves the app of a force delete in place. */
+    boolean keepsHelper
     /** What the export call answers; null builds it from {@code apps}. */
     Closure export
     /** The export's deviceReplacements. */
@@ -47,10 +49,10 @@ class FakeAppCopies {
             if (path.startsWith('/installedapp/forcedelete/')) {
                 Integer gone = path.split('/')[3] as Integer
                 deleted << gone
-                apps.remove(gone)
+                if (!keepsHelper) apps.remove(gone)
             } else if (path.startsWith('/installedapp/createchild/')) {
                 List parts = path.split('/') as List
-                apps[HELPER] = [name: parts[4], type: java.net.URLDecoder.decode(parts[4], 'UTF-8'), parentId: 21]
+                apps[HELPER] = [name: parts[4], type: java.net.URLDecoder.decode(parts[4], 'UTF-8'), parentId: parts[6] as Integer]
                 return [status: 302, location: "/installedapp/configure/${HELPER}".toString()]
             }
             [status: 302, location: '/installedapp/list']
@@ -106,6 +108,7 @@ class FakeAppCopies {
         Closure node
         node = { Integer id -> [key: "APP-${id}".toString(), data: [id: id, name: apps[id].name, type: apps[id].type, disabled: apps[id].disabled == true, user: apps[id].user == true],
                                 children: apps.findAll { it.value.parentId == id }.keySet().collect { node(it) }] }
-        JsonOutput.toJson([apps: apps.findAll { it.value.parentId == null }.keySet().collect { node(it) }])
+        JsonOutput.toJson([systemAppTypes: ['Rule Machine', 'Button Controllers', 'Notifications'].withIndex(1).collect { [id: it[1], name: it[0]] },
+            apps: apps.findAll { it.value.parentId == null }.keySet().collect { node(it) }])
     }
 }

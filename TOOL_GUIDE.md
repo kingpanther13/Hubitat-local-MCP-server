@@ -1251,13 +1251,13 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
 - Edit-as-text: materialize a rule to JSON, mutate it, then re-import as a new rule via hub_import_native_app. In the parsed JSON a value shows each of its backslashes twice, and a tab or line break as `\t` or `\n`: write new text the same way.
 - Hub-to-hub transfer.
 
-`saveAs` writes the JSON to File Manager (e.g. for HPM-style distribution). With `saveAs`, an export too large for a response comes back without `jsonContent`: import the saved file with `fromFile`. Export instantiates a cloner app and persists it, so it counts as a write.
+`saveAs` writes the JSON to File Manager (e.g. for HPM-style distribution). With `saveAs`, an export too large for a response comes back without `jsonContent`: import the saved file with `fromFile`. It counts as a write because of that file.
 
 ### hub_import_native_app
 
 - Pair with hub_export_native_app for backup/restore workflows.
-- The hub places the new app under the installed top-level app of its parent's type, or else under a new parent it creates and names in `newParentAppId` (an imported Button Rule always gets its own new Button Controller).
-- Check the new app's devices after a hub-to-hub transfer.
+- The hub places the new app under the installed top-level app of its parent's type, or else under a new parent it creates and names in `newParentAppId`. A Button Rule's own file is refused, because its new Button Controller would belong to nothing: export the Button Controller and import that file.
+- `devicesDiffer` lists the devices whose name here is not the one in the file. In a file from another hub, such an id is another device.
 - Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 
 ## Visual Rules reference (`hub_get_visual_rule` / `hub_set_visual_rule`)

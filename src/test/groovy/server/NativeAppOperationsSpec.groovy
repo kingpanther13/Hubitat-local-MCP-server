@@ -268,6 +268,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
         pages['/installedapp/sysAppByIdJson/7'] = [success: true, appId: 40]
         script.metaClass._commitUserAppInstall = { Integer id, String label -> [success: true] }
+        script.metaClass.getChildAppsByParentId = { Object id -> [] }
         existing(40L, 'Notifications')
         pages['/installedapp/configure/json/40'] = page(40L, offers.collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 40L] })
         deleteFails = fails
@@ -283,9 +284,32 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         where:
         offers     | fails || removed | message
-        []         | false || [40]    | 'Notifications was added to look, and removed again.'
-        []         | true  || []      | 'Notifications was added to the hub as app 40 and could not be removed: '
-        ['A', 'B'] | false || [40]    | 'Notifications was added to look, and removed again.'
+        []         | false || [40]    | 'Notifications was added to the hub for this, and removed again.'
+        []         | true  || []      | 'Notifications was added to the hub for this as app 40 and could not be removed: '
+        ['A', 'B'] | false || [40]    | 'Notifications was added to the hub for this, and removed again.'
+    }
+
+    @Unroll
+    def 'a parent added for a create the new app\'s page refuses goes with the new app (another child: #others)'() {
+        given:
+        pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
+        pages['/installedapp/sysAppByIdJson/7'] = [success: true, appId: 40]
+        script.metaClass._commitUserAppInstall = { Integer id, String label -> [success: true] }
+        existing(40L, 'Notifications')
+        script.metaClass.getChildAppsByParentId = { Object id -> others }
+        pages['/installedapp/configure/json/40'] = page(40L, [[element: 'app', namespace: 'hubitat', appName: 'Notifier', name: 'Notifier', appId: 40L]])
+        childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs())])
+
+        when:
+        def result = create([appType: 'Notifications', fields: [noSuchField: '1']])
+
+        then:
+        !result.success
+        deleted == (others ? [90] : [90, 40])
+        result.error.endsWith('Notifications was added to the hub for this, and removed again.') == !others
+
+        where:
+        others << [[], [[id: 91]]]
     }
 
     @Unroll

@@ -1853,6 +1853,14 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         expect:
         with(stateRead([[name: 'a', value: 1]], [stateKeys: ['nope']])) { !success; error.contains('no entry named nope') }
 
+        when: 'the hub answers for an id it has no app for'
+        hubGet.register('/installedapp/statusJson/35') { params -> '{}' }
+        def missing = script.toolGetAppConfig([appId: 35, stateKeys: ['a']])
+
+        then:
+        !missing.success
+        missing.error == 'The hub returned no stored state for app 35: it may not exist'
+
         when:
         hubGet.register('/installedapp/statusJson/35') { params -> throw new IOException('hub busy') }
         def unread = script.toolGetAppConfig([appId: 35, stateKeys: ['a']])

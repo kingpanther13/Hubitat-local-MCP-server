@@ -11,12 +11,17 @@ private def _appDataHandle(Map live) {
     null
 }
 
-// Runs work with such a handle. A hub with no child app gets one of the given type for the length of the call.
+// Runs work with such a handle. A hub with no child app gets one of the given type for the length of the call. One that
+// could not be removed stays in live, marked leftover, so it is never taken for a copy.
 private def _appDataCall(Map live, Map kind, Closure work) {
     def handle = _appDataHandle(live)
     if (handle != null) return work.call(handle)
-    if (!kind?.parentType) throw new IllegalStateException('the hub has no enabled child app to run its own export and import calls from: enable or create one first')
-    Map parent = _discoverParentAppId(kind.parentType.toString())
+    Map parent
+    // 0L: any of several parents of the type will do.
+    try { parent = kind?.parentType ? _discoverParentAppId(kind.parentType.toString(), 0L) : null }
+    catch (IllegalArgumentException refused) { mcpLog('warn', 'rm-native', "No temporary app was made: ${refused.message}") }
+    if (parent == null) throw new IllegalStateException('the hub has no enabled child app to run its own export and import calls from: enable or create one first')
+    _requireUnprotectedAppMutation(parent.id, 'create a temporary child app under')
     Integer helper = null
     try {
         helper = _rmCreateChildApp(parent.id as Integer, 'hubitat', kind.type.toString())
@@ -25,7 +30,13 @@ private def _appDataCall(Map live, Map kind, Closure work) {
         return work.call(handle)
     } finally {
         String left = helper == null ? null : _naRemoveUnfinished(helper as Long)
-        if (left) mcpLog('warn', 'rm-native', "Temporary app ${helper} could not be removed (${left}): delete it with hub_delete_native_app(appId=${helper}, force=true)")
+        if (left) live.put(helper, [type: kind.type, parentId: parent.id as Integer, leftover: true])
+    }
+}
+
+private void _appDataNoteLeftovers(Map result, Map live) {
+    live.findAll { id, row -> row.leftover }.keySet().each {
+        result.note = "${result.note ? result.note + ' ' : ''}Temporary app ${it}, made to run the hub's own call, could not be removed: delete it with hub_delete_native_app(appId=${it}, force=true).".toString()
     }
 }
 
@@ -66,9 +77,16 @@ private void _appClonerRefuseNested(parentType, String advice) {
     throw new IllegalArgumentException("Hubitat cannot copy this app alone, because it belongs to a '${parentType}' app: ${advice}".toString())
 }
 
-// Checks a clone or import request and has the hub create the copy. Returns the result, with the copy and its
-// descendants under family: the caller takes that key off and disables them when stageDisabled was asked for.
 private Map _appClonerCopy(String op, Map args) {
+    Map live = [:]
+    Map result = _appClonerMakeCopy(op, args, live)
+    _appDataNoteLeftovers(result, live)
+    result
+}
+
+// Checks a clone or import request and has the hub create the copy. Returns the result, with the copy and its
+// descendants under family: the caller takes that key off and disables them when stageDisabled was asked for. live is filled with the apps from before.
+private Map _appClonerMakeCopy(String op, Map args, Map live) {
     return { wrapped ->
         requireDestructiveConfirm(args?.confirm)
         boolean importing = op == "import"
@@ -80,12 +98,12 @@ private Map _appClonerCopy(String op, Map args) {
         // Stored as the hub's own editor stores a name, which drops markup.
         String kept = newName ? _nfValue([name: 'newName', type: 'text', supported: true, multiple: false], newName) : newName
         if (newName && kept != newName.replace('<', '&lt;')) throw new IllegalArgumentException("newName cannot hold HTML markup: the hub drops it, which would leave '${kept.replace('&lt;', '<')}'. Nothing was created.".toString())
-        Map live
         Map data
         Map row
+        List differ
         def parentAppId
         try {
-            live = _appClonerLiveApps()
+            live.putAll(_appClonerLiveApps())
             if (!importing && !live.containsKey(sourceId)) throw new IllegalArgumentException("App ${sourceId} not found. List the installed apps with hub_list_apps(scope='instances').")
             if (!importing) {
                 Map above = live.get(live.get(sourceId).parentId)
@@ -99,14 +117,20 @@ private Map _appClonerCopy(String op, Map args) {
             else if (row.singleInstance == true && tops.any { live.get(it).type == row.appTypeName }) {
                 throw new IllegalArgumentException("The hub holds only one '${row.appTypeName}' app and has it already. ${importing ? 'Export and import' : 'Clone'} its child apps instead. Nothing was created.".toString())
             }
+            // Only an app of its own can hold the copy, so a built-in parent the hub does not list as one is itself a child.
+            if (importing && parentAppId == null && row.parentAppTypeNamespace == 'hubitat' && !_parentAppCatalog().types.any { it.name == row.parentAppTypeName }) {
+                _appClonerRefuseNested(row.parentAppTypeName, 'export that app and import its file instead. Nothing was created.')
+            }
             _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
-            _appClonerKeepDevices(data)
+            differ = _appClonerKeepDevices(data)
         } catch (Exception failed) { return _appClonerRefused(op, failed) }
         String label = row.appLabel?.toString()
         if (newName) {
             row.appLabel = kept
-            // Rule Machine takes its label from origLabel, a Group or Scene from name.
-            (data.appData?.get(sourceId.toString())?.appSettings ?: []).each { if (it instanceof Map && it.name in ['origLabel', 'name']) it.value = kept }
+            // Rule Machine takes its label from origLabel, a Group or Scene from name; another app's name may be an input of its own.
+            (data.appData?.get(sourceId.toString())?.appSettings ?: []).each {
+                if (it instanceof Map && (it.name == 'origLabel' || it.name == 'name' && it.value?.toString() in [label, _rmLabelName(label)])) it.value = kept
+            }
         }
         String broken = null
         try {
@@ -134,6 +158,7 @@ private Map _appClonerCopy(String op, Map args) {
             return result
         }
         result.family = _appFamily(made, newAppId)
+        if (differ) result.devicesDiffer = differ
         def newParent = made.containsKey(made.get(newAppId).parentId) ? made.get(newAppId).parentId : null
         if (newParent != null) result.newParentAppId = newParent
         // The app list shows a stored '<' escaped.
@@ -145,19 +170,23 @@ private Map _appClonerCopy(String op, Map args) {
             (newName && !unnamed ? " (renamed to '${newName}')" : "") + (unnamed ? ". The hub named it '${shown}', not '${newName}': an unfinished app takes its name when its page is finished" : "") +
             (newParent != null ? " under app ${newParent}, which the hub created for it" : "") +
             (broken ? ". Check the new app before using it, and delete it before trying again." :
-                ". Use hub_set_rule for RM rules and hub_set_native_app for other classic apps." + (importing ? "" : " A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."))).toString()
+                ". Edit it with hub_set_rule (Rule Machine), hub_set_visual_rule (Visual Rule) or hub_set_native_app (another app)." + (importing ? "" : " A copy of a stopped rule runs: stop it with hub_call_rule(action='stop').")) +
+            (differ ? " The app uses the devices with the ids in the file, and devicesDiffer lists those with another name here: if the file came from another hub, they are other devices, so correct the app before it runs." : "")).toString()
         return result
     }.call(null)
 }
 
 // Tells the hub to keep every device the export names. Without that it creates a new virtual device for each, and it
-// has no answer for one that is not here.
-private void _appClonerKeepDevices(Map data) {
+// has no answer for one that is not here. Returns the devices this hub knows by another name than the export does.
+private List _appClonerKeepDevices(Map data) {
     Map devices = data.deviceReplacements instanceof Map ? data.deviceReplacements : [:]
     Map cache = [:]
-    List missing = devices.keySet().findAll { _rmDeviceGone(it.toString(), cache) }.toList()
+    Map names = [:]
+    List missing = devices.keySet().findAll { _rmDeviceGone(it.toString(), cache, names) }.toList()
     if (missing) throw new IllegalArgumentException("The app uses device(s) this hub does not have: ${missing.collect { "${it}${devices.get(it)?.deviceLabel ? " (${devices.get(it).deviceLabel})" : ''}" }.join(', ')}. Nothing was created.".toString())
     devices.each { id, device -> if (device instanceof Map && id.toString().isInteger()) device.useThisDeviceId = id.toString().toInteger() }
+    devices.collect { id, device -> [id: id, inFile: device instanceof Map ? (device.deviceLabel ?: device.deviceName) : null, here: names.get(id.toString())] }
+        .findAll { it.inFile && it.here && it.inFile.toString() != it.here.toString() }
 }
 
 // The export of an import request, parsed, with the id of the app it was exported from.
@@ -203,8 +232,9 @@ def toolExportNativeApp(args) {
     if (saveAs) _filesRequireRootName(saveAs, "hub_export_native_app")
     String json
     Map source
+    Map live = [:]
     try {
-        Map live = _appClonerLiveApps()
+        live.putAll(_appClonerLiveApps())
         source = live.get(appId)
         if (source == null) throw new IllegalArgumentException("App ${appId} not found. List the installed apps with hub_list_apps(scope='instances').")
         Map above = live.get(source.parentId)
@@ -213,8 +243,10 @@ def toolExportNativeApp(args) {
     } catch (IllegalArgumentException refused) { throw refused }
     catch (Exception failed) {
         mcpLogError("rm-native", "hub_export_native_app failed for app ${appId}", failed)
-        return [success: false, sourceAppId: appId, error: "The export failed: ${failed.message ?: failed}".toString(),
+        Map refusal = [success: false, sourceAppId: appId, error: "The export failed: ${failed.message ?: failed}".toString(),
                 note: "The app was not changed. If the error is a failed or timed-out hub read, check the hub with hub_get_info and retry."]
+        _appDataNoteLeftovers(refusal, live)
+        return refusal
     }
     Map result = [success: true, sourceAppId: appId, sourceLabel: source.name?.toString() ?: "app-${appId}".toString(),
                   contentLength: json.length(), jsonContent: json, note: "Pass jsonContent to hub_import_native_app to create the app again.".toString()]
@@ -247,6 +279,7 @@ def toolExportNativeApp(args) {
             result.putAll([success: false, partial: fits, error: ((fits ? "The export is in jsonContent, but it" : "The export is too large to return here, and it") + " could not be saved as '${saveAs}': ${fileErr.message}").toString()])
         }
     }
+    _appDataNoteLeftovers(result, live)
     return result
 }
 
@@ -405,8 +438,7 @@ private boolean _rmIsStopped(Integer ruleId) {
 
 // Restore through the hub's own import: an exact copy (settings and app state) as a NEW
 // app, then the old app is deleted. Returns [fallback: reason] for the settings replay when the
-// export cannot be used: unparseable, or a device that no longer exists (an import would not reuse
-// it). Throws IllegalArgumentException, before anything is created, when the rule is still there and
+// export cannot be used: unparseable, or a device that no longer exists (the import refuses it). Throws IllegalArgumentException, before anything is created, when the rule is still there and
 // the backup is unfinished, or when the old rule cannot be deleted because of app protection.
 private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null) {
     def parsed
@@ -449,7 +481,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     if (newId == null) {
         def out = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName]
         if (imp?.partial != true) {
-            out.error = "The import of the backup could not start: ${imp?.error ?: imp?.note}".toString()
+            out.error = "The import of the backup created nothing: ${imp?.error ?: imp?.note}".toString()
             out.note = (exists ? "Nothing was created or deleted. Retry, or pass preserveRuleId:true to restore rule ${savedId} in place by settings replay." :
                 "Nothing was created. Retry the restore.").toString()
             return out
@@ -611,7 +643,8 @@ private void _rmReportOwnId(Map out, Map own, Integer savedId) {
 
 // The built-in parent app that creates a deleted app's type again, by the hub's name for it, or null. A backup from before
 // parentTypeName was recorded is matched by the parent it names, else by the installed parent whose page offers the type.
-private String _rmSavedParentType(Map snapshot, String kind, String typeName) {
+// unreadable collects the parents whose page could not be looked at.
+private String _rmSavedParentType(Map snapshot, String kind, String typeName, List unreadable) {
     return { wrapped ->
         if (snapshot.parentTypeName) return snapshot.parentTypeName.toString()
         Map app = snapshot.configJson?.app instanceof Map ? snapshot.configJson.app : [:]
@@ -621,7 +654,7 @@ private String _rmSavedParentType(Map snapshot, String kind, String typeName) {
         if (app.parentAppId == null || app.appType?.namespace != 'hubitat') return null
         _parentAppCatalog().installed.find { row ->
             try { return _nfContext(row.id as Long, _nfPage(row.id as Long)).controls.values().any { it.kind == 'create_child' && it.value == typeName } }
-            catch (Exception unreadable) { return false }
+            catch (Exception failed) { unreadable << "${row.type} (${failed.message ?: failed})".toString(); return false }
         }?.type?.toString()
     }.call(null)
 }
@@ -1145,7 +1178,13 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             exists = false
         }
         if (!exists && !savedTypeName && savedAppType != "rule_machine") throw new IllegalArgumentException("This backup of app ${savedId} does not say what type of app it was, so it cannot be restored".toString())
-        String parentType = exists ? null : _rmSavedParentType(snapshot, savedAppType, savedTypeName)
+        List unreadable = []
+        String parentType = exists || savedAppType == 'button_rule' ? null : _rmSavedParentType(snapshot, savedAppType, savedTypeName, unreadable)
+        if (parentType == null && unreadable) {
+            return [success: false, type: "rm-rule", originalRuleId: savedId,
+                    error: "App ${savedId} no longer exists, and the app that creates '${savedTypeName}' apps was not found, because these pages could not be read: ${unreadable.join('; ')}. Nothing was created.".toString(),
+                    note: "Retry the restore; if it fails again, check that those apps open in the hub's Apps page."]
+        }
         if (parentType == null && !exists && savedAppType != 'button_rule') {
             return [success: false, type: "rm-rule", originalRuleId: savedId,
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it. Nothing was created.".toString(),
@@ -1481,7 +1520,7 @@ List _rmClearSettingsNotInBackup(Integer appId, Map savedSettings, Collection ke
 
 // True only when the hub positively says the device is gone (404 or an empty object). An empty or
 // unreadable answer keeps the id: dropping a live device from a restore is worse than keeping it.
-private boolean _rmDeviceGone(String id, Map cache) {
+private boolean _rmDeviceGone(String id, Map cache, Map names = null) {
     if (!id) return false
     if (cache.containsKey(id)) return cache.get(id) as boolean
     boolean gone = false
@@ -1490,6 +1529,7 @@ private boolean _rmDeviceGone(String id, Map cache) {
         if (txt) {
             def parsed = new groovy.json.JsonSlurper().parseText(txt)
             gone = (parsed instanceof Map) && parsed.isEmpty()
+            if (parsed instanceof Map && parsed.device instanceof Map) names?.put(id, parsed.device.label ?: parsed.device.name)
         }
     } catch (Exception e) {
         // Without a status, only the hub's own "status code: 404 ... Not Found" wording counts.
@@ -1519,7 +1559,7 @@ def _getAllToolDefinitions_partAppCloner() {
         ],
         [
             name: "hub_export_native_app",
-            description: """Export a classic native automation app (a Button Rule only through its Button Controller) to its canonical JSON shape with the hub's own export — a self-contained document that round-trips cleanly through hub_import_native_app.[[FLAT_TRIM]] The exported JSON is the same format Hubitat's UI 'Export' button produces. Use for: (1) backup before risky edits, (2) edit-as-text workflows that materialize the rule, mutate the JSON, and re-import as a new rule, (3) hub-to-hub transfer.[[/FLAT_TRIM]] Pass saveAs to also write the JSON to the hub's File Manager[[FLAT_TRIM]] (e.g. for HPM-style distribution)[[/FLAT_TRIM]]. Requires the Write master (no confirm/backup required).""",
+            description: """Export a classic native automation app (a Button Rule only through its Button Controller) to its canonical JSON shape with the hub's own export, for hub_import_native_app.[[FLAT_TRIM]] The exported JSON is the same format Hubitat's UI 'Export' button produces. Use for: (1) backup before risky edits, (2) edit-as-text workflows that materialize the rule, mutate the JSON, and re-import as a new rule, (3) a copy for another hub, which needs the same devices under the same ids.[[/FLAT_TRIM]] Pass saveAs to also write the JSON to the hub's File Manager[[FLAT_TRIM]] (e.g. for HPM-style distribution)[[/FLAT_TRIM]]. Requires the Write master (no confirm/backup required).""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1531,7 +1571,7 @@ def _getAllToolDefinitions_partAppCloner() {
         ],
         [
             name: "hub_import_native_app",
-            description: """Create a new rule/app from a previously-exported JSON with the hub's own import.[[FLAT_TRIM]] Pair with hub_export_native_app for round-trip edits or backup/restore workflows.[[/FLAT_TRIM]] Pass jsonContent (the exported JSON string) OR fromFile (a File Manager filename written by hub_export_native_app). The hub places the app itself: under the installed parent app of its type, or under a new parent it creates. Every device the export names must exist on this hub under the same id.[[FLAT_TRIM]] An imported Button Rule always gets its own new Button Controller.[[/FLAT_TRIM]] Requires the Write master + confirm=true (+ a recent backup).""",
+            description: """Create a new rule/app from a previously-exported JSON with the hub's own import.[[FLAT_TRIM]] Pair with hub_export_native_app for round-trip edits or backup/restore workflows.[[/FLAT_TRIM]] Pass jsonContent (the exported JSON string) OR fromFile (a File Manager filename written by hub_export_native_app). The hub places the app itself: under the installed parent app of its type, or under a new parent it creates. Every device the export names must exist on this hub under the same id, and devicesDiffer names those with another name here.[[FLAT_TRIM]] A Button Rule's own file is refused: import its Button Controller's.[[/FLAT_TRIM]] Requires the Write master + confirm=true (+ a recent backup).""",
             inputSchema: [
                 type: "object",
                 properties: [

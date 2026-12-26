@@ -496,7 +496,7 @@ abstract class HarnessSpec extends Specification {
             }
             target.metaClass._writeItemBackupIndexStore = { String json -> storeRef.json = json }
         }
-        // A backup's App Cloner export drives a whole cloner session; specs about it opt in by
+        // A backup's export needs the hub's own export call; specs about it opt in by
         // overriding this.
         target.metaClass._rmNativeExportForBackup = { Integer appId -> [error: "not exported in the test harness"] }
     }

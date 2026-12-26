@@ -376,6 +376,21 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         result.note == "Rule(s) 132 were not run because they are paused; resume them with action:'resume' first. A repeat of a succeeded id runs that rule's actions again."
     }
 
+    def "a batch note tells an inactive Visual Rule from a run whose answer was lost"() {
+        given:
+        rule(133, false, false)
+        appTypes[172] = 'Visual Rule Builder 2.0'
+        hubGet.register('/app/ruleBuilderJson/172') { params -> '{}' }
+        hubGet.register('/app/ruleBuilder20Json/172') { params -> JsonOutput.toJson([name: 'Porch', rulePaused: false, ruleJson: '', runtimeGraph: null, validationErrors: ['Rule JSON is empty']]) }
+
+        when:
+        def result = script.toolRunRmRule([ruleId: [172, 133], action: 'actions'])
+
+        then:
+        result.failedRuleIds == [172]
+        result.note == "Visual Rule(s) 172 were not run because they are not active; save a valid document with hub_set_visual_rule first. A repeat of a succeeded id runs that rule's actions again."
+    }
+
     def "a batch whose rules all ran names the rules whose paused state could not be read"() {
         given:
         rule(134, false, false)
@@ -392,7 +407,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         result.success == true
         clicks('runAction')*.body.id == ['134', '135', '136']
         result.results*.pausedUnread == [null, true, true]
-        result.note == "Rule(s) 135, 136: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule."
+        result.note == "Rule(s) 135, 136: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule, or hub_get_visual_rule for a Visual Rule."
     }
 
     def "a batch note keeps the paused-rule sentence and adds the unread-state one after it"() {
@@ -408,7 +423,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         result.failedRuleIds == [137]
         clicks('runAction')*.body.id == ['138']
         result.note.startsWith("Rule(s) 137 were not run because they are paused")
-        result.note.endsWith("Rule(s) 138: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule.")
+        result.note.endsWith("Rule(s) 138: paused state could not be read; the click was sent; if paused, nothing ran -- check with hub_get_rule, or hub_get_visual_rule for a Visual Rule.")
     }
 
     def "a batch note says a paused rule was not run and keeps the lost-run warning for a click that failed"() {

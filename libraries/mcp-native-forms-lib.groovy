@@ -996,7 +996,10 @@ private Map _nfExecute(Long id, Map plan) {
         }
         if (plan.schedule && plan.writes) {
             // The rule checks what it has stored, so the fields are saved before the check and the Done.
-            Map saved = _nfExecute(id, plan + [control: null])
+            Map fieldsOnly = plan + [control: null]
+            Map saved
+            try { saved = _nfExecute(id, fieldsOnly) }
+            finally { if (fieldsOnly.posted) plan.posted = true }
             body = [:] + plan.envelope
             if (saved.model.app?.containsKey('version')) body.version = saved.model.app.version
             _nfCheckSchedule(id, plan.schedule)
