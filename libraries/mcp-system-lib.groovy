@@ -1115,9 +1115,9 @@ private _modeActivate(target) {
             throw new IllegalArgumentException("Mode '${s}' not found. Available: ${location.modes?.collect { it.name }}")
         }
         def name = mode.name
-        // The hub activates by name, also from its own Modes page, and takes the first mode with that name.
-        if (modeId.toString() == s && location.modes.count { it.name == name } > 1) {
-            throw new IllegalArgumentException("Mode ${s} shares the name '${name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
+        // The hub activates by name, also from its own Modes page, so it cannot pick between modes that share one.
+        if (location.modes.count { it.name == name } > 1) {
+            throw new IllegalArgumentException("Mode ${modeId} shares the name '${name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
         }
         def previousMode = location.mode
         def result = [success: true, action: "activate", previousMode: previousMode, newMode: name, modeId: modeId.toString()]
@@ -1736,7 +1736,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops kept form pages[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses): every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_system')[[/FLAT_TRIM]].""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it, so confirm with the user first unless they asked for it directly[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops kept form pages[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses): every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_system')[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1769,7 +1769,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_hsm",
-            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status or its exit delay[[FLAT_TRIM]]; the others are sent unconfirmed[[/FLAT_TRIM]].[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
+            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status or its exit delay; the others are sent unconfirmed.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

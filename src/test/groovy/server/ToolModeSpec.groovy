@@ -408,14 +408,15 @@ class ToolModeSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_manage_mode activate by id #id is refused while two modes share the name"() {
+    def "hub_manage_mode activate by #target is refused while two modes share the name (active mode #active)"() {
         given:
         enableWrite()
         sharedLocation.modes = [[id: 1, name: 'Day'], [id: 2, name: 'Night'], [id: 3, name: 'Night']]
+        sharedLocation.mode = active
         def sent = stubActivate { '2' }
 
         when:
-        script.toolManageMode([action: 'activate', mode: id])
+        script.toolManageMode([action: 'activate', mode: target])
 
         then:
         def ex = thrown(IllegalArgumentException)
@@ -424,21 +425,7 @@ class ToolModeSpec extends ToolSpecBase {
         sent.path == null
 
         where:
-        id << ['2', '3']
-    }
-
-    def "hub_manage_mode activate by a shared name still activates"() {
-        given:
-        enableWrite()
-        sharedLocation.modes = [[id: 2, name: 'Night'], [id: 3, name: 'Night']]
-        def sent = stubActivate { '2' }
-
-        when:
-        def result = script.toolManageMode([action: 'activate', mode: 'Night'])
-
-        then:
-        result.success == true
-        sent.body == '{"modeId":2}'
+        [target, active] << [['2', '3', 'Night'], ['Day', 'Night']].combinations()
     }
 
     def "hub_manage_mode #action picks the mode with that id over an earlier mode named like it"() {

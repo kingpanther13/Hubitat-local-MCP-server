@@ -16309,10 +16309,12 @@ def updated() {}
             made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
             assert new_id not in (early, taken) and made == {early: taken, taken: anchor_name, new_id: taken}, \
                 f"a second mode {taken!r} must return its own id, not {new_id}: {made}"
-            # The hub activates by name, so it cannot tell two modes of one name apart.
+            # The hub activates by name, so it cannot tell two modes of one name apart: refused by id and by name.
+            mode("rename", mode=early, name=anchor_name)
             current = self.client.call_tool("hub_list_modes", {}).get("currentMode")
             try:
-                self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": new_id}, "shares the name")
+                for target in (early, anchor_name):
+                    self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": target}, "shares the name")
             finally:
                 if self.client.call_tool("hub_list_modes", {}).get("currentMode") != current:
                     mode("activate", mode=current)
