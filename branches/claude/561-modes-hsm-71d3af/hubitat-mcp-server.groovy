@@ -22527,7 +22527,7 @@ def _getAllToolDefinitions_partDiscovery() {
     def defs = { [
         [
             name: "hub_get_tool_guide",
-            description: "Get the deep-reference guide for an MCP tool topic[[FLAT_TRIM]] (exhaustive capability tables, wire formats, worked examples)[[/FLAT_TRIM]]. Read a write tool's section before calling that tool: the section publishes the acknowledgment key the best-practice gate requires, and best_practice_reference maps each write tool to its section. A `<parent>_<part>` key (e.g. hub_admin_write_devices) returns just that part of its parent section; the bare parent key returns all of it.[[FLAT_TRIM]] A parent's response lists its own sub-keys.[[/FLAT_TRIM]] Prefer a section: omitting it returns the key list plus the first page of the whole guide (30,000-character pages via nextCursor)[[FLAT_TRIM]], the largest response this tool produces, so on a timeout retry a specific section[[/FLAT_TRIM]].[[FLAT_TRIM]] platformApiSearch / platformApiPage read the hub's own Groovy API documentation instead.[[/FLAT_TRIM]]",
+            description: "Get the deep-reference guide for an MCP tool topic[[FLAT_TRIM]] (exhaustive capability tables, wire formats, worked examples)[[/FLAT_TRIM]]. Read a write tool's section before calling that tool: the section publishes the acknowledgment key the best-practice gate requires, and best_practice_reference maps each write tool to its section. A `<parent>_<part>` key (e.g. hub_admin_write_radios) returns just that part of its parent section; the bare parent key returns all of it.[[FLAT_TRIM]] A parent's response lists its own sub-keys.[[/FLAT_TRIM]] Prefer a section: omitting it returns the key list plus the first page of the whole guide (30,000-character pages via nextCursor)[[FLAT_TRIM]], the largest response this tool produces, so on a timeout retry a specific section[[/FLAT_TRIM]].[[FLAT_TRIM]] platformApiSearch / platformApiPage read the hub's own Groovy API documentation instead.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -36657,6 +36657,7 @@ def _guideSectionForTool(toolName) {
               'hub_call_matter']) return 'hub_admin_write_radios'
     if (t in ['hub_call_device_command', 'hub_call_device_swap', 'hub_call_device_replace',
               'hub_create_device']) return 'hub_admin_write_devices'
+    if (t in ['hub_manage_mode', 'hub_set_mode_manager', 'hub_set_hsm']) return 'hub_admin_write_modes'
     if (t in ['hub_delete_device', 'hub_delete_room', 'hub_delete_item', 'hub_reboot', 'hub_shutdown',
               'hub_update_firmware', 'hub_call_destructive_ops']) return 'hub_admin_write_destructive'
     if (t in ['hub_update_app', 'hub_update_driver', 'hub_update_library', 'hub_create_app', 'hub_create_driver',
@@ -36766,6 +36767,9 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_call_device_replace -> hub_admin_write_devices
 - hub_call_device_swap -> hub_admin_write_devices
 - hub_create_device -> hub_admin_write_devices
+- hub_manage_mode -> hub_admin_write_modes
+- hub_set_hsm -> hub_admin_write_modes
+- hub_set_mode_manager -> hub_admin_write_modes
 - hub_call_matter -> hub_admin_write_radios
 - hub_call_zigbee -> hub_admin_write_radios
 - hub_call_zwave -> hub_admin_write_radios
@@ -36811,7 +36815,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 ''',
         hub_admin_write: '''## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (hub info, system settings, Hub Mesh) AND the destructive write tools. Modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'). The read-only / non-destructive entries below (e.g. hub_get_info) do not take the `confirm` parameter. Only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (hub info, system settings, Hub Mesh) AND the destructive write tools. The device write tools are in hub_get_tool_guide(section='hub_admin_write_devices'); modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'). The read-only / non-destructive entries below (e.g. hub_get_info) do not take the `confirm` parameter. Only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 
