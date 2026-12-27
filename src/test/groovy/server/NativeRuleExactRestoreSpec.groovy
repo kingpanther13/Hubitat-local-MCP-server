@@ -671,12 +671,14 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
     }
 
     /** The Button Rule 42 of controller 28 is deleted; the controller makes 43 when asked. Returns the recorded calls. */
-    private Map deletedButtonRule() {
+    private Map deletedButtonRule(boolean preEdit = false) {
         Map calls = [created: [], forced: []]
         Map payload = new JsonSlurper().parseText(snapshot.nativeExport) as Map
         payload.appReplacements['42'].appTypeName = nativeType = 'Button Rule-5.1'
         payload.appData['42'].appSettings += [[name: 'ButtontDev1', type: 'number', value: '1'], [name: 'tstate1', type: 'enum', value: 'pushed']]
-        snapshot += [appType: 'button_rule', nativeExport: JsonOutput.toJson(payload)]
+        String nativeExport = JsonOutput.toJson(payload)
+        snapshot = preEdit ? script._rmBuildNativeEditSnapshot(42, 'pre-document-update', nativeExport).snapshot :
+            snapshot + [appType: 'button_rule', nativeExport: nativeExport]
         script.metaClass.getAppByAppId = { Long id -> id == 42L ? null : [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
         script.metaClass._naCreateButtonRule = { Map args -> calls.created << args; [success: true, appId: 43L, appType: 'button_rule'] }
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 -> calls.forced << path; [status: 302] }
@@ -693,9 +695,28 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
 
     private Map restoreButtonRule() { script.toolRestoreItemBackup([backupKey: 'rm-rule_42_x', confirm: true]) }
 
-    def 'a deleted Button Rule is made again by its controller and takes the backup exactly'() {
+    def 'an existing Button Rule goes back to its pre-edit backup in place, since it cannot be copied (new id asked for: #newId)'() {
         given:
-        Map calls = deletedButtonRule()
+        deletedButtonRule(true)
+        script.metaClass.getAppByAppId = { Long id -> [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
+        script.metaClass.toolImportNativeApp = { Map args -> throw new AssertionError('the App Cloner was asked for a copy') }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'rm-rule_42_x', confirm: true, preserveRuleId: !newId])
+
+        then:
+        result.success == true
+        result.ruleId == 42L
+        child.backing.actionList == ['2', '1']
+
+        where:
+        newId << [false, true]
+    }
+
+    def 'a deleted Button Rule is made again by its controller and takes the backup exactly (pre-edit backup: #preEdit)'() {
+        given:
+        Map calls = deletedButtonRule(preEdit)
+        assert snapshot.appType == (preEdit ? 'rule_machine' : 'button_rule')
 
         when:
         def result = restoreButtonRule()
@@ -711,6 +732,9 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         !result.containsKey('backup')
         child.backing.actionList == ['2', '1']
         child.backing.eval == ['0': ['4'], '8': ['4']]
+
+        where:
+        preEdit << [false, true]
     }
 
     def 'a Button Rule whose replay fails is removed again'() {

@@ -1485,6 +1485,9 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
     return { wrapped ->
         def fileName = entry.fileName
         Map snapshot = preparedSnapshot != null ? preparedSnapshot : _rmReadBackupSnapshot(entry)
+        // A pre-edit snapshot stores a Button Rule as rule_machine. The App Cloner cannot copy one, so it keeps its id.
+        boolean buttonRule = snapshot.appType == "button_rule" || snapshot.configJson?.app?.appType?.name == _appTypeRegistry().button_rule.appName
+        if (buttonRule) preserveRuleId = true
         if (!snapshot.containsKey('captureFormat') && preserveRuleId) {
             Map adapted = _rmLegacyNativeRecovery(snapshot)
             if (adapted != null && getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(adapted, backupKey)
@@ -1505,7 +1508,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         // Backup snapshots from before the appType-aware code path stored type="rm-rule" without an
         // appType field. Treat those as RM (the only app type the original snapshots covered) for the
         // recreate path; current snapshots carry appType, and appTypeName only for apps the registry lacks.
-        def savedAppType = snapshot?.appType ?: "rule_machine"
+        def savedAppType = buttonRule ? "button_rule" : (snapshot?.appType ?: "rule_machine")
         // Older snapshots recorded any app the registry lacks (user, community) as rule_machine.
         String savedTypeName = snapshot?.appTypeName?.toString() ?: snapshot?.configJson?.app?.appType?.name?.toString()
         if (savedAppType == "rule_machine" && savedTypeName && !(savedTypeName ==~ /Rule-[0-9.]+/) &&
@@ -1890,13 +1893,13 @@ def _getAllToolDefinitions_partAppCloner() {
         ],
         [
             name: "hub_import_native_app",
-            description: """Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner.[[FLAT_TRIM]] Pair with hub_export_native_app for round-trip edits or backup/restore workflows.[[/FLAT_TRIM]] Pass jsonContent (the exported JSON string) OR fromFile (a File Manager filename written by hub_export_native_app). Pass parentHintAppId — any existing rule id under the target parent the imported rule should land under[[FLAT_TRIM]] (e.g. another RM rule for an RM import); the cloner needs it to seed itself[[/FLAT_TRIM]]. Requires the Write master + confirm=true (+ a recent backup).""",
+            description: """Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner.[[FLAT_TRIM]] Pair with hub_export_native_app for round-trip edits or backup/restore workflows.[[/FLAT_TRIM]] Pass jsonContent (the exported JSON string) OR fromFile (a File Manager filename written by hub_export_native_app). Pass parentHintAppId — any existing rule id under the parent you expect[[FLAT_TRIM]] (e.g. another RM rule for an RM import); the cloner opens on it, and the hub places the copy by its app type[[/FLAT_TRIM]]. Requires the Write master + confirm=true (+ a recent backup).""",
             inputSchema: [
                 type: "object",
                 properties: [
                     jsonContent: [type: "string", description: "The exported JSON content. Either jsonContent or fromFile is required."],
                     fromFile: [type: "string", description: "File Manager filename to read the JSON from."],
-                    parentHintAppId: [type: "integer", description: "Any existing rule's id under the target parent app.[[FLAT_TRIM]] Used purely to seed the cloner instance — has no semantic effect on the imported rule beyond placing it under the same parent.[[/FLAT_TRIM]]"],
+                    parentHintAppId: [type: "integer", description: "Any existing rule's id under the parent app you expect.[[FLAT_TRIM]] The hub places the copy by its app type, not by this: one that lands under another parent returns success:false with importedAppIds.[[/FLAT_TRIM]]"],
                     newName: [type: "string", description: "Label for the imported app.[[FLAT_TRIM]] If omitted, the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.[[/FLAT_TRIM]]"],
                     stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the import (staged-migration safety: an import keeps the original's pause state, so a copy of an ACTIVE or stopped rule lands running until then). Re-enable via hub_set_app_disabled(disabled=false)."],
                     confirm: [type: "boolean", description: "Must be true."]

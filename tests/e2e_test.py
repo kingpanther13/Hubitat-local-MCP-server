@@ -7603,17 +7603,30 @@ def updated() {}
             self._delete_native(hint)
 
     def _check_button_rule_comes_back(self, controller_id: Any, rule_id: Any) -> str:
-        """A deleted Button Rule is restored under its own controller with its button, event and actions; returns its new id."""
-        before = self._native_rule_document(rule_id)
-        deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
-        restored = self._rm_restore(deleted["backup"]["backupKey"])
-        assert restored.get("success") is True and restored.get("recreated") is True, restored
-        after = self._native_rule_document(restored["ruleId"])
-        assert [after[part] for part in ("actions", "triggers", "conditions", "expressions")] == \
-            [before[part] for part in ("actions", "triggers", "conditions", "expressions")], after
-        row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(restored["ruleId"]))
-        assert str(row.get("parentId")) == str(controller_id), row
-        return str(restored["ruleId"])
+        """A Button Rule goes back to its pre-edit backup in place, even when a new id is asked for, since the App
+        Cloner cannot copy one. A deleted one is restored under its own controller with its button, event and
+        actions, from the backup its delete took and from the pre-edit one. Returns its new id."""
+        def parts(app_id: Any) -> list:
+            document = self._native_rule_document(app_id)
+            return [document[part] for part in ("actions", "triggers", "conditions", "expressions")]
+
+        before = parts(rule_id)
+        self._mcp_settings({"backupEveryRuleWrite": True})
+        try:
+            pre_edit = self._rm_update(rule_id, [native_log("E2E after the backup")])["backup"]["backupKey"]
+        finally:
+            self._mcp_settings({"backupEveryRuleWrite": False})
+        kept = self._rm_restore(pre_edit, preserveRuleId=False)
+        assert kept.get("success") is True and str(kept.get("ruleId")) == str(rule_id) and parts(rule_id) == before, kept
+        for source in ("delete", "edit"):
+            deleted = self.client.call_tool("hub_delete_native_app", {"appId": int(rule_id), "force": True, "confirm": True})
+            restored = self._rm_restore(deleted["backup"]["backupKey"] if source == "delete" else pre_edit)
+            assert restored.get("success") is True and restored.get("recreated") is True, (source, restored)
+            rule_id = str(restored["ruleId"])
+            assert parts(rule_id) == before, (source, restored)
+            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == rule_id)
+            assert str(row.get("parentId")) == str(controller_id), (source, row)
+        return rule_id
 
     @staticmethod
     def _rm_refused(result: dict) -> str:
