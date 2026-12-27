@@ -4581,7 +4581,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._writeOutcome(resumed).outcome == 'partial'
     }
 
-    def "slices whose items all failed are not partial; one success, or a committed clone or import slice, is"() {
+    def "slices whose items all failed are not partial; one success, or a committed clone or import slice, is; a read never is"() {
         expect:
         script._mrtrAppliedSome(rec) == applied
         script._mrtrFailureWithLedger(rec, 'hub_create_driver', 'refused', true).partial == (applied ?: null)
@@ -4595,6 +4595,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         [rounds: 1, aggregate: [kind: 'call_rule', results: [[ruleId: 9, success: true]]]]                       | true
         [rounds: 1, aggregate: [kind: 'clone_native_app', anyPartial: false]]                                    | true
         [rounds: 1, aggregate: [kind: 'import_native_app', anyPartial: false]]                                   | true
+        [rounds: 1, read: true, aggregate: [kind: 'slow_read', anyPartial: false]]                               | false
         [rounds: 0, aggregate: [kind: 'driver_installs', installs: [[success: true]]]]                          | false
     }
 

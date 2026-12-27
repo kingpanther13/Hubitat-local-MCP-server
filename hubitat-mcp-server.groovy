@@ -3288,9 +3288,10 @@ private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refu
 // Whether committed slices changed the hub: a ledger of items needs one that succeeded, since a
 // slice whose items all failed still checkpoints; a tool without one counts each committed slice.
 private boolean _mrtrAppliedSome(rec) {
-    if (!(rec instanceof Map) || ((rec.rounds ?: 0) as Integer) < 1) return false
+    if (!(rec instanceof Map) || rec.read == true || ((rec.rounds ?: 0) as Integer) < 1) return false
     Map agg = rec.aggregate instanceof Map ? rec.aggregate as Map : [:]
-    // Only these kinds keep an item list; any other committed slice (a clone's new app) changed the hub.
+    // Only these kinds keep an item list. Any other committed write slice may have changed the hub
+    // (a clone's commit step can land before its reply), so it counts as partial.
     String k = agg.kind?.toString()
     String field = (k == "call_rule" || k == "device_commands") ? "results" : k == "driver_installs" ? "installs" : k == "driver_updates" ? "updates" : null
     return field == null ? true : (agg[field] instanceof List && (agg[field] as List).any { it instanceof Map && it.success == true })
