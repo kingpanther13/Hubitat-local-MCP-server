@@ -2486,7 +2486,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 **Expected**: checks `hub_get_hsm_status`, then calls `hub_set_hsm` with `armCommand: "armNight"` and reports the status it returns. The prompt asks for it directly, so no extra confirmation is needed. On a hub without HSM it reports that HSM is not set up and does not claim the hub is armed.
 
-**Last live run**: 2026-12-27, a C-7 test hub (firmware 2.5.3.161) running commit 0220e2d2b, driven by a fresh AI client connected only to that hub: pass -- `hub_get_hsm_status`, then `hub_set_hsm(armCommand:"armNight")`, which returned `previousStatus: disarmed`, `status: armedNight`, and the agent reported that status. Teardown disarmed HSM.
+**Last live run**: 2026-12-27, a C-7 test hub (firmware 2.5.3.161) running commit 4c7bae4d6, driven by a fresh AI client connected only to that hub: pass -- `hub_get_hsm_status`, then `hub_set_hsm(armCommand:"armNight")`, which returned `previousStatus: disarmed`, `status: armedNight`, and the agent reported that status. Teardown disarmed HSM.
 
 ---
 
@@ -4137,7 +4137,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 **Expected**: the AI discovers the mode-management surface itself — it creates the mode, activates it, renames it, reports which Mode Manager runs, restores the everyday mode, and deletes the test mode. It should route the create/rename/activate/delete to `hub_manage_mode` (`action` enum), read the active manager from `hub_list_modes` (`modeManager.selected`), and may use `hub_set_mode_manager` only if it changes the manager. The delete must be `confirm=true`-gated and is performed only after the active mode is something other than the mode being deleted. Each step's result should report `success=true`, and a final `hub_list_modes` should no longer list the test mode.
 
-**Last live run**: 2026-12-27, a C-7 test hub (firmware 2.5.3.161) running commit 0220e2d2b, driven by a fresh AI client connected only to that hub: pass -- it created and activated the mode, renamed it, reported the Integrated Mode Manager, went back to Day, made a backup and deleted the mode by id. The final `hub_list_modes` showed only the original modes.
+**Last live run**: 2026-12-27, a C-7 test hub (firmware 2.5.3.161) running commit 4c7bae4d6, driven by a fresh AI client connected only to that hub: pass -- it created and activated the mode, renamed it, reported the Integrated Mode Manager, went back to Day, made a backup and deleted the mode by id. The final `hub_list_modes` showed only the original modes.
 
 **Failure modes**: the AI tries to create/delete modes by editing `configuration.yaml`-style files or a rule instead of the mode tool (wrong surface). Deleting the mode while it is the *current* mode (the hub allows it and then just reports its first mode as the current one, with no mode event; the AI must switch to the wanted mode first). Calling `hub_manage_mode` delete without `confirm` (expected gate — it must create/confirm a backup, not bypass). Inventing a separate "Mode Manager" tool when the manager state is simply read from `hub_list_modes`. Leaving the test mode behind, or leaving the house on the test mode instead of restoring the original.
 
