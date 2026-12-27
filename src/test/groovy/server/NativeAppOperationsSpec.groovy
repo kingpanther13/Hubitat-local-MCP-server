@@ -3021,6 +3021,33 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def 'a room app disabled at backup time comes back disabled (hub refuses: #refused)'() {
+        given:
+        settingsMap.enableWrite = true
+        Map hub = roomHub(stores: true)
+        List asked = []
+        script.metaClass.toolSetAppDisabled = { Map args -> asked << args; refused ? [success: false, error: 'busy'] : [success: true] }
+        Map snapshot = [schemaVersion: 1, ruleId: savedId, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, appId: savedId, enabled: true, offDelayMinutes: 7],
+            configJson: [app: [id: savedId, disabled: true, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting']]]]
+
+        when:
+        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], snapshot, true)
+
+        then: 'an app that still exists keeps its own state'
+        hub.config.offDelayMinutes == 7
+        asked == (savedId == 25 ? [] : [[appId: 25, disabled: true]])
+        back.success == !refused
+        (back.note ?: '').contains('so it is disabled again') == (savedId != 25 && !refused)
+        !refused || (back.partial && back.ruleId == 25 && back.error.contains('could not be disabled: busy') && back.note.contains('hub_set_app_disabled(appId=25, disabled=true)'))
+
+        where:
+        savedId | refused
+        20      | false
+        20      | true
+        25      | false
+    }
+
+    @Unroll
     def 'a room whose settings cannot be backed up is not turned off: #label'() {
         given:
         roomHub(on: true, noBackup: failure)

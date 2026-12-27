@@ -1187,7 +1187,10 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             // Turns the room's app on again when it is off, and sends the saved settings.
             Map back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map))
             Map out = [type: "rm-rule", originalRuleId: savedId, backupFile: fileName, restoredVia: "roomConfig"] + back
-            if (back.config?.appId != null) out.putAll([ruleId: back.config.appId, recreated: back.config.appId.toString() != savedId.toString()])
+            if (back.config?.appId != null) {
+                out.putAll([ruleId: back.config.appId, recreated: back.config.appId.toString() != savedId.toString()])
+                if (out.recreated) _rmDisableRestored(out, snapshot, "")
+            }
             return out
         }
         def exists = true
@@ -1502,18 +1505,23 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             }
         }
         // Last: a disabled app's pages cannot be driven, and the steps above drive them.
-        if (!exists && snapshot?.configJson?.app?.disabled == true) {
-            Map off
-            try { off = toolSetAppDisabled([appId: ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
-            if (off?.success == true) out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
-            else {
-                out.success = false
-                out.partial = true
-                out.error = [out.error, "App ${ruleId} was restored, but it was disabled when it was backed up and could not be disabled: ${off?.error}"].findAll { it }.join(" ").toString()
-                out.note = "${out.note} App ${ruleId} may be enabled: disable it with hub_set_app_disabled(appId=${ruleId}, disabled=true). Do not repeat the restore, which would create another copy.".toString()
-            }
-        }
+        if (!exists) _rmDisableRestored(out, snapshot, " Do not repeat the restore, which would create another copy.")
         return out
+    }.call(null)
+}
+
+// Disables the app a restore made again when the backed-up one was disabled.
+private void _rmDisableRestored(Map out, Map snapshot, String warning) {
+    { wrapped ->
+        if (snapshot?.configJson?.app?.disabled != true) return
+        Map off
+        try { off = toolSetAppDisabled([appId: out.ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
+        if (off?.success == true) out.note = "${out.note ? out.note + ' ' : ''}It was disabled when it was backed up, so it is disabled again.".toString()
+        else {
+            out.putAll([success: false, partial: true])
+            out.error = [out.error, "App ${out.ruleId} was restored, but it was disabled when it was backed up and could not be disabled: ${off?.error}"].findAll { it }.join(" ").toString()
+            out.note = "${out.note ? out.note + ' ' : ''}App ${out.ruleId} may be enabled: disable it with hub_set_app_disabled(appId=${out.ruleId}, disabled=true).${warning}".toString()
+        }
     }.call(null)
 }
 
