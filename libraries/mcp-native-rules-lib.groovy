@@ -1262,11 +1262,11 @@ Map _rmMoveAction(Integer appId, Integer actionIdx, String direction) {
             // unconfirmed -- fall through to the soft asyncCommitLikely return
             // rather than hard-throwing out of the function.
             try {
-                _awaitHubState(8) {
+                for (int n = 0; actualShift != expectedShift && n < 8; n++) {
+                    if (n) pauseExecution(250)
                     afterOrderRaw = _rmOrderedActionIndices(appId) ?: []
                     afterPosition = afterOrderRaw.indexOf(actionIdx)
                     actualShift = afterPosition - beforePosition
-                    actualShift == expectedShift
                 }
             } catch (Exception recheckExc) {
                 mcpLog("warn", "rm-native", "moveAction: position re-check fetch failed for app ${appId} (${recheckExc.message}) -- treating as unconfirmed (soft asyncCommitLikely return)")

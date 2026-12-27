@@ -50,8 +50,13 @@ private Map _appClonerInit(Integer sourceAppId) {
         // letting the wizard fire and reporting "no new child appeared".
         throw new IllegalStateException("appCloner source-context render failed for source ${sourceAppId} (cloner ${clonerId}): ${followErr.message}. Without this step the cloner never learns its source app and subsequent clicks silently produce no rule.")
     }
-    def seeded = _awaitHubState(8) {
-        _rmFetchStatusJson(clonerId).appState?.find { it?.name?.toString() == "id" }?.value?.toString() == sourceAppId.toString()
+    // The cloner's app status holds the source id once it has opened: up to 8 reads, 250 ms apart.
+    boolean seeded = false
+    for (int n = 0; !seeded && n < 8; n++) {
+        if (n) pauseExecution(250)
+        for (row in _rmFetchStatusJson(clonerId).appState) {
+            if (row?.name?.toString() == "id" && row.value?.toString() == sourceAppId.toString()) seeded = true
+        }
     }
     if (!seeded) {
         throw new IllegalStateException("appCloner ${clonerId} did not open for source ${sourceAppId}: its app status never showed that app. Nothing was cloned, exported or imported; retry.")
@@ -211,7 +216,10 @@ private Integer _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAp
     // upload. Fail loudly if it never shows — the import path silently
     // no-ops when this idx is wrong (the very symptom we're fighting).
     Integer hrefIdx = null
-    _awaitHubState(16) { (hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")) != null }
+    for (int n = 0; hrefIdx == null && n < 16; n++) {
+        if (n) pauseExecution(250)
+        hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")
+    }
     if (hrefIdx == null) {
         throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
     }
@@ -219,7 +227,10 @@ private Integer _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAp
         ("_action_href_name|importRule|${hrefIdx}".toString()): "",
         ("params_for_action_href_name|importRule|${hrefIdx}".toString()): ""
     ])
-    _awaitHubState(4) { _rmCollectInputSchema(_rmFetchConfigJson(clonerAppId, "importRule").configPage as Map)?.containsKey("importNow") }
+    for (int n = 0; n < 4; n++) {
+        if (n) pauseExecution(250)
+        if (_rmCollectInputSchema(_rmFetchConfigJson(clonerAppId, "importRule").configPage as Map)?.containsKey("importNow")) break
+    }
 
     // Step 4 (optional): override the cloner's default new-app label. The
     // setting name is dynamic per source: settings[newName<sourceId>].
@@ -260,7 +271,10 @@ private Integer _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAp
         // Body includes newName and importNow fields.
         _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
         Integer newAppId = null
-        _awaitHubState(attempt == 0 ? 3 : 8) { (newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, hint)) != null }
+        for (int n = 0; newAppId == null && n < (attempt == 0 ? 3 : 8); n++) {
+            if (n) pauseExecution(250)
+            newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, hint)
+        }
         if (newAppId != null) return newAppId
     }
     return null
@@ -327,7 +341,10 @@ private void _appClonerClickClone(Integer clonerAppId, String referrer, String c
     for (int attempt = 0; attempt < 3; attempt++) {
         hubInternalPostForm("/installedapp/btn", btnBody)
         _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
-        if (_awaitHubState(3) { _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule") != null }) return
+        for (int n = 0; n < 3; n++) {
+            if (n) pauseExecution(250)
+            if (_appClonerFindActionHrefIdx(clonerAppId, "main", "importRule") != null) return
+        }
     }
 }
 
@@ -486,13 +503,13 @@ Map _appClonerExportJson(Integer sourceAppId) {
         def refreshResp = null
         String jsonContent = null
         Map fileName = null
-        _awaitHubState(4) {
+        for (int n = 0; !jsonContent && !fileName && n < 4; n++) {
+            if (n) pauseExecution(250)
             refreshResp = _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
             jsonContent = _appClonerExtractJsonFromResponse(refreshResp?.data)
             // When the app's label holds an apostrophe, the cloner asks for a download file name first. Rule Machine's
             // status tags hold one in their markup: <span class='...'>(Paused)</span>.
             fileName = jsonContent ? null : _appClonerPageInput(refreshResp?.data, "fileName")
-            jsonContent || fileName
         }
         if (fileName) {
             Map answer = ["fileName.type": fileName.type?.toString(), "settings[fileName]": "mcp-export-${sourceAppId}".toString()]

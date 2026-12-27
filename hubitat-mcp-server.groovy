@@ -10696,16 +10696,6 @@ private Map _rmFetchStatusJson(Integer appId) {
     return parsed
 }
 
-// Reads the hub until read answers true, at most `reads` times, 250 ms apart. Returns the last answer.
-private _awaitHubState(int reads, Closure read) {
-    def seen = read.call()
-    for (int i = 1; i < reads && !seen; i++) {
-        pauseExecution(250)
-        seen = read.call()
-    }
-    return seen
-}
-
 // An app's stored flag: Hubitat keeps a Boolean, but a new Rule Machine rule stores 'true'/'false' text.
 // Anything else is not a flag and reads null.
 Boolean _appStateFlag(Object value) {
