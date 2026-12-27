@@ -20692,6 +20692,26 @@ private String _appClonerExtractJsonFromResponse(String responseBody) {
     }
     return null
 }
+private List _appClonerParentTypes(Map replacements) {
+    return { wrapped ->
+        replacements.values().findAll { it instanceof Map && it.parentAppTypeName && !replacements.containsKey(it.parentAppInstalledAppId?.toString()) }.collect {
+            String name = it.parentAppTypeName.toString()
+            try { name = new groovy.json.JsonSlurper().parseText("\"${name}\"").toString() } catch (Exception ignored) { }
+            [it.parentAppTypeNamespace?.toString(), name]
+        }.unique()
+    }.call(null)
+}
+private void _requireUnprotectedImport(hintParentId, List parentTypes) {
+    String operation = "clone or import a child app under"
+    _requireUnprotectedAppMutation(hintParentId, operation)
+    def landing = { wrapped ->
+        parentTypes ? _protectedAppIds().find { id ->
+            def type = getAppByAppId(id.toLong())?.appType
+            parentTypes.any { it[0] == type?.namespace?.toString() && it[1] == type?.name?.toString() }
+        } : null
+    }.call(null)
+    _requireUnprotectedAppMutation(landing, operation)
+}
 def toolImportNativeApp(args) {
     requireDestructiveConfirm(args?.confirm)
     if (args?.parentHintAppId == null) {
@@ -20744,7 +20764,7 @@ def toolImportNativeApp(args) {
     if (parentAppId == null) {
         throw new IllegalArgumentException("parentHintAppId ${parentHintAppId} has no numeric parentAppId — pass a hint that's a child of the target parent app (e.g. an existing RM rule for an RM import).")
     }
-    _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
+    _requireUnprotectedImport(parentAppId, _appClonerParentTypes(appReplacements as Map))
     def initRes = _appClonerInit(parentHintAppId)
     if (initRes.error) return initRes
     Integer clonerAppId = initRes.clonerAppId
@@ -21777,7 +21797,7 @@ def _getAllToolDefinitions_partAppCloner() {
     return [
         [
             name: "hub_clone_native_app",
-            description: """Clone any classic native automation app (RM rule, Room Lighting, Button Controller, Basic Rule, Notifier, etc.) using Hubitat's first-party appCloner, then edit RM rules with hub_set_rule and other classic apps with hub_set_native_app.[[FLAT_TRIM]] A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that has the shape you want. Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure). The clone completes in tens of seconds for typical rules.[[/FLAT_TRIM]] Returns newAppId on success. Requires the Write master + confirm=true (+ a recent backup).""",
+            description: """Clone a classic native automation app (RM rule, Room Lighting, Button Controller, Basic Rule, Notifier, etc.; not a Button Rule on its own or a parent app such as Rule Machine) using Hubitat's first-party appCloner, then edit RM rules with hub_set_rule and other classic apps with hub_set_native_app.[[FLAT_TRIM]] A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that has the shape you want. Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure). The clone completes in tens of seconds for typical rules.[[/FLAT_TRIM]] Returns newAppId on success. Requires the Write master + confirm=true (+ a recent backup).""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -21792,7 +21812,7 @@ def _getAllToolDefinitions_partAppCloner() {
         ],
         [
             name: "hub_export_native_app",
-            description: """Export any classic native automation app to its canonical JSON shape via Hubitat's first-party appCloner — a self-contained document that round-trips cleanly through hub_import_native_app.[[FLAT_TRIM]] The exported JSON is the same format Hubitat's UI 'Export' button produces. Use for: (1) backup before risky edits, (2) edit-as-text workflows that materialize the rule, mutate the JSON, and re-import as a new rule, (3) hub-to-hub transfer.[[/FLAT_TRIM]] Pass saveAs to also write the JSON to the hub's File Manager[[FLAT_TRIM]] (e.g. for HPM-style distribution)[[/FLAT_TRIM]]. Requires the Write master (no confirm/backup required).[[FLAT_TRIM]] Export instantiates a cloner app and persists, so it counts as a write.[[/FLAT_TRIM]]""",
+            description: """Export a classic native automation app (not a Button Rule on its own or a parent app such as Rule Machine) to its canonical JSON shape via Hubitat's first-party appCloner — a self-contained document that round-trips cleanly through hub_import_native_app.[[FLAT_TRIM]] The exported JSON is the same format Hubitat's UI 'Export' button produces. Use for: (1) backup before risky edits, (2) edit-as-text workflows that materialize the rule, mutate the JSON, and re-import as a new rule, (3) hub-to-hub transfer.[[/FLAT_TRIM]] Pass saveAs to also write the JSON to the hub's File Manager[[FLAT_TRIM]] (e.g. for HPM-style distribution)[[/FLAT_TRIM]]. Requires the Write master (no confirm/backup required).[[FLAT_TRIM]] Export instantiates a cloner app and persists, so it counts as a write.[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -21945,7 +21965,8 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
         if (parentAppId == null) {
             throw new IllegalArgumentException("parentHintAppId ${parentHintAppId} has no numeric parentAppId — pass a child of the target parent app")
         }
-        _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
+        List parentTypes = _appClonerParentTypes(replacements as Map)
+        _requireUnprotectedImport(parentAppId, parentTypes)
         def initRes = _appClonerInit(parentHintAppId)
         if (initRes.error) return initRes
         Integer clonerAppId = initRes.clonerAppId as Integer
@@ -21955,7 +21976,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
                 [("settings[ruleUpload]".toString()): jsonContent])
             cp = [phase: "import_commit", clonerAppId: clonerAppId,
                   referrer: configUrl, configUrl: configUrl,
-                  parentAppId: parentAppId,
+                  parentAppId: parentAppId, parentTypes: parentTypes,
                   originalSourceId: originalSourceId, originalLabel: originalLabel,
                   origLabel: _appClonerOrigLabel(parsed.appData?.get(originalSourceId.toString())?.appSettings),
                   contentLength: jsonContent.length(), newName: newName,
@@ -21968,7 +21989,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
     }
     Integer clonerAppId = cp.clonerAppId as Integer
     try {
-        if (cp.phase != "stage_disable") _requireUnprotectedAppMutation(cp.parentAppId, "clone or import a child app under")
+        if (cp.phase != "stage_disable") _requireUnprotectedImport(cp.parentAppId, cp.parentTypes as List)
         if (cp.phase == "import_commit") {
             Map made = _appClonerCommitImportRule(clonerAppId, cp.originalSourceId as Integer,
                 cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString(),
@@ -37224,7 +37245,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 - Native rule snapshots made before hub_set_rule edits contain the complete native state and typed settings. Restoring one to its existing rule keeps the rule ID and rebuilds deleted rows, expressions and variables, then runs the native lifecycle and verifies the recovered configuration. The restore first saves an undo snapshot; capture or validation failure stops before changing the rule.
 - To restore an edited copy, read the backup with hub_get_backup (or hub_read_file for its full JSON), save a separate unindexed File Manager JSON file with hub_write_file, then pass `sourceFile` instead of `backupKey`. This accepts complete `native-rule-edit-v1` snapshots for their existing original rule; `preserveRuleId` must be true or omitted. Already indexed files require their `backupKey`. The copy is read without changing or indexing it. No device substitution is performed: the caller edits the nativeExport payload and keeps its device references, typed settings and compiled configuration consistent. Target identity, referenced devices, structure and recovered state still undergo native verification. A missing device refuses restoration before mutation; inspect the saved configuration and fix the copy or edit the existing rule.
 - Older snapshots use their original restore path. A settings-only replay cannot reconstruct missing actions or triggers; inspect partial results and missing rows. Do not treat a successful settings write as proof of full recovery.
-- A deleted rule cannot retain its old ID. Native import creates a new rule from an available export; `preserveRuleId:false` also explicitly selects replacement. Check the returned `ruleId` and update references when it changes. Missing devices or an unusable export can prevent complete restoration.
+- A deleted rule cannot retain its old ID. Native import creates a new rule from an available export; `preserveRuleId:false` also explicitly selects replacement. A Button Rule cannot be imported: one that still exists is restored in place whatever `preserveRuleId` says, and a deleted one is made again by its Button Controller. Check the returned `ruleId` and update references when it changes. Missing devices or an unusable export can prevent complete restoration.
 - A backup of a rule left unfinished (an expression ending in AND, an IF without END-IF) is refused while its rule exists, in place or as a replacement. A deleted rule is still recreated as it was from the backup's App Cloner export: `structuralIssues` lists what to repair with hub_set_rule(operation='update').
 
 - `scope=hub_local` (`fileName`) and `scope=hub_cloud` (`path` + `cloudBackupPassword`) -- restore the WHOLE hub DB and REBOOT the hub. A full local backup (`fullBackup:true`) never goes to the database restore: it runs the full-restore flow the web UI uses (the archive is read off the hub, uploaded to the full-restore endpoint, then restored).
@@ -37618,6 +37639,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 
 ### hub_clone_native_app
 
+- A Button Rule on its own and a parent app such as Rule Machine are refused, as hub_export_native_app below says.
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
@@ -37640,7 +37662,7 @@ Hubitat exports and clones no Button Rule on its own: use its Button Controller,
 
 - Pair with hub_export_native_app for backup/restore workflows.
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
-- `parentHintAppId` is an existing app under the parent you expect (e.g. another RM rule for an RM import). The hub places the copy by its app type, not by this hint: one that lands under another parent returns `success: false` with `importedAppIds`, and `stageDisabled` still disables those apps.
+- `parentHintAppId` is an existing app under the parent you expect (e.g. another RM rule for an RM import). The hub places the copy by its app type, not by this hint: one that lands under another parent returns `success: false` with `importedAppIds`, and `stageDisabled` still disables those apps. The import is refused when the parent it would land under is on the Protected apps list.
 - `outcomeUnknown` and a staging limit read as for hub_clone_native_app above.
 - Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 ''',
