@@ -376,24 +376,17 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
     // ---------------- radio reads ----------------
 
-    def "includeDevices lists Zigbee devices with their last message, silent ones first"() {
+    def "includeDevices is gone: dispatch refuses it as an unknown argument before any hub call"() {
         given:
         settingsMap.enableRead = true
-        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([channel: 25]) }
-        long nowMs = script.now()
-        hubGet.register('/hub/zigbee/getDevicesJson') { p ->
-            JsonOutput.toJson([status: true, devices: [[id: 1, zigbeeId: 'AA', name: 'Fresh', lastMessage: nowMs - 60000L],
-                                                       [id: 2, zigbeeId: 'BB', name: 'Silent', lastMessage: null],
-                                                       [id: 3, zigbeeId: 'CC', name: 'Stale', lastMessage: nowMs - 7200000L]]])
-        }
 
         when:
-        def r = script.toolGetRadioDetails([radio: 'zigbee', includeDevices: true])
+        def response = mcpDriver.callTool('hub_get_radio_details', [radio: 'zigbee', includeDevices: true])
 
         then:
-        r.zigbeeDevices.devices*.name == ['Silent', 'Stale', 'Fresh']
-        r.zigbeeDevices.devices[1].minutesSinceLastMessage == 120
-        r.zigbeeDevices.devices[0].lastMessage == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.startsWith('Unknown hub_get_radio_details argument: includeDevices.')
+        hubGet.calls.isEmpty()
     }
 
     def "includeStatus adds the Z-Wave JS, Z-Wave local backup and batch firmware pollers"() {

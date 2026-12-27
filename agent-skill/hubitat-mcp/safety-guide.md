@@ -75,6 +75,13 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 - **Best run**: During off-peak hours when automations aren't critical
 - **Only when**: User reports Z-Wave issues and explicitly requests the operation
 
+#### Pairing (hub_call_zwave inclusion and SmartStart, hub_call_zigbee pairing, hub_call_matter pair)
+- Usually done by a person in the hub's UI, with the device in hand: use these actions only when the user asks
+
+#### hub_call_matter Thread actions (via hub_manage_radio)
+- `thread_disable` and `thread_network_detach` cut Thread devices off this hub: confirm=true plus a hub backup within 24h
+- **Only when**: User explicitly requests the operation, after reading the Thread state in `hub_get_radio_details(radio='thread')`
+
 #### hub_call_destructive_ops (via hub_manage_destructive_ops)
 - **DESTRUCTIVE - NO UNDO / can disconnect**: selected by `target` + `action`
   - `target=zwave|zigbee|matter`: radio reset/wipe (orphans every device paired to it) and radio firmware update (can brick hardware if interrupted)

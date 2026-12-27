@@ -3562,17 +3562,20 @@ class TestRunner:
         thread_data = thread.get("threadData")
         assert isinstance(thread_data, dict) and isinstance(thread_data.get("enabled"), bool), \
             f"radio='thread' did not return threadData with a boolean enabled: {str(thread)[:400]}"
-        # hub_call_thread refusals that fire before any hub call, so nothing on the Thread page changes.
-        self._expect_tool_refusal("hub_call_thread", {"action": "set_channel"}, "set_channel requires channel")
-        self._expect_tool_refusal("hub_call_thread", {"action": "set_channel", "channel": "abc"},
+        # hub_call_matter thread_ refusals that fire before any hub call, so nothing on the Thread page changes.
+        self._expect_tool_refusal("hub_call_matter", {"action": "thread_set_channel"}, "thread_set_channel requires channel")
+        self._expect_tool_refusal("hub_call_matter", {"action": "thread_set_channel", "channel": "abc"},
                                   "channel must be a whole number")
-        self._expect_tool_refusal("hub_call_thread", {"action": "network_join"}, "network_join requires ipAddress")
-        self._expect_tool_refusal("hub_call_thread", {"action": "disable"}, "SAFETY CHECK FAILED")
-        self._expect_tool_refusal("hub_call_thread", {"action": "network_detach"}, "SAFETY CHECK FAILED")
-        self._expect_tool_refusal("hub_call_thread", {"action": "scan"}, "Unknown action 'scan'")
+        self._expect_tool_refusal("hub_call_matter", {"action": "thread_network_join"}, "thread_network_join requires ipAddress")
+        self._expect_tool_refusal("hub_call_matter", {"action": "thread_disable"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_matter", {"action": "thread_network_detach"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_matter", {"action": "thread_scan"}, "Unknown action 'thread_scan'")
+        # A Thread argument on a Matter action is refused before any hub call.
+        self._expect_tool_refusal("hub_call_matter", {"action": "pair", "channel": 15},
+                                  "channel does not apply to action 'pair': it is for the thread_ actions.")
         # A stray argument is named before the confirm gate, which still holds if that check regressed.
-        self._expect_tool_refusal("hub_call_thread", {"action": "disable", "channel": 15, "confirm": False},
-                                  "channel does not apply to action 'disable'. Nothing was changed. Valid: action, confirm.")
+        self._expect_tool_refusal("hub_call_matter", {"action": "thread_disable", "channel": 15, "confirm": False},
+                                  "channel does not apply to action 'thread_disable'. Nothing was changed. Valid: action, confirm.")
         # A channel scan is Zigbee-only; the other radios refuse it before any read.
         for radio in ("zwave", "matter", "thread"):
             self._expect_tool_refusal("hub_get_radio_details", {"radio": radio, "includeChannelScan": True},
@@ -3582,10 +3585,10 @@ class TestRunner:
                                   "nodeId must be the Matter node id the hub reports")
         # With Thread off the hub itself refuses the channel change, so nothing is written.
         if thread_data.get("enabled") is False:
-            self._expect_tool_refusal("hub_call_thread", {"action": "set_channel", "channel": 15},
-                                      "The hub refused set_channel")
+            self._expect_tool_refusal("hub_call_matter", {"action": "thread_set_channel", "channel": 15},
+                                      "The hub refused thread_set_channel")
         # Stopping a border-router discovery changes no Thread setting.
-        stopped = self.client.call_tool("hub_call_thread", {"action": "stop_discovery"})
+        stopped = self.client.call_tool("hub_call_matter", {"action": "thread_stop_discovery"})
         assert isinstance(stopped, dict) and stopped.get("success") is True and stopped.get("running") is False, \
             f"stop_discovery did not report a stopped discovery: {str(stopped)[:300]}"
         self._expect_tool_refusal("hub_call_matter", {"action": "scan"}, "reinstall, unpair")
@@ -3773,9 +3776,9 @@ class TestRunner:
         # exists and routes. The radio write tools must appear in the disclosure.
         listing = self.client.call_tool("hub_manage_radio", {})
         text = json.dumps(listing) if not isinstance(listing, str) else listing
-        for sub in ("hub_set_zwave", "hub_call_zwave", "hub_set_zigbee", "hub_call_zigbee", "hub_call_matter",
-                    "hub_call_thread"):
+        for sub in ("hub_set_zwave", "hub_call_zwave", "hub_set_zigbee", "hub_call_zigbee", "hub_call_matter"):
             assert sub in text, f"hub_manage_radio catalog missing sub-tool {sub}: {text[:400]}"
+        assert "hub_call_thread" not in text, f"hub_manage_radio still lists hub_call_thread: {text[:400]}"
 
     # ---- hub_manage_radio WRITE ops (#257 radio surface) ----
     # These exercise the radio write/destructive tools on the no-devices e2e hub.
@@ -3872,11 +3875,13 @@ class TestRunner:
         # hub without a Zigbee radio (structured error / 5xx tolerated). Config read-back after.
         assert self._resilient_radio_write(
             "hub_set_zigbee", {"enabled": True}, "hub_set_zigbee(enabled=true)")
-        details = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeDevices": True})
+        details = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"})
         assert isinstance(details, dict), f"hub_get_radio_details read-back did not return an object: {details}"
-        devs = details.get("zigbeeDevices") or {}
-        assert "error" in devs or isinstance(devs.get("devices"), list), f"includeDevices returned nothing usable: {devs}"
-        assert all("minutesSinceLastMessage" in d for d in devs.get("devices") or []), f"Zigbee activity rows lack their age: {devs}"
+        # The Zigbee details carry the device list, each row with its last message.
+        zb_devices = (details.get("zigbeeData") or {}).get("devices") if isinstance(details.get("zigbeeData"), dict) else None
+        assert zb_devices is None or isinstance(zb_devices, list), f"zigbeeData.devices is not a list: {str(details)[:300]}"
+        self._expect_tool_refusal("hub_get_radio_details", {"radio": "zigbee", "includeDevices": True},
+                                  "Unknown hub_get_radio_details argument: includeDevices")
         # The Hub object has no zigbeeChannel on current firmware; the details JSON's channel fills it.
         # Channel 0 means no assigned channel, so it is reported as "unavailable" by design.
         zb_channel = (details.get("zigbeeData") or {}).get("channel") if isinstance(details.get("zigbeeData"), dict) else None

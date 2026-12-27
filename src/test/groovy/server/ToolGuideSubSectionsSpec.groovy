@@ -181,7 +181,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         radios.success == true
         radios.parentSection == null
         ['### hub_call_zwave', '### hub_set_zwave', '### hub_call_zigbee', '### hub_set_zigbee',
-         '### hub_call_matter', '### hub_call_thread'].every { (radios.content as String).contains(it) && !(sections['hub_admin_write'] as String).contains(it) }
+         '### hub_call_matter', '**Thread actions**'].every { (radios.content as String).contains(it) && !(sections['hub_admin_write'] as String).contains(it) }
         sections.keySet().toList().indexOf('hub_admin_write_radios') == sections.keySet().toList().indexOf('hub_admin_write') + 1
         sections.every { k, v -> (v as String).getBytes('UTF-8').length < 60000 }
     }
