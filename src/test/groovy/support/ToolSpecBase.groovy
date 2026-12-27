@@ -30,27 +30,30 @@ abstract class ToolSpecBase extends HarnessSpec {
      *   error        the paragraph a failed import shows
      *   dropped      how many clicks of each button the hub ignores
      *   href         the index of the page's importRule link; null for a page that never shows one
-     *   offersClone  false for an app the cloner refuses, such as a Button Rule
+     *   offers       what the main page has: 'buttons', 'nothing' for a Button Rule, 'pickers' for a parent app
      *   unanswered   closure over a form refresh's fields, true when the hub does not answer it
      * posts and deleted record the form posts and the force-deletes.
      */
     protected Map stubCloner(int clonerId, int sourceId, Map options = [:]) {
-        Map cloner = [created: [:], error: null, dropped: 0, href: 55, offersClone: true, linked: false,
+        Map cloner = [created: [:], error: null, dropped: 0, href: 55, offers: 'buttons', linked: false,
                       posts: [], deleted: [], state: [id: sourceId.toString()]] + options
         def button = { String name -> [name: name, type: 'button', multiple: false, element: 'input'] }
         def paragraph = { String html -> [title: '', element: 'paragraph', type: 'paragraph', description: html] }
-        def page = { String name, List inputs, List paragraphs ->
+        def page = { String name, List inputs, List paragraphs, String title = '' ->
             groovy.json.JsonOutput.toJson([app: [id: clonerId], settings: [:], childApps: [], status: 'success',
-                configPage: [name: name, error: null, sections: [[title: '', input: inputs, body: inputs + paragraphs]]]])
+                configPage: [name: name, error: null, sections: [[title: title, input: inputs, body: inputs + paragraphs]]]])
         }
         def mainPage = {
             if (cloner.linked && cloner.href != null) {
                 return page('main', [button('cancelUpload')],
                     [paragraph("<button type='button' name='_action_href_name|importRule|${cloner.href}'>Clone ...</button>".toString())])
             }
-            List inputs = [button('exportRuleButton'), [name: 'ruleUpload', type: 'file-text', multiple: false, element: 'input']]
-            cloner.offersClone ? page('main', inputs + [button('cloneRuleButton')], []) :
-                page('main', inputs.drop(1), [paragraph('Use parent app to Export or Clone Button Rules')])
+            Map upload = [name: 'ruleUpload', type: 'file-text', multiple: false, element: 'input']
+            def picker = { String name -> [name: name, type: 'enum', multiple: false, element: 'input'] }
+            if (cloner.offers == 'nothing') return page('main', [upload], [paragraph('Use parent app to Export or Clone Button Rules')],
+                "<h2>'Btn: button 1 pushed' cannot be Exported or Cloned</h2>")
+            if (cloner.offers == 'pickers') return page('main', [picker('exportRule'), upload, picker('cloneRule')], [], '<h2>Export, Import or Clone Apps</h2>')
+            page('main', [button('exportRuleButton'), upload, button('cloneRuleButton')], [], '<h2>Export, Import or Clone Apps</h2>')
         }
         def importPage = {
             List shown = [paragraph('<script>{changeSubmit(this)}</script>')]

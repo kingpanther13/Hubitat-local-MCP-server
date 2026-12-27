@@ -2003,20 +2003,40 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         "a controller with a child" | 1131     | 304      | 1133     | [1134: 304, 1135: 1134] | 1134  || [304, 1134, 1135] | 1134
     }
 
-    def "a clone the App Cloner does not offer is refused with its page's text before any click"() {
+    @spock.lang.Unroll
+    def "#tool of an app whose cloner page offers #offers is refused with that page's text before any click"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, "Button rule", [], 21) }
-        def cloner = stubCloner(4242, 100, [offersClone: false])
+        hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, "Source", [], 21) }
+        def cloner = stubCloner(4242, 100, [offers: offers])
 
         when:
-        script.toolCloneNativeApp([sourceAppId: 100, confirm: true])
+        script."$tool"([sourceAppId: 100, confirm: true])
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains("Use parent app to Export or Clone Button Rules")
+        ex.message == "The App Cloner offers no ${button} button for app 100, so nothing was done. Its page says: ${says}".toString()
         cloner.posts.isEmpty()
         cloner.deleted == ["/installedapp/forcedelete/4242/quiet"]
+
+        where:
+        tool                  | offers    | button   | says
+        "toolCloneNativeApp"  | "nothing" | "clone"  | "'Btn: button 1 pushed' cannot be Exported or Cloned. Use parent app to Export or Clone Button Rules."
+        "toolExportNativeApp" | "nothing" | "export" | "'Btn: button 1 pushed' cannot be Exported or Cloned. Use parent app to Export or Clone Button Rules."
+        "toolExportNativeApp" | "pickers" | "export" | "Export, Import or Clone Apps. Pass one of its child apps instead."
+    }
+
+    def "a backup still exports an app the cloner page offers no Export for"() {
+        given:
+        def cloner = stubCloner(4242, 100, [offers: 'nothing'])
+        script.metaClass.hubInternalPostFormRaw = { String path, String encodedBody, Integer t = 420 ->
+            [status: 200, location: null, data: JsonOutput.toJson([configPage: [name: "main", sections: [
+                [input: [[name: "ruleDownload", type: "download-text", filecontent: '{"appReplacements":{}}']]]]]])]
+        }
+
+        expect:
+        script._rmNativeExportForBackup(100) == [json: '{"appReplacements":{}}']
+        cloner.posts*.body*.name == ['exportRuleButton']
     }
 
     @spock.lang.Unroll

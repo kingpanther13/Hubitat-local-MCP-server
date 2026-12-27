@@ -3299,8 +3299,8 @@ private Map _naCreate(Map args) {
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
 
 // The Button Controller's own flow: Add Button, choose the number, then its "Create Button Rule"
-// control for that event, which opens the new rule.
-private Map _naCreateButtonRule(Map args) {
+// control for that event, which opens the new rule. Non-private so specs can stand it in.
+Map _naCreateButtonRule(Map args) {
     Long controllerId = args.controllerId.toString().toLong()
     Integer number = args.buttonNumber as Integer
     String event = args.event

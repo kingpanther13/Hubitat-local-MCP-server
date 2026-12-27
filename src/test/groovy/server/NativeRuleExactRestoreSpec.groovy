@@ -670,6 +670,75 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         busyContexts().containsKey(script._nfKey(42L))
     }
 
+    /** The Button Rule 42 of controller 28 is deleted; the controller makes 43 when asked. Returns the recorded calls. */
+    private Map deletedButtonRule() {
+        Map calls = [created: [], forced: []]
+        Map payload = new JsonSlurper().parseText(snapshot.nativeExport) as Map
+        payload.appReplacements['42'].appTypeName = nativeType = 'Button Rule-5.1'
+        payload.appData['42'].appSettings += [[name: 'ButtontDev1', type: 'number', value: '1'], [name: 'tstate1', type: 'enum', value: 'pushed']]
+        snapshot += [appType: 'button_rule', nativeExport: JsonOutput.toJson(payload)]
+        script.metaClass.getAppByAppId = { Long id -> id == 42L ? null : [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
+        script.metaClass._naCreateButtonRule = { Map args -> calls.created << args; [success: true, appId: 43L, appType: 'button_rule'] }
+        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 -> calls.forced << path; [status: 302] }
+        hubGet.register('/installedapp/configure/json/42') { q -> throw new IOException('status code: 404, reason phrase: Not Found') }
+        hubGet.register('/hub2/appsList') { q -> JsonOutput.toJson([apps: [[data: [id: 28, name: 'Controller'], children: []]]]) }
+        hubGet.register('/installedapp/settings/43') { q -> JsonOutput.toJson([settings: child.typed.collect { name, row -> [name: name] + row }]) }
+        hubGet.register('/app/ruleBuilderJson/43') { q -> JsonOutput.toJson([broken: false, stopped: child.backing.stopped == true, paused: child.backing.paused == true]) }
+        hubGet.register('/installedapp/statusJson/43') { q -> JsonOutput.toJson([eventSubscriptions: [], scheduledJobs: []]) }
+        calls
+    }
+
+    def 'a deleted Button Rule is made again by its controller and takes the backup exactly'() {
+        given:
+        Map calls = deletedButtonRule()
+
+        when:
+        def result = restore()
+
+        then:
+        calls.created == [[controllerId: '28', buttonNumber: '1', event: 'pushed']]
+        calls.forced.isEmpty()
+        result.success == true
+        result.ruleId == 43L
+        result.originalRuleId == 42
+        result.recreated == true
+        !result.containsKey('backup')
+        child.backing.actionList == ['2', '1']
+        child.backing.eval == ['0': ['4'], '8': ['4']]
+    }
+
+    def 'a Button Rule whose replay fails is removed again'() {
+        given:
+        Map calls = deletedButtonRule()
+        rebuildDrifts = true
+
+        when:
+        def result = restore()
+
+        then:
+        result.success == false
+        result.partial == false
+        result.error.contains('differ from recovery')
+        !result.containsKey('ruleId')
+        calls.forced == ['/installedapp/forcedelete/43/quiet']
+    }
+
+    def 'a Button Rule its controller does not make is not replayed'() {
+        given:
+        Map calls = deletedButtonRule()
+        script.metaClass._naCreateButtonRule = { Map args -> [success: false, error: 'the picker does not offer button 1', note: 'left unchanged'] }
+
+        when:
+        def result = restore()
+
+        then:
+        result.success == false
+        result.error == 'the picker does not offer button 1'
+        result.originalRuleId == 42
+        events.isEmpty()
+        calls.forced.isEmpty()
+    }
+
     def 'the restore lock also refuses a form started during undo capture'() {
         given:
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean strict, String protectedKey ->
