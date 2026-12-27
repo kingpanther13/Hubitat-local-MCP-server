@@ -947,7 +947,7 @@ def toolGetModes() {
                 [note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. " +
                        (readable ? "If it keeps failing, a malformed value in easyConditions can be the cause: correct it and send the whole block with hub_set_mode_manager(conditions). "
                                  : "The stored conditions could not be read either, so do not send conditions until a retry returns them: a write replaces the whole block. ") +
-                       "See hub_get_tool_guide(section='hub_admin_write_system')."]
+                       "See hub_get_tool_guide(section='hub_admin_write_modes')."]
         }
         def currentModeId = parsed.currentModeId?.toString()
         def modes = parsed.modes.collect { m ->
@@ -1080,8 +1080,8 @@ private _modeWriteResult(String op, parsed) {
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
     return [success: false, action: op, error: err ?: "/modes/${op == 'create' ? 'jsonCreate' : 'jsonUpdate'} did not report success"] + _modeUnconfirmed(parsed) +
-           [note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_system')."
-                : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_system')."]
+           [note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_modes')."
+                : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_modes')."]
 }
 
 private _modeDelete(modeId, String name) {
@@ -1098,8 +1098,8 @@ private _modeDelete(modeId, String name) {
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
     return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300)] + _modeUnconfirmed(parsed) +
-           [note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted. See hub_get_tool_guide(section='hub_admin_write_system')."
-                : "The delete may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_system')."]
+           [note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted. See hub_get_tool_guide(section='hub_admin_write_modes')."
+                : "The delete may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_modes')."]
 }
 
 // Activates the way the Modes page does (POST /location/mode/update {modeId}), then reads the active mode back.
@@ -1142,14 +1142,14 @@ private _modeActivate(target) {
         String sent = sendError ? " (the request reported: ${sendError})" : ""
         if (!(after instanceof Map)) {
             return failed + [outcomeUnknown: true, error: "The change to '${name}' was attempted${sent} but the active mode could not be read back: ${after}".toString(),
-                             note: "The rules for '${name}' may already have run: check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system').".toString()]
+                             note: "The rules for '${name}' may already have run: check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()]
         }
         def nowId = after.currentModeId?.toString()
         if (nowId == modeId.toString()) return result
         def nowName = after.modes.find { it?.id?.toString() == nowId }?.name
         return failed + (refused ? [:] : [outcomeUnknown: true]) + [activeMode: nowName, activeModeId: nowId,
                          error: "The hub did not switch to '${name}'${sent}; '${nowName}' is active.".toString(),
-                         note: (sendError ? "" : "A Mode Manager or rule may have changed the mode straight back. ") + "Check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                         note: (sendError ? "" : "A Mode Manager or rule may have changed the mode straight back. ") + "Check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."]
     }.call(null)
 }
 
@@ -1175,7 +1175,7 @@ def toolSetModeManager(args) {
         def current = _modesJson()
         if (!(current instanceof Map)) {
             if (manager) {
-                return [success: false, error: "${current} Nothing was changed.".toString(), note: "Retry after a few seconds. If it keeps failing, malformed stored conditions can be the cause: send corrected 'conditions' without 'manager'. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                return [success: false, error: "${current} Nothing was changed.".toString(), note: "Retry after a few seconds. If it keeps failing, malformed stored conditions can be the cause: send corrected 'conditions' without 'manager'. See hub_get_tool_guide(section='hub_admin_write_modes')."]
             }
             // Conditions alone must still go through: they are what repairs a mode list the hub cannot build.
             current = [modes: location.modes.collect { [id: it.id, name: it.name] }]
@@ -1196,7 +1196,7 @@ def toolSetModeManager(args) {
                 def stored = _storedModeConditions()
                 if (!(stored instanceof Map)) {
                     return [success: false, error: "Conditions key(s) ${unknown.join(', ')} match no current mode, and the stored conditions could not be read to check them: ${stored}. Nothing was changed.".toString(),
-                            note: "Retry after a few seconds. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                            note: "Retry after a few seconds. See hub_get_tool_guide(section='hub_admin_write_modes')."]
                 }
                 unknown -= stored.keySet()
             }
@@ -1220,13 +1220,13 @@ def toolSetModeManager(args) {
             } catch (Exception e) {
                 mcpLogError("modes", "setModeManager ${wire} failed", e)
                 return [success: false, outcomeUnknown: true, error: "Set mode manager failed: ${_hubErrorMessage(e)}",
-                        note: "The switch may or may not have landed${conditions != null ? '; the conditions were not applied' : ''}. Check hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                        note: "The switch may or may not have landed${conditions != null ? '; the conditions were not applied' : ''}. Check hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."]
             }
         }
         // If a manager switch was requested and failed, don't apply conditions into whatever manager is
         // still active -- that would be a confusing partial apply.
         if (manager && result.success != true) {
-            result.note = "The hub did not confirm the manager selection${conditions != null ? '; the conditions were not applied' : ''}. Read the state with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."
+            result.note = "The hub did not confirm the manager selection${conditions != null ? '; the conditions were not applied' : ''}. Read the state with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."
             return result
         }
         if (conditions != null) {
@@ -1249,7 +1249,7 @@ def toolSetModeManager(args) {
         if (result.success == false) {
             result.error = result.conditionsError
             if (manager) result.partial = true
-            result.note = (manager ? "The Mode Manager was set to ${result.manager}, but its conditions update was not confirmed. " : "") + "Read the state with hub_list_modes, then retry with conditions only. See hub_get_tool_guide(section='hub_admin_write_system')."
+            result.note = (manager ? "The Mode Manager was set to ${result.manager}, but its conditions update was not confirmed. " : "") + "Read the state with hub_list_modes, then retry with conditions only. See hub_get_tool_guide(section='hub_admin_write_modes')."
             return result
         }
         result.note = "Read current manager state + conditions with hub_list_modes (modeManager block)."
@@ -1278,7 +1278,7 @@ def toolGetHsmStatus() {
 }
 
 private String _hsmMissingNote() {
-    return "HSM is not installed or not set up. In the hub UI add it (Apps > Add Built-In App > Hubitat Safety Monitor), choose what it monitors and click Done. See hub_get_tool_guide(section='hub_admin_write_system')."
+    return "HSM is not installed or not set up. In the hub UI add it (Apps > Add Built-In App > Hubitat Safety Monitor), choose what it monitors and click Done. See hub_get_tool_guide(section='hub_admin_write_modes')."
 }
 
 // READ the hub's current network configuration -- the `network` block hub_get_info(includeNetwork=true)
@@ -1416,10 +1416,10 @@ def toolSetHsm(args) {
             if (ids == null) {
                 mcpLog("warn", "modes", "hub_set_hsm ${cmd}: Protected apps check failed: ${why}")
                 return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps: ${why}. Nothing was sent.".toString(),
-                        note: "Retry after a few seconds; if it keeps failing, use the HSM app in the hub UI. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                        note: "Retry after a few seconds; if it keeps failing, use the HSM app in the hub UI. See hub_get_tool_guide(section='hub_admin_write_modes')."]
             }
             ids.eachWithIndex { id, i ->
-                _requireUnprotectedAppMutation(id, "send ${cmd} to HSM${i ? ", which acts on this HSM rule (hub_get_tool_guide section 'hub_admin_write_system')" : ""}", protectedIds)
+                _requireUnprotectedAppMutation(id, "send ${cmd} to HSM${i ? ", which acts on this HSM rule (hub_get_tool_guide section 'hub_admin_write_modes')" : ""}", protectedIds)
             }
         }
         sendLocationEvent(name: "hsmSetArm", value: cmd)
@@ -1438,7 +1438,7 @@ def toolSetHsm(args) {
             result.success = false
             result.outcomeUnknown = true
             result.error = "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}.".toString()
-            result.note = "HSM may have refused the command or still be working on it. Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."
+            result.note = "HSM may have refused the command or still be working on it. Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."
         }
         return result
     }.call(null)
@@ -1715,6 +1715,65 @@ private Map _hsmArmTargets() {
             disarm: ["disarmed", "allDisarmed"], disarmAll: ["allDisarmed"]]
 }
 
+// The hub_get_tool_guide(section='hub_admin_write_modes') body. Its own section, not part of
+// hub_admin_write: one string constant is capped at 65,535 bytes.
+private String _modeHsmGuideSection() {
+    return '''## Mode, Mode Manager & HSM Tools
+
+Activating a mode, or arming or disarming HSM, runs the hub's automations, so check with the user first unless they asked for it directly. Deleting a mode is a destructive write: it needs `confirm=true` and a backup under 24 hours old (hub_get_tool_guide(section='hub_admin_write_destructive')).
+
+### hub_list_modes
+
+- Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.
+- Returns `currentMode` (name) and `currentModeId`, `modes` (`id`, `name`, `icon`, and `conditions` when the hub sends them) and, when the hub reports it, a `modeManager` block: `selected` (`builtIn`, `legacy`, `app`, or `none`, the Modes page's "Other apps": no Mode Manager runs and rules or other apps set the mode), `appId`, `legacyAppId` and `easyModeManagerAppId` (`0` means not installed) and `easyConditions` (the Integrated Mode Manager's per-mode conditions). `easyConditionsUnavailable: true` means the conditions could not be read this time.
+- When the hub's mode list cannot be read the call returns `success: false`; retry after a few seconds.
+
+### hub_manage_mode
+
+Create, rename, delete, or activate a hub location mode — the full mode-management surface in one tool. Modes (Day/Night/Away/…) are hub-wide states that apps and rules trigger on. Read the current modes + ids with `hub_list_modes` first. Send mode changes one at a time.
+
+**Actions:** `create` | `rename` | `delete` | `activate` a location mode.
+
+- **activate** takes a mode id or name and switches the hub to it the way the Modes page does, which runs every app and rule that triggers on that mode, so confirm with the user first unless they asked for it directly. It then reads the active mode back: the result carries `previousMode`, `newMode` and `modeId`. When the hub shows a different mode afterwards (a Mode Manager or rule may have changed it straight back) the call returns `success: false` with `activeMode`, and `outcomeUnknown: true` unless the hub refused: the mode's rules may have run. Activating the mode that is already active sends nothing and says so in `note`, unless another mode has the same name (see **mode** below).
+- **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
+- **create / rename / activate** do NOT require confirm.
+- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. A name in the exact case wins over one in another case; a name that still fits several modes is refused, with their ids. The hub activates by name, so activating a mode, by id or by name, is refused while another mode has the same name: rename one first.
+- **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
+- A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
+
+### hub_set_mode_manager
+
+Configure the hub's Mode Manager — select which manager runs and/or set its per-mode conditions. Mode Manager is the automation that changes the location mode automatically, so a change here changes when the hub's mode-triggered automations run.
+
+**`manager`** — which Mode Manager to activate:
+- `builtIn` — the Integrated Mode Manager
+- `legacy` — the legacy Mode Manager app, only when it is installed
+- `app` — the Mode Manager app, only when it is installed
+- `none` — "Other apps" on the Modes page: no Mode Manager runs, and rules or other apps set the mode
+
+A manager that is not installed is refused, because the hub would accept it and then run no Mode Manager. Switching enables the chosen Mode Manager app and disables the others, so it is refused when either app is on the Protected apps list.
+
+**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
+
+When both are passed and the manager selection fails, the conditions are not applied; when only the conditions fail, the result has `partial: true` and the manager stays changed. Read state back with `hub_list_modes`.
+
+### hub_get_hsm_status
+
+Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`) and `lastAlert`: the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. A `value` of `cancel` means the alert was cancelled; cancelling a rule alert leaves no entry, so a `rule` alert may already be over. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although smoke, water or rules are armed again.
+
+### hub_set_hsm
+
+Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and, from an armed state, also arms every HSM rule, even one that was disarmed before; send `disarmRules` afterwards, or use `disarmAll`, to leave the rules disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armAll` arms smoke, water and HSM rules, not intrusion.
+
+- A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
+- When HSM is not set up the call returns `success: false` and sends nothing.
+- After sending, the tool reads the HSM status for up to about 2 seconds and returns `previousStatus` and `status`. When `armAway`, `armHome`, `armNight`, `disarm` or `disarmAll` does not reach its state the call returns `success: false` and `outcomeUnknown: true` with the status seen; check `hub_get_hsm_status` and the HSM app before retrying.
+- An `arming...` status is an exit delay: HSM is not armed yet.
+- `armAll`, `armRules`, `disarmRules` and `cancelAlerts` have no status that shows their effect, so the result has `outcomeUnknown: true` with `success: true`: they were sent but not confirmed. Each HSM rule that arms or disarms logs an `hsmRules` event, and cancelling an intrusion alert logs an `hsmAlert` event: `hub_get_logs(mode='locationEvents')`.
+- An arm command or `disarm` when HSM is already in that state sends nothing and says so in `note`. `disarmAll` is always sent, because `allDisarmed` can hide smoke, water or rules that were armed again; from `allDisarmed` it is reported as not confirmed too.
+'''
+}
+
 def _getAllToolDefinitions_partSystem() {
     // The list builds in a closure so its strings live in the closure's own class: the app class is
     // near the JVM 65,535 constant-pool limit.
@@ -1741,7 +1800,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it, so confirm with the user first unless they asked for it directly[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops kept form pages[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses): every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_system')[[/FLAT_TRIM]].""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it, so confirm with the user first unless they asked for it directly[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops kept form pages[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses): every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_modes')[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1757,7 +1816,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_mode_manager",
-            description: """⚠️ Select the Mode Manager[[FLAT_TRIM]] (the automation that changes the location mode)[[/FLAT_TRIM]] and/or replace the Integrated Mode Manager's per-mode conditions.[[FLAT_TRIM]] Read the current state with hub_list_modes first. See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """⚠️ Select the Mode Manager[[FLAT_TRIM]] (the automation that changes the location mode)[[/FLAT_TRIM]] and/or replace the Integrated Mode Manager's per-mode conditions.[[FLAT_TRIM]] Read the current state with hub_list_modes first. See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1769,12 +1828,12 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_get_hsm_status",
-            description: "Get the current HSM (Hubitat Safety Monitor) arm status and its last alert.[[FLAT_TRIM]] status is null when HSM is not set up. See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
+            description: "Get the current HSM (Hubitat Safety Monitor) arm status and its last alert.[[FLAT_TRIM]] status is null when HSM is not set up. See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]",
             inputSchema: [type: "object", properties: [:]]
         ],
         [
             name: "hub_set_hsm",
-            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status or its exit delay; the others are sent unconfirmed.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
+            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status or its exit delay; the others are sent unconfirmed.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

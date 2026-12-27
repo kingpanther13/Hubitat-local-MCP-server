@@ -21519,7 +21519,8 @@ def updated() {}
         (a heading + substance), proving the best-practice content is actually served, not just named."""
         sections = ["device_authorization", "update_device", "virtual_devices", "builtin_app_tools",
                     "set_rule_reference", "set_native_app_reference", "visual_rule_reference", "hub_admin_write",
-                    "hub_admin_write_devices", "backup", "file_manager", "bundles", "best_practice_reference"]
+                    "hub_admin_write_devices", "hub_admin_write_modes", "backup", "file_manager", "bundles",
+                    "best_practice_reference"]
         for sec in sections:
             res = self.client.call_tool("hub_get_tool_guide", {"section": sec})
             assert isinstance(res, dict) and res.get("success") is True, f"guide section {sec} not reachable: {res}"

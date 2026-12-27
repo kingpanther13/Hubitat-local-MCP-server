@@ -172,19 +172,23 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         script.toolGetToolGuide('HUB_ADMIN_WRITE_RADIOS').section == 'hub_admin_write_radios'
     }
 
-    def "the device write tools have their own top-level section, and hub_admin_write keeps none of their blocks"() {
-        // One Groovy string constant is capped at 65,535 UTF-8 bytes; hub_admin_write outgrew it with the device blocks.
+    def "#key is its own top-level section, and hub_admin_write keeps none of its blocks"() {
+        // One Groovy string constant is capped at 65,535 UTF-8 bytes; hub_admin_write outgrew it with these blocks.
         given:
         def sections = script.getToolGuideSections()
-        def devices = script.toolGetToolGuide('hub_admin_write_devices')
+        def own = script.toolGetToolGuide(key)
 
         expect:
-        devices.success == true
-        devices.parentSection == null
-        ['### hub_call_device_command', '### hub_call_device_swap', '### hub_call_device_replace',
-         '### hub_create_device'].every { (devices.content as String).contains(it) && !(sections['hub_admin_write'] as String).contains(it) }
-        sections.keySet().toList().indexOf('hub_admin_write_devices') == sections.keySet().toList().indexOf('hub_admin_write') + 1
+        own.success == true
+        own.parentSection == null
+        tools.every { (own.content as String).contains("### ${it}\n") && !(sections['hub_admin_write'] as String).contains("### ${it}\n") }
+        sections.keySet().toList().indexOf(key) == sections.keySet().toList().indexOf('hub_admin_write') + offset
         sections.every { k, v -> (v as String).getBytes('UTF-8').length < 60000 }
+
+        where:
+        key                       | offset | tools
+        'hub_admin_write_devices' | 1      | ['hub_call_device_command', 'hub_call_device_swap', 'hub_call_device_replace', 'hub_create_device']
+        'hub_admin_write_modes'   | 2      | ['hub_list_modes', 'hub_manage_mode', 'hub_set_mode_manager', 'hub_get_hsm_status', 'hub_set_hsm']
     }
 
     def "an unknown section lists the sub-sections alongside the sections"() {
