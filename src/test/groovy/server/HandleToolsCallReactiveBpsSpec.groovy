@@ -268,7 +268,9 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         and: "where the section splits, the hint names the SUB-key holding that tool's own block -- the error is where an agent is most likely to follow the pointer, so it must not cost the whole parent"
         script._guideSectionForTool('hub_clone_native_app') == 'builtin_app_tools_crud'
         script._guideSectionForTool('hub_call_rule') == 'builtin_app_tools_rules'
+        script._guideSectionForTool('hub_set_app_disabled') == 'builtin_app_tools_rules'
         script._guideSectionForTool('hub_delete_device') == 'hub_admin_write_destructive'
+        script._guideSectionForTool('hub_delete_room') == 'hub_admin_write_destructive'
         script._guideSectionForTool('hub_call_zwave') == 'hub_admin_write_radios'
         script._guideSectionForTool('hub_call_device_swap') == 'hub_admin_write_devices'
         script._guideSectionForTool('hub_call_device_command') == 'hub_admin_write_devices'
