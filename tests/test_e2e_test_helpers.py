@@ -3778,6 +3778,8 @@ def test_radio_unavailable_error_accepts_only_503_or_unavailable(error, unavaila
     ("ephemeral", "WATCHDOG_URL/HUBITAT_APP_ID not set", True),
     ("ephemeral", "Z-Wave radio offline on this hub", True),
     ("ephemeral", "the compatible-device catalog needs cloud access", True),
+    ("ephemeral", "a radio is switched on on this hub (zwave), so a reset or flash would be carried out", True),
+    ("", "a radio is switched on on this hub (zwave), so a reset or flash would be carried out", False),
     ("ephemeral", "some other reason", False),
     ("", "WATCHDOG_URL/HUBITAT_APP_ID not set", False),
 ])

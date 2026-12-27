@@ -3886,7 +3886,7 @@ class TestRunner:
         for radio in ("zwave", "zigbee"):
             details = self.client.call_tool("hub_get_radio_details", {"radio": radio})
             if (details.get(f"{radio}Data") or {}).get("enabled") is True:
-                raise SkipTest(f"the {radio} radio is switched on on this hub, so a reset or flash would be carried out")
+                raise SkipTest(f"a radio is switched on on this hub ({radio}), so a reset or flash would be carried out")
 
         reset = refused({"target": "zwave", "action": "reset"})
         assert reset.get("response") is False and "zwave reset failed" in str(reset.get("error")), \
@@ -19289,10 +19289,12 @@ _IPV4 = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _ephemeral_literals: set[str] = set()
 
 
-# The ephemeral test hub has no watchdog or cloud access and may report its Z-Wave radio offline; only
-# these documented skips pass there. Every other skip, and every skip on the physical hub, still fails.
+# The ephemeral test hub has no watchdog or cloud access and may report its Z-Wave radio offline, or
+# carry a simulated radio that is switched on; only these documented skips pass there. Every other
+# skip, and every skip on the physical hub, still fails.
 EPHEMERAL_ACCEPTED_SKIPS = ("WATCHDOG_URL/HUBITAT_APP_ID not set", "Z-Wave radio offline on this hub",
-                            "the compatible-device catalog needs cloud access")
+                            "the compatible-device catalog needs cloud access",
+                            "a radio is switched on on this hub")
 
 
 def accepted_skip(message: str) -> bool:
