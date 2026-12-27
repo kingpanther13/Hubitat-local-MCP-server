@@ -20320,7 +20320,11 @@ private Map _appClonerInit(Integer sourceAppId, String neededButton = null) {
     }
     if (neededButton && !_appClonerPageInput(page as Map, neededButton)) {
         _appClonerCleanup(clonerId)
-        throw new IllegalArgumentException("The App Cloner does not offer this for app ${sourceAppId}, so nothing was created. Its page says: ${_appClonerPageText(page as Map) ?: 'nothing'}".toString())
+        throw new IllegalArgumentException({ wrapped ->
+            List says = page.sections.collect { stripAppConfigHtml(it.title ?: "") } + [_appClonerPageText(page as Map)]
+            "The App Cloner offers no ${neededButton - 'RuleButton'} button for app ${sourceAppId}, so nothing was done. Its page says: ${says.findAll { it }.join('. ')}." +
+                (_appClonerPageInput(page as Map, neededButton - 'Button') ? " Pass one of its child apps instead." : "")
+        }.call(null).toString())
     }
     return opened
 }
@@ -20582,7 +20586,8 @@ def toolExportNativeApp(args) {
     }
     def sourceLabel = sourceCfg.app.label?.toString() ?: "app-${sourceAppId}"
     Map exported
-    try { exported = _appClonerExportJson(sourceAppId) }
+    try { exported = _appClonerExportJson(sourceAppId, "exportRuleButton") }
+    catch (IllegalArgumentException refused) { throw refused }
     catch (Exception e) { return _appClonerFailed(e) }
     String jsonContent = exported.json
     Integer clonerAppId = exported.clonerAppId
@@ -20616,8 +20621,8 @@ def toolExportNativeApp(args) {
     }
     return result
 }
-Map _appClonerExportJson(Integer sourceAppId) {
-    def initRes = _appClonerInit(sourceAppId)
+Map _appClonerExportJson(Integer sourceAppId, String neededButton = null) {
+    def initRes = _appClonerInit(sourceAppId, neededButton)
     if (initRes.error) throw new IllegalStateException(initRes.error.toString())
     Integer clonerAppId = initRes.clonerAppId
     String referrer = initRes.referrer
@@ -21412,6 +21417,37 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
     _rmDecodeRuleExport(id.toString().toInteger(), adapted.nativeExport)
     adapted
 }
+private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName) {
+    return { wrapped ->
+        Map source = snapshot.containsKey('captureFormat') ? snapshot : _rmLegacyNativeRecovery(snapshot)
+        if (source == null) throw new IllegalArgumentException("This backup does not hold the complete state of Button Rule ${savedId}, so nothing was created".toString())
+        Map payload = _rmDecodeRuleExport(savedId, source.nativeExport)
+        String oldKey = savedId.toString()
+        String controllerId = payload.appReplacements.get(oldKey).parentAppInstalledAppId.toString()
+        Map settings = payload.appData.get(oldKey).appSettings.collectEntries { [(it.name): it.value] }
+        Map ids = [type: 'rm-rule', originalRuleId: savedId, backupFile: fileName]
+        Map made = _naCreateButtonRule([controllerId: controllerId, buttonNumber: settings.ButtontDev1, event: settings.tstate1])
+        if (made.success != true) return made + ids
+        String newKey = made.appId.toString()
+        ['appReplacements', 'appData'].each { part ->
+            payload.put(part, payload.get(part).collectEntries { key, value -> [(key.toString() == oldKey ? newKey : key): value] })
+        }
+        Map restored
+        try {
+            restored = _rmRestoreNativeEdit(source + [ruleId: made.appId, appId: made.appId, nativeExport: groovy.json.JsonOutput.toJson(payload)], null)
+        } catch (Exception e) {
+            restored = [success: false, error: e.message ?: e.toString()]
+        }
+        restored = restored.findAll { it.key != 'backup' } + ids + [recreated: true]
+        if (restored.success == true) return restored + [note: "Button Rule ${savedId} was deleted; Button Controller ${controllerId} made it again as app ${newKey}, an exact copy of the backup. Update anything that referenced rule ${savedId}.".toString()]
+        try {
+            _rmForceDeleteApp(newKey as Integer)
+            return restored.findAll { !(it.key in ['ruleId', 'recreated']) } + [partial: false, note: "The new rule was removed again, so the hub is as it was before this call."]
+        } catch (Exception e) {
+            return restored + [partial: true, ruleId: made.appId, note: "Button Controller ${controllerId} now holds incomplete rule ${newKey}, which could not be removed (${e.message}). Delete it with hub_delete_native_app before calling again.".toString()]
+        }
+    }.call(null)
+}
 private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean preserveRuleId = true, String backupKey = null) {
     return { wrapped ->
         def fileName = entry.fileName
@@ -21463,6 +21499,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not a built-in app type, so this backup cannot recreate it. Nothing was created.".toString(),
                     note: "Reinstall the app from its app code, then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
         }
+        if (savedAppType == "button_rule" && !exists) return _rmRecreateButtonRule(snapshot, savedId, fileName?.toString())
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
         if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
@@ -37136,6 +37173,7 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 ### Rule Backups (Automatic)
 - With `backupBeforeRuleEdits` enabled (default), hub_set_rule takes one fresh snapshot before an update batch and one before a native rule form workflow. Subsequent submissions in that workflow reuse its snapshot. Snapshot failure prevents the edit. Creating a new rule or navigating its parent does not have a previous child rule to restore.
 - hub_set_native_app updates and form workflows on other classic apps take one baseline snapshot first while `backupBeforeRuleEdits` is on, reused for the same app for one hour unless `backupEveryRuleWrite` is on, which takes a fresh snapshot for every update or workflow (its later steps share that one). Its creates take none; a button_rule create takes one of its Button Controller.
+- A deleted Button Rule is restored through its Button Controller, as a new rule for the same button and event. The restore is refused while that controller is gone or already has a rule for them.
 - Password-typed settings and credential-named text or number settings are not stored in pre-write snapshots, whatever Hide passwords and credentials says: the snapshot lists them in `redactedSettings`, and their values read `***redacted (password)***` where the stored configure page's titles, descriptions, paragraphs, text and links print them, and in another app's stored state, event subscriptions and scheduled jobs (a value under four characters only where it stands as a whole word). A Rule Machine rule's or Button Rule's setting names come from the app, so only a password type leaves one out; an older snapshot that lists `valToken.<n>` (a Token action's position) in `redactedSettings` does not hold it, so restoring a deleted rule with that action returns `success: false` and keeps the copy (`importedAppId`), disabled, for the position to be set again with hub_set_rule(operation:'form'). Restore replays settings, so a non-secret setting whose value repeats a password keeps it; a Rule Machine or Button Rule's state and its App Cloner export (whose secret settings are still nulled) are not text-masked. This masking is best effort: it does not cover an app that prints, stores or defaults its own password in other places. A restore leaves a live password unchanged (`passwordsKept`); an app recreated by restore needs them re-entered in the native UI (`passwordsToReenter`); when the restored app's settings cannot be read to confirm them, they are listed in `passwordsUnverified`.
 [[LEGACY]]- hub_delete_custom_rule auto-backs up to File Manager as mcp_rule_backup_<name>_<timestamp>.json
 - Restore via: hub_read_file → hub_import_custom_rule
@@ -37573,6 +37611,8 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
 - Backup before risky edits.
 - Edit-as-text: materialize a rule to JSON, mutate it, then re-import as a new rule via hub_import_native_app.
 - Hub-to-hub transfer.
+
+Hubitat exports and clones no Button Rule on its own: use its Button Controller, which takes its rules along. Nor a parent app such as Rule Machine: use one of its child apps. Both are refused with what the hub's page says.
 
 `saveAs` writes the JSON to File Manager (e.g. for HPM-style distribution). Export instantiates a cloner app and persists it, so it counts as a write.
 
