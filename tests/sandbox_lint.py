@@ -589,7 +589,7 @@ PERSISTED_STATE_INVENTORY = {
         "hubSecurityCookie", "hubSecurityCookieExpiry",
         "debugLogGeneration", "parentAppIds", "inUseHubVars", "variableHistory",
         "hubVarsAppId", "predClearPending", "protectedAppsPolicy",
-        "unfinishedRoomRestore", "lastAppTypeChange",
+        "unfinishedRoomRestores", "lastAppTypeChange",
     },
 }
 # `(?<![.\w])` keeps a member chain such as node.state.x from reading as app state.

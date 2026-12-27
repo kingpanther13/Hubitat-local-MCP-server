@@ -2629,6 +2629,20 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success && result.previousType == 'NA561 A' && result.previousTypeId == 174
     }
 
+    def 'the old type of a pending change is the one the app runs, also when both types share its name'() {
+        given: 'the hub stored 176 and runs 174, both named the same'
+        Map hub = typeHub()
+        hub.stored = 176L
+        Closure listed = pages['/hub2/userAppTypes']
+        pages['/hub2/userAppTypes'] = { -> listed() + [[id: 176, name: 'NA561 A', namespace: 'fork', usedBy: hub.stored == 176L ? [[id: 23, name: 'x']] : []]] }
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success && result.previousType == 'NA561 A' && result.previousTypeId == 174
+    }
+
     def 'a refused type change keeps the record of the last one that landed'() {
         given:
         typeHub()
@@ -2657,9 +2671,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         when:
         Map result = run('set_type', [appTypeId: 175], 23)
 
-        then: 'the old type is named by the app itself, and by id when only one type has that name'
+        then: 'the old type is the one the app runs, also when another type has its name'
         result.success && result.type == 'NA561 B' && result.previousType == 'NA561 A'
-        result.previousTypeId == (shared ? null : 174)
+        result.previousTypeId == 174
         !gets.contains('/hub/advanced/setAppType/23/175')
         hub.saves.size() == 1
 
@@ -3125,6 +3139,11 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         opts.silent = false
         opts.stores = true
         if (late) hub.config = [enabled: true, appId: 25, offDelayMinutes: 5]
+        if (between == 'other room') {
+            script.metaClass.getRooms = { -> [[id: 1, name: 'NA561 room', deviceIds: []], [id: 2, name: 'NA561 other', deviceIds: []]] }
+            pages['/app/roomOccupancyLighting/2/config'] = [success: true, config: [enabled: true, appId: 27, offDelayMinutes: 5]]
+            assert run('config', [roomId: 2, config: [enabled: true]]).success
+        }
         if (between == 'config') run('config', [roomId: 1, config: [offDelayMinutes: 9]])
         Map back = restore(file)
         List disabled = asked.collect()
@@ -3142,6 +3161,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'disable refused'         | [stores: true] | true    | false | null     | 'f.json' || true
         'no answer to switch-on'  | [silent: true] | false   | true  | null     | 'f.json' || true
         'finished with config'    | [:]            | false   | false | 'config' | 'f.json' || false
+        'other room set between'  | [stores: false] | false  | false | 'other room' | 'f.json' || true
         'another backup'          | [:]            | false   | false | null     | 'g.json' || false
     }
 

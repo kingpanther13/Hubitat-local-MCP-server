@@ -1188,7 +1188,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             String rest = "If the room, a saved device or a saved setting no longer exists, or the hub does not accept a saved value, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
             Map back
             // An earlier try of this backup that turned the room on and did not finish. Read first: a config that succeeds clears it.
-            Map unfinished = atomicState.unfinishedRoomRestore as Map
+            String room = snapshot.roomConfig.roomId?.toString()
+            Map unfinished = atomicState.unfinishedRoomRestores?.get(room) as Map
             if (unfinished?.file != fileName) unfinished = null
             try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true]) }
             catch (IllegalArgumentException refused) {
@@ -1209,7 +1210,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             else if (snapshot.configJson?.app?.disabled == true && liveId?.toString() != savedId.toString() && (back.success || back.partial)) {
                 out.note = "${out.note ? out.note + ' ' : ''}The app was disabled when it was backed up, and this restore did not disable the room's app: use hub_set_app_disabled if it should not run.".toString()
             }
-            if (!out.success && out.partial && ours) atomicState.unfinishedRoomRestore = [file: fileName, appId: liveId ?: unfinished?.appId]
+            if (!out.success && out.partial && ours) atomicState.unfinishedRoomRestores = (atomicState.unfinishedRoomRestores ?: [:]) + [(room): [file: fileName, appId: liveId ?: unfinished?.appId]]
             return out
         }
         def exists = true

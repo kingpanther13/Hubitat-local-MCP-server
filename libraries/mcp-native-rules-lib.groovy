@@ -148,7 +148,8 @@ def toolSetAppDisabled(args) {
     }
     if (observed == disable) {
         mcpLog("info", "hub-admin", "Set installed app ${appId} disabled=${disable}")
-        if (atomicState.unfinishedRoomRestore?.appId?.toString() == appId.toString()) atomicState.remove('unfinishedRoomRestore')
+        Map open = atomicState.unfinishedRoomRestores as Map
+        if (open?.any { it.value.appId?.toString() == appId.toString() }) atomicState.unfinishedRoomRestores = open.findAll { it.value.appId?.toString() != appId.toString() }
         return [success: true, appId: appId, disabled: disable, message: "App ${appId} disabled flag is now ${disable}."]
     }
     if (observed == null) {
@@ -3689,9 +3690,14 @@ private Map _naSetType(Long id, Long typeId) {
         if (record.user != true) throw new IllegalArgumentException("App ${id} is a built-in app (${record.type}); only a user app can change its type. Nothing was changed.".toString())
         base.previousType = record.type
         // The app names the type it runs. The hub's list names the stored one, which differs while a change is not in effect,
-        // so it only tells types that share the name apart.
+        // so the app's page tells types that share the name apart.
         List oldTypes = already ? [] : rows.findAll { it.name?.toString() == record.type?.toString() && it.id?.toString() != typeId.toString() }
-        if (oldTypes.size() > 1) oldTypes = oldTypes.findAll { type -> type.usedBy?.any { it.id?.toString() == id.toString() } }
+        if (oldTypes.size() > 1) {
+            String running = null
+            try { running = _naJson("/installedapp/configure/json/${id}").app?.appTypeId?.toString() }
+            catch (Exception unread) { mcpLog('warn', 'rm-native', "hub_set_native_app set_type: the page of app ${id} could not be read to tell its old type's id: ${unread.message}") }
+            oldTypes = oldTypes.findAll { it.id?.toString() == running }
+        }
         if (oldTypes.size() == 1) base.previousTypeId = oldTypes[0].id
         // A finished change leaves no trace of the old type on the hub, so a repeat after a lost answer reads it here.
         Map last = atomicState.lastAppTypeChange as Map
@@ -3916,7 +3922,8 @@ Map _naRoomConfig(Object roomId, Map config) {
         String said = replies ? "The save returned: ${replies.join('; ')}.".toString() : null
         Map result = base + [configApplied: sent - lost, config: after]
         // The room is as someone asked for it, so a restore that did not finish no longer owns its app.
-        if (!lost) atomicState.remove('unfinishedRoomRestore')
+        Map open = atomicState.unfinishedRoomRestores as Map
+        if (!lost && open?.containsKey(room)) atomicState.unfinishedRoomRestores = open.findAll { it.key != room }
         if (!lost) return result + [success: true] + (said ? [note: "${said} The config read back holds everything sent, so the change landed.".toString()] : [:])
         String missed = unknown ? "${unknown} Turning Room Occupancy Lighting off again failed, so it is on in room ${room} with its default settings." :
             unanswered ? "The room does not show ${lost.join(', ')} yet, and the hub may still be storing it." : "The hub did not store ${lost.join(', ')}."
