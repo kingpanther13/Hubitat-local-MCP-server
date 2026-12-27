@@ -12527,7 +12527,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 **Gating and dry run.** A top-level tool, not inside any gateway. It requires Developer Mode, the Write master, `confirm=true` and a backup <24h. `dryRun=true` fetches and parses the manifest and returns the plan (`plannedBundles`, then `plannedApps` with the self app last) with zero writes, and it needs no `confirm` or backup.
 
-**HPM's record:** a deploy here does not go through HPM, so HPM still lists the package at its old version. To bring its record in line, Un-Match the package in HPM (Package Manager Settings), then run Match Up with "Assume that packages are up-to-date" on. Match Up alone skips a package HPM already tracks.
+**HPM's record:** a deploy here does not go through HPM, so HPM still lists the package at its old version. To bring its record in line, Un-Match the package in HPM (Package Manager Settings), then run Match Up; Match Up alone skips a package HPM already tracks. Match Up records the published release, not the `ref` you deployed: turn on "Assume that packages are up-to-date" only when the two are the same version. With it off, HPM offers the published release at its next update check.
 
 ### hub_update_mcp_settings — bypassDeviceAllowlist (DANGEROUS escape hatch)
 
