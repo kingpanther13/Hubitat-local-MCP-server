@@ -1295,7 +1295,7 @@ class ToolModeSpec extends ToolSpecBase {
 
     private static final String HSM_EVENTS = '''[
         {"name":"hsmStatus","value":"armedAway","descriptionText":"hsmEvent","date":"2026-12-15T02:44:41.002-0500"},
-        {"name":"hsmAlert","value":"rule","descriptionText":"Patio rule<span class='text-hubitat-danger'> ALERT!</span>","date":"2026-12-15T02:44:24.573-0500"},
+        {"name":"hsmAlert","value":"rule","descriptionText":"Patio &lt;front&gt; rule<span class='text-hubitat-danger'> ALERT!</span>","date":"2026-12-15T02:44:24.573-0500"},
         {"name":"hsmAlert","value":"cancel","descriptionText":"hsmEvent","date":"2026-12-15T02:42:09.013-0500"}]'''
 
     def "hub_get_hsm_status returns the status and the newest alert in the event history"() {
@@ -1311,7 +1311,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.status == 'armedAway'
         result.lastAlert.value == 'rule'
         result.lastAlert.date == '2026-12-15T02:44:24.573-0500'
-        result.lastAlert.description.replaceAll(/\s+/, ' ').trim() == 'Patio rule ALERT!'
+        result.lastAlert.description.replaceAll(/\s+/, ' ').trim() == 'Patio <front> rule ALERT!'
     }
 
     def "hub_get_hsm_status hides a credential in the alert description"() {

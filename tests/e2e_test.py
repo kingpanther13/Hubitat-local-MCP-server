@@ -16037,9 +16037,6 @@ def updated() {}
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
             if hsm["lastAlert"] is not None:
                 assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
-                # A device or rule name can hold a plain "<" ("Heat On <67"), so look for a tag.
-                assert not re.search(r"</?[A-Za-z][^<>]*>", hsm["lastAlert"]["description"] or ""), \
-                    f"lastAlert description still has markup: {hsm}"
             # An arming... status is skipped: its exit delay can end before the command.
             same = {"disarmed": "disarm", "allDisarmed": "disarm", "armedAway": "armAway",
                     "armedHome": "armHome", "armedNight": "armNight"}.get(hsm.get("status"))
