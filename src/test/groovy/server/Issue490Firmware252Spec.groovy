@@ -924,6 +924,26 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         posts[4].body == [:]
     }
 
+    // The hub's answer on 2.5.3.158 (legacy stack, no batch running).
+    def "a refused batch abort is success:false with the hub's message"() {
+        given:
+        enableWrite()
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            posts << [path: path, body: new JsonSlurper().parseText(body)]
+            [success: false, message: 'Failed to abort batch firmware update: Batch firmware updates require Z-Wave JS']
+        }
+
+        when:
+        def r = script.toolCallDestructiveOps([target: 'zwave', action: 'device_firmware_batch_abort', confirm: true])
+
+        then:
+        posts*.path == ['/hub/zwave/deviceFirmware/abortBatch']
+        r.success == false
+        r.error == 'The hub did not abort the firmware update: Failed to abort batch firmware update: Batch firmware updates require Z-Wave JS'
+        r.response.success == false
+    }
+
     def "a refused firmware start surfaces the hub's message"() {
         given:
         enableWrite()
