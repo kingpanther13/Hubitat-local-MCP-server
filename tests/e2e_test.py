@@ -4095,7 +4095,7 @@ def updated() {}
 
     @test("native_apps")
     def test_set_native_app_config_room_occupancy(self) -> None:
-        """Room Occupancy Lighting on a throwaway room: a mistyped key that leaves it off, on, one setting, the refusals, off."""
+        """Room Occupancy Lighting on a throwaway room: a mistyped key that leaves it off, on, one setting, the refusals, off, restored, disabled."""
         parent_type = "Room Occupancy Lighting Parent"
         name = f"{PREFIX}RoomOccupancy"
         for stale in self.client.call_tool("hub_list_rooms").get("rooms", []):
@@ -4143,6 +4143,27 @@ def updated() {}
             back = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {"scope": "source", "backupKey": backup_key, "confirm": True}})
             assert back.get("success") is True and back["config"].get("enabled") is True, f"the room did not come back: {back}"
             assert back["config"].get("offDelayMinutes") == wanted and back.get("ruleId") == back["config"].get("appId"), back
+
+            # A disabled room app still holds its settings: config refuses it, and its restore comes back disabled.
+            live = back["ruleId"]
+
+            def disable(value: bool) -> dict:
+                return self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": live, "disabled": value}})
+
+            assert disable(True).get("success") is True
+            try:
+                refusal({"enabled": True}, f"Room Occupancy Lighting app {live} of room {room_id} is disabled")
+                gone = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": live, "force": True, "confirm": True}})
+                again = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
+                    "scope": "source", "backupKey": gone["backup"]["backupKey"], "confirm": True}})
+                assert again.get("success") is True and again.get("recreated") is True, again
+                live = again["ruleId"]
+                assert "disabled again" in (again.get("note") or ""), again
+                row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(live))
+                assert row.get("disabled") is True, row
+            finally:
+                # Turning the room off below refuses a disabled app.
+                disable(False)
         finally:
             with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
                 reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)

@@ -3014,37 +3014,84 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         roomless || jsonPosts.every { it.path == '/app/roomOccupancyLighting/1/config' }
 
         and: 'an app whose room cannot be read is kept by config, and deleted with a settings-only backup by the delete tool'
-        !roomless || (tool == 'config' ? off.error.contains("the room's settings could not be read into the backup") && jsonPosts.isEmpty() : off.backup.settingsOnly == true)
+        !roomless || (tool == 'config' ? off.error.contains("the app's state does not name its room") && off.note.contains('hub_delete_native_app(appId=25)') && jsonPosts.isEmpty() :
+            off.backup.settingsOnly == true && off.note.contains("the app's state does not name its room") && off.note.contains("operation:'config'") && !off.note.contains('Add Built-In App'))
 
         where:
         [tool, roomless] << [['config', 'hub_delete_native_app'], [false, true]].combinations()
     }
 
     @Unroll
-    def 'a room app disabled at backup time comes back disabled (hub refuses: #refused)'() {
-        given:
+    def 'a room restore reports what it made, keeps a room app it did not make, and says how to go on: #label'() {
+        given: 'a backup of app 20, which was disabled unless the row says otherwise; a disabled app reads enabled:false'
         settingsMap.enableWrite = true
-        Map hub = roomHub(stores: true)
+        Map hub = roomHub(hubIs)
         List asked = []
         script.metaClass.toolSetAppDisabled = { Map args -> asked << args; refused ? [success: false, error: 'busy'] : [success: true] }
-        Map snapshot = [schemaVersion: 1, ruleId: savedId, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, appId: savedId, enabled: true, offDelayMinutes: 7],
-            configJson: [app: [id: savedId, disabled: true, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting']]]]
+        Map snapshot = [schemaVersion: 1, ruleId: savedId, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, appId: savedId, enabled: !wasDisabled, offDelayMinutes: 7],
+            configJson: [app: [id: savedId, disabled: wasDisabled, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting']]]]
 
         when:
         Map back = script._rmRestoreFromBackup([fileName: 'f.json'], snapshot, true)
 
-        then: 'an app that still exists keeps its own state'
-        hub.config.offDelayMinutes == 7
-        asked == (savedId == 25 ? [] : [[appId: 25, disabled: true]])
-        back.success == !refused
-        (back.note ?: '').contains('so it is disabled again') == (savedId != 25 && !refused)
-        !refused || (back.partial && back.ruleId == 25 && back.error.contains('could not be disabled: busy') && back.note.contains('hub_set_app_disabled(appId=25, disabled=true)'))
+        then:
+        back.success == ok
+        back.recreated == made
+        back.ruleId == (made == null ? null : 25)
+        asked == (disables ? [[appId: 25, disabled: true]] : [])
+        ok == false || hub.config.offDelayMinutes == 7
+        text.every { (back.note ?: '').contains(it) }
+        !(back.note ?: '').contains('config again')
+        !refused || back.partial && back.error.contains('could not be disabled: busy')
 
         where:
-        savedId | refused
-        20      | false
-        20      | true
-        25      | false
+        label                        | hubIs                      | savedId | wasDisabled | refused || ok    | made  | disables | text
+        'room was off'               | [stores: true]             | 20      | true        | false   || true  | true  | true     | ['so it is disabled again']
+        'disable refused'            | [stores: true]             | 20      | true        | true    || false | true  | true     | ['hub_set_app_disabled(appId=25, disabled=true)']
+        'room was off, app enabled'  | [stores: true]             | 20      | false       | false   || true  | true  | false    | []
+        'room already on, other app' | [on: true, stores: true]   | 20      | true        | false   || true  | false | false    | ['this restore did not disable']
+        'the same app, enabled now'  | [on: true, stores: true]   | 25      | true        | false   || true  | false | false    | []
+        'no answer to the switch-on' | [silent: true]             | 20      | true        | false   || false | null  | false    | ['repeat hub_restore_backup', 'this restore did not disable']
+        'the hub refuses it'         | [dead: true]               | 20      | true        | false   || false | null  | false    | ['Nothing was changed', 'repeat hub_restore_backup']
+    }
+
+    @Unroll
+    def 'a disabled room app is left alone, because the hub resets its settings when it is sent enabled:true: #label'() {
+        given:
+        settingsMap.enableWrite = true
+        Map hub = roomHub(on: true)
+        hub.config = hub.config + [enabled: false, offDelayMinutes: 7]
+
+        when:
+        config ? run('config', [roomId: 1, config: config]) :
+            script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, enabled: true]], true)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('Room Occupancy Lighting app 25 of room 1 is disabled. Nothing was changed. Enable it with hub_set_app_disabled(appId=25, disabled=false)')
+        jsonPosts.isEmpty()
+        hub.config.offDelayMinutes == 7
+
+        where:
+        label      | config
+        'settings' | [offDelayMinutes: 11]
+        'on'       | [enabled: true]
+        'off'      | [enabled: false]
+        'restore'  | null
+    }
+
+    def 'a refused room restore says how to use the rest of the backup'() {
+        given:
+        roomHub(stores: true)
+
+        when:
+        script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, enabled: true, selectedLightIds: [99]]], true)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('No device has id 99')
+        refused.message.contains("hub_set_native_app(operation:'config')")
+        jsonPosts.isEmpty()
     }
 
     @Unroll
