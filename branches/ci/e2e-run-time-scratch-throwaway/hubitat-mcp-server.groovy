@@ -23493,8 +23493,8 @@ private Map _rmDecodeRuleExport(Integer ruleId, Object raw) {
     _rmNativeSettingPlan(data.appSettings)
     payload
 }
-Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, activePage = null) {
-    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage)
+Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, pageOrName = null) {
+    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, pageOrName)
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
@@ -23572,11 +23572,11 @@ private Map _rmBuildNativeEditSnapshot(Integer ruleId, String reason, String cap
     if (redacted) snapshot.redactedSettings = redacted.toList().sort()
     [snapshot: snapshot]
 }
-private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, activePage = null) {
+private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, pageOrName = null) {
     def config
     def status
     try {
-        config = activePage instanceof Map ? activePage : _rmFetchConfigJson(ruleId, activePage as String)
+        config = pageOrName instanceof Map ? pageOrName : _rmFetchConfigJson(ruleId, pageOrName as String)
     } catch (Exception e) {
         def vrbFallback = null
         try { vrbFallback = _vrbFetchGraph(ruleId) } catch (Exception ignored) { }
