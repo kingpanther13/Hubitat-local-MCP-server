@@ -2594,6 +2594,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         moved.success && moved.changed == null
         again.success && again.changed == false
+
+        and: 'a repeat after a lost answer still says what to move back to'
+        [moved, again].every { it.previousType == 'NA561 A' && it.previousTypeId == 174 }
         gets.count('/hub/advanced/setAppType/23/175') == 1
     }
 
@@ -3051,9 +3054,46 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'room was off, app enabled'  | [stores: true]             | 20      | false       | false   || true  | true  | false    | []
         'room already on, other app' | [on: true, stores: true]   | 20      | true        | false   || true  | false | false    | ['this restore did not disable']
         'the same app, enabled now'  | [on: true, stores: true]   | 25      | true        | false   || true  | false | false    | []
-        'no answer to the switch-on' | [silent: true]             | 20      | true        | false   || false | null  | false    | ['repeat hub_restore_backup', 'this restore did not disable']
+        'no answer to the switch-on' | [silent: true]             | 20      | true        | false   || false | null  | false    | ['repeat hub_restore_backup', 'A repeat that succeeds disables it again']
         'the hub refuses it'         | [dead: true]               | 20      | true        | false   || false | null  | false    | ['repeat hub_restore_backup']
-        'on, but settings not kept'  | [:]                        | 20      | true        | false   || false | true  | false    | ['repeat hub_restore_backup', 'this restore did not disable', "operation:'config'"]
+        'on, but settings not kept'  | [:]                        | 20      | true        | false   || false | true  | false    | ['repeat hub_restore_backup', 'A repeat that succeeds disables it again', "operation:'config'"]
+    }
+
+    @Unroll
+    def 'a repeated room restore disables the app the first try made: #label'() {
+        given: 'a first try that fails after the room was turned on, or before the hub answers'
+        settingsMap.enableWrite = true
+        Map opts = [:] + first
+        Map hub = roomHub(opts)
+        List asked = []
+        boolean busy = refused
+        script.metaClass.toolSetAppDisabled = { Map args -> asked << args.appId; busy ? [success: false, error: 'busy'] : [success: true] }
+        Closure restore = { String name -> script._rmRestoreFromBackup([fileName: name], [ruleId: 20, appType: 'app', appTypeName: 'Room Occupancy Lighting',
+            roomConfig: [roomId: 1, offDelayMinutes: 7], configJson: [app: [id: 20, disabled: true]]], true) }
+
+        when:
+        Map failed = restore('f.json')
+        asked.clear()
+        busy = false
+        opts.silent = false
+        opts.stores = true
+        if (late) hub.config = [enabled: true, appId: 25, offDelayMinutes: 5]
+        Map back = restore(file)
+        List disabled = asked.collect()
+        Map after = restore(file)
+
+        then: 'an app that was already there for another backup, or once the restore is finished, is not disabled'
+        failed.success == false
+        back.success && back.recreated == ours
+        disabled == (ours ? [25] : [])
+        after.success && after.recreated == false && asked == disabled
+
+        where:
+        label                     | first          | refused | late  | file     || ours
+        'settings not kept'       | [:]            | false   | false | 'f.json' || true
+        'disable refused'         | [stores: true] | true    | false | 'f.json' || true
+        'no answer to switch-on'  | [silent: true] | false   | true  | 'f.json' || true
+        'another backup'          | [:]            | false   | false | 'g.json' || false
     }
 
     @Unroll

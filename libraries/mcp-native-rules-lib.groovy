@@ -3691,10 +3691,15 @@ private Map _naSetType(Long id, Long typeId) {
         List oldTypes = pending ? rows.findAll { !already && it.name?.toString() == record.type?.toString() && it.id?.toString() != typeId.toString() } :
             rows.findAll { type -> type.usedBy?.any { it.id?.toString() == id.toString() } }
         if (oldTypes.size() == 1) base.previousTypeId = oldTypes[0].id
-        if (already) return base + [success: true, type: record.type, changed: false, note: "App ${id} already has this type; nothing was changed.".toString()]
+        // A finished change leaves no trace of the old type on the hub, so a repeat after a lost answer reads it here.
+        Map last = atomicState.lastAppTypeChange as Map
+        boolean moved = pending && last?.appId?.toString() == id.toString() && last.typeId?.toString() == typeId.toString()
+        if (moved) base.putAll([previousType: last.previousType, previousTypeId: last.previousTypeId])
+        if (already) return base + [success: true, type: record.type, changed: false, note: "App ${id} already has this type; nothing was changed.${moved ? ' An earlier set_type call moved it from previousType.' : ''}".toString()]
         if (!pending) {
             String answer = null
             String failed = null
+            atomicState.lastAppTypeChange = [appId: id, typeId: typeId, previousType: base.previousType, previousTypeId: base.previousTypeId]
             try { answer = hubInternalGet("/hub/advanced/setAppType/${id}/${typeId}")?.toString()?.trim() }
             catch (Exception lost) {
                 mcpLogError('rm-native', "hub_set_native_app set_type: app ${id} to type ${typeId} got no answer", lost)

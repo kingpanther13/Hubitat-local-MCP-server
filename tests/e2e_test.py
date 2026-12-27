@@ -4049,6 +4049,8 @@ def updated() {}
             assert read["page"].get("title") == "New code" and read["settings"].get("keepMe") == "kept", read
             again = self._native_app("set_type", {"appTypeId": int(target)}, app_id)
             assert again.get("success") is True and again.get("changed") is False, again
+            # A client that lost the first answer still learns what to move back to.
+            assert again.get("previousTypeId") == moved["previousTypeId"] and again.get("previousType") == moved["previousType"], again
 
             for payload, needle in (({"appId": int(app_id), "args": {"config": {"season": "off"}}}, "has no config to write"),
                                     ({"appId": int(app_id), "args": {"config": {}}}, "config must name at least one setting"),
@@ -4158,9 +4160,17 @@ def updated() {}
             assert not unknown.get("ruleId"), unknown
             partly = restore_edited({"offDelayMinutes": "abc"})
             assert partly.get("partial") is True and partly.get("configNotLanded") == ["offDelayMinutes"], partly
-            assert "did not disable the room's app" in partly["note"], partly
+            assert "A repeat that succeeds disables it again" in partly["note"], partly
             row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(partly["ruleId"]))
             assert not row.get("disabled"), f"a disabled app would refuse the repeat the note advises: {row}"
+            # The repeat, with the setting corrected, finishes the first try: same app, disabled as it was backed up.
+            whole = json.loads(original)
+            whole["configJson"]["app"]["disabled"] = True
+            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
+            repeated = self._rm_restore(backup_key)
+            assert repeated.get("success") is True and repeated.get("ruleId") == partly["ruleId"] and "disabled again" in repeated["note"], repeated
+            assert self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {
+                "appId": repeated["ruleId"], "disabled": False}}).get("success") is True
             assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True}).get("success") is True
             assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
 
