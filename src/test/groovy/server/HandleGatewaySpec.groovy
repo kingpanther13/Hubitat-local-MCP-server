@@ -464,6 +464,20 @@ class HandleGatewaySpec extends ToolSpecBase {
         then:
         notThrown(IllegalArgumentException)
 
+        when: 'and nothing else, which the tool would never read'
+        script._rejectUnknownArgs('hub_create_backup', [confirm: true, args: [bestPracticeKey: 'k', schedule: 'x', b: 1]])
+
+        then:
+        def nested = thrown(IllegalArgumentException)
+        nested.message == "args takes only bestPracticeKey (got: b, schedule). Pass the tool's own arguments at the top level. Nothing was changed."
+
+        when: 'while a tool that reads its own args keeps them'
+        script._rejectUnknownArgs('hub_set_rule', [operation: 'update', ruleId: 1, args: [changes: []], confirm: true])
+        script._rejectUnknownArgs('hub_set_native_app', [operation: 'update', appId: 1, args: [fields: [:]], confirm: true])
+
+        then:
+        notThrown(IllegalArgumentException)
+
         when: 'a gateway name is not checked: its sub-tool is, on re-entry'
         script._rejectUnknownArgs('hub_manage_code', [tool: 'hub_update_library', args: [:], __reqT0: 1L])
 

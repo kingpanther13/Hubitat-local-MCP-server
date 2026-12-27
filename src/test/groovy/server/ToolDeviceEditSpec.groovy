@@ -52,12 +52,6 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         }
     }
 
-    def setup() {
-        hubGet.register('/device/drivers') {
-            '{"drivers":[{"id":500,"type":"sys"},{"id":12,"type":"sys"},{"id":999,"type":"sys"}]}'
-        }
-    }
-
     private static String completeDeviceFormJson(String text) {
         def full = new groovy.json.JsonSlurper().parseText(text)
         def defaults = [id: 10, version: 0, controllerType: 'LAN', name: 'Fixture', label: '',
@@ -280,83 +274,65 @@ class ToolDeviceEditSpec extends ToolSpecBase {
     // hub_create_device
     // ============================================================
 
-    @spock.lang.Unroll
-    def "toolCreateDevice labels a built-in-driver device with one Device Info save when the save #outcome"() {
+    def "toolCreateDevice sends one create request with the label and room, and adds the device to the selection"() {
         given:
         settingsMap.selectedDevices = [new TestDevice(id: 1)]
-        def model = new groovy.json.JsonSlurper().parseText(completeDeviceFormJson('{"device":{"id":777,"label":"","name":"Generic LAN Driver","deviceTypeName":"Generic LAN Driver","virtual":false,"capabilities":["Switch"]}}'))
-        if (outcome == 'cannot be built') model.device.remove('version')
-        def events = []
-        hubGet.register('/device/sysDriverByIdJson/500') { params -> '{"success":true,"deviceId":777}' }
-        hubGet.register('/device/fullJson/777') { params -> events << 'read'; groovy.json.JsonOutput.toJson(model) }
-        def forms = []
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, int t = 420, boolean r = false ->
-            assert path == '/device/update'
-            def form = decodeForm(body)
-            forms << form
-            events << 'form'
-            if (outcome == 'throws') throw new RuntimeException('connection reset')
-            if (outcome == 'applies the label') model.device.label = form.label
-            [status: 200, data: '']
-        }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', label: 'Garage Bridge', confirm: true])
-
-        then: 'the created device is kept and selected whatever the label save does'
-        result.success == true
-        result.deviceId == '777'
-        appStub.settingsStore.selectedDevices == [type: 'capability.*', value: ['1', '777']]
-        events == expectedEvents
-        forms.every { it.label == 'Garage Bridge' && it.name == 'Generic LAN Driver' && it.version == '0' }
-
-        and:
-        if (outcome == 'applies the label') {
-            assert result.label == 'Garage Bridge'
-            assert result.warnings == null
-            assert result.message.contains("labeled 'Garage Bridge'")
-        } else {
-            assert result.label == ''
-            assert result.warnings.any { it.contains("label 'Garage Bridge' could not be applied") && it.contains(reason) }
-            assert result.message.contains('WARNING')
-        }
-
-        where:
-        outcome             | expectedEvents                   | reason
-        'applies the label' | ['read', 'read', 'form', 'read'] | null
-        'is a no-op'        | ['read', 'read', 'form', 'read'] | 'the label did not read back'
-        'throws'            | ['read', 'read', 'form']         | 'Device Info save failed'
-        'cannot be built'   | ['read', 'read']                 | 'missing version'
-    }
-
-    def "toolCreateDevice passes the label to a user-driver create and needs no follow-up save"() {
-        given:
-        hubGet.register('/device/drivers') { '{"drivers":[{"id":500,"type":"usr"}]}' }
-        hubGet.register('/device/createVirtual?deviceTypeId=500&deviceLabel=Garage Bridge') { params -> '{"deviceId":777}' }
+        script.metaClass.getRooms = { -> [[id: 3L, name: 'Garage']] }
+        def sent = []
+        hubGet.register('/device/createVirtual') { params -> sent << params; '{"success":true,"deviceId":777}' }
         hubGet.register('/device/fullJson/777') { params ->
-            '{"device":{"id":777,"label":"Garage Bridge","name":"Custom Software Driver","virtual":true,"capabilities":["Switch"]}}'
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, int t = 420, boolean r = false ->
-            throw new AssertionError('a user-driver create is labelled by the create itself')
+            '{"device":{"id":777,"label":"Garage Bridge","name":"Generic LAN Driver","roomName":"Garage","deviceTypeName":"Generic LAN Driver","virtual":false,"capabilities":["Switch"]}}'
         }
 
         when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', label: 'Garage Bridge', confirm: true])
+        def result = script.toolCreateDevice([deviceTypeId: '500', label: ' Garage Bridge ', room: room, confirm: true])
 
         then:
         result.success == true
+        result.deviceId == '777'
         result.label == 'Garage Bridge'
+        result.room == 'Garage'
         result.warnings == null
-        hubGet.calls*.key == [
-            '/device/drivers',
-            '/device/createVirtual?deviceTypeId=500&deviceLabel=Garage Bridge',
-            '/device/fullJson/777'
-        ]
+        sent == [[deviceTypeId: '500', deviceLabel: 'Garage Bridge', room: 'Garage']]
+        hubGet.calls*.path == ['/device/createVirtual', '/device/fullJson/777']
+        appStub.settingsStore.selectedDevices == [type: 'capability.*', value: ['1', '777']]
+
+        where: 'the hub takes the room by name only, so an id is resolved to its name'
+        room << ['garage', '3']
+    }
+
+    def "toolCreateDevice refuses a room the hub does not have before creating anything"() {
+        given: 'the hub ignores an unknown room name and creates the device without one'
+        script.metaClass.getRooms = { -> [[id: 3L, name: 'Garage']] }
+
+        when:
+        script.toolCreateDevice([deviceTypeId: '500', room: 'Attic', confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "Room 'Attic' not found. Available rooms: Garage"
+        hubGet.calls.isEmpty()
+    }
+
+    def "toolCreateDevice warns when the hub did not apply the label or the room"() {
+        given:
+        script.metaClass.getRooms = { -> [[id: 3L, name: 'Garage']] }
+        hubGet.register('/device/createVirtual') { params -> '{"success":true,"deviceId":777}' }
+        hubGet.register('/device/fullJson/777') { params -> '{"device":{"id":777,"label":null,"name":"Generic LAN Driver"}}' }
+
+        when:
+        def result = script.toolCreateDevice([deviceTypeId: '500', label: 'Garage Bridge', room: 'Garage', confirm: true])
+
+        then:
+        result.success == true
+        result.label == null
+        result.warnings.any { it.contains("did not apply label 'Garage Bridge'") }
+        result.warnings.any { it.contains("did not put the device in room 'Garage'") }
     }
 
     def "toolCreateDevice with present-but-null mesh keys still does a normal driver create (not diverted to link)"() {
         given: 'a driver create with meshSource* explicitly null -- must NOT be pushed onto the link form'
-        hubGet.register('/device/sysDriverByIdJson/500') { params -> '{"success":true,"deviceId":777}' }
+        hubGet.register('/device/createVirtual') { params -> '{"success":true,"deviceId":777}' }
         hubGet.register('/device/fullJson/777') { params ->
             groovy.json.JsonOutput.toJson([device: [id: 777, label: 'X', name: 'Generic LAN Driver',
                 deviceTypeName: 'Generic LAN Driver', virtual: false, capabilities: ['Switch']]])
@@ -370,24 +346,6 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         result.deviceId == '777'
         result.alreadyLinked != true
         !hubGet.calls.any { it.key?.toString()?.startsWith('/device/createLinked/') }
-    }
-
-    def "toolCreateDevice warns when the driver looks radio-type"() {
-        given:
-        hubGet.register('/device/sysDriverByIdJson/12') { params -> '{"success":true,"deviceId":88}' }
-        hubGet.register('/device/fullJson/88') { params ->
-            '{"device":{"id":88,"label":"Z-Wave Shell","name":"Generic Z-Wave Switch","deviceTypeReadableType":"Z-Wave Plus Switch","controllerType":"ZWV"}}'
-        }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '12', confirm: true])
-
-        then:
-        result.success == true
-        result.deviceId == '88'
-        result.warnings != null
-        result.warnings.any { it.contains('radio-type') }
-        result.message.contains('WARNING')
     }
 
     def "toolCreateDevice rejects a missing confirm"() {
@@ -408,161 +366,51 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         ex.message.contains('deviceTypeId is required')
     }
 
-    def "toolCreateDevice returns a structured error when the hub fails to create"() {
-        given:
-        hubGet.register('/device/sysDriverByIdJson/999') { params -> '{"success":false,"errorMessage":"No such driver type"}' }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '999', confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('No such driver type')
-        result.note.contains('hub_list_drivers')
-        !hubGet.calls.any { it.path == '/device/createVirtual' }
-    }
-
-    def "toolCreateDevice selects the user-driver create route before attempting any creation"() {
-        given:
-        hubGet.register('/device/drivers') { '{"drivers":[{"id":500,"type":"usr"}]}' }
-        hubGet.register('/device/sysDriverByIdJson/500') { params ->
-            '{"success":false,"errorMessage":"Driver 500 not found."}'
-        }
-        hubGet.register('/device/createVirtual?deviceTypeId=500') { params ->
-            // Current Vue treats a returned deviceId as success; this response has no success flag.
-            '{"deviceId":777}'
-        }
-        hubGet.register('/device/fullJson/777') { params ->
-            '{"device":{"id":777,"label":"Custom Software Device","name":"Custom Software Driver","deviceTypeName":"Custom Software Driver","virtual":true,"capabilities":["Switch"]}}'
-        }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
-
-        then:
-        result.success == true
-        result.deviceId == '777'
-        result.deviceTypeId == '500'
-        hubGet.calls*.key == [
-            '/device/drivers',
-            '/device/createVirtual?deviceTypeId=500',
-            '/device/fullJson/777'
-        ]
-    }
-
     @spock.lang.Unroll
-    def "an unusable driver catalog #catalog refuses creation before either mutating endpoint"() {
+    def "toolCreateDevice sends one request and reports #failure as a failure"() {
         given:
-        hubGet.register('/device/drivers') { catalog }
-        hubGet.register('/device/sysDriverByIdJson/500') { '{"success":true,"deviceId":777}' }
-        hubGet.register('/device/createVirtual?deviceTypeId=500') { '{"deviceId":778}' }
+        hubGet.register('/device/createVirtual') { params -> if (reply == null) throw new RuntimeException('connection dropped after request'); reply }
 
         when:
         def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
 
         then:
         result.success == false
-        result.error
-        hubGet.calls*.key == ['/device/drivers']
+        result.outcomeUnknown == unknown
+        result.error.contains(error)
+        result.note.contains(unknown ? "hub_list_devices(scope='all')" : 'hub_list_drivers')
+        hubGet.calls*.path == ['/device/createVirtual']
 
         where:
-        catalog << ['<html>Login</html>', '{}', '{"drivers":[]}',
-            '{"drivers":[{"id":500}]}', '{"drivers":[{"id":500,"type":"dep"}]}',
-            '{"drivers":[{"id":500,"type":"unknown"}]}',
-            '{"drivers":[{"id":500,"type":"usr"},{"id":500,"type":"sys"}]}']
-    }
-
-    @spock.lang.Unroll
-    def "a #driverType creation with #failure never tries a second create route"() {
-        given:
-        hubGet.register('/device/drivers') { groovy.json.JsonOutput.toJson([drivers: [[id: 500, type: driverType]]]) }
-        def path = driverType == 'usr' ? '/device/createVirtual?deviceTypeId=500' : '/device/sysDriverByIdJson/500'
-        hubGet.register(path) {
-            if (failure == 'transport loss') throw new RuntimeException('connection dropped after request')
-            if (failure == 'non-JSON response') return '<html>Proxy error</html>'
-            if (failure == 'empty reply') return ''
-            if (failure == 'device id 0') return '{"deviceId":0}'
-            if (failure == 'possible created ID') return '{"success":false,"deviceId":777,"errorMessage":"Driver not found"}'
-            return '{"success":false,"errorMessage":"Driver not found"}'
-        }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
-
-        then:
-        result.success == false
-        (result.outcomeUnknown == true) == (failure in ['transport loss', 'non-JSON response', 'empty reply'])
-        hubGet.calls*.key == ['/device/drivers', path]
-
-        where:
-        [driverType, failure] << [['sys', 'usr'], ['transport loss', 'non-JSON response', 'empty reply', 'device id 0', 'possible created ID', 'explicit refusal']].combinations()
-    }
-
-    def "toolCreateDevice does not retry after an ambiguous primary create exception"() {
-        given:
-        hubGet.register('/device/sysDriverByIdJson/500') { params ->
-            throw new RuntimeException('connection dropped after request')
-        }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
-
-        then:
-        result.success == false
-        result.outcomeUnknown == true
-        result.note.contains("hub_list_devices(scope='all')")
-        !hubGet.calls.any { it.path == '/device/createVirtual' }
-    }
-
-    def "toolCreateDevice does not retry an explicit refusal that carries a possible created device id"() {
-        given:
-        hubGet.register('/device/sysDriverByIdJson/500') { params ->
-            '{"success":false,"errorMessage":"Driver not found","deviceId":777}'
-        }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
-
-        then:
-        result.success == false
-        result.error == 'Driver not found'
-        !hubGet.calls.any { it.path == '/device/createVirtual' }
-    }
-
-    def "toolCreateDevice returns a structured error (not a thrown error) when the create body is not JSON"() {
-        given: 'a 200 carrying an HTML/login body instead of JSON'
-        hubGet.register('/device/sysDriverByIdJson/500') { params -> '<html><body>Please log in</body></html>' }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
-
-        then: 'the non-JSON body is caught and returned as the structured runtime-error shape'
-        result.success == false
-        result.outcomeUnknown == true
-        result.error.contains('lost or unreadable')
-        !hubGet.calls.any { it.path == '/device/createVirtual' }
+        failure             | reply                                                                || unknown | error
+        'a lost reply'      | null                                                                 || true    | 'connection dropped after request'
+        'a non-JSON reply'  | '<html>Proxy error</html>'                                           || true    | 'lost or unreadable'
+        'an empty reply'    | ''                                                                   || true    | 'empty reply'
+        'device id 0'       | '{"success":true,"deviceId":0}'                                      || null    | 'The hub created nothing for driver-type 500'
+        'no device id'      | '{"success":true}'                                                   || null    | 'The hub created nothing for driver-type 500'
+        'a refusal'         | '{"success":false,"deviceId":777,"errorMessage":"Driver not found"}' || null    | 'Driver not found'
     }
 
     def "toolCreateDevice surfaces a warning when the post-create read-back returns no device"() {
         given: 'create succeeds but the fullJson inspect returns nothing (info == null)'
-        hubGet.register('/device/sysDriverByIdJson/500') { params -> '{"success":true,"deviceId":777}' }
+        hubGet.register('/device/createVirtual') { params -> '{"success":true,"deviceId":777}' }
         hubGet.register('/device/fullJson/777') { params -> '' }
 
         when:
         def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
 
-        then: 'the radio-orphan-shell warning is not lost'
+        then:
         result.success == true
         result.deviceId == '777'
         result.warnings != null
-        result.warnings.any { it.contains('could not read it back to confirm type') }
+        result.warnings.any { it.contains('could not read it back') }
     }
 
     @spock.lang.Unroll
     def "via dispatch: hub_create_device succeeds (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
-        hubGet.register('/device/sysDriverByIdJson/500') { params -> '{"success":true,"deviceId":777}' }
+        hubGet.register('/device/createVirtual') { params -> '{"success":true,"deviceId":777}' }
         hubGet.register('/device/fullJson/777') { params ->
             '{"device":{"id":777,"label":"My LAN Device","name":"Generic LAN Driver","deviceTypeName":"Generic LAN Driver","virtual":false,"capabilities":["Switch"]}}'
         }
@@ -577,6 +425,27 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         inner.success == true
         inner.deviceId == '777'
         inner.deviceTypeId == '500'
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: hub_create_device reports a driver the hub cannot create from, and an unknown room (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        script.metaClass.getRooms = { -> [[id: 3L, name: 'Garage']] }
+        hubGet.register('/device/createVirtual') { params -> '{"success":true,"deviceId":0}' }
+
+        when:
+        def driver = mcpDriver.callTool('hub_create_device', [deviceTypeId: '999999999', confirm: true])
+        def room = mcpDriver.callTool('hub_create_device', [deviceTypeId: '500', room: 'Attic', confirm: true])
+
+        then:
+        [driver, room].every { it.error == null && it.result.isError == true }
+        mcpDriver.parseInner(driver).error == 'The hub created nothing for driver-type 999999999 (it returned no device id).'
+        mcpDriver.parseInner(room).error.startsWith("Room 'Attic' not found.")
+        hubGet.calls.size() == 1
 
         where:
         useGateways << [true, false]
@@ -616,54 +485,11 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    @spock.lang.Unroll
-    def "via dispatch: hub_create_device sends no create when the driver catalog #scenario"() {
-        given:
-        hubGet.register('/device/drivers') { if (catalog == null) throw new RuntimeException('timed out'); catalog }
-
-        when:
-        def response = mcpDriver.callTool('hub_create_device', [deviceTypeId: typeId, confirm: true])
-
-        then:
-        response.error == null
-        response.result.isError == true
-        def inner = mcpDriver.parseInner(response)
-        inner.success == false
-        inner.error.startsWith(error)
-        inner.error.endsWith('no device create request sent.')
-        inner.note.contains("hub_list_drivers(include='all'")
-        !hubGet.calls.any { it.path.startsWith('/device/createVirtual') || it.path.startsWith('/device/sysDriverByIdJson') }
-
-        where:
-        scenario               | catalog                                  | typeId      || error
-        'lacks the id'         | '{"drivers":[{"id":500,"type":"sys"}]}'  | '999999999' || 'Could not resolve one supported native driver type for 999999999; no device create request sent.'
-        'is unreadable'        | '<html>login</html>'                     | '500'       || 'Hub call failed reading the driver catalog ('
-        'has no drivers list'  | '{"drivers":null}'                       | '500'       || 'The native driver catalog is unavailable or invalid; no device create request sent.'
-        'read fails'           | null                                     | '500'       || 'Hub call failed reading the driver catalog ('
-    }
-
-    @spock.lang.Unroll
-    def "toolCreateDevice fails when the hub answers success without a real device id (#reply)"() {
-        given:
-        hubGet.register('/device/sysDriverByIdJson/500') { params -> reply }
-
-        when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('created nothing')
-        !hubGet.calls.any { it.path.startsWith('/device/fullJson') }
-
-        where:
-        reply << ['{"success":true,"deviceId":0}', '{"success":true}', '{"success":true,"deviceId":null}']
-    }
-
     // ============================================================
     // hub_create_device -- MQTT read and import
     // ============================================================
 
-    private static final String MQTT_SOURCES = '[{"sourceKey":"s1","alias":"Broker","brokerUri":"tcp://user:pw@10.0.0.9:1883","connected":true}]'
+    private static final String MQTT_SOURCES = '[{"sourceKey":"s1","alias":"Broker","brokerUri":"tcp://10.0.0.9:1883","connected":true}]'
 
     private List stubMqtt(Object reply) {
         hubGet.register('/device/mqttImport/sourcesJson') { params -> MQTT_SOURCES }
@@ -678,7 +504,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         return posts
     }
 
-    def "mqttRead lists the hub's connections and capabilities, without broker credentials"() {
+    def "mqttRead lists the hub's connections and capabilities"() {
         given:
         stubMqtt(null)
 
@@ -687,21 +513,9 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
         then:
         result.success == true
-        result.connections == [[sourceKey: 's1', alias: 'Broker', brokerUri: 'tcp://10.0.0.9:1883', connected: true, redacted: true]]
+        result.connections == [[sourceKey: 's1', alias: 'Broker', brokerUri: 'tcp://10.0.0.9:1883', connected: true]]
         result.capabilities*.name == ['Switch']
         result.capabilities[0].attributeDetails[0].defaultValueMappings == [on: 'ON', off: 'OFF']
-    }
-
-    def "mqttRead marks only a connection whose broker login was removed as redacted"() {
-        given:
-        stubMqtt(null)
-        hubGet.register('/device/mqttImport/sourcesJson') { params -> '[{"sourceKey":"s2","alias":"Plain","brokerUri":"tcp://10.0.0.9:1883","connected":false}]' }
-
-        when:
-        def result = script.toolCreateDevice([mqttRead: [:]])
-
-        then:
-        result.connections == [[sourceKey: 's2', alias: 'Plain', brokerUri: 'tcp://10.0.0.9:1883', connected: false]]
     }
 
     @spock.lang.Unroll
@@ -797,8 +611,6 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         [mqttImport: [type: 'zigbee', deviceId: '9'], confirm: true]                           || 'mqttImport has unknown keys: deviceId'
         [mqttImport: [type: 'ha', rootTopc: 'x'], confirm: true]                               || 'mqttImport has unknown keys: rootTopc'
         [mqttImport: [type: 'bad'], confirm: true]                                             || 'mqttImport.type must be one of'
-        [mqttImport: [type: 'ha', sourceKey: 's1'], confirm: true]                             || 'sourceIds is required'
-        [mqttImport: [type: 'zigbee', sourceKey: 's1', label: 'L'], confirm: true]             || 'needs rootTopic, capabilities'
         [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a']]]                          || 'confirm=true is required'
         [mqttImport: [type: 'ha', sourceKey: 'nope', sourceIds: ['a']], confirm: true]         || "Unknown MQTT sourceKey 'nope'"
         [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'other', relayCount: 1, label: 'L', capabilities: ['Switch']], confirm: true] || 'mqttImport has unknown keys: commandPrefix, relayCount'
@@ -809,7 +621,6 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a'], labelsBySourceId: 'a'], confirm: true]    || 'labelsBySourceId must be an object of sourceId to label text.'
         [mqttImport: 'x', confirm: true]                                                       || 'mqttImport must be an object'
         [mqttImport: [rootTopic: 't'], confirm: true]                                          || 'Set type first: ha, zigbee, tasmota, manual.'
-        [mqttImport: [type: 'zigbee', rootTopic: 't', label: 'L', capabilities: ['Switch']], confirm: true] || 'mqttImport.sourceKey is required'
         [mqttImport: [type: 'manual', sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: ['Switch'], stateMappings: 'x'], confirm: true] || 'mqttImport stateMappings must be objects.'
         [mqttRead: 'x']                                                                        || 'mqttRead must be an object'
     }
@@ -1001,23 +812,17 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    @spock.lang.Unroll
-    def "a manual MQTT edit of #scenario is refused and posts nothing"() {
+    def "a manual MQTT edit of a device outside the selection is refused and posts nothing"() {
         given:
-        def posts = stubManual([success: true, deviceId: 78], ['77', '78'])
+        def posts = stubManual([success: true, deviceId: 78])
 
         when:
-        script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: id, label: 'New'], confirm: true])
+        script.toolCreateDevice([mqttImport: [type: 'manual', deviceId: '79', label: 'New'], confirm: true])
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message.contains(error)
+        e.message.contains('Device not found: 79')
         posts.isEmpty()
-
-        where:
-        scenario                         | id   || error
-        'a device that is not an import' | '78' || 'is not a manually imported MQTT device'
-        'a device outside the selection' | '79' || 'Device not found: 79'
     }
 
     def "mqttRead of a manual device outside the selection is refused before the hub is read"() {
@@ -1034,7 +839,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a manual MQTT device the hub cannot be read for is a run-time failure, not a bad id: #reply"() {
+    def "a manual MQTT device the hub returns no definition for fails with the hub's reason: #reply"() {
         given:
         def posts = stubManual([success: true, deviceId: 78], ['77', '78'])
         hubGet.register('/device/mqttImport/manual/manualDeviceJson') { params -> reply }
@@ -1054,21 +859,8 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         reply                     || reason
         ''                        || 'empty reply'
         '[]'                      || 'unexpected reply'
-        '{"error":"DB locked"}'   || 'the hub replied: DB locked'
-    }
-
-    def "a manual MQTT device read that names no device is a bad id"() {
-        given:
-        def posts = stubManual([success: true, deviceId: 78], ['77', '78'])
-        hubGet.register('/device/mqttImport/manual/manualDeviceJson') { params -> '{}' }
-
-        when:
-        script.toolCreateDevice([mqttRead: [type: 'manual', deviceId: '78']])
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.contains('mqttRead.deviceId 78 is not a manually imported MQTT device')
-        posts.isEmpty()
+        '{}'                      || 'unexpected reply'
+        '{"error":"Manual MQTT device not found"}' || 'the hub replied: Manual MQTT device not found'
     }
 
     def "mqttImport ha does not count or select a row the hub had already imported"() {
@@ -1157,6 +949,29 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         then:
         result.success == true
         appStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['5', '41', '43']]
+    }
+
+    @spock.lang.Unroll
+    def "mqttImport sends a request without #missing to the hub and returns its refusal"() {
+        given:
+        def posts = stubMqtt([success: false, deviceId: null, error: hubError])
+
+        when:
+        def result = script.toolCreateDevice([mqttImport: request, confirm: true])
+
+        then:
+        result.success == false
+        result.error == hubError
+        result.outcomeUnknown == null
+        posts.size() == 1
+
+        where:
+        missing        | request                                                                          || hubError
+        'sourceKey'    | [type: 'zigbee', rootTopic: 't', label: 'L', capabilities: ['Switch']]           || 'sourceKey is required'
+        'rootTopic'    | [type: 'zigbee', sourceKey: 's1', label: 'L', capabilities: ['Switch']]          || 'rootTopic is required'
+        'label'        | [type: 'zigbee', sourceKey: 's1', rootTopic: 't', capabilities: ['Switch']]      || 'label is required'
+        'capabilities' | [type: 'zigbee', sourceKey: 's1', rootTopic: 't', label: 'L']                    || 'At least one capability is required'
+        'sourceIds'    | [type: 'ha', sourceKey: 's1']                                                    || 'At least one Home Assistant device must be selected'
     }
 
     def "mqttImport ha that creates nothing is a plain failure with the hub's reason"() {
@@ -1386,7 +1201,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         given:
         settingsMap.selectedDevices = [new TestDevice(id: 1)]
         appStub.updateSettingFailure = new IllegalStateException('settings locked')
-        hubGet.register('/device/sysDriverByIdJson/500') { params -> '{"success":true,"deviceId":777}' }
+        hubGet.register('/device/createVirtual') { params -> '{"success":true,"deviceId":777}' }
         hubGet.register('/device/fullJson/777') { params ->
             groovy.json.JsonOutput.toJson([device: [id: 777, name: 'Generic LAN Driver', deviceTypeName: 'Generic LAN Driver', virtual: false, capabilities: ['Switch']]])
         }

@@ -1699,8 +1699,9 @@ class ToolManageLogsSpec extends ToolSpecBase {
         !result.containsKey('deviceId')
         !result.containsKey('truncated')
 
-        and: 'relative mode is labelled and does not echo a since'
+        and: 'relative mode is labelled with its window and does not echo a since'
         result.sinceMode == 'relative'
+        result.hoursBack == 6
         !result.containsKey('since')
 
         and: 'rows are normalized to {name, value, description, date} and the out-of-window row is dropped'

@@ -8,7 +8,7 @@ import support.ToolSpecBase
 
 class ToolCommandParameterTypesSpec extends ToolSpecBase {
     @Unroll
-    def 'declared #type preserves argument #input on #path dispatch'() {
+    def 'an argument declared #type is sent as given, for the hub to convert: #input (#path)'() {
         given:
         def received = []
         if (path == 'bypass') {
@@ -28,7 +28,7 @@ class ToolCommandParameterTypesSpec extends ToolSpecBase {
             def payload = new JsonSlurper().parseText(body)
             assert payload.id == 10
             assert payload.method == 'probe'
-            assert payload.args[0].type == type
+            assert payload.args[0].type == (type ?: (expected instanceof Map ? 'JSON_OBJECT' : 'NUMBER'))
             received << payload.args[0].value
             [success: true]
         }
@@ -51,8 +51,13 @@ class ToolCommandParameterTypesSpec extends ToolSpecBase {
                 ['STRING', '{"a":1}', '{"a":1}'],
                 ['STRING', '[1,2]', '[1,2]'],
                 ['ENUM', '01', '01'],
-                ['NUMBER', '75', 75],
-                ['JSON_OBJECT', '{"a":1}', [a: 1]],
+                ['NUMBER', '75', '75'],
+                ['NUMBER', 75, 75],
+                ['number', '75', '75'],
+                ['COLOR_MAP', '{"hue":1}', '{"hue":1}'],
+                ['COLOR_MAP', [hue: 1], [hue: 1]],
+                [null, '75', 75],
+                [null, '{"a":1}', [a: 1]],
             ].collect { [path] + it }
         }
     }

@@ -7108,19 +7108,22 @@ private Map _toolCatalogIndexes() {
     def updateEntryArgs = [:]
     def installEntryArgs = [:]
     def names = [] as Set
+    def keyArgs = [] as Set
     getAllToolDefinitions().each { tool ->
         String name = tool.name as String
         names << name
         def req = tool?.inputSchema?.required
         if (req instanceof List && !req.isEmpty()) required.put(name, req.collect { it as String })
         if (!_isLegacyEngineTool(name)) argNames.put(name, ((tool?.inputSchema?.properties ?: [:]) as Map).keySet().collect { it as String })
+        // Only these two read their own `args`; every other direct tool declares it for the guide key.
+        if (tool?.inputSchema?.properties?.args == [type: 'object'] && !(name in ['hub_set_rule', 'hub_set_native_app'])) keyArgs << name
         def entryProps = tool?.inputSchema?.properties?.updates?.items?.properties
         if (entryProps instanceof Map) updateEntryArgs.put(name, entryProps.keySet().collect { it as String })
         def installProps = tool?.inputSchema?.properties?.installs?.items?.properties
         if (installProps instanceof Map) installEntryArgs.put(name, installProps.keySet().collect { it as String })
     }
     return _toolMetadataPut("catalogIndexes", [required: required, argNames: argNames, updateEntryArgs: updateEntryArgs,
-                                               installEntryArgs: installEntryArgs, names: names]) as Map
+                                               installEntryArgs: installEntryArgs, names: names, keyArgs: keyArgs]) as Map
 }
 
 def requiredParamsByTool() {
@@ -7136,7 +7139,7 @@ private boolean _isLegacyEngineTool(String name) {
 // flat mode alike (both reach executeTool), so a misspelled guard such as expectedVersion fails
 // instead of being silently dropped. A gateway takes only tool and args: it re-enters here per
 // sub-tool with the leaf's arguments, so a lock beside them would otherwise never reach the leaf.
-// A direct write tool's opaque args object is a declared property.
+// A direct write tool's opaque args object is a declared property that carries bestPracticeKey only.
 // Exempt: bestPracticeKey (every write tool takes it for the mandatory guide gate) and the server's
 // own double-underscore keys (the __reqT0 budget clock).
 def _rejectUnknownArgs(toolName, args) {
@@ -7145,6 +7148,10 @@ def _rejectUnknownArgs(toolName, args) {
     if (allowed == null || !(args instanceof Map)) return
     def unknown = (args as Map).keySet().collect { it as String }.findAll {
         !allowed.contains(it) && it != "bestPracticeKey" && !it.startsWith("__")
+    }
+    if (!unknown && args.args instanceof Map && toolName in _toolCatalogIndexes().keyArgs) {
+        def nested = args.args.keySet().collect { it as String } - 'bestPracticeKey'
+        if (nested) throw new IllegalArgumentException("args takes only bestPracticeKey (got: ${nested.sort().join(', ')}). Pass the tool's own arguments at the top level. Nothing was changed.")
     }
     if (!unknown) return
     String hint = ''
@@ -12203,13 +12210,13 @@ Only run Z-Wave radio operations when the user explicitly asks for them.
 **hub_call_destructive_ops** - IRREVERSIBLE / DISRUPTIVE, by `target`. target=zwave|zigbee|matter: reset unpairs EVERY device on that radio; a firmware flash can brick hardware if interrupted. target=network: disconnect_wifi/disconnect_ethernet drop that link (the hub may go unreachable). target=cloud: disable severs Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features until enable restores them. Backup <24h, explicit target+action+confirm=true, never power-cycle during a flash. A reset, a device firmware abort or a Zigbee firmware update that the hub does not carry out returns success:false, with the hub's answer in `response` when the hub gave one (a request the hub answers with an HTTP error has none); hub_get_radio_details shows the radio's state.
 
 **hub_delete_device** - MOST DESTRUCTIVE, NO UNDO. For ghost/orphaned devices and stale DB records. This server's own virtual devices are refused: use `hub_manage_virtual_device(action='delete')`.
-- Call with `review: true` first (no confirm; deletes nothing): it returns `warnings` (recent activity, apps using it, Z-Wave/Zigbee from the hub's controller type), `appsUsing` ([{id, label}]), `appsUsingCount`, `radio` (zwave, zigbee or null), `parentApp` ({id, label} when an app owns the device) and `blocked` (why the delete is refused whatever you pass, else null). Review needs the Write master. Show the warnings to the user.
-- A Z-Wave or Zigbee device should be excluded or reset first; deleting a paired node leaves a ghost.
+- Call with `review: true` first (no confirm; deletes nothing): it returns `warnings` (recent activity, apps using it, the radio), `appsUsing` ([{id, label}]), `appsUsingCount`, `radio` (zwave, zigbee, matter, bluetooth or null), `parentApp` ({id, label} when an app owns the device) and `blocked` (why the delete is refused whatever you pass, else null). Review needs the Write master. Show the warnings to the user.
+- Exclude a Z-Wave device first; deleting a paired node leaves a ghost. A Zigbee, Matter or Bluetooth device needs no step before: the hub removes it with the delete, as its Remove dialog does.
 - When apps use the device (this MCP server's own device selection does not count), the delete is refused, naming them, unless `acknowledgeAppsUsing: true` is also passed, once the user has approved removing it from them. The list includes apps the hub's Remove dialog leaves out, such as Easy Mobile Dashboards; a dashboard the hub made itself carries `notAddedByUser: true` and needs no acknowledgement. When not every app could be checked the tool says COULD NOT CHECK and asks for `acknowledgeAppsUsing` too. There is no override when a listed app is on Protected apps, or when the check was incomplete and any other app is on it.
-- A device that belongs to an app is deleted through that app (`deletedVia: parentApp`). It is refused when that app is on Protected apps (no override). Other devices go through the hub's force delete (`deletedVia: forceDelete`); `deleteStatus` is the hub's answer.
+- A device that belongs to an app is deleted through that app (`deletedVia: parentApp`), unless the app no longer exists. It is refused when that app is on Protected apps (no override). Other devices go through the hub's force delete (`deletedVia: forceDelete`); `deleteStatus` is the hub's answer.
 - A missing device id returns `success: false` before anything is sent. Success means the device no longer reads back and the hub reported no problem; otherwise it is `success: false` with `error` and `note`. `partial: true` means the hub removed the device from its Devices list only (a Z-Wave node stays in Z-Wave details until the radio marks it failed): do not retry. `outcomeUnknown: true` means the device could not be read back. A lost hub reply with the device gone is a success with a warning.
 - The hub deletes a device's child devices with it. `review` lists them in `childDevices`, and an app that uses one counts like an app using the device itself (its `appsUsing` row carries `childDeviceId`), for the acknowledgement and for Protected apps.
-- A Hub Mesh LINKED device (a local proxy for a peer's shared device) is UNLINKED local-only: only this hub's proxy is removed, the peer's source device is untouched. Local apps that use it need `acknowledgeAppsUsing` like any other device. An app known only from the Hub Mesh list comes back by name with a null `id` and is matched to Protected apps by that name.
+- A Hub Mesh LINKED device (a local proxy for a peer's shared device) is UNLINKED local-only: only this hub's proxy is removed, the peer's source device is untouched. Local apps that use it need `acknowledgeAppsUsing` like any other device.
 - All details logged to MCP debug logs for audit
 
 **hub_delete_room** - Devices become unassigned (not deleted). List affected devices first with hub_get_room(roomId).
@@ -13005,7 +13012,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 
         builtin_app_tools: '''## Installed-App & Native-Rule Tools
 
-Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused, and so is deleting a device a protected app uses or owns. The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
+Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused, and so is deleting a device a protected app uses or owns (this server's own use of a device does not count). The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
 
 Tools use the universal Read/Write masters and per-client grants. Native document reads use read access; document writes and all native form operations require write access, confirm=true and a recent hub backup.
 

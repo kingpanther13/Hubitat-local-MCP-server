@@ -4132,6 +4132,10 @@ class TestRunner:
             # Data values alone on a disabled device would never land, so they are refused before any write.
             self._expect_tool_refusal("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {"whileDisabled": "1"}}},
                                       "data values never land on a disabled device")
+            # The hub answers success for a command to a disabled device and runs nothing.
+            for args in ({"deviceId": dev_id, "command": "on"}, {"commands": [{"deviceId": dev_id, "command": "on"}]}):
+                off_line = self.client.call_tool_failure("hub_call_device_command", args)
+                assert "is disabled, so the hub would not run the command; nothing was sent." in str(off_line), off_line
             re_enabled = self.client.call_tool("hub_update_device", {
                 "deviceId": dev_id, "fields": {"enabled": True, "dataValues": {"afterEnable": "1"}}})
             assert re_enabled.get("success") is True and not re_enabled.get("errors"), \
@@ -5167,14 +5171,21 @@ class TestRunner:
             raise AssertionError("hub_create_device created a device without confirm")
         except (McpToolError, McpError):
             pass
-        # A driver-type id the catalog does not list is refused before any create request.
+        # The hub answers an unknown driver type with device id 0 and creates nothing.
+        no_driver = self.client.call_tool_failure("hub_manage_devices", {
+            "tool": "hub_create_device", "args": {"deviceTypeId": "999999999", "label": f"{PREFIX}NeverCreated", "confirm": True}})
+        assert "The hub created nothing for driver-type 999999999" in str(no_driver.get("error")), no_driver
+        # The hub would create the device without a room it does not know, so that is refused first.
         self._expect_tool_refusal("hub_manage_devices", {
-            "tool": "hub_create_device", "args": {"deviceTypeId": "999999999", "label": f"{PREFIX}NeverCreated", "confirm": True}},
-            "Could not resolve one supported native driver type for 999999999; no device create request sent.")
+            "tool": "hub_create_device", "args": {"deviceTypeId": type_id, "label": f"{PREFIX}NeverCreated",
+                                                  "room": f"{PREFIX}NoSuchRoom", "confirm": True}},
+            f"Room '{PREFIX}NoSuchRoom' not found")
+        rooms = self.client.call_tool("hub_read_rooms", {"tool": "hub_list_rooms", "args": {}}).get("rooms") or []
+        room = str(rooms[0].get("name")) if rooms else None
         count_before = self.client.call_tool("hub_get_info", {}).get("mcpDeviceCount")
         created = self.client.call_tool("hub_manage_devices", {
             "tool": "hub_create_device",
-            "args": {"deviceTypeId": type_id, "label": f"{PREFIX}FromDriver", "confirm": True},
+            "args": {"deviceTypeId": type_id, "label": f"{PREFIX}FromDriver", "confirm": True, **({"room": room} if room else {})},
         })
         assert created.get("success") is True, f"create from driver failed: {created}"
         new_id = str(created.get("deviceId") or "")
@@ -5190,14 +5201,12 @@ class TestRunner:
             assert isinstance(got, dict) and str(got.get("id")) == new_id, \
                 f"the device tools do not reach the created device {new_id}: {str(got)[:300]}"
 
-            # The label rides the native create (or, for a built-in driver, one Device Info save after it).
-            # The envelope reports `label` as the APPLIED label, so a requested label reading back means
-            # the leg worked, and a label warning is the tool's own admission that it did not.
+            # The label and room ride the native create; the envelope reports both as the hub stored them.
             assert created.get("label") == f"{PREFIX}FromDriver", (
                 f"hub_create_device did not apply the requested label: label={created.get('label')!r} "
                 f"warnings={created.get('warnings')!r}")
-            assert not [w for w in (created.get("warnings") or []) if "label" in str(w).lower()], \
-                f"hub_create_device warned about the label: {created.get('warnings')!r}"
+            assert created.get("room") == room and not created.get("warnings"), \
+                f"hub_create_device did not put the device in room {room!r} cleanly: {created}"
 
             # review returns the delete warnings and deletes nothing; the delete is then proved by
             # the device being gone, and a second delete says the id does not exist.
@@ -5333,14 +5342,12 @@ def updated() {}
             ({"mqttRead": {"type": "ha"}}, "both type and sourceKey"),
             ({"mqttRead": {"type": "bad", "sourceKey": bogus}}, "mqttRead.type must be one of"),
             ({"mqttRead": {"type": "ha", "deviceId": "1"}}, "mqttRead.deviceId goes with type manual only"),
-            ({"mqttRead": {"type": "manual", "deviceId": self.get_test_switch_id()}}, "is not a manually imported MQTT device"),
+            ({"mqttRead": {"type": "manual", "deviceId": self.get_test_switch_id()}}, "Could not read MQTT device"),
             ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(), "label": "x"}, "confirm": True},
-             "is not a manually imported MQTT device"),
+             "nothing was changed"),
             ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(),
                              "commandPayloads": {"on": "***redacted (access token)***"}}, "confirm": True},
              "mqttImport contains a redaction marker"),
-            ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "label": "x"}, "confirm": True},
-             "needs rootTopic, capabilities"),
             ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": "c",
                              "relayCount": 1, "label": "x", "capabilities": ["Switch"]}, "confirm": True},
              "mqttImport has unknown keys: commandPrefix, relayCount"),
@@ -5354,7 +5361,6 @@ def updated() {}
             ({"mqttImport": "x", "confirm": True}, "mqttImport must be an object"),
             ({"mqttImport": {"type": "bad", "sourceKey": bogus}, "confirm": True}, "mqttImport.type must be one of"),
             ({"mqttImport": {"rootTopic": "x"}, "confirm": True}, "Set type first"),
-            ({"mqttImport": {"type": "ha", "sourceKey": bogus}, "confirm": True}, "mqttImport.sourceIds is required"),
             ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": "x"}, "confirm": True},
              "labelsBySourceId must be an object"),
             ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": {"x": 5}}, "confirm": True},
@@ -5362,7 +5368,7 @@ def updated() {}
             ({"mqttImport": {"type": "manual", "sourceKey": bogus, "rootTopic": "t", "label": "x", "capabilities": ["Switch"],
                              "stateMappings": "x"}, "confirm": True}, "mqttImport stateMappings must be objects"),
             ({"mqttImport": {"type": "zigbee", "rootTopic": "t", "label": "x", "capabilities": ["Switch"]}, "confirm": True},
-             "mqttImport.sourceKey is required"),
+             "sourceKey is required"),
             ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(), "label": "x"}},
              "confirm=true is required to change an MQTT device"),
             ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "rootTopic": ["t"], "label": "x", "capabilities": ["Switch"]},
@@ -5438,6 +5444,10 @@ def updated() {}
         for bad, needle in (({"deviceLabel": "   "}, "deviceLabel must be a non-blank string"),
                             ({"deviceNetworkId": 12345}, "deviceNetworkId must be a non-blank string (got: 12345 (number))")):
             self._expect_tool_refusal("hub_manage_virtual_device", {**base, "deviceType": "Virtual Switch", **bad}, needle)
+        # `args` only carries the guide key, so anything else in it is refused, never dropped.
+        self._expect_tool_refusal("hub_manage_virtual_device", {
+            **base, "deviceType": "Virtual Switch", "args": {"deviceNetworkId": f"{PREFIX}nested"}},
+            "args takes only bestPracticeKey (got: deviceNetworkId)")
         self._expect_tool_refusal("hub_manage_virtual_device", base, "Either deviceType or customDriver is required")
 
     @test("virtual_device_lifecycle")

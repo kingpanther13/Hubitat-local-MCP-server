@@ -174,8 +174,7 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
 
     def 'created native device keeps its ID without accepting another devices readback'() {
         given:
-        hubGet.register('/device/drivers') { '{"drivers":[{"id":500,"type":"sys","name":"Fixture Driver"}]}' }
-        hubGet.register('/device/sysDriverByIdJson/500') { '{"success":true,"deviceId":10}' }
+        hubGet.register('/device/createVirtual') { '{"success":true,"deviceId":10}' }
         model.device.id = 11
 
         when:
