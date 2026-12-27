@@ -139,7 +139,7 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
         result.success == false
         result.partial == true
         result.importedAppIds == [1216, 1215]
-        result.stagedDisabled == [1216, 1215] - refused
+        result.stagedDisabled == [1216, 1215].findAll { it != refused }
         (result.stageFailures ?: [])*.appId == (refused ? [refused] : [])
         result.error.contains('none of them under parent 40')
         result.error.contains(refused ? "app(s) ${refused} are still ENABLED" : 'all of them are disabled')
