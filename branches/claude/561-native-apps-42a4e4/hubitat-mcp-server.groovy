@@ -20983,21 +20983,29 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
         _requireUnprotectedAppMutation(savedId, "restore settings for")
         if (snapshot.roomConfig instanceof Map) {
-            String rest = "If the room, a saved device or a saved setting no longer exists, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
+            String rest = "If the room, a saved device or a saved setting no longer exists, or the hub does not accept a saved value, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
             Map back
+            String room = snapshot.roomConfig.roomId?.toString()
+            Map unfinished = atomicState.unfinishedRoomRestores?.get(room) as Map
+            if (unfinished?.file != fileName) unfinished = null
             try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true]) }
             catch (IllegalArgumentException refused) {
                 throw new IllegalArgumentException("${refused.message} ${rest}".toString())
             }
             Map out = [type: "rm-rule", originalRuleId: savedId, backupFile: fileName, restoredVia: "roomConfig"] + back
             def liveId = back.config?.appId
-            boolean made = liveId != null && !back.containsKey('previousConfig')
+            boolean ours = !back.containsKey('previousConfig') || unfinished != null && (unfinished.appId == null || liveId == null || unfinished.appId.toString() == liveId.toString())
+            boolean made = liveId != null && ours
             if (liveId != null) out.putAll([ruleId: liveId, recreated: made])
             if (back.success != true) out.note = "If the hub did not answer or was busy, wait a minute and repeat hub_restore_backup with the same backupKey; it makes no second app for the room. ${rest}".toString()
             if (made && back.success) _rmDisableRestored(out, snapshot, "")
+            else if (snapshot.configJson?.app?.disabled == true && !back.success && back.partial && ours) {
+                out.note = "${out.note} The app was disabled when it was backed up. A repeat that succeeds disables it again; if you send the settings with operation:'config' instead, disable it with hub_set_app_disabled.".toString()
+            }
             else if (snapshot.configJson?.app?.disabled == true && liveId?.toString() != savedId.toString() && (back.success || back.partial)) {
                 out.note = "${out.note ? out.note + ' ' : ''}The app was disabled when it was backed up, and this restore did not disable the room's app: use hub_set_app_disabled if it should not run.".toString()
             }
+            if (!out.success && out.partial && ours) atomicState.unfinishedRoomRestores = (atomicState.unfinishedRoomRestores ?: [:]) + [(room): [file: fileName, appId: liveId ?: unfinished?.appId]]
             return out
         }
         def exists = true
@@ -21897,6 +21905,8 @@ def toolSetAppDisabled(args) {
     }
     if (observed == disable) {
         mcpLog("info", "hub-admin", "Set installed app ${appId} disabled=${disable}")
+        Map open = atomicState.unfinishedRoomRestores as Map
+        if (open?.any { it.value.appId?.toString() == appId.toString() }) atomicState.unfinishedRoomRestores = open.findAll { it.value.appId?.toString() != appId.toString() }
         return [success: true, appId: appId, disabled: disable, message: "App ${appId} disabled flag is now ${disable}."]
     }
     if (observed == null) {
@@ -24579,10 +24589,18 @@ private Map _naSetType(Long id, Long typeId) {
         if (record.id?.toString() != id.toString()) throw new IllegalArgumentException('appId must identify an installed app')
         if (record.user != true) throw new IllegalArgumentException("App ${id} is a built-in app (${record.type}); only a user app can change its type. Nothing was changed.".toString())
         base.previousType = record.type
-        List oldTypes = pending ? rows.findAll { !already && it.name?.toString() == record.type?.toString() && it.id?.toString() != typeId.toString() } :
-            rows.findAll { type -> type.usedBy?.any { it.id?.toString() == id.toString() } }
+        List oldTypes = already ? [] : rows.findAll { it.name?.toString() == record.type?.toString() && it.id?.toString() != typeId.toString() }
+        if (oldTypes.size() > 1) {
+            String running = null
+            try { running = _naJson("/installedapp/configure/json/${id}").app?.appTypeId?.toString() }
+            catch (Exception unread) { mcpLog('warn', 'rm-native', "hub_set_native_app set_type: the page of app ${id} could not be read to tell its old type's id: ${unread.message}") }
+            oldTypes = oldTypes.findAll { it.id?.toString() == running }
+        }
         if (oldTypes.size() == 1) base.previousTypeId = oldTypes[0].id
-        if (already) return base + [success: true, type: record.type, changed: false, note: "App ${id} already has this type; nothing was changed.".toString()]
+        Map last = atomicState.lastAppTypeChange as Map
+        boolean moved = pending && last?.appId?.toString() == id.toString() && last.typeId?.toString() == typeId.toString()
+        if (moved) base.putAll([previousType: last.previousType, previousTypeId: last.previousTypeId])
+        if (already) return base + [success: true, type: record.type, changed: false, note: "App ${id} already has this type; nothing was changed.${moved ? ' An earlier set_type call moved it from previousType.' : ''}".toString()]
         if (!pending) {
             String answer = null
             String failed = null
@@ -24599,6 +24617,7 @@ private Map _naSetType(Long id, Long typeId) {
                     mayBeStored = true
                 }
             }
+            if (mayBeStored || answer == 'done') atomicState.lastAppTypeChange = [appId: id, typeId: typeId, previousType: base.previousType, previousTypeId: base.previousTypeId]
             if (mayBeStored) return base + [partial: true, error: "The hub gave no usable answer to the type change${failed || answer ? ": ${failed ?: answer.take(200)}" : ''}".toString(),
                 note: "The new type may be stored without being in effect. Call set_type again with the same arguments: it finishes a stored change.${guide}".toString()]
             if (answer != 'done') return base + [error: "The hub refused the type change: ${answer ? answer.take(200) : 'it gave no reason'}".toString(),
@@ -24781,6 +24800,8 @@ Map _naRoomConfig(Object roomId, Map config) {
         List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : _naPlainValue(after.get(key)) != _naPlainValue(config.get(key)) || !after.containsKey(key) }
         String said = replies ? "The save returned: ${replies.join('; ')}.".toString() : null
         Map result = base + [configApplied: sent - lost, config: after]
+        Map open = atomicState.unfinishedRoomRestores as Map
+        if (!lost && open?.containsKey(room)) atomicState.unfinishedRoomRestores = open.findAll { it.key != room }
         if (!lost) return result + [success: true] + (said ? [note: "${said} The config read back holds everything sent, so the change landed.".toString()] : [:])
         String missed = unknown ? "${unknown} Turning Room Occupancy Lighting off again failed, so it is on in room ${room} with its default settings." :
             unanswered ? "The room does not show ${lost.join(', ')} yet, and the hub may still be storing it." : "The hub did not store ${lost.join(', ')}."
