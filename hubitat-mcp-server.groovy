@@ -3290,8 +3290,10 @@ private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refu
 private boolean _mrtrAppliedSome(rec) {
     if (!(rec instanceof Map) || ((rec.rounds ?: 0) as Integer) < 1) return false
     Map agg = rec.aggregate instanceof Map ? rec.aggregate as Map : [:]
-    List items = ["results", "installs", "updates"].findAll { agg[it] instanceof List }.collectMany { agg[it] as List }
-    return agg.kind == null ? true : items.any { it instanceof Map && it.success == true }
+    // Only these kinds keep an item list; any other committed slice (a clone's new app) changed the hub.
+    String k = agg.kind?.toString()
+    String field = (k == "call_rule" || k == "device_commands") ? "results" : k == "driver_installs" ? "installs" : k == "driver_updates" ? "updates" : null
+    return field == null ? true : (agg[field] instanceof List && (agg[field] as List).any { it instanceof Map && it.success == true })
 }
 
 private void _mrtrAttachLedger(Map failure, Map rec, boolean refused = false) {
