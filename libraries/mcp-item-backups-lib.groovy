@@ -371,7 +371,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
                     if (undoBytes == null || _mrtrSha256(new String(undoBytes, "UTF-8")) != undoSourceHash) {
                         throw new IllegalStateException("Pre-restore backup upload could not be verified by reading the file back")
                     }
-                    heldUndo = _holdEarlierUndo(preRestoreBackupKey, args.backupKey.toString())
+                    heldUndo = _holdEarlierUndo(preRestoreBackupKey, args.backupKey.toString(), undoSourceHash)
                 } catch (Exception verificationError) {
                     try { deleteHubFile(preRestoreFileName) }
                     catch (Exception cleanupError) { mcpLog("error", "hub-admin", "Unverified undo file '${preRestoreFileName}' could not be removed: ${cleanupError.message}") }
@@ -524,12 +524,15 @@ private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, und
 // A new undo copy takes the key of the one an earlier restore made. That one stays under a second key until the
 // save is answered, because a refused save replaces nothing and leaves it the only useful undo.
 // Its size counts as 0 meanwhile, so holding it cannot evict another backup.
-private Map _holdEarlierUndo(String undoKey, String backupKey) {
+// An undo copy that already equals the live source came from an unanswered restore that did not land: the copy that
+// restore kept is still the one to hold.
+private Map _holdEarlierUndo(String undoKey, String backupKey, String liveHash) {
     return { wrapped ->
         def earlier = _itemBackupManifest().get(undoKey)
-        if (!(earlier instanceof Map) || earlier.deletePending) return null
         String key = undoKey + "_earlier"
         if (key == backupKey) key += "_undo"
+        if (earlier?.sourceHash == liveHash) earlier = _itemBackupManifest().get(key) ?: earlier
+        if (!(earlier instanceof Map) || earlier.deletePending) return null
         _publishItemBackup(key, earlier + [sizeBytes: 0], [backupKey, undoKey])
         return [key: key, entry: earlier, undoKey: undoKey, backupKey: backupKey]
     }.call(null)

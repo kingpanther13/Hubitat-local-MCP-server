@@ -4126,6 +4126,41 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         'no answer'       | { throw new SocketTimeoutException('Read timed out') } | 'kept too' || 'current source on hub' | 'earlier undo'
     }
 
+    @spock.lang.Unroll
+    def "retrying an unanswered restore that did not land keeps the earlier undo copy when the retry gets #label"() {
+        given: 'an undo from an earlier restore, and a first restore with no answer that changed nothing'
+        enableWrite()
+        backupIndex = [
+            app_99: [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50],
+            prerestore_app_99: [type: 'app', id: '99', fileName: 'mcp-prerestore-app-99.groovy', version: 3, timestamp: 1_233_000_000_000L, sourceLength: 13]
+        ]
+        def files = ['mcp-backup-app-99.groovy': 'old source v4'.getBytes('UTF-8'), 'mcp-prerestore-app-99.groovy': 'earlier undo'.getBytes('UTF-8')]
+        script.metaClass.downloadHubFile = { String name -> files.get(name) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        script.metaClass.deleteHubFile = { String name -> files.remove(name) }
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "current source on hub"}' }
+        def replies = [{ throw new SocketTimeoutException('Read timed out') }, retryReply]
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> replies.remove(0).call() }
+        def contentOf = { key -> backupIndex.get(key) ? new String(files.get(backupIndex.get(key).fileName.toString()), 'UTF-8') : null }
+
+        when:
+        script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+        script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then: 'the retry holds the older copy, not its own duplicate of the live source'
+        replies.isEmpty()
+        contentOf('prerestore_app_99') == undo
+        contentOf('prerestore_app_99_earlier') == earlier
+        backupIndex.values()*.fileName.toSet() == files.keySet()
+        backupIndex.values().every { it.sizeBytes != 0 }
+
+        where:
+        label             | retryReply                                             || undo                    | earlier
+        'success'         | { [success: true, id: 99] }                            || 'current source on hub' | null
+        'a compile error' | { [success: false, message: 'boom on line 1'] }        || 'earlier undo'          | null
+        'no answer'       | { throw new SocketTimeoutException('Read timed out') } || 'current source on hub' | 'earlier undo'
+    }
+
     def "a source restore over matching live source with no undo copy that times out is unknown, with no undo key"() {
         given: 'the live source already matches the backup and no pre-restore undo is recorded'
         enableWrite()
