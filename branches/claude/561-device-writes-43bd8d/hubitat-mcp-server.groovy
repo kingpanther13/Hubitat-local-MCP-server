@@ -11139,7 +11139,7 @@ private Map _installedAppHierarchy() {
         return null
     }
 }
-private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
+private Map _deviceDependents(String deviceId, Map fj, dependentsCursor, Map shared = [:]) {
     def out = [:]
     def pageRows = fj?.appsUsing
     if (pageRows != null && !(pageRows instanceof List)) {
@@ -11169,7 +11169,8 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
     if (platformApps == null) out.platformLookup = 'unavailable'
     def extra = (platformApps ?: []).findAll { !seen.contains(it.id?.toString()) }
     if (extra) {
-        def hierarchy = _installedAppHierarchy()
+        if (!shared.containsKey('hierarchy')) shared.put('hierarchy', _installedAppHierarchy())
+        def hierarchy = shared.get('hierarchy')
         if (hierarchy == null) out.appListLookup = 'unavailable'
         extra.each { a ->
             def row = a + [source: 'platform']
@@ -11201,7 +11202,8 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
 }
 private Map _deleteDependents(String deviceId, Map fullJson) {
     return { wrapped ->
-        Map out = _deviceDependents(deviceId, fullJson, null)
+        Map shared = [:]
+        Map out = _deviceDependents(deviceId, fullJson, null, shared)
         out.children = []
         out.childrenUnread = []
         def seen = [deviceId]
@@ -11217,7 +11219,7 @@ private Map _deleteDependents(String deviceId, Map fullJson) {
                 if (read.missing) return
                 out.children << [id: childId, label: stripAppConfigHtml(child.label ?: child.name)]
                 if (!read.json) { out.childrenUnread << childId; return }
-                def its = _deviceDependents(childId, read.json, null)
+                def its = _deviceDependents(childId, read.json, null, shared)
                 if (its.platformLookup || its.appsUsingError) out.childrenUnread << childId
                 def added = its.appsUsing.findAll { a -> !out.appsUsing.any { it.id?.toString() == a.id?.toString() } }
                 out.appsUsing += added.collect { it + [childDeviceId: childId] }
@@ -11464,6 +11466,10 @@ def toolSendCommand(deviceId, command, parameters, waitFor = null, commands = nu
                 note: "The native device metadata could not be read; no command was sent. Verify the device exists and retry."]
     }
     def deviceLabel = _bypassDeviceLabel(fullJson, deviceId)
+    if (_deviceFlag(fullJson.device.disabled)) {
+        return [success: false, deviceId: deviceId, device: deviceLabel, error: "Device ${deviceLabel} is disabled, so the hub would not run the command; nothing was sent.",
+                note: "Enable it first with hub_update_device(fields={enabled: true}) if the user wants that."]
+    }
     def supportedCommands = _fullJsonCommandNames(fullJson)
     if (!supportedCommands?.contains(command)) {
         throw new IllegalArgumentException("Device ${deviceLabel} does not support command: ${command}. Available: ${supportedCommands}")
@@ -11746,7 +11752,6 @@ private List _commandParamTypes(cmdDef) {
     return []
 }
 private String _inferRunMethodArgType(v) {
-    if (v instanceof Map || v instanceof List) return "JSON_OBJECT"
     if (v instanceof Number) return "NUMBER"
     return "STRING"
 }
@@ -11796,12 +11801,9 @@ def normalizeCommandParams(params, List declaredTypes = []) {
             def parsed = new groovy.json.JsonSlurper().parseText(s)
             if (parsed instanceof List) return convertParamElements(parsed, declaredTypes)
         } catch (Exception ignored) {}
-        if (declaredTypes[0]?.toString()?.toUpperCase() in ['STRING', 'ENUM']) {
-            if (s.startsWith('["') && s.endsWith('"]')) {
-                return convertParamElements(s.substring(2, s.length() - 2).split('","').toList(), declaredTypes)
-            }
-            return convertParamElements([s], declaredTypes)
-        }
+        if (!(s.startsWith('["') && s.endsWith('"]'))) return convertParamElements([s], declaredTypes)
+        String text = s.substring(2, s.length() - 2)
+        return convertParamElements(declaredTypes.size() == 1 ? [text] : text.split('","').toList(), declaredTypes)
     }
     def firstBrace = s.indexOf("{")
     def lastBrace = s.lastIndexOf("}")
@@ -11821,22 +11823,15 @@ def normalizeCommandParams(params, List declaredTypes = []) {
 }
 def convertParamElements(List params, List declaredTypes = []) {
     return params.withIndex().collect { param, index ->
-        if (param == null) return param
-        def declaredType = index < declaredTypes.size() ? declaredTypes[index]?.toString()?.toUpperCase() : null
-        if (declaredType in ['STRING', 'ENUM'] && param instanceof CharSequence) return param.toString()
-        if (param instanceof Map || param instanceof List) return param
+        if (param instanceof Map || param instanceof List) return groovy.json.JsonOutput.toJson(param)
+        if (!(param instanceof CharSequence)) return param
         def s = param.toString()
+        if ((index < declaredTypes.size() && declaredTypes[index]) || !s.isNumber()) return s
         try {
-            if (s.isNumber()) {
-                return s.contains(".") ? s.toDouble() : s.toInteger()
-            }
-        } catch (Exception e) {}
-        if ((s.startsWith("{") || s.startsWith("[")) && s.length() > 1) {
-            try {
-                return new groovy.json.JsonSlurper().parseText(s)
-            } catch (Exception e) {}
+            return s.contains(".") ? s.toDouble() : s.toInteger()
+        } catch (NumberFormatException e) {
+            return s
         }
-        return param
     }
 }
 def toolGetDeviceEvents(deviceId, limit) {
@@ -12840,7 +12835,7 @@ def toolCreateDevice(args) {
             throw new IllegalArgumentException(
                 "Provide EITHER deviceTypeId (driver-based create) OR meshSourceHubId + meshSourceDeviceId (Hub Mesh link) -- not both.")
         }
-        def createOnly = ["label"].findAll { args.get(it) != null && args.get(it).toString().trim() != "" }
+        def createOnly = ["label", "room"].findAll { args.get(it) != null && args.get(it).toString().trim() != "" }
         if (createOnly) {
             throw new IllegalArgumentException(
                 "${createOnly.join(', ')} cannot be set when linking a Hub Mesh device -- a linked proxy mirrors the peer's source device. Drop it and pass only meshSourceHubId + meshSourceDeviceId.")
@@ -12857,31 +12852,14 @@ def toolCreateDevice(args) {
         throw new IllegalArgumentException("deviceTypeId is required -- the driver-type id from hub_list_drivers(include='all') (the 'id' field). To link a device shared by a peer hub instead, pass meshSourceHubId + meshSourceDeviceId.")
     }
     typeId = typeId.toString().trim()
-    String driverType
-    try {
-        def catalogText = hubInternalGet('/device/drivers')
-        def catalog = catalogText ? new groovy.json.JsonSlurper().parseText(catalogText) : null
-        if (!(catalog instanceof Map) || !(catalog.drivers instanceof List)) {
-            return [success: false, error: 'The native driver catalog is unavailable or invalid; no device create request sent.',
-                    note: "Verify the deviceTypeId via hub_list_drivers(include='all', nameFilter='<driver name>')."]
-        }
-        def matches = catalog.drivers.findAll { row -> row instanceof Map && row.id?.toString() == typeId }
-        if (matches.size() != 1 || !(matches[0].type in ['sys', 'usr'])) {
-            return [success: false, error: "Could not resolve one supported native driver type for ${typeId}; no device create request sent.",
-                    note: "Verify the deviceTypeId via hub_list_drivers(include='all', nameFilter='<driver name>')."]
-        }
-        driverType = matches[0].type.toString()
-    } catch (Exception e) {
-        mcpLogError("device", "hub_create_device: driver catalog read failed", e)
-        return [success: false, error: "Hub call failed reading the driver catalog (${e.message}); no device create request sent.",
-                note: "Retry. hub_list_drivers(include='all') reads the same catalog; if that fails too, check the hub."]
-    }
-    String wantLabel = args?.label != null && args.label.toString().trim() ? args.label.toString() : null
+    String wantLabel = args.label?.toString()?.trim() ?: null
+    String wantRoom = args.room?.toString()?.trim() ? _resolveDeviceRoom(args.room.toString().trim()).name : null
+    Map query = [deviceTypeId: typeId]
+    if (wantLabel) query.deviceLabel = wantLabel
+    if (wantRoom) query.room = wantRoom
     def resp
     try {
-        def respText = driverType == 'usr'
-            ? hubInternalGet('/device/createVirtual', [deviceTypeId: typeId] + (wantLabel ? [deviceLabel: wantLabel] : [:]), 30)
-            : hubInternalGet("/device/sysDriverByIdJson/${java.net.URLEncoder.encode(typeId, 'UTF-8')}", null, 30)
+        def respText = hubInternalGet('/device/createVirtual', query, 30)
         resp = respText ? new groovy.json.JsonSlurper().parseText(respText) : null
         if (!(resp instanceof Map)) throw new IllegalStateException('empty reply')
     } catch (Exception e) {
@@ -12889,9 +12867,8 @@ def toolCreateDevice(args) {
         return [success: false, error: "The hub's reply to creating a device from driver-type ${typeId} was lost or unreadable (${e.message}); whether a device was created is unknown.",
                 outcomeUnknown: true, note: "Check with hub_list_devices(scope='all') before retrying, so a second device is not created."]
     }
-    if (resp?.deviceId != null && resp?.success == null) resp.put("success", true)
-    if (resp?.success != true || !_isCreatedDeviceId(resp?.deviceId)) {
-        return [success: false, error: resp?.errorMessage ?: "The hub created nothing for driver-type ${typeId} (it returned no device id).",
+    if (resp.success == false || !_isCreatedDeviceId(resp.deviceId)) {
+        return [success: false, error: resp.errorMessage ?: "The hub created nothing for driver-type ${typeId} (it returned no device id).",
                 note: "Check the driver: verify the deviceTypeId via hub_list_drivers(include='all', nameFilter='<driver name>') and that the driver compiles."]
     }
     def newId = resp.deviceId.toString()
@@ -12900,50 +12877,31 @@ def toolCreateDevice(args) {
     try {
         info = _fetchDeviceFullJson(newId)?.device
     } catch (Exception e) {
-        mcpLog("warn", "device", "hub_create_device: could not read back device ${newId} to confirm type: ${e.message}")
+        mcpLog("warn", "device", "hub_create_device: could not read back device ${newId}: ${e.message}")
     }
     if (info == null) {
-        warnings << "Created device ${newId} but could not read it back to confirm type -- if this is a radio driver it may be a non-functional orphan shell; verify with hub_get_device."
-    }
-    def appliedLabel = wantLabel != null && info?.label?.toString() == wantLabel ? wantLabel : null
-    if (wantLabel != null && appliedLabel == null) {
-        def fresh = _fetchDeviceFullJson(newId)
-        String error = null
-        try {
-            if (!(fresh?.device instanceof Map)) error = 'the new device could not be read'
-            else {
-                _requireCompleteDeviceFormSource(fresh, newId)
-                error = _saveDeviceInfoForm(fresh, [label: wantLabel])
-            }
-        } catch (IllegalArgumentException e) {
-            error = e.message
-        }
-        if (error == null && _fetchDeviceFullJson(newId)?.device?.label?.toString() == wantLabel) appliedLabel = wantLabel
-        else {
-            warnings << "Device created but label '${wantLabel}' could not be applied (${error ?: 'the label did not read back'}). Set it with hub_update_device(fields={label:...})."
-            mcpLog("warn", "device", "hub_create_device: label not applied to ${newId}: ${error ?: 'no read-back match'}")
-        }
-    }
-    def readable = (info?.deviceTypeReadableType ?: "").toString().toLowerCase()
-    def ctype = (info?.controllerType ?: "").toString().toUpperCase()
-    if (ctype in ["ZWV", "ZGB"] || readable.contains("z-wave") || readable.contains("zwave") || readable.contains("zigbee") || readable.contains("matter")) {
-        warnings << "This is a radio-type driver. Creating it here makes a non-functional orphan shell (no paired node). Add real Z-Wave/Zigbee/Matter devices by PAIRING (hub_call_zwave / hub_call_zigbee / hub_call_matter), then delete this shell with hub_delete_device."
+        def asked = [wantLabel ? "label '${wantLabel}'" : null, wantRoom ? "room '${wantRoom}'" : null].findAll()
+        warnings << "Created device ${newId} but could not read it back${asked ? ", so ${asked.join(' and ')} ${asked.size() == 1 ? 'is' : 'are'} not confirmed" : ''}; check it with hub_get_device."
+    } else {
+        if (wantLabel && info.label?.toString() != wantLabel) warnings << "The hub did not apply label '${wantLabel}'. Set it with hub_update_device(fields={label: ...})."
+        if (wantRoom && info.roomName?.toString() != wantRoom) warnings << "The hub did not put the device in room '${wantRoom}'. Set it with hub_update_device(fields={room: ...})."
     }
     def selectWarning = _selectCreatedDevice(newId)
     if (selectWarning) warnings << selectWarning
-    mcpLog("info", "device", "hub_create_device: created device ${newId} from driver-type ${typeId}${appliedLabel ? " labeled '${appliedLabel}'" : ''}")
+    mcpLog("info", "device", "hub_create_device: created device ${newId} from driver-type ${typeId}")
     return [
         success: true,
         deviceId: newId,
-        label: appliedLabel ?: info?.label,
+        label: info?.label,
+        room: info?.roomName,
         name: info?.displayName ?: info?.name,
         deviceTypeId: typeId,
         deviceTypeName: info?.deviceTypeName,
         virtual: info?.virtual,
         capabilities: info?.capabilities,
         warnings: warnings ?: null,
-        message: "Created device ${newId} from driver-type ${typeId}${appliedLabel ? " labeled '${appliedLabel}'" : ''}." + (warnings ? " WARNING: see warnings." : ""),
-        note: "Set its room, preferences and other fields with hub_update_device, or delete it with hub_delete_device."
+        message: "Created device ${newId} from driver-type ${typeId}." + (warnings ? " WARNING: see warnings." : ""),
+        note: "Set its preferences and other fields with hub_update_device, or delete it with hub_delete_device."
     ]
 }
 private boolean _isCreatedDeviceId(id) {
@@ -12952,7 +12910,7 @@ private boolean _isCreatedDeviceId(id) {
 }
 def _isDeviceReadShapedCall(toolName, args) {
     return args instanceof Map && toolName == 'hub_create_device' && args.mqttRead != null &&
-        args.mqttImport == null && args.confirm == null && args.deviceTypeId == null && args.label == null &&
+        args.mqttImport == null && args.confirm == null && args.deviceTypeId == null && args.label == null && args.room == null &&
         args.meshSourceHubId == null && args.meshSourceDeviceId == null
 }
 private Map _mqttImportFields() {
@@ -12978,7 +12936,7 @@ private List _mqttSources(String sourceKey) {
     }
     return sources
 }
-private Map _mqttManualDevice(Object id, String argName) {
+private Map _mqttManualDevice(Object id) {
     String deviceId = id.toString().trim()
     _requireDeviceToolAccess(deviceId)
     def d
@@ -12988,17 +12946,14 @@ private Map _mqttManualDevice(Object id, String argName) {
         throw new IllegalStateException("Could not read MQTT device ${deviceId} (${e.message})")
     }
     if (d instanceof Map && d.deviceId?.toString() == deviceId) return d
-    if (d instanceof Map && (d.error == null || d.error == 'Manual MQTT device not found')) {
-        throw new IllegalArgumentException("${argName} ${deviceId} is not a manually imported MQTT device. Nothing was changed.")
-    }
-    throw new IllegalStateException("Could not read MQTT device ${deviceId} (${d instanceof Map ? "the hub replied: ${d.error}" : d == null ? 'empty reply' : 'unexpected reply'})")
+    throw new IllegalStateException("Could not read MQTT device ${deviceId} (${d instanceof Map && d.error ? "the hub replied: ${d.error}" : d == null ? 'empty reply' : 'unexpected reply'})")
 }
 private Map _createDeviceMqtt(Map args) {
     return { wrapped ->
         if (args.mqttRead != null && args.mqttImport != null) {
             throw new IllegalArgumentException("Pass mqttRead (list connections and detected devices) or mqttImport (create devices), not both.")
         }
-        def others = ['deviceTypeId', 'label', 'meshSourceHubId', 'meshSourceDeviceId'].findAll { args.get(it) != null }
+        def others = ['deviceTypeId', 'label', 'room', 'meshSourceHubId', 'meshSourceDeviceId'].findAll { args.get(it) != null }
         if (others) throw new IllegalArgumentException("${others.join(', ')} cannot be combined with ${args.mqttRead != null ? 'mqttRead' : 'mqttImport'}.")
         List types = ['ha', 'zigbee', 'tasmota', 'manual']
         if (args.mqttRead != null) {
@@ -13015,10 +12970,10 @@ private Map _createDeviceMqtt(Map args) {
             if (r.cursor != null && key == null) throw new IllegalArgumentException("mqttRead.cursor needs type and sourceKey; the connection list is not paged.")
             if (r.deviceId != null) {
                 try {
-                    return [success: true, type: type, device: _mqttManualDevice(r.deviceId, 'mqttRead.deviceId'),
+                    return [success: true, type: type, device: _mqttManualDevice(r.deviceId),
                             note: "To change it, send mqttImport={type:'manual', deviceId, ...} with the fields to change."]
                 } catch (IllegalStateException e) {
-                    return [success: false, error: "${e.message}.", note: "Retry, or check the device on the hub's Devices page."]
+                    return [success: false, error: "${e.message}.", note: "Only a device imported with type manual can be read here; check the deviceId. If the read itself failed, retry."]
                 }
             }
             try {
@@ -13027,10 +12982,7 @@ private Map _createDeviceMqtt(Map args) {
                     def caps = _mqttGetJson('capabilitiesJson')
                     if (!(caps instanceof List)) throw new IllegalStateException(_mqttNoList(caps, 'MQTT capability'))
                     def conns = sources.findAll { it instanceof Map }.collect {
-                        String uri = it.brokerUri?.toString()
-                        def row = [sourceKey: it.sourceKey, alias: it.alias, brokerUri: uri?.replaceAll('//.*@', '//'), connected: it.connected]
-                        if (row.brokerUri != uri) row.redacted = true
-                        row
+                        [sourceKey: it.sourceKey, alias: it.alias, brokerUri: it.brokerUri, connected: it.connected]
                     }
                     return [success: true, connections: conns, capabilities: caps,
                             note: sources ? "Read one connection's devices with mqttRead={type, sourceKey}." : "This hub has no MQTT connection; add one in the hub's MQTT settings first."]
@@ -13061,38 +13013,33 @@ private Map _createDeviceMqtt(Map args) {
                 (type in types ? " Valid keys for type ${type}: ${allowed.join(', ')}." : " Set type first: ${types.join(', ')}."))
         }
         if (!(type in types)) throw new IllegalArgumentException("mqttImport.type must be one of ${types.join(', ')}.")
+        if (m.capabilities != null && !(m.capabilities instanceof List)) throw new IllegalArgumentException("mqttImport.capabilities must be a list.")
         def notText = ['sourceKey', 'label', 'rootTopic'].findAll { m.get(it) != null && !(m.get(it) instanceof String) }
         if (notText) throw new IllegalArgumentException("mqttImport ${notText.join(', ')} must be text.")
         Map current = null
         if (m.deviceId != null) {
             if (args.confirm != true) throw new IllegalArgumentException("confirm=true is required to change an MQTT device.")
             try {
-                current = _mqttManualDevice(m.deviceId, 'mqttImport.deviceId')
+                current = _mqttManualDevice(m.deviceId)
             } catch (IllegalArgumentException e) {
                 throw e
             } catch (Exception e) {
-                return [success: false, error: "${e.message}; nothing was changed.", note: "Retry, or check the device on the hub's Devices page."]
+                return [success: false, error: "${e.message}; nothing was changed.", note: "Only a device imported with type manual can be changed here; check the deviceId. If the read itself failed, retry."]
             }
             m = allowed.findAll { current.get(it) != null }.collectEntries { [(it): current.get(it)] } + m.findAll { k, v -> v != null }
         }
         String key = m.sourceKey?.toString()?.trim()
-        if (!key) throw new IllegalArgumentException("mqttImport.sourceKey is required: the connection's sourceKey from mqttRead={}.")
         Map payload = [sourceKey: key]
         if (type == 'ha') {
-            if (!(m.sourceIds instanceof List) || !m.sourceIds || m.sourceIds.any { !it?.toString()?.trim() }) {
-                throw new IllegalArgumentException("mqttImport.sourceIds is required for type ha: a list of sourceId values from mqttRead={type:'ha', sourceKey}.")
-            }
+            if (m.sourceIds != null && !(m.sourceIds instanceof List)) throw new IllegalArgumentException("mqttImport.sourceIds must be a list.")
             if (m.labelsBySourceId != null && !(m.labelsBySourceId instanceof Map && m.labelsBySourceId.values().every { it instanceof String })) {
                 throw new IllegalArgumentException("mqttImport.labelsBySourceId must be an object of sourceId to label text.")
             }
-            payload.sourceIds = m.sourceIds.collect { it.toString() }
+            payload.sourceIds = (m.sourceIds ?: []).collect { it.toString() }
             def strayLabels = (m.labelsBySourceId ?: [:]).keySet().collect { it.toString() } - payload.sourceIds
             if (strayLabels) throw new IllegalArgumentException("mqttImport.labelsBySourceId names sourceIds that are not in sourceIds: ${strayLabels.join(', ')}.")
             payload.labelsBySourceId = (m.labelsBySourceId ?: [:]).collectEntries { k, v -> [(k.toString()): v] }
         } else {
-            def missing = ['rootTopic', 'label'].findAll { !m.get(it)?.toString()?.trim() }
-            if (!(m.capabilities instanceof List) || !m.capabilities) missing << 'capabilities'
-            if (missing) throw new IllegalArgumentException("mqttImport for type ${type} needs ${missing.join(', ')}. capabilities is a non-empty list of names from mqttRead={}'s capabilities.")
             if (type == 'manual') {
                 def bad = ['stateMappings', 'stateValueMappings', 'commandMappings', 'commandPayloads'].findAll { m.get(it) != null && !(m.get(it) instanceof Map) }
                 if (bad) throw new IllegalArgumentException("mqttImport ${bad.join(', ')} must be objects.")
@@ -13104,8 +13051,8 @@ private Map _createDeviceMqtt(Map args) {
         if (args.confirm != true) throw new IllegalArgumentException("confirm=true is required to import an MQTT device.")
         Map already = [:]
         try {
-            _mqttSources(key)
-            if (type != 'manual') {
+            if (key) _mqttSources(key)
+            if (key && type != 'manual' && (type == 'ha' ? payload.sourceIds : payload.rootTopic?.trim())) {
                 def d = _mqttGetJson("${type}/detectedDevicesJson", [sourceKey: key])
                 if (!(d instanceof Map && d.devices instanceof List)) throw new IllegalStateException(_mqttNoList(d, 'detected device'))
                 def undetected = (type == 'ha' ? payload.sourceIds : [payload.rootTopic.toString()]) -
@@ -13125,7 +13072,7 @@ private Map _createDeviceMqtt(Map args) {
         if (alreadyImported && alreadyImported.size() == payload.sourceIds.size()) {
             return [success: true, type: type, sourceKey: key, devices: [], alreadyImported: alreadyImported, message: "Nothing imported: every row was already imported."]
         }
-        if (type in ['zigbee', 'tasmota'] && already.containsKey(payload.rootTopic.toString())) {
+        if (type in ['zigbee', 'tasmota'] && already.containsKey(payload.rootTopic?.toString())) {
             String had = already.get(payload.rootTopic.toString())
             return [success: true, type: type, sourceKey: key, deviceId: had, alreadyImported: true,
                     message: "Nothing imported: ${payload.rootTopic} was already imported as device ${had}."]
@@ -13156,7 +13103,7 @@ private Map _createDeviceMqtt(Map args) {
                 return [success: false, partial: made ? true : null,
                         error: resp.error ?: (missingIds ? "The hub imported no device for sourceIds ${missingIds.join(', ')}." : "The hub reported the import as failed but returned a device for every sourceId."),
                         devices: made ?: null, alreadyImported: alreadyImported ?: null, failedSourceIds: missingIds ?: null, warnings: warnings ?: null,
-                        note: missingIds ? "mqttRead={type:'ha', sourceKey} shows which rows were imported; re-send only failedSourceIds, without any the hub's error names." : "Check the listed devices with hub_get_device; do not re-send."]
+                        note: missingIds ? "mqttRead={type:'ha', sourceKey} shows which rows were imported; re-send only failedSourceIds, without any the hub's error names." : made ? "Check the listed devices with hub_get_device; do not re-send." : "Correct what the hub's error names, then retry."]
             }
             mcpLog("info", "device", "hub_create_device: imported ${made.size()} Home Assistant MQTT device(s) from ${key}")
             return [success: true, type: type, sourceKey: key, devices: made, deviceIds: made.collect { it.deviceId }, alreadyImported: alreadyImported ?: null,
@@ -13165,7 +13112,7 @@ private Map _createDeviceMqtt(Map args) {
         if (resp.success != true || !_isCreatedDeviceId(resp.deviceId)) {
             mcpLog("warn", "device", "hub_create_device: MQTT ${type} import refused by the hub: ${resp.error}")
             return [success: false, error: resp.error ?: "The hub ${current ? 'did not change the device' : 'created no device'} for ${type} topic ${payload.rootTopic}.",
-                    note: "Check rootTopic and capabilities against mqttRead, then retry."]
+                    note: "Correct what the hub's error names (mqttRead lists the connections, topics and capabilities), then retry."]
         }
         String newId = resp.deviceId.toString()
         def w = current ? null : _selectCreatedDevice(newId)
@@ -13419,37 +13366,18 @@ def toolDeleteDevice(args) {
         }
         if (_deviceFlag(deviceInfo.linkedDevice)) {
             warnings << "LINKED MESH DEVICE: This is a Hub Mesh linked device (a local proxy for a device shared by a peer hub). Deleting it removes ONLY the local link; the source device on the peer hub is untouched."
-            def pageRows = fullJson.appsUsing
-            if (!(pageRows instanceof List && pageRows.any { it instanceof Map && it.id?.toString() != selfId })) {
-                def meshRows = _meshJson()?.localLinkedDevices
-                def linkedRow = meshRows instanceof List ? meshRows.find { it instanceof Map && it.id?.toString() == deviceId } : null
-                if (linkedRow?.appsUsing instanceof List) {
-                    def known = appsUsing.collect { it.label } + [app?.label?.toString()]
-                    def named = linkedRow.appsUsing.collect { stripAppConfigHtml(it) }.findAll { !(it in known) }
-                    appsUsing += named.collect { [id: null, label: it] }
-                    appsUsingCount += named.size()
-                } else {
-                    unchecked << "the Hub Mesh read ${meshRows instanceof List ? 'did not list this device or its apps' : 'failed'}"
-                }
-            }
         }
         Set<String> protectedIds = _protectedAppIds()
-        def protectedNames = []
         boolean otherProtected = protectedIds.any { it != selfId }
-        if (appsUsing.any { it.id == null } && otherProtected) {
-            def live = _collectLiveApps()
-            if (live == null) unchecked << "the hub's app list could not be read"
-            else protectedNames = live.findAll { id, row -> id.toString() in protectedIds }.collect { id, row -> stripAppConfigHtml(row.name) }
-        }
         String uncheckedText = unchecked ? unchecked.join('; ') : null
         if (unchecked) warnings << "COULD NOT CHECK every app that uses this device (${uncheckedText}); deleting it may break apps that reference it."
-        def appText = { (it.id ? "${it.label} (app ${it.id})" : it.label) + (it.childDeviceId ? ", through child device ${it.childDeviceId}" : '') }
+        def appText = { "${it.label} (app ${it.id})" + (it.childDeviceId ? ", through child device ${it.childDeviceId}" : '') }
         def usingText = appsUsing.findAll { !it.notAddedByUser }.collect(appText).join(', ')
         if (appsUsingCount > 0) {
             warnings << "IN USE BY ${appsUsingCount} APP(S): ${usingText}. Deleting the device removes it from them."
         }
         String parentAppId = deviceInfo.parentAppId != null ? deviceInfo.parentAppId.toString() : null
-        Map parentApp = parentAppId ? [id: parentAppId, label: fullJson.parentApp instanceof Map ? stripAppConfigHtml(fullJson.parentApp.trueLabel ?: fullJson.parentApp.label ?: fullJson.parentApp.name) : null] : null
+        Map parentApp = parentAppId && fullJson.parentApp instanceof Map ? [id: parentAppId, label: stripAppConfigHtml(fullJson.parentApp.trueLabel ?: fullJson.parentApp.label ?: fullJson.parentApp.name)] : null
         try {
             def lastActivity = safeLastActivity(deviceInfo)
             if (deviceInfo.lastActivityTime != null && lastActivity == null) warnings << "ACTIVITY UNAVAILABLE: Native lastActivityTime could not be parsed; do not assume this device is inactive."
@@ -13470,26 +13398,23 @@ def toolDeleteDevice(args) {
             def lastEvent = recentEvents[0]
             warnings << "HAS RECENT EVENTS: Last event was ${lastEvent.name}=${_devicePublicAttributeValue(lastEvent.name, lastEvent.value)} at ${lastEvent.date}"
         }
-        String controllerType = deviceInfo.controllerType?.toString()?.toUpperCase()
-        String radio = controllerType == "ZWV" ? "zwave" : controllerType == "ZGB" ? "zigbee" : null
+        String radio = ['ZWave', 'zigbee', 'matter', 'bluetooth'].find { _deviceFlag(deviceInfo.get(it)) }?.toLowerCase()
         if (radio == "zwave") {
             warnings << "Z-WAVE DEVICE: Exclude it first (hub_call_zwave action=exclusion_start). Force-deleting a paired node leaves a ghost node that degrades the mesh."
-        } else if (radio == "zigbee") {
-            warnings << "ZIGBEE DEVICE: Reset or remove it from the Zigbee network first. Force-deleting it may leave it joined to the mesh."
+        } else if (radio) {
+            warnings << "${radio.toUpperCase()} DEVICE: No step is needed first; the hub's Remove dialog sends this same request. Reset the device itself before pairing it again."
         }
-        int unreadRules = 0
         if (_legacyEngineShown()) try {
             def childApps = getChildApps()
             def referencingRules = []
-            def refIds = [deviceId] + dependents.children*.id
             def containsDeviceRef
             containsDeviceRef = { obj ->
                 if (obj == null) return false
-                if (obj instanceof String) return obj in refIds
-                if (obj instanceof Number) return obj.toString() in refIds
+                if (obj instanceof String) return obj == deviceId
+                if (obj instanceof Number) return obj.toString() == deviceId
                 if (obj instanceof Map) return obj.values().any { containsDeviceRef(it) }
                 if (obj instanceof Collection) return obj.any { containsDeviceRef(it) }
-                return obj.toString() in refIds
+                return obj.toString() == deviceId
             }
             childApps?.each { childApp ->
                 try {
@@ -13497,26 +13422,21 @@ def toolDeleteDevice(args) {
                     if (ruleData && containsDeviceRef(ruleData)) {
                         referencingRules << [id: ruleData.id, name: ruleData.name ?: "Unnamed"]
                     }
-                } catch (Exception e) {
-                    unreadRules++
-                    mcpLog("warn", "hub-admin", "Could not read MCP rule ${childApp.id} to check device ${deviceId}: ${e.message}")
-                }
+                } catch (Exception e) {   }
             }
             if (referencingRules) {
                 warnings << "REFERENCED BY ${referencingRules.size()} MCP RULE(S): ${referencingRules.collect { "${it.name} (ID: ${it.id})" }.join(', ')}. These rules WILL BREAK after deletion."
             }
         } catch (Exception e) {
-            mcpLog("warn", "hub-admin", "Could not check MCP rules for device ${deviceId}: ${e.message}")
-            unreadRules = -1
+            mcpLog("debug", "hub-admin", "Could not check MCP rules for device ${deviceId}: ${e.message}")
         }
-        if (unreadRules) warnings << "COULD NOT CHECK ${unreadRules > 0 ? unreadRules : 'the'} MCP rule(s) for references to this device."
         Map blocked = null
-        def protectedUsers = appsUsing.findAll { it.id != null ? it.id in protectedIds : it.label in protectedNames }
+        def protectedUsers = appsUsing.findAll { it.id in protectedIds }
         if (parentAppId && parentAppId == selfId) {
             blocked = [error: "Device ${deviceId} belongs to this MCP server; nothing was deleted.",
                        note: "Delete it with hub_manage_virtual_device(action='delete')."]
-        } else if (parentAppId && protectedIds.contains(parentAppId)) {
-            blocked = [error: "Device ${deviceId} belongs to app ${parentAppId}${parentApp?.label ? " (${parentApp.label})" : ''}, which is on Protected apps; nothing was deleted.",
+        } else if (parentApp && protectedIds.contains(parentAppId)) {
+            blocked = [error: "Device ${deviceId} belongs to app ${parentAppId}${parentApp.label ? " (${parentApp.label})" : ''}, which is on Protected apps; nothing was deleted.",
                        note: "Remove the app from Protected apps on the MCP app's Advanced page, or delete the device from that app."]
         } else if (protectedUsers) {
             blocked = [error: "Device ${deviceId} is used by ${protectedUsers.collect(appText).join(', ')}, on Protected apps; deleting it would change them. Nothing was deleted.",
@@ -13540,19 +13460,19 @@ def toolDeleteDevice(args) {
                     note: "Check the apps with the user, then call again with acknowledgeAppsUsing=true."]
         }
         mcpLog("warn", "hub-admin", "DELETE DEVICE AUDIT: Deleting '${deviceName}' (ID: ${deviceId}, DNI: ${deviceDNI}, Type: ${deviceType}${parentAppId ? ", parent app ${parentAppId}" : ''}). Warnings: ${warnings.size() > 0 ? warnings.join(' | ') : 'none'}")
-        String deletedVia = parentAppId ? "parentApp" : "forceDelete"
+        String deletedVia = parentApp ? "parentApp" : "forceDelete"
         String deleteStatus = null
         String hubError = null
         try {
-            def responseText = parentAppId
+            def responseText = parentApp
                 ? hubInternalGet("/installedapp/deleteDevice/${parentAppId}/${deviceId}", null, 30)
                 : hubInternalGet("/device/forceDelete/${deviceId}/json", null, 30)
             def resp = responseText ? new groovy.json.JsonSlurper().parseText(responseText) : null
-            def field = resp instanceof Map ? resp.get(parentAppId ? 'error' : 'status') : null
+            def field = resp instanceof Map ? resp.get(parentApp ? 'error' : 'status') : null
             if (field == null) {
                 deleteStatus = "unknown"
                 hubError = responseText?.toString()?.trim()?.take(200) ?: 'empty reply'
-            } else if (parentAppId) {
+            } else if (parentApp) {
                 deleteStatus = field == false ? "success" : "failed"
                 if (field == true) hubError = resp.errorMessage?.toString()
             } else {
@@ -13590,7 +13510,8 @@ def toolDeleteDevice(args) {
             result.error = gone ? "The hub reported '${deleteStatus}' for the delete of device ${deviceId}, although the device no longer reads back${hubError ? ": ${hubError}" : ''}."
                 : "Device ${deviceId} ${after.error ? "could not be read back (${after.error})" : 'still exists'} after the delete (hub status '${deleteStatus}'${hubError ? ": ${hubError}" : ''})."
             result.note = !gone ? "Check the device on the hub's Devices page before retrying." : "The device is gone from the Devices list; do not retry the delete." +
-                (radio == "zwave" ? " Its node stays in the hub's Z-Wave details until the radio marks it failed; remove it there with hub_call_zwave." : "")
+                (radio == "zwave" ? " Its node stays in the hub's Z-Wave details until the radio marks it failed; remove it there with hub_call_zwave." :
+                    (radio && deleteStatus == "partial" ? " The ${radio} radio may still list it; check with hub_get_radio_details." : ""))
             if (after.error) result.outcomeUnknown = true
         }
         return result
@@ -13869,7 +13790,7 @@ If no exact device match: suggest similar devices and get user confirmation befo
                             required: ["deviceId", "command"]
                         ]
                     ],
-                    parameters: [type: "array", description: "Command arguments as strings[[FLAT_TRIM]], in the order the command declares them[[/FLAT_TRIM]], e.g. [\"75\"] for setLevel[[FLAT_TRIM]] or [\"#FF0000\"] for setColor[[/FLAT_TRIM]].", items: [type: "string"]],
+                    parameters: [type: "array", description: "Command arguments as strings[[FLAT_TRIM]], in the order the command declares them[[/FLAT_TRIM]], e.g. [\"75\"] for setLevel[[FLAT_TRIM]] or [\"{\\\"hue\\\":0,\\\"saturation\\\":100,\\\"level\\\":50}\"] for setColor[[/FLAT_TRIM]].", items: [type: "string"]],
                     includeState: [type: "boolean", description: "false skips the state read-back after the command. Default true."],
                     waitFor: [type: "object", description: "Optional: after firing the command, block-poll an attribute for an expected value; check waitFor.converged to confirm the resulting state.[[FLAT_TRIM]] The native `state` snapshot is read after dispatch and any poll. Without waitFor it is an immediate read that may show the prior or resulting value.[[/FLAT_TRIM]]", properties: [
                         attribute: [type: "string", description: "Attribute to poll until it converges, e.g. switch. NOT checked before the command fires: a wrong name times out with neverReported after the command ran.[[FLAT_TRIM]] The hub's metadata lists reported attributes only.[[/FLAT_TRIM]]"],
@@ -13917,7 +13838,7 @@ If no exact device match: suggest similar devices and get user confirmation befo
             name: "hub_delete_device",
             description: """⚠️ MOST DESTRUCTIVE: Permanently delete a device. NO UNDO.[[FLAT_TRIM]] Requires Write master + confirm. For ghost/orphaned/stuck devices only.[[/FLAT_TRIM]]
 
-PRE-FLIGHT: 1) Backup <24h 2) review=true for the warnings[[FLAT_TRIM]] (apps using it, radio, activity)[[/FLAT_TRIM]] 3) Warn user 4) Z-Wave/Zigbee → exclusion first 5) Get confirmation. Device + history lost, automations break.[[FLAT_TRIM]] A device apps use is refused without acknowledgeAppsUsing. An app's child device is deleted through its app. Its own child devices are deleted too, and apps using them count. Refused when its app or an app using it is on Protected apps. A Hub Mesh LINKED device unlinks locally only. See hub_get_tool_guide(section='hub_admin_write_destructive').[[/FLAT_TRIM]]""",
+PRE-FLIGHT: 1) Backup <24h 2) review=true for the warnings[[FLAT_TRIM]] (apps using it, radio, activity)[[/FLAT_TRIM]] 3) Warn user 4) Z-Wave → exclusion first 5) Get confirmation. Device + history lost, automations break.[[FLAT_TRIM]] A device apps use is refused without acknowledgeAppsUsing. An app's child device is deleted through its app. Its own child devices are deleted too, and apps using them count. Refused when its app or an app using it is on Protected apps. A Hub Mesh LINKED device unlinks locally only. See hub_get_tool_guide(section='hub_admin_write_destructive').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -13972,6 +13893,7 @@ Pre-flight: backup <24h (hub_create_backup) + user OK.""",
                 properties: [
                     deviceTypeId: [type: "string", description: "Driver-type id to instantiate (the 'id' from hub_list_drivers(include='all')).[[FLAT_TRIM]] Omit when linking a Hub Mesh device.[[/FLAT_TRIM]]"],
                     label: [type: "string", description: "Optional display label for the new device.[[FLAT_TRIM]] Driver-based create only.[[/FLAT_TRIM]]"],
+                    room: [type: "string", description: "Optional existing room name or id (hub_list_rooms).[[FLAT_TRIM]] Driver-based create only.[[/FLAT_TRIM]]"],
                     meshSourceHubId: [type: "string", description: "Hub Mesh: peer hubId.[[FLAT_TRIM]] From hub_get_hub_mesh availableLinkedDevices[]; send with meshSourceDeviceId, omit deviceTypeId.[[/FLAT_TRIM]]"],
                     meshSourceDeviceId: [type: "string", description: "Hub Mesh: peer device id.[[FLAT_TRIM]] From the same availableLinkedDevices[] row.[[/FLAT_TRIM]]"],
                     mqttRead: [type: "object", description: "Read-only: {} lists MQTT connections[[FLAT_TRIM]] (sourceKey) and capabilities[[/FLAT_TRIM]]; {type, sourceKey} lists one's devices[[FLAT_TRIM]] (manual: topics); {type:'manual', deviceId} reads one manual import[[/FLAT_TRIM]].", properties: [
@@ -14054,7 +13976,7 @@ A malformed `waitFor` spec, including an unknown key (named in the error), is re
 - **Mutually exclusive with `deviceId`/`command`**, and cannot be combined with `waitFor` -- that would block a hub thread per device.
 - **Batch entries return no state snapshot.** Confirm with hub_list_devices `deviceIds` + `waitFor`: one call to fire, one to confirm each target state (a waitFor applies one condition to every listed device).
 - **What it does NOT change.** The hub still actuates the devices one at a time, so they do not all move simultaneously. What disappears is the protocol overhead, not the hub's own work.
-- **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- an unknown key in an entry (named in the error), a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
+- **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command, disabled device) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- an unknown key in an entry (named in the error), a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
 - **A very large batch of slow bridged devices can outlast the relay time budget.** A 2026-07-28 client continues it automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail. Re-send only that in a new call, replacing a parameter that reads redacted with the value you sent (a redaction marker is refused); the attempted entries already went.
 - **Groups and scenes are better for a set you command repeatedly** -- one device to command, with the hub doing the fan-out. `commands` is for the set nobody defined in advance: the arbitrary collection of devices a spoken sentence resolves to, which cannot be anticipated as a group without predicting the sentence.
 
@@ -14078,27 +14000,28 @@ Differs from `hub_call_device_swap`, which keeps BOTH devices and exchanges thei
 1. Call with `listOptions=true` first to read the hub's compatible replacement candidates for `oldDeviceId` (read-only, no confirm).
 2. Pick one as `newDeviceId`, then call again with `confirm=true`.
 
-**Apply-path pre-flight** (in addition to the standard destructive checklist above — backup <24h, user approval, `confirm=true`): a compatible `newDeviceId`.
+**Apply-path pre-flight** (in addition to the destructive checklist in section `hub_admin_write` — backup <24h, user approval, `confirm=true`): a compatible `newDeviceId`.
 
 **Parameters:**
 - `oldDeviceId` — the device to replace; its id is preserved. Comes from `hub_list_devices`.
 - `newDeviceId` — the compatible replacement device; its hardware is adopted under the old id. Required to apply; omit when `listOptions=true`.
-- `confirm` — required to apply (omit for `listOptions`); must be true. Confirms a backup <24h + user approval (see the standard destructive checklist above).
+- `confirm` — required to apply (omit for `listOptions`); must be true. Confirms a backup <24h + user approval (see the destructive checklist in section `hub_admin_write`).
 
 ### hub_create_device
 
 Creates a device from a driver TYPE id (the `id` from `hub_list_drivers(include='all')`). Requires the Write master + `confirm=true`. Scope and routing:
 
 - For built-in LAN/integration/cloud and software/component drivers with no pairing flow.
-- NOT for Z-Wave/Zigbee/Matter hardware -- pair those with `hub_call_zwave`/`zigbee`/`matter`. A radio driver created here is a non-functional orphan shell; the response warns.
+- NOT for Z-Wave/Zigbee/Matter hardware -- pair those with `hub_call_zwave`/`zigbee`/`matter`. A radio driver created here makes a device with no hardware behind it.
 - For MCP-managed virtual devices use `hub_manage_virtual_device` instead.
+- `label` and `room` (a room name or id) are set with the create. An unknown room is refused before anything is created.
 - A create the hub answers without a real device id (it returns id 0 for a driver it cannot instantiate) is `success: false`: nothing was created, so check the driver.
 
 **MQTT import** (the hub's MQTT device import, for a broker connection already set up on the hub):
-- `mqttRead: {}` (read-only, no `confirm`): `connections` ([{sourceKey, alias, brokerUri, connected}]; a login removed from brokerUri adds `redacted: true`) and the hub's `capabilities` ([{name, attributes, commands, attributeDetails, ...}]); an import's `capabilities` takes the `name` values.
+- `mqttRead: {}` (read-only, no `confirm`): `connections` ([{sourceKey, alias, brokerUri, connected}]) and the hub's `capabilities` ([{name, attributes, commands, attributeDetails, ...}]); an import's `capabilities` takes the `name` values.
 - `mqttRead: {type, sourceKey}` with type `ha`, `zigbee` or `tasmota`: that connection's detected `devices` as the hub lists them (ha rows carry `sourceId`; zigbee and tasmota rows carry `rootTopic`, a suggested `label` and `capabilities`). Type `manual` returns the connection's `topics`. A row with `imported: true` is already a device. Both carry `total` and page 50 at a time; for the next page call `mqttRead: {type, sourceKey, cursor: <nextCursor>}`. An unknown sourceKey is refused with the hub's sourceKeys.
 - `mqttRead: {type:'manual', deviceId}`: one manually imported device's topics and mappings as `device`.
-- `mqttImport` (needs `confirm: true`) creates devices from those rows: `{type:'ha', sourceKey, sourceIds:[...], labelsBySourceId?:{sourceId: label}}`; `{type:'zigbee' or 'tasmota', sourceKey, rootTopic, label, capabilities:[...]}`; `{type:'manual', sourceKey, rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?}`, where the hub needs a state mapping for an attribute of every capability and a command mapping for every command (topic to attribute, topic to {payload: value}, command to topic, command to payload; `stateValueMappings` runs the opposite way to the {value: payload} `defaultValueMappings` in the hub's capabilities). An unknown key is refused, and so is a `sourceIds` or `rootTopic` value that `mqttRead` does not list (`manual` takes any topic). The result gives `deviceId` (ha: `devices` [{sourceId, deviceId}] and `deviceIds`); the hub's `error` comes back as `success: false`, and an ha import that leaves some sourceIds out lists them in `failedSourceIds`. A row already imported is not counted as new and does not join this server's device selection: ha lists those in `alreadyImported` ([{sourceId, deviceId}]) and sends nothing when all were; a zigbee or tasmota rootTopic is not sent again (the hub would make a second device) and the result says `alreadyImported: true` with its `deviceId`.
+- `mqttImport` (needs `confirm: true`) creates devices from those rows: `{type:'ha', sourceKey, sourceIds:[...], labelsBySourceId?:{sourceId: label}}`; `{type:'zigbee' or 'tasmota', sourceKey, rootTopic, label, capabilities:[...]}`; `{type:'manual', sourceKey, rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?}`, where the hub's error names any state or command mapping it still needs (topic to attribute, topic to {payload: value}, command to topic, command to payload; `stateValueMappings` runs the opposite way to the {value: payload} `defaultValueMappings` in the hub's capabilities). An unknown key is refused, and so is a `sourceIds` or `rootTopic` value that `mqttRead` does not list (`manual` takes any topic). The result gives `deviceId` (ha: `devices` [{sourceId, deviceId}] and `deviceIds`); the hub's `error` comes back as `success: false`, and an ha import that leaves some sourceIds out lists them in `failedSourceIds`. A row already imported is not counted as new and does not join this server's device selection: ha lists those in `alreadyImported` ([{sourceId, deviceId}]) and sends nothing when all were; a zigbee or tasmota rootTopic is not sent again (the hub would make a second device) and the result says `alreadyImported: true` with its `deviceId`.
 - To change a manually imported device, send `mqttImport: {type:'manual', deviceId, ...}` with only the fields to change; the device keeps its id. A mapping object you send replaces the whole current one.
 - Imported devices join this server's device selection, as other created devices do; `warnings` names any that could not be added, which the user then adds in the app's device picker.
 '''
@@ -32650,7 +32573,7 @@ def getGatewayConfig() {
                     hub_call_device_swap: "Swap a device: apps/rules using fromDeviceId run on toDeviceId's hardware afterwards (the hub exchanges the two identities); review=true previews it. Args: fromDeviceId, toDeviceId, review?, confirm",
                     hub_call_device_replace: "Replace a dead device's hardware while KEEPING its id + all app/rule references (re-points to newDeviceId; listOptions=true reads compatible candidates). Args: oldDeviceId, newDeviceId?, listOptions?, confirm",
                     hub_update_device: "Change a device's Device Info fields, driver preferences, assistants or enabled state after hub_get_device(mode='configuration'). Args: deviceId, fields?, preferences?, confirm (for requiresConfirmation fields)",
-                    hub_create_device: "Create a device from a driver-type id (hub_list_drivers include='all'); for LAN/integration/software drivers, NOT radio hardware (pair those); or import MQTT devices. Args: deviceTypeId, label?, confirm, or mqttRead / mqttImport",
+                    hub_create_device: "Create a device from a driver-type id (hub_list_drivers include='all'); for LAN/integration/software drivers, NOT radio hardware (pair those); or import MQTT devices. Args: deviceTypeId, label?, room?, confirm, or mqttRead / mqttImport",
                     hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot. Args: scope?, format?, labelFilter?, capabilityFilter?, roomFilter?, tagFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
@@ -33172,19 +33095,21 @@ private Map _toolCatalogIndexes() {
     def updateEntryArgs = [:]
     def installEntryArgs = [:]
     def names = [] as Set
+    def keyArgs = [] as Set
     getAllToolDefinitions().each { tool ->
         String name = tool.name as String
         names << name
         def req = tool?.inputSchema?.required
         if (req instanceof List && !req.isEmpty()) required.put(name, req.collect { it as String })
         if (!_isLegacyEngineTool(name)) argNames.put(name, ((tool?.inputSchema?.properties ?: [:]) as Map).keySet().collect { it as String })
+        if (tool?.inputSchema?.properties?.args == [type: 'object'] && !(name in ['hub_set_rule', 'hub_set_native_app'])) keyArgs << name
         def entryProps = tool?.inputSchema?.properties?.updates?.items?.properties
         if (entryProps instanceof Map) updateEntryArgs.put(name, entryProps.keySet().collect { it as String })
         def installProps = tool?.inputSchema?.properties?.installs?.items?.properties
         if (installProps instanceof Map) installEntryArgs.put(name, installProps.keySet().collect { it as String })
     }
     return _toolMetadataPut("catalogIndexes", [required: required, argNames: argNames, updateEntryArgs: updateEntryArgs,
-                                               installEntryArgs: installEntryArgs, names: names]) as Map
+                                               installEntryArgs: installEntryArgs, names: names, keyArgs: keyArgs]) as Map
 }
 def requiredParamsByTool() {
     return _toolCatalogIndexes().required
@@ -33198,6 +33123,11 @@ def _rejectUnknownArgs(toolName, args) {
     if (allowed == null || !(args instanceof Map)) return
     def unknown = (args as Map).keySet().collect { it as String }.findAll {
         !allowed.contains(it) && it != "bestPracticeKey" && !it.startsWith("__")
+    }
+    if (!unknown && args.args != null && toolName in _toolCatalogIndexes().keyArgs) {
+        if (!(args.args instanceof Map)) throw new IllegalArgumentException("args must be an object holding only bestPracticeKey. Pass the tool's own arguments at the top level. Nothing was changed.")
+        def nested = args.args.keySet().collect { it as String } - 'bestPracticeKey'
+        if (nested) throw new IllegalArgumentException("args takes only bestPracticeKey (got: ${nested.sort().join(', ')}). Pass the tool's own arguments at the top level. Nothing was changed.")
     }
     if (!unknown) return
     String hint = ''
@@ -36679,13 +36609,13 @@ Only run Z-Wave radio operations when the user explicitly asks for them.
 **hub_call_destructive_ops** - IRREVERSIBLE / DISRUPTIVE, by `target`. target=zwave|zigbee|matter: reset unpairs EVERY device on that radio; a firmware flash can brick hardware if interrupted. target=network: disconnect_wifi/disconnect_ethernet drop that link (the hub may go unreachable). target=cloud: disable severs Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features until enable restores them. Backup <24h, explicit target+action+confirm=true, never power-cycle during a flash. A reset, a device firmware abort or a Zigbee firmware update that the hub does not carry out returns success:false, with the hub's answer in `response` when the hub gave one (a request the hub answers with an HTTP error has none); hub_get_radio_details shows the radio's state.
 
 **hub_delete_device** - MOST DESTRUCTIVE, NO UNDO. For ghost/orphaned devices and stale DB records. This server's own virtual devices are refused: use `hub_manage_virtual_device(action='delete')`.
-- Call with `review: true` first (no confirm; deletes nothing): it returns `warnings` (recent activity, apps using it, Z-Wave/Zigbee from the hub's controller type), `appsUsing` ([{id, label}]), `appsUsingCount`, `radio` (zwave, zigbee or null), `parentApp` ({id, label} when an app owns the device) and `blocked` (why the delete is refused whatever you pass, else null). Review needs the Write master. Show the warnings to the user.
-- A Z-Wave or Zigbee device should be excluded or reset first; deleting a paired node leaves a ghost.
+- Call with `review: true` first (no confirm; deletes nothing): it returns `warnings` (recent activity, apps using it, the radio), `appsUsing` ([{id, label}]), `appsUsingCount`, `radio` (zwave, zigbee, matter, bluetooth or null), `parentApp` ({id, label} when an app owns the device) and `blocked` (why the delete is refused whatever you pass, else null). Review needs the Write master. Show the warnings to the user.
+- Exclude a Z-Wave device first; deleting a paired node leaves a ghost. A Zigbee, Matter or Bluetooth device needs no step before: the hub's Remove dialog sends the same single request.
 - When apps use the device (this MCP server's own device selection does not count), the delete is refused, naming them, unless `acknowledgeAppsUsing: true` is also passed, once the user has approved removing it from them. The list includes apps the hub's Remove dialog leaves out, such as Easy Mobile Dashboards; a dashboard the hub made itself carries `notAddedByUser: true` and needs no acknowledgement. When not every app could be checked the tool says COULD NOT CHECK and asks for `acknowledgeAppsUsing` too. There is no override when a listed app is on Protected apps, or when the check was incomplete and any other app is on it.
-- A device that belongs to an app is deleted through that app (`deletedVia: parentApp`). It is refused when that app is on Protected apps (no override). Other devices go through the hub's force delete (`deletedVia: forceDelete`); `deleteStatus` is the hub's answer.
-- A missing device id returns `success: false` before anything is sent. Success means the device no longer reads back and the hub reported no problem; otherwise it is `success: false` with `error` and `note`. `partial: true` means the hub removed the device from its Devices list only (a Z-Wave node stays in Z-Wave details until the radio marks it failed): do not retry. `outcomeUnknown: true` means the device could not be read back. A lost hub reply with the device gone is a success with a warning.
+- A device that belongs to an app is deleted through that app (`deletedVia: parentApp`), unless the app no longer exists. It is refused when that app is on Protected apps (no override). Other devices go through the hub's force delete (`deletedVia: forceDelete`); `deleteStatus` is the hub's answer.
+- A missing device id returns `success: false` before anything is sent. Success means the device no longer reads back and the hub reported no problem; otherwise it is `success: false` with `error` and `note`. `partial: true` means the hub removed the device from its Devices list only (a Z-Wave node stays in Z-Wave details until the radio marks it failed; another radio may still list the device, see hub_get_radio_details): do not retry. `outcomeUnknown: true` means the device could not be read back. A lost hub reply with the device gone is a success with a warning.
 - The hub deletes a device's child devices with it. `review` lists them in `childDevices`, and an app that uses one counts like an app using the device itself (its `appsUsing` row carries `childDeviceId`), for the acknowledgement and for Protected apps.
-- A Hub Mesh LINKED device (a local proxy for a peer's shared device) is UNLINKED local-only: only this hub's proxy is removed, the peer's source device is untouched. Local apps that use it need `acknowledgeAppsUsing` like any other device. An app known only from the Hub Mesh list comes back by name with a null `id` and is matched to Protected apps by that name.
+- A Hub Mesh LINKED device (a local proxy for a peer's shared device) is UNLINKED local-only: only this hub's proxy is removed, the peer's source device is untouched. Local apps that use it need `acknowledgeAppsUsing` like any other device.
 - All details logged to MCP debug logs for audit
 
 **hub_delete_room** - Devices become unassigned (not deleted). List affected devices first with hub_get_room(roomId).
@@ -37473,7 +37403,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 ''',
         builtin_app_tools: '''## Installed-App & Native-Rule Tools
 
-Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused, and so is deleting a device a protected app uses or owns. The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
+Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused, and so is deleting a device a protected app uses or owns (this server's own use of a device does not count). The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
 
 Tools use the universal Read/Write masters and per-client grants. Native document reads use read access; document writes and all native form operations require write access, confirm=true and a recent hub backup.
 
