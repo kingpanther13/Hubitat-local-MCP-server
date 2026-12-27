@@ -7445,6 +7445,8 @@ def updated() {}
             assert str(rule_id) in {str(r.get("id")) for r in by_type.get("apps") or []}, by_type
             listed_rules = self.client.call_tool("hub_list_rules", {})
             assert str(rule_id) not in {str(r.get("id")) for r in listed_rules.get("rules") or []}, listed_rules
+            if ephemeral_lane():
+                self._check_button_controller_copies(controller_id, rule_id)
             # The hub deletes an app's children with it, so a plain delete is refused by naming them, and a
             # forced one says what went with it.
             refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(controller_id), "confirm": True})
@@ -7567,6 +7569,33 @@ def updated() {}
         assert not (isinstance(result, dict) and result.get("success") is False), \
             f"a success:false result arrived without isError: {result}"
         return result
+
+    def _check_button_controller_copies(self, controller_id: Any, rule_id: Any) -> None:
+        """The App Cloner offers no clone of a Button Rule. A controller imported through a Rule Machine rule lands
+        under Button Controllers all the same: the result names it, and staging disables it and its rule."""
+        before = {str(row.get("id")) for row in self._installed_app_rows()}
+        self._expect_tool_refusal("hub_clone_native_app", {"appId": rule_id, "confirm": True}, "nothing was created")
+        assert {str(row.get("id")) for row in self._installed_app_rows()} <= before, "a refused clone made an app"
+        exported = self.client.call_tool("hub_export_native_app", {"appId": controller_id})
+        hint, _ = self._rm_rule("ImportHint", [native_log("import hint")])
+        made: list[str] = []
+        try:
+            result = self.client.call_tool_failure("hub_import_native_app", {
+                "parentHintAppId": hint, "jsonContent": exported["jsonContent"], "stageDisabled": True, "confirm": True})
+            made = [str(app) for app in result.get("importedAppIds") or []]
+            self.created_native_app_ids += made
+            assert len(made) == 2 and not result.get("newAppId") and result.get("partial") is True, result
+            assert sorted(map(str, result.get("stagedDisabled") or [])) == sorted(made), result
+            rows = {str(row.get("id")): row for row in self._installed_app_rows()}
+            assert all(rows[app].get("disabled") is True for app in made), [rows.get(app) for app in made]
+        finally:
+            # The controller takes its rule with it.
+            for row in self._installed_app_rows():
+                if str(row.get("id")) in made and str(row.get("parentId")) not in made:
+                    self._delete_native(row["id"], inline=True)
+            for app in made:
+                self._untrack_native_app(app)
+            self._delete_native(hint)
 
     @staticmethod
     def _rm_refused(result: dict) -> str:
@@ -8123,6 +8152,17 @@ def updated() {}
                 return {str(row.get("id")): row.get("disabled") for row in rows}
             self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
             assert states().get(str(source)) is False, "staging a copy disabled its source"
+            # An export the hub rejects makes nothing, and the result carries the hub's own reason.
+            before = states()
+            rejected = self.client.call_tool_failure("hub_import_native_app", {
+                "parentHintAppId": source, "jsonContent": exported["jsonContent"].replace("Rule-5.1", "Rule-9.9"), "confirm": True})
+            assert "Rule-9.9" in str(rejected.get("error")) and not rejected.get("importedAppIds") \
+                and not rejected.get("outcomeUnknown"), rejected
+            assert states() == before, "a rejected import changed the rules"
+            if ephemeral_lane():
+                # The hub answers an upload under such a name as done and keeps no file.
+                self._expect_tool_refusal("hub_export_native_app", {"appId": source, "saveAs": f"{PREFIX}stage export.json"},
+                                          "Invalid file name")
         finally:
             for app in [source, *copies]:
                 self._delete_native(app)
