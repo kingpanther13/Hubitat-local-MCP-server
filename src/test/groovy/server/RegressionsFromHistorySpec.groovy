@@ -222,18 +222,14 @@ class RegressionsFromHistorySpec extends ToolSpecBase {
     // setColor-style commands. v0.8.5 broadened handling: when Hubitat's
     // JSON parser chokes on a nested object and hands the raw String
     // through, normalizeCommandParams extracts the embedded JSON by
-    // brace-matching. Both paths live inside normalizeCommandParams().
+    // brace-matching. Both reach the hub as JSON text, which it parses for a COLOR_MAP.
 
-    def "normalizeCommandParams parses a JSON-string element into a Map (v0.8.2 setColor regression)"() {
+    def "normalizeCommandParams keeps a JSON-string element as valid JSON text (v0.8.2 setColor regression)"() {
         when:
         def result = script.normalizeCommandParams(['{"hue":0,"saturation":100,"level":50}'])
 
         then:
-        result.size() == 1
-        result[0] instanceof Map
-        result[0].hue == 0
-        result[0].saturation == 100
-        result[0].level == 50
+        result == ['{"hue":0,"saturation":100,"level":50}']
     }
 
     def "normalizeCommandParams extracts an embedded JSON object from an unparsed-string wrapper (v0.8.5 regression)"() {
@@ -241,11 +237,7 @@ class RegressionsFromHistorySpec extends ToolSpecBase {
         def result = script.normalizeCommandParams('["{"hue":120,"saturation":50,"level":75}"]')
 
         then: 'the brace-match fallback pulls the embedded object out'
-        result.size() == 1
-        result[0] instanceof Map
-        result[0].hue == 120
-        result[0].saturation == 50
-        result[0].level == 75
+        result == ['{"hue":120,"saturation":50,"level":75}']
     }
 
     def "convertParamElements coerces numeric-string elements to Integer or Double based on the dot"() {
