@@ -26,10 +26,12 @@ abstract class ToolSpecBase extends HarnessSpec {
      * The App Cloner opened for sourceId, answering as a hub does: a click on importNow stays in its App Status until
      * the next render of importRule, which imports and shows a failure once. Options, also settable on the result:
      *   created      what an import makes, new app id -> its parent id; empty makes nothing
+     *   named        the importedAppId the cloner then shows; the parent when left out
      *   error        the paragraph a failed import shows
      *   dropped      how many clicks of each button the hub ignores
      *   href         the index of the page's importRule link; null for a page that never shows one
      *   offersClone  false for an app the cloner refuses, such as a Button Rule
+     *   unanswered   closure over a form refresh's fields, true when the hub does not answer it
      * posts and deleted record the form posts and the force-deletes.
      */
     protected Map stubCloner(int clonerId, int sourceId, Map options = [:]) {
@@ -57,7 +59,7 @@ abstract class ToolSpecBase extends HarnessSpec {
                 else if (cloner.created) {
                     // The hub lists an existing parent first, and its importedAppId named that parent for a paused rule.
                     List ids = cloner.created.values().findAll { it != null && !cloner.created.containsKey(it) }.unique() + (cloner.created.keySet() as List)
-                    cloner.state.putAll([imported: true, importedAppIds: ids, importedAppId: ids[0]])
+                    cloner.state.putAll([imported: true, importedAppIds: ids, importedAppId: cloner.named ?: ids[0]])
                 }
             }
             page('importRule', [button('importNow')], shown)
@@ -92,6 +94,7 @@ abstract class ToolSpecBase extends HarnessSpec {
                 [(key): value ?: '']
             }
             cloner.posts << [path: path, body: body]
+            if (cloner.unanswered?.call(body)) throw new IOException('read timed out')
             if (body['settings[ruleUpload]']) cloner.linked = true
             boolean importing = body.currentPage == 'importRule' || body.keySet().any { it.startsWith('_action_href_name|importRule|') }
             [status: 200, location: null, data: importing ? importPage() : mainPage()]

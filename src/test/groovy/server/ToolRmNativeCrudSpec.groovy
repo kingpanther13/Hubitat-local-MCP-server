@@ -1981,19 +1981,26 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         dropped << [0, 1]
     }
 
-    def "a clone of a controller with a child names the controller, not its parent or its child"() {
+    @spock.lang.Unroll
+    def "a clone of #source names the copy under the source's parent (ids as a hub listed them: #listed)"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, "Controller", [], 304) }
-        def cloner = stubCloner(4242, 100, [created: [5001: 304, 5002: 5001]])
+        hubGet.register("/installedapp/configure/json/${sourceId}") { params -> ruleConfigJson(sourceId, "Source", [], parentId) }
+        def cloner = stubCloner(clonerId, sourceId, [created: created, named: named])
 
         when:
-        def result = script.toolCloneNativeApp([sourceAppId: 100, confirm: true])
+        def result = script.toolCloneNativeApp([sourceAppId: sourceId, confirm: true])
 
-        then:
-        cloner.state.importedAppIds == [304, 5001, 5002]
+        then: "for the paused rule the cloner's own importedAppId is Rule Machine"
+        cloner.state.importedAppIds == listed
+        cloner.state.importedAppId == named
         result.success == true
-        result.newAppId == 5001
+        result.newAppId == copyId
+
+        where:
+        source                      | sourceId | parentId | clonerId | created                 | named || listed            | copyId
+        "a paused rule"             | 1122     | 40       | 1128     | [1129: 40]              | 40    || [40, 1129]        | 1129
+        "a controller with a child" | 1131     | 304      | 1133     | [1134: 304, 1135: 1134] | 1134  || [304, 1134, 1135] | 1134
     }
 
     def "a clone the App Cloner does not offer is refused with its page's text before any click"() {
@@ -2022,11 +2029,13 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         else hubGet.register(path) { params -> throw new IOException("hub read failed") }
 
         when:
-        script.toolExportNativeApp([sourceAppId: 100])
+        def result = script.toolExportNativeApp([sourceAppId: 100])
 
         then: "another app's export is never returned"
-        def ex = thrown(IllegalStateException)
-        ex.message.contains(message)
+        result.success == false
+        result.error.contains(message)
+        result.note.contains("Call again")
+        !result.containsKey("jsonContent")
         cloner.posts.isEmpty()
         cloner.deleted == ["/installedapp/forcedelete/4242/quiet"]
 
@@ -2081,7 +2090,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.partial == true
         result.newAppId == null
         result.importedAppIds == [5001, 5002]
@@ -2180,6 +2188,18 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         uploaded.size() == 1
         uploaded[0].name == "x-export.json"
         uploaded[0].len == fakeJson.getBytes("UTF-8").length
+
+        when: "File Manager refuses the file"
+        script.metaClass.uploadHubFile = { String fn, byte[] bytes -> throw new IOException("bad file name") }
+        def unsaved = script.toolExportNativeApp([sourceAppId: 100, saveAs: "x/export.json"])
+
+        then: "the call reads as a failure that still hands over the export"
+        unsaved.success == false
+        unsaved.partial == true
+        unsaved.error.contains("bad file name")
+        unsaved.note.contains("saveAs")
+        unsaved.jsonContent == fakeJson
+        !unsaved.containsKey("savedAs")
     }
 
     def "hub_import_native_app requires parentHintAppId + confirm"() {
@@ -2498,7 +2518,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         then: "one click that took is not repeated, since a second import could make a second copy"
         result.success == false
-        result.isError == true
         result.newAppId == null
         result.error == "The App Cloner created no app, and its page gives no reason."
         !result.containsKey("importedAppIds")
@@ -2513,11 +2532,12 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def cloner = stubCloner(4242, 100, [created: [250: 21], dropped: 2])
 
         when:
-        script.toolCloneNativeApp([sourceAppId: 100, confirm: true])
+        def result = script.toolCloneNativeApp([sourceAppId: 100, confirm: true])
 
         then:
-        def ex = thrown(IllegalStateException)
-        ex.message.contains("did not take the importNow click")
+        result.success == false
+        result.error.contains("did not take the importNow click")
+        result.note.contains("No app was created")
         clonerClicks(cloner, "importNow") == 2
         !cloner.state.imported
         cloner.deleted == ["/installedapp/forcedelete/4242/quiet"]
@@ -2569,7 +2589,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         result.success == false
         result.newAppId == null
-        result.isError == true
         result.error == "The App Cloner created no app: Error importing: java.lang.Exception: hubitat.exception.NotFoundException: App type not found for namespace: hubitat and name: NoSuchType-9.9"
         !result.note.contains("hub_list_apps")
         !result.note.contains("Imported")
@@ -2709,12 +2728,13 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def sent = stubClonerExport(pages.collect { it == 'prompt' ? clonerExportPage(null) : it == 'taken' ? clonerExportTaken() : it })
 
         when:
-        script.toolExportNativeApp([sourceAppId: 100])
+        def result = script.toolExportNativeApp([sourceAppId: 100])
 
         then: "the prompt is answered at most once, and the Required Expression is not blamed"
-        def e = thrown(IllegalStateException)
-        e.message.contains(message)
-        !e.message.contains("Required Expression")
+        result.success == false
+        result.error.contains(message)
+        result.note.contains("Call again")
+        !result.error.contains("Required Expression")
         sent.size() == posts
         exportClicks == clicks
 
@@ -2753,7 +2773,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         ex.message.contains("no numeric parentAppId") || ex.message.toLowerCase().contains("parent")
     }
 
-    def "_appClonerCommitImportRule throws when action_href idx never appears (no silent fallback to 0)"() {
+    def "a clone whose importRule link never appears fails with a recovery step (no silent fallback to 0)"() {
         given:
         enableWrite()
         hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, "Src", [], 21) }
@@ -2761,11 +2781,12 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def cloner = stubCloner(4242, 100, [created: [250: 21], href: null])
 
         when:
-        script.toolCloneNativeApp([sourceAppId: 100, confirm: true])
+        def result = script.toolCloneNativeApp([sourceAppId: 100, confirm: true])
 
         then:
-        def ex = thrown(IllegalStateException)
-        ex.message.contains("action_href not found")
+        result.success == false
+        result.error.contains("action_href not found")
+        result.note.contains("No app was created")
 
         and: "Clone was clicked its three times, nothing was imported and the copy is removed"
         clonerClicks(cloner, "cloneRuleButton") == 3

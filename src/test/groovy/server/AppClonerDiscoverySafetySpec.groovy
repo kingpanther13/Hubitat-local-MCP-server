@@ -70,7 +70,7 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "#era #operation that fails while the cloner opens removes the copy"() {
+    def "#era #operation that fails while the cloner opens returns how to go on and removes the copy"() {
         given:
         hubGet.register('/installedapp/configure/json/100') {
             JsonOutput.toJson([app: [id: 100, label: 'Source Rule', parentAppId: 21], childApps: []])
@@ -79,16 +79,43 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
         hubGet.register('/apps/api/900/app/100') { throw new IOException('hub read failed') }
 
         when:
-        runCloner(era, operation, [:])
+        def result = runCloner(era, operation, [:])
 
         then:
-        def ex = thrown(IllegalStateException)
-        ex.message.contains('source-context render failed')
+        result.success == false
+        result.error.contains('source-context render failed')
+        result.note.startsWith('No app was created or changed. Call again.')
         cloner.posts == []
         cloner.deleted == ['/installedapp/forcedelete/900/quiet']
 
         where:
         [era, operation] << [['legacy', 'modern'], ['clone', 'import']].combinations()
+    }
+
+    @Unroll
+    def "#era #operation whose hub stops answering #moment is reported #outcome"() {
+        given:
+        hubGet.register('/installedapp/configure/json/100') {
+            JsonOutput.toJson([app: [id: 100, label: 'Source Rule', parentAppId: 21], childApps: []])
+        }
+        Map cloner = stubCloner(900, 100, [created: [5001: 21]])
+        cloner.unanswered = { Map body -> sent ? cloner.state.importNow : body.keySet().any { it.startsWith('_action_href_name') } }
+
+        when:
+        def result = runCloner(era, operation, [:])
+
+        then:
+        result.success == false
+        result.error.contains('read timed out')
+        (result.outcomeUnknown == true) == sent
+        (result.partial == true) == sent
+        result.note.contains(sent ? 'a new app may exist' : 'No app was created or changed')
+        cloner.deleted == ['/installedapp/forcedelete/900/quiet']
+
+        where:
+        [era, operation, sent] << [['legacy', 'modern'], ['clone', 'import'], [false, true]].combinations()
+        moment = sent ? 'after the import was sent' : 'before the import was sent'
+        outcome = sent ? 'as possibly done' : 'as not done'
     }
 
     // The tool's result; the modern era runs every slice, carrying the checkpoint from one to the next.

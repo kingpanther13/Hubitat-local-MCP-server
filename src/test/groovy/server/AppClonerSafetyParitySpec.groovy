@@ -22,7 +22,6 @@ class AppClonerSafetyParitySpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         !result.containsKey('__mrtrContinue')
         result.error == 'The App Cloner created no app: Error importing: java.lang.Exception: App type not found'
         clonerClicks(cloner, 'importNow') == 1
