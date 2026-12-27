@@ -2658,12 +2658,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         if (!unknown) pages['/installedapp/configure/json/23'] = page
         hubPosts(['/app/saveOrUpdateJson': { Map body -> hub.live = hub.stored; [success: true, id: 175, message: '', version: 5] }])
         Map retry = run('set_type', [appTypeId: 175], 23)
+        Map again = run('set_type', [appTypeId: 175], 23)
 
         then:
         first.partial && first.previousType == 'NA561 A' && first.previousTypeId == null
-        retry.success && retry.previousType == 'NA561 A'
-        retry.previousTypeId == (unknown ? null : 174)
-        retry.containsKey('previousTypeId') == !unknown
+        retry.success && again.success && again.changed == false
+        [retry, again].every { it.previousType == 'NA561 A' && it.previousTypeId == (unknown ? null : 174) && it.containsKey('previousTypeId') == !unknown }
 
         where:
         unknown << [false, true]

@@ -3702,8 +3702,12 @@ private Map _naSetType(Long id, Long typeId) {
         // A finished change leaves no trace of the old type on the hub, so a repeat after a lost answer reads it here.
         Map last = atomicState.lastAppTypeChange as Map
         boolean moved = pending && last?.appId?.toString() == id.toString() && last.typeId?.toString() == typeId.toString()
-        // The first call can have failed to read the old id, and this one found it.
-        if (moved) base.putAll([previousType: last.previousType] + (last.previousTypeId != null ? [previousTypeId: last.previousTypeId] : [:]))
+        if (moved) {
+            base.previousType = last.previousType
+            if (last.previousTypeId != null) base.previousTypeId = last.previousTypeId
+            // The first call could not read the old id and this one found it: kept for the next repeat.
+            else if (base.previousTypeId != null) atomicState.lastAppTypeChange = last + [previousTypeId: base.previousTypeId]
+        }
         if (already) return base + [success: true, type: record.type, changed: false, note: "App ${id} already has this type; nothing was changed.${moved ? ' An earlier set_type call moved it from previousType.' : ''}".toString()]
         if (!pending) {
             String answer = null
