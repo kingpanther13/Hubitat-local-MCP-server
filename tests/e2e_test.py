@@ -3972,6 +3972,13 @@ class TestRunner:
                 f"dataValues + disable must land both: {disabled}"
             assert {row.get("property") for row in disabled.get("changes", [])} == {"enabled", "dataValue.beforeDisable"}, \
                 f"both the disable and the data value must report as changes: {disabled}"
+            if ephemeral_lane():
+                # Data values alone on a disabled device would never land, so they are refused before any write.
+                self._expect_tool_refusal("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {"whileDisabled": "1"}}},
+                                          "data values never land on a disabled device")
+                # The hub answers success for a command to a disabled device and runs nothing.
+                off_line = self.client.call_tool_failure("hub_call_device_command", {"deviceId": dev_id, "command": "on"})
+                assert "is disabled, so the hub would not run the command; nothing was sent." in str(off_line), off_line
             re_enabled = self.client.call_tool("hub_update_device", {
                 "deviceId": dev_id, "fields": {"enabled": True, "dataValues": {"afterEnable": "1"}}})
             assert re_enabled.get("success") is True and not re_enabled.get("errors"), \
@@ -6881,6 +6888,12 @@ def updated() {}
             # The token's place in the kept tail holds the marker, so the cut kept it and the token was hidden.
             assert '"token":"***redacted (access token)***"' in error, f"the kept tail should hold the hidden token: {error[-200:]!r}"
             assert "c0ffee00-1111-2222-3333-444455556666" not in json.dumps(result), f"the token survived the cut: {error[-200:]!r}"
+            # The same long error must not reach hub_get_info through recentWrites.
+            info = self.client.call_tool("hub_get_info", {})
+            assert not info.get("responseTooLarge"), f"hub_get_info was replaced for its size: {sorted(info)}"
+            rows = [r for r in info.get("recentWrites") or [] if str(r.get("appId")) == str(app_id)]
+            assert any("LONGERR" in str(r.get("error") or "") for r in rows) and all(len(str(r.get("error") or "")) < 600 for r in rows), \
+                f"recentWrites lacks the failed row or kept its long error: {[(r.get('status'), len(str(r.get('error') or ''))) for r in rows]}"
             # A submit by one caller drops every other caller's kept page of the app, so the suite's own page is refused next.
             mine = self._native_app("form", {"steps": [{"kind": "open", "page": "keptPage"}]}, app_id, tolerant=True)
             assert mine.get("success") is True and not mine.get("closed") and "oversizedNote" not in mine, f"keptPage should be kept: {sorted(mine)}"
@@ -7130,17 +7143,21 @@ preferences {
 
 def mainPage() {
     // Shown before the Done that saves it, note "unsaved" throws.
-    if (note == "unsaved" && state.saved != note) throw new IllegalStateException("unsaved page broke")
+    if (note == "unsaved" && state.saved != note) {
+        if (lamp) getChildDevices().each { deleteChildDevice(it.deviceNetworkId) }
+        throw new IllegalStateException("unsaved page broke")
+    }
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
             input "note", "text", title: "Note", required: false
+            input "lamp", "capability.switch", title: "Lamp", required: false, submitOnChange: true
             label title: "Name", required: false
             mode title: "Modes", required: false
         }
     }
 }
 
-def installed() {}
+def installed() { addChildDevice("hubitat", "Virtual Switch", "BAT_E2E_Lamp_${app.id}", null, [name: "BAT_E2E_Lamp_${app.id}"]) }
 def updated() {
     state.saved = note
     if (note == "self") app.updateLabel("Named self")
@@ -7219,6 +7236,17 @@ def updated() {
             assert saved.get("success") is True and "unsaved page broke" in str(saved.get("note")), f"the Done should follow a page error, which the note names: {saved}"
             form = self._native_app_form(own_name, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == "Own Name Unsaved", f"the page error lost the name: {form['fields']}"
+            if ephemeral_lane():
+                # So does a save that removes the device it names. The page opens again only once updated() has run.
+                cleared = self._native_app("update", {"fields": {"note": ""}}, own_name)
+                assert cleared.get("success") is True, cleared
+                form = self._native_app("form", {"steps": [{"kind": "open"}], "optionsFor": ["lamp"]}, own_name)
+                lamp = next(row["value"] for row in self._native_app_field(form, "lamp")["options"] if row["label"] == f"BAT_E2E_Lamp_{own_name}")
+                removed = self._native_app("update", {"fields": {"note": "unsaved", "lamp": lamp}}, own_name, tolerant=True)
+                assert "unsaved page broke" in str(removed.get("note")) and "did not store the value written for lamp" in str(removed), \
+                    f"the save should remove the device and still get its Done: {removed}"
+                form = self._native_app_form(own_name, {"kind": "open"})
+                assert self._native_app_field(form, "note").get("value") == "unsaved", f"the Done did not run: {form['fields']}"
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
             saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": [mode_id]}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"
@@ -7931,7 +7959,7 @@ def updated() {}
     @test("native_apps")
     def test_set_rule_failloud_wrong_trigger_shape(self) -> None:
         # Rows Rule Machine's own pages do not take are refused and leave the rule exactly as it was, one
-        # per reason; what the server refuses from the arguments alone is in NativeDocumentsSpec. The
+        # per reason, with more variants of each on the ephemeral lane; the rest is in NativeDocumentsSpec. The
         # baseline compiles one valid row of each kind the edits below target, so an edit refusal
         # cannot pass merely because the row or its device was wrong to begin with. Every refusal is
         # its own write; one snapshot before and after proves none of them landed.
@@ -7956,7 +7984,7 @@ def updated() {}
                 self._rm_action("sceneActs", "getBlindTilt", [
                     ("blindTilt", "capability.windowBlind", [str(blind)]), ("tiltLevel", "number", 30)]),
             ])
-            location, days, water, mode, run_rule, _, tilt = self._rm_ids(built)
+            location, days, water, mode, run_rule, custom, tilt = self._rm_ids(built)
             # The native inline-condition creator leaves Mode out, but an existing Mode condition is a
             # legitimate Simple Conditional Action condition.
             attached = self._rm_update(app_id, [native_change("required", tokens=[days, "AND", water]),
@@ -7991,13 +8019,73 @@ def updated() {}
                 [native_change("trigger", id=location, capability="Location Event", fields=[native_field("tstate#", "enum", "")])],
                 [action("rulesActs", "getRuleActions", [("ruleAct", "enum", ["999999999"])], id=run_rule)],
             ]
+            if ephemeral_lane():
+                player = self._ensure_perm_fixture("player")
+                temperature = self.get_test_temperature_ids()[0]
+                text_var = self._ensure_perm_variables("sv_string")["sv_string"]
+                variable, paused, music = self._rm_ids(self._rm_update(app_id, [
+                    native_change("trigger", capability="Variable", fields=[
+                        native_field("xVar#", "enum", text_var), native_field("ReltDev#", "enum", "*is empty*")]),
+                    native_change("condition", capability="Rule paused", fields=[
+                        native_field("rDev_#", "enum", [str(referenced)]), native_field("state_#", "enum", "false")]),
+                    action("soundActs", "getSetMusicPlayer", [
+                        ("player", "capability.musicPlayer", [str(player)]), ("playerCommand", "enum", "set volume"),
+                        ("playerLevel", "number", 30)])]))
+                cases += [
+                    [native_change("trigger", capability="Periodic Schedule", minutes=1, fields=[])],
+                    [native_change("trigger", capability="Certain Time (and optional date)",
+                                   fields=[native_field("time#", "enum", "17:30")])],
+                    [action("lockActs", "getOCValve", [("valveOpenClose", "capability.valve", sw)])],
+                    [action("soundActs", "getTone", [("toner", "capability.tone", sw)])],
+                    [action("sceneActs", "getBlindTilt", [("tiltLevel", "number", "forty")])],
+                    [action("soundActs", "getSetMusicPlayer", [("playerCommand", "enum", "noSuchMusicCommand")])],
+                    [action("soundActs", "getSetMusicPlayer", [("playerLevel", "number", "loud")])],
+                    [action("modeActs", "getDefinedAction", [("myCapab", "enum", "Initialize")])],
+                    [action("modeActs", "getDefinedAction", [("useLastDev", "bool", True), ("cCmd", "enum", "off")])],
+                    [action("modeActs", "getAppendLocalFile", [("localFile", "enum", missing_file), ("fileContents", "textarea", "x")])],
+                    [action("lockActs", "getSetHSM", [("alarm", "enum", "armEverything")])],
+                    [native_log("conditional must not land", condition=999999999)],
+                    [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=["999999999"],
+                                   condition=999999999)],
+                    [native_change("required", tokens=["999999999"])],
+                    [native_change("required", tokens=["AND"])],
+                    [native_change("trigger", capability="Temperature", fields=[
+                        native_field("tDev#", "capability.temperatureMeasurement", [str(temperature)]),
+                        native_field("ReltDev#", "enum", "increased")])],
+                    [self._rm_switch_trigger(switch, "purple")],
+                    [native_change("trigger", capability="Switch", fields=[native_field("tstate#", "enum", {"state": "on"})])],
+                    [native_change("condition", capability="Switch", fields=[
+                        native_field("rDev_#", "capability.switch", sw), native_field("RelrDev_#", "enum", "*changed*")])],
+                    [native_change("condition", capability="Last Event Device", fields=[])],
+                    [native_change("condition", capability="Lock codes", fields=[])],
+                    # Rule Machine's page offers no Done for these two either.
+                    [native_change("trigger", capability="Rule paused", fields=[])],
+                    [native_change("action", type="delayActs", subtype="getWaitEvents", fields=[], events=[
+                        {"capability": "Switch", "fields": [native_field("tDev#", "capability.switch", sw)]}])],
+                    # Edits of the compiled baseline rows.
+                    [action("soundActs", "getSetMusicPlayer", [
+                        ("player", "capability.musicPlayer", [str(player)]), ("playerCommand", "enum", "set volume"),
+                        ("uVar", "bool", True), ("xVar", "enum", number_var), ("playerLevel", "number", 30)], id=music)],
+                    [native_change("trigger", id=variable, capability="Variable", fields=[
+                        native_field("stays#", "bool", True), native_field("SMins#", "number", 5)])],
+                    [native_change("condition", id=paused, capability="Rule paused",
+                                   fields=[native_field("RelrDev_#", "enum", "*changed*")])],
+                    *[[action("rulesActs", "getRuleActions", [("ruleAct", "enum", targets)], id=run_rule)]
+                      for targets in (["*"], [])],
+                    [native_change("condition", id=days, capability="Days of week", fields=[native_field("days#", "enum", [])])],
+                    [native_change("condition", id=water, capability="Water sensor",
+                                   fields=[native_field("RelrDev_#", "enum", "*changed*")])],
+                    [action("modeActs", "getDefinedAction", [
+                        ("myCapab", "enum", "Initialize"), ("devices", "capability.switch", sw), ("cCmd", "enum", "off")], id=custom)],
+                ]
             self._rm_refuse_all(app_id, cases)
             health = self._rm_health(app_id)
             assert health.get("ok") is not False, health
             assert missing_file not in self._rm_page(app_id), "a refused file action left a row naming the file"
         finally:
             if app_id:
-                self._delete_native(app_id)  # its one trigger is the hub's start, so it stays idle until the purge
+                # Its one trigger is the hub's start, so it stays idle until the purge; the ephemeral lane's variable trigger does not.
+                self._delete_native(app_id, inline=ephemeral_lane())
             self._delete_native(referenced)
 
     @test("native_apps")
@@ -8748,6 +8836,74 @@ def updated() {}
         finally:
             self._delete_native(app_id)
 
+    @test("native_apps", ephemeral_only=True)
+    def test_set_rule_hides_lock_codes(self) -> None:
+        """A setCode action lists its parameters, the PIN among them, as the editor's choices, and keeps printing a
+        code after it is replaced or deleted. No form, page or rule read shows one. Ephemeral lane only: a variant of
+        the masking the shared hub covers elsewhere."""
+        label = f"{PREFIX}LockCodes_{_run_artifact_suffix()}"
+        device = self.client.call_tool("hub_manage_virtual_device", {
+            "action": "create", "deviceType": "Virtual Lock", "deviceLabel": label, "confirm": True}).get("device") or {}
+        lock_id = str(device.get("id") or "")
+        assert lock_id and device.get("deviceNetworkId"), f"could not create {label}: {device}"
+        self.created_device_dnis.append(str(device["deviceNetworkId"]))
+        lock = ("Lock", "capability.lock")
+        rule_id, rule = self._rm_rule("LockCode", [
+            self._rm_custom_action(lock_id, "setCode", {1: ("number", 1), 2: ("string", "739182"), 3: ("string", "Guest")}, lock),
+            self._rm_custom_action(self._ensure_perm_fixture("dimmer"), "setLevel", {1: ("number", 2700)})])
+
+        def page(name: str, **args: Any) -> dict:
+            return self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": name, **args})
+
+        def hidden(*replies: Any) -> str:
+            text = json.dumps(replies)
+            assert "739182" not in text and "826419" not in text, "a lock code reached a response"
+            return text
+
+        def read() -> dict:
+            return self.client.call_tool("hub_get_rule", {"ruleId": rule_id})
+
+        try:
+            action = str(rule["actions"][0]["id"])
+            form = self._rm_open_action(rule_id, action)
+            labels = [o["label"] for o in self._native_app_field(form, "editParam")["options"]]
+            assert labels == ["1", "***redacted (password)***", "Guest"], labels
+            shown = page("doActPage")
+            assert "Parameters: ***redacted" not in hidden(rule, form, shown) and "Parameters: 1, " in json.dumps(shown), shown
+            # Another action's parameters stay readable beside it.
+            lamp = self._rm_open_action(rule_id, str(rule["actions"][1]["id"]))
+            for reply in (lamp, page("doActPage")):
+                assert "Parameters: 2700" in hidden(reply), reply
+            # Until the action is saved its text still shows the code being replaced.
+            form = self._rm_submit(rule_id, self._rm_open_action(rule_id, action), fields={"editParam": "2"})
+            form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "826419"})
+            assert "setCode(" in json.dumps(form["messages"]), form
+            hidden(form)
+            # A new command keeps the parameters, the code included, and starts from the editor left open above.
+            changed = self._rm_update(rule_id, [native_change("action", id=action, type="modeActs", subtype="getDefinedAction",
+                                                              fields=[native_field("cCmd.#", "enum", "deleteCode")])])
+            shown = page("selectActions", includeSettings=True)
+            assert "deleteCode(1" in json.dumps(shown), shown
+            form = self._rm_open_action(rule_id, action)
+            hidden(changed, shown, form, read())
+            # With the code replaced by a short one, only the editor's text still holds it.
+            form = self._rm_submit(rule_id, form, fields={"editParam": "2"})
+            form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "12"})
+            text = hidden(form, page("doActPage", includeStatus=True))
+            assert "deleteCode(" in text, text
+            form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "826419"})
+            # The code stays hidden when the action is moved to a keypad.
+            form = self._rm_submit(rule_id, form, fields={"myCapab." + action: "SecurityKeypad"})
+            shown = page("selectActions", includeSettings=True)
+            stored = shown["settings"]
+            assert stored["myCapab." + action] == "SecurityKeypad" and stored["cpVal2." + action] == "***redacted (password)***", stored
+            hidden(form, shown, read())
+            # The editor lists the parameters once more after one is deleted, the deleted code included.
+            self._rm_update(rule_id, [self._rm_custom_action(lock_id, "setCode", {}, lock, id=action)])
+            hidden(self._rm_submit(rule_id, self._rm_open_action(rule_id, action), fields={"delParam": "2"}))
+        finally:
+            self._delete_native(rule_id)
+
     @test("native_apps")
     def test_set_rule_patches(self) -> None:
         # An unknown field on an otherwise valid action, and an unknown capability, each stop the batch
@@ -9137,8 +9293,8 @@ def updated() {}
     def test_set_rule_remove_referenced_local_breaks_rule(self) -> None:
         # Running the rule's actions sets its local variable, which hub_get_rule reads back at once.
         # Every refusal below runs nothing, so the variable keeps its value until the run; the other ids,
-        # actions and sections refused are in ToolRunRmRuleSpec, ToolSetRmRuleBooleanSpec and ToolRuleHealthSpec,
-        # and paging locals too large for one response is in NativeDocumentsSpec.
+        # actions and sections refused are in ToolRunRmRuleSpec, ToolSetRmRuleBooleanSpec and ToolRuleHealthSpec.
+        # Twelve 10 KB string locals, too large for one response, are read through hub_get_rule's paging.
         # Deleting a local variable an action still uses is applied (RM allows it) but reported as
         # leaving the rule broken, as the editor shows.
         app_id, _ = self._rm_rule("RefLocal", [
@@ -9171,6 +9327,25 @@ def updated() {}
             assert "got: a number outside the hub's id range." in str(huge.get("error")) \
                 and "7766279631452241919" not in str(huge.get("error")), huge
             assert local_value() == 0, "a refused call ran the rule's actions"
+            # Health comes first on every page, and the pages together hold every local once, whole.
+            names = [f"bigLocal{n:02d}" for n in range(1, 13)]
+            for batch in range(0, len(names), 3):
+                self._rm_update(app_id, [native_change("variable", operation="create", name=name, type="string", value="x" * 10000)
+                                         for name in names[batch:batch + 3]])
+            pages = [self.client.call_tool("hub_get_rule", {"ruleId": int(app_id)})]
+            first = pages[0]
+            assert first.get("pagedSection") == "localVariables" and first.get("nextCursor"), \
+                {key: first.get(key) for key in ("pagedSection", "omittedSections", "page", "nextCursor", "note")}
+            assert "sections:[]" not in str(first.get("note")), first.get("note")
+            while pages[-1].get("nextCursor"):
+                pages.append(self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["localVariables"],
+                                                                    "cursor": pages[-1]["nextCursor"]}))
+            assert all(next(iter(page)) == "health" and page["health"].get("ruleFormat") == "rm" for page in pages), \
+                [list(page)[:2] for page in pages]
+            rows = [row for page in pages for row in page.get("localVariables") or []]
+            assert sorted(row["name"] for row in rows) == sorted([*names, "refLocal"]), [row["name"] for row in rows]
+            assert all(len(str(row.get("value"))) == 10000 for row in rows if row["name"] in names), "a paged local was cut short"
+            self._rm_update(app_id, [native_change("variable", operation="delete", name=name) for name in names])
             ran = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "actions"})
             assert ran.get("success") is True and ran.get("rmAction") == "runAction button", ran
             self._rm_wait(lambda: local_value() == 9, what="refLocal=9 after the rule's actions ran")
@@ -9227,6 +9402,30 @@ def updated() {}
             assert fixed["document"]["expressions"][expression_id] == [changed], fixed["document"]["expressions"]
             assert "BAT_E2E IF repaired" in self._rm_page(app_id)
             assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
+            if ephemeral_lane():
+                # An action's editor left open, its expression whole, does not get in the way of the next action.
+                end_row = next(row for row in built["document"]["actions"] if row["value"]["method"] == "getEndIf")
+                for left_open in (if_row, end_row):
+                    self._rm_open_action(app_id, left_open["id"])
+                    marker = f"BAT_E2E after open {left_open['value']['method']}"
+                    added = self._rm_update(app_id, [native_log(marker)])["document"]
+                    assert added["actions"][-1]["value"]["method"] == "getLogMsg", added["actions"]
+                    assert added["expressions"][expression_id] == [changed], added["expressions"]
+                    assert marker in self._rm_page(app_id), marker
+                assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
+                # With the rule deleted there is nothing to overwrite, so it comes back as it was and says what to repair.
+                half_key = repaired["backup"]["backupKey"]
+                self._delete_native(app_id, inline=True)
+                recreated = self._rm_restore(half_key)
+                app_id = int(recreated["ruleId"])
+                self.created_native_app_ids.append(str(app_id))
+                assert any("Native expression 0" in i for i in recreated["structuralIssues"]), recreated
+                assert "repair what structuralIssues lists" in recreated["note"], recreated
+                assert self._native_rule_document(app_id)["expressions"]["0"] == [off, "AND"], recreated
+                again = self._rm_restore(half_key)
+                assert again["alreadyRestored"] is True and again["structuralIssues"] == recreated["structuralIssues"], again
+                self._rm_update(app_id, [native_change("required", tokens=[changed])])
+                assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
         finally:
             self._delete_native(app_id)
 
@@ -9433,6 +9632,23 @@ def updated() {}
             assert renamed.get("success") is True, renamed
             drawn = lines(self._rm_ids(labelled))
             assert all(new_label in line and "Broken Pipe" not in line for line in drawn), drawn
+            if ephemeral_lane():
+                # A device event changes the live values in the text, not the paged revision, so paging does not restart.
+                rows = self._rm_ids(labelled)[:2]
+                rows += self._rm_ids(self._rm_update(app_id, [native_log("live gate", condition=rows[0])]))
+                self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
+
+                def first_page(section: str) -> str:
+                    return self.client.call_tool("hub_get_rule", {
+                        "ruleId": int(app_id), "sections": [section], "cursor": "", "limit": 1})["page"]["revision"]
+
+                revisions = {section: first_page(section) for section in ("actions", "conditions", "triggers")}
+                for command in ("on", "off"):
+                    self.client.call_tool("hub_call_device_command", {"deviceId": device_id, "command": command})
+                    self._rm_wait(lambda value=command: all(new_label in line and re.search(rf"\(<span[^>]*>{value}</span>\)", line)
+                                                            for line in lines(rows)), what=f"live value {command}")
+                    assert {section: first_page(section) for section in revisions} == revisions, command
+                self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": False}))
         finally:
             self._delete_native(app_id)
 
@@ -9844,6 +10060,26 @@ def updated() {}
             pickers = [v for k, v in values.items() if k.startswith("onOffSwitch.")]
             assert pickers == [[str(switch)]], pickers
             assert doc["health"]["broken"] is False
+            if ephemeral_lane():
+                # An old backup is restored by its settings, and the actions added since are removed. The condition of a
+                # trigger that has the number of one of them stays.
+                bound = str(next(iter(doc["conditions"])))
+                number = self._rm_numbered_alike(app_id, switch, bound)
+                # Newest first, so the rule's first row is the backup of the write that added those actions.
+                key = next(row["backupKey"] for row in self.client.call_tool("hub_list_backups", {"scope": "source"})["backups"]
+                           if str(row.get("ruleId", row.get("id"))) == str(app_id))
+                file_name, original = self._rm_recovery_file(key)
+                old = {k: v for k, v in json.loads(original).items() if k not in ("captureFormat", "nativeExport")}
+                old["statusJson"] = {k: v for k, v in old["statusJson"].items() if k not in ("eventSubscriptions", "appSubscriptions")}
+                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(old), "confirm": True}).get("success") is True
+                restored = self._rm_restore(key)
+                assert restored.get("success") is True and restored.get("restoredVia") == "settingsReplay" \
+                    and number in restored.get("removedActions", []), restored
+                # Opening the Actions page finishes a delete left pending, which would drop the condition again.
+                self._rm_open(app_id, "selectActions")
+                values = self._rm_values(app_id)
+                assert "logmsg." + number not in values and str(values.get("condTrig." + number)) == bound \
+                    and str(values.get("isCondTrig." + number)).lower() == "true", values
         finally:
             self._delete_native(app_id)
 
@@ -9892,28 +10128,30 @@ def updated() {}
         finally:
             self._delete_native(app_id)
         # A deleted rule whose trigger device is gone too comes back by settings replay, which says why the exact
-        # copy was not used; the rule was paused when it was backed up, so the recreated rule is too.
-        trigger, trigger_dni, _ = self._rm_disposable_switch("RestorePaused")
-        rule_id, _ = self._rm_rule("RestorePausedRule", [self._rm_switch_trigger(trigger), native_log("paused restore")])
-        recreated = None
-        try:
-            toggled = self.client.call_tool("hub_call_rule", {"ruleId": rule_id, "action": "pause"})
-            assert toggled.get("success") is True, toggled
-            self._rm_wait(lambda: self._rm_health(rule_id).get("paused") is True, what="paused before the delete")
-            deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
-            assert deleted.get("success") is True, deleted
-            self._untrack_native_app(rule_id)
-            self._rm_delete_device(trigger_dni)
-            restored = self.client.call_tool_result("hub_restore_backup", {
-                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
-            recreated = restored.get("ruleId")
-            if recreated:
-                self.created_native_app_ids.append(str(recreated))
-            assert restored.get("restoredVia") == "settingsReplay" and restored.get("nativeImportSkipped"), restored
-            assert "pause it now" not in restored.get("note", ""), restored
-            assert self._rm_health(recreated).get("paused") is True, "the replayed copy of a paused rule runs"
-        finally:
-            self._delete_native(recreated or rule_id)
+        # copy was not used; the rule was paused (or, on the ephemeral lane, stopped) when it was backed up, so the
+        # recreated rule is too.
+        for action, flag in (("pause", "paused"), ("stop", "stopped"))[:2 if ephemeral_lane() else 1]:
+            trigger, trigger_dni, _ = self._rm_disposable_switch(f"Restore{flag}")
+            rule_id, _ = self._rm_rule(f"Restore{flag}Rule", [self._rm_switch_trigger(trigger), native_log(f"{flag} restore")])
+            recreated = None
+            try:
+                toggled = self.client.call_tool("hub_call_rule", {"ruleId": rule_id, "action": action})
+                assert toggled.get("success") is True, toggled
+                self._rm_wait(lambda rid=rule_id, f=flag: self._rm_health(rid).get(f) is True, what=f"{flag} before the delete")
+                deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
+                assert deleted.get("success") is True, deleted
+                self._untrack_native_app(rule_id)
+                self._rm_delete_device(trigger_dni)
+                restored = self.client.call_tool_result("hub_restore_backup", {
+                    "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+                recreated = restored.get("ruleId")
+                if recreated:
+                    self.created_native_app_ids.append(str(recreated))
+                assert restored.get("restoredVia") == "settingsReplay" and restored.get("nativeImportSkipped"), restored
+                assert f"{action} it now" not in restored.get("note", ""), restored
+                assert self._rm_health(recreated).get(flag) is True, f"the replayed copy of a {flag} rule runs"
+            finally:
+                self._delete_native(recreated or rule_id)
 
     @test("native_apps")
     def test_rm_rule_restore_brings_back_a_removed_trigger(self) -> None:
@@ -9949,6 +10187,46 @@ def updated() {}
         finally:
             self._delete_native(copy_id or app_id)
 
+    def _rm_check_restore_without_token_position(self, key: str) -> None:
+        """A deleted rule's backup without its valToken, as older versions wrote it: the failed restore names the setting
+        and keeps the copy. The backup file is put back afterwards."""
+        # A pre-delete backup carries no captureFormat, so _rm_recovery_file does not fit it.
+        file_name = self.client.call_tool("hub_get_backup", {"backupKey": key})["fileName"]
+        original = self._rm_read_file(file_name)
+        older = json.loads(original)
+        export = json.loads(older["nativeExport"])
+        rows = [r for d in export["appData"].values() for r in d["appSettings"]] + older["statusJson"]["appSettings"]
+        names = {r["name"] for r in rows if r["name"].startswith("valToken.")}
+        assert len(names) == 1, names
+        name = names.pop()
+        for row in rows:
+            if row["name"] == name:
+                row["value"] = None
+        older["configJson"]["settings"].pop(name, None)
+        older.update(nativeExport=json.dumps(export), redactedSettings=[name])
+        copies, copy_id = [], None
+        try:
+            written = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(older), "confirm": True})
+            assert written.get("success") is True, written
+            copies.append(written.get("backupFile"))
+            refused = self._rm_restore(key, refused=True)
+            copy_id = refused.get("importedAppId")
+            if copy_id:
+                self.created_native_app_ids.append(str(copy_id))
+            assert refused.get("partial") is True and copy_id and name in str(refused.get("error")) \
+                and "hub_set_app_disabled(disabled=false)" in str(refused.get("note")), refused
+        finally:
+            if copies:
+                back = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True})
+                if back.get("success") is not True:
+                    print(f"  WARNING: the original backup {file_name} was not put back: {back}")
+                copies.append(back.get("backupFile"))
+            for name in filter(None, copies):
+                self.client.call_tool_result("hub_delete_file", {"fileName": name, "confirm": True})
+            if copy_id:
+                # Inline: the caller restores the same backup next and counts the rules.
+                self._delete_native(copy_id, inline=True)
+
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
@@ -9977,6 +10255,8 @@ def updated() {}
                 cursor = page.get("nextCursor")
             return ids
         before = rule_ids()
+        if ephemeral_lane():
+            self._rm_check_restore_without_token_position(deleted["backup"]["backupKey"])
         restored = self._rm_restore(deleted["backup"]["backupKey"])
         copy_id = restored.get("ruleId")
         if copy_id:
@@ -11873,6 +12153,16 @@ def updated() {}
                 f"selectActions should list exactly the disabled action, as its edit control names it: {paragraphs_of(rows)}"
             for legacy in ("disabledActions", "disabledActionsNote"):
                 assert legacy not in main and legacy not in rows, f"{legacy} still returned"
+
+            if ephemeral_lane():
+                # (e) A disabled trigger is listed from the trigger table without its "Disabled Trigger" legend.
+                trigger = self._rm_ids(self._set_rule(app_id, [self._rm_switch_trigger(self._ensure_perm_fixture("switch_a"), "on")]))[0]
+                self._native_form_control(app_id, "selectTriggers", f"disableT{trigger}")
+                triggers = disabled_rows(read("selectTriggers"))
+                assert len(triggers) == 1 and "turns on" in triggers[0], \
+                    f"selectTriggers should list exactly the disabled trigger, not its legend: {triggers}"
+                # With its only trigger disabled the rule has no subscription, and an edit still succeeds.
+                self._rm_update(app_id, [native_log("disabled trigger edit")])
         finally:
             self._delete_native(app_id)
 
@@ -12191,6 +12481,15 @@ def updated() {}
                 assert str(app_id) not in {str(a.get("id")) for a in review["toDevice"].get("apps") or []}, review
                 assert "missingFeatures" not in review["fromDevice"] and "missingFeatures" not in review["toDevice"], review
                 assert "swapped" not in review and "token" not in json.dumps(review), review
+                if ephemeral_lane():
+                    # Switch -> Dimmer: the dimmer's apps would move onto the switch hardware, which lacks
+                    # SwitchLevel; the switch's apps move onto the dimmer, which has it.
+                    to_dimmer = self.client.call_tool("hub_manage_devices", {"tool": "hub_call_device_swap", "args": {
+                        "fromDeviceId": src, "toDeviceId": self._ensure_perm_fixture("dimmer"), "review": True}})
+                    assert to_dimmer.get("success") is True and to_dimmer.get("review") is True, to_dimmer
+                    assert "SwitchLevel" in (to_dimmer["toDevice"].get("missingFeatures") or []), to_dimmer
+                    assert "SwitchLevel" not in (to_dimmer["fromDevice"].get("missingFeatures") or []), to_dimmer
+                    assert "Check the apps under" in str(to_dimmer.get("note")), to_dimmer
                 result = self.client.call_tool("hub_manage_devices", {
                     "tool": "hub_call_device_swap",
                     "args": {"fromDeviceId": src, "toDeviceId": tgt, "confirm": True}})
@@ -12776,6 +13075,39 @@ def updated() {}
             self._delete_variable_safe(used_var)
             self._delete_variable_safe(unused_var)
 
+    def _check_boolean_connector_types(self) -> None:
+        """A Boolean offers several connector types: an offered type other than the existing connector's is refused, and it stays."""
+        name = f"{PREFIX}ConnBool_{_run_artifact_suffix()}"
+        self._create_hub_variable_visible(name, "Boolean", False)
+
+        def create(**connector_type: str) -> dict:
+            return self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                "name": name, "confirm": True, **connector_type}})
+
+        def read() -> dict:
+            return self.client.call_tool("hub_read_variables", {
+                "tool": "hub_get_variable", "args": {"name": name, "includeDependents": True}})
+
+        try:
+            # A type in another case creates the hub's own type.
+            made = create(connectorType="variable")
+            assert made.get("connectorType") == "Variable", f"Boolean connector create failed: {made}"
+            conn_id = read().get("deviceId")
+            assert conn_id is not None, f"no connector linked to {name}"
+            untyped = create()
+            assert untyped.get("alreadyExists") is True, f"a create with no type must be a no-op: {untyped}"
+            # The refusal names the hub's spelling, which the advised delete and create needs.
+            mismatch = self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                "name": name, "connectorType": "switch", "confirm": True}},
+                f"already has a 'Variable' connector (deviceId={conn_id}), not 'Switch'")
+            assert "delete the connector with hub_delete_connector" in mismatch, \
+                f"the refusal must say how to change the type: {mismatch}"
+            row = read()
+            assert row.get("connectorType") == "Variable" and row.get("deviceId") == conn_id, \
+                f"a refused type change altered the connector: {row}"
+        finally:
+            self._delete_variable_safe(name)
+
     @test("hub_variables")
     def test_hub_variable_connector_round_trip(self) -> None:
         # The variable's deviceId linkage is the proof of each connector write; a relay 504
@@ -12814,13 +13146,15 @@ def updated() {}
             assert linked.get("connectorType") == "Variable" and linked.get("connectorLabel"), \
                 f"hub_get_variable did not report the connector type and label: {linked}"
             # The connector device follows the variable. The wait compares the stored URL and reports it masked; the
-            # other masked reads are in ToolNativeDeviceReadsSpec and ToolListDevicesSpec, the refused and repeated
-            # connector creates in NativeHubVariablesSpec.
+            # other masked reads are in ToolNativeDeviceReadsSpec and ToolListDevicesSpec.
             self.client.call_tool("hub_manage_variables", {"tool": "hub_set_variable", "args": {"name": var_name, "value": url}})
             # The connector reports its type as "Variable"; the device attribute itself is lower-case.
             block = self._wait_attribute(str(linked["deviceId"]), "variable", url, timeoutMs=8000)
             assert block.get("converged") is True and block.get("finalValue") == masked_url, \
                 f"the wait must compare the stored URL and report it masked: {block}"
+
+            if ephemeral_lane():
+                self._check_boolean_connector_types()
 
             removed = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_variables", {
@@ -12948,6 +13282,15 @@ def updated() {}
             assert shared.get("success") is not False and shared.get("meshShareConfirmed") is True, \
                 f"sharing {odd_name!r} failed: {shared}"
             assert self._poll_mesh_shared(odd_name, want=True), f"{odd_name!r} never appeared in sharedHubVariables"
+            if ephemeral_lane():
+                # Sharing lists the hub's Hub Mesh app among the variable's users; that app is not a Rule Machine
+                # rule, so a rename without force is refused and changes nothing.
+                self._rm_wait(lambda: self.client.call_tool("hub_read_variables", {"tool": "hub_get_variable", "args": {
+                    "name": odd_name, "includeDependents": True}}).get("appsUsing"), what=f"the Hub Mesh app among {odd_name}'s users")
+                mesh_refusal = self._expect_tool_refusal("hub_set_variable", {"name": odd_name, "newName": f"{odd_name}_New"},
+                                                         "not a Rule Machine rule")
+                assert "force=true" in mesh_refusal, f"the refusal does not say how to rename anyway: {mesh_refusal}"
+                assert not self._hub_variable_absent(odd_name), f"a refused rename removed {odd_name}"
             unshared = self.client.call_tool("hub_set_variable", {"name": odd_name, "meshShared": False})
             assert unshared.get("success") is not False and unshared.get("meshShareConfirmed") is True, \
                 f"unsharing {odd_name!r} failed: {unshared}"
@@ -13270,11 +13613,17 @@ def updated() {}
                     underscored = f"_{PREFIX}561_underscore.txt"
                     try:
                         written = self.client.call_tool("hub_write_file", {
-                            "fileName": underscored, "content": "a\U0001F600b" + "\\" * 24000, "confirm": True})
+                            "fileName": underscored, "content": "a\U0001F600b" + "\\" * 28000, "confirm": True})
                         assert written.get("success") is True, f"a name starting with '_' was not written: {written}"
                         part = self.client.call_tool("hub_read_file", {"fileName": underscored, "offset": 1, "length": 1})
                         assert (part.get("content"), part.get("offset"), part.get("nextOffset")) == ("\U0001F600", 1, 3), \
                             f"chunk at 1, length 1: {part}"
+                        # One 99,000-byte result cap on every transport: a backslash costs about four bytes
+                        # on the wire, so 28000 lands between 99,000 and the 120,000 the LAN once allowed.
+                        band = self.client.call_tool("hub_read_file", {"fileName": underscored, "offset": 4, "length": 28000})
+                        assert band.get("responseTooLarge") is True and band.get("sizeLimitBytes") == 99000 \
+                            and 99000 < (band.get("estimatedBytes") or 0) < 120000, \
+                            f"a 28000-backslash chunk was not held to the 99,000-byte cap: {band}"
                         # The cloud relay escapes the body once more (eight bytes a backslash), so 24000 is under
                         # 99,000 on the wire but over the relay limit of 127,500; 15000 stays under both and arrives.
                         relay = self.client.call_tool("hub_read_file", {"fileName": underscored, "offset": 4, "length": 24000})
@@ -13287,6 +13636,11 @@ def updated() {}
                         gone = self.client.call_tool_result("hub_delete_file", {"fileName": underscored, "confirm": True})
                         if isinstance(gone, dict) and gone.get("backupFile"):
                             self.client.call_tool_result("hub_delete_file", {"fileName": gone["backupFile"], "confirm": True})
+                    # Every hub has the webcore folder. The delete is safe: the hub's own delete ignores a folder name.
+                    for tool, extra in (("hub_read_file", {}), ("hub_delete_file", {"confirm": True})):
+                        refused = self.client.call_tool_failure(tool, {"fileName": "webcore", **extra})
+                        assert refused.get("error") == "'webcore' is a folder, not a file.", \
+                            f"{tool} did not refuse a folder as a folder: {refused}"
                 if i > 0:
                     assert copy_name.match(str(res.get("backupFile", ""))), f"write {i} made no backup copy: {res}"
                     assert res.get("backupRetention") == "copies" and "newest 5" in str(res.get("backupRetentionNote")), \
