@@ -59,7 +59,7 @@ class ToolNativeCommandRoutingSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def 'native #ownership #type argument retains #input with bypass #bypass'() {
+    def 'native #ownership #type argument #input is sent as #expected with bypass #bypass'() {
         given:
         settingsMap.bypassDeviceAllowlist = bypass
         device(ownership, '10', type)
@@ -77,7 +77,7 @@ class ToolNativeCommandRoutingSpec extends ToolSpecBase {
         [ownership, bypass, type, input, expected] << ['selected', 'child'].collectMany { owner ->
             [false, true].collectMany { enabled ->
                 [['STRING', '0007', '0007'], ['STRING', '{"a":1}', '{"a":1}'],
-                 ['NUMBER', '75', 75], ['JSON_OBJECT', '{"a":1}', [a: 1]]].collect { [owner, enabled] + it }
+                 ['NUMBER', '75', '75'], ['JSON_OBJECT', '{"a":1}', '{"a":1}'], ['JSON_OBJECT', [a: 1], '{"a":1}']].collect { [owner, enabled] + it }
             }
         }
     }

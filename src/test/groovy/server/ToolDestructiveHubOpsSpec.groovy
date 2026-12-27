@@ -3,13 +3,14 @@ package server
 import support.ToolSpecBase
 
 /**
- * Spec for the hub_manage_destructive_ops gateway tools in hubitat-mcp-server.groovy:
+ * Spec for the hub_manage_destructive_ops gateway tools: hub_reboot and hub_shutdown in
+ * libraries/mcp-system-lib.groovy, hub_delete_device in libraries/mcp-devices-lib.groovy:
  *
  * - toolRebootHub    -> hub_reboot
  * - toolShutdownHub  -> hub_shutdown
- * - toolDeleteDevice -> hub_delete_device
+ * - toolDeleteDevice -> hub_delete_device (review mode, appsUsing acknowledgement, parent-app delete)
  *
- * All three tools run through requireDestructiveConfirm (confirm + 24h backup)
+ * All three tools run through requireDestructiveConfirm (confirm + 24h backup), except hub_delete_device's review mode,
  * and are gated centrally on the Write master in executeTool, so every
  * golden-path test must seed:
  *   settingsMap.enableWrite      = true
@@ -19,9 +20,10 @@ import support.ToolSpecBase
  * Mocking strategy (see docs/testing.md "Which interception point to use"):
  *   - hubInternalGet       — routed by HarnessSpec via hubGet.register(path) closures.
  *   - hubInternalPost      — script-defined helper, stubbed per-test on script.metaClass.
- *                            (reboot + shutdown don't go through a wrapper; they call
- *                            hubInternalPost directly.)
+ *                            (Shutdown calls it directly; reboot goes through _hubReboot,
+ *                            stubbed by stubReboots().)
  *   - Delete audit identity and activity/events use native HTTP fixtures; SDK lookup is trapped.
+ *     A deleted device reads back as a 404 (DeleteHttpException), as the hub answers.
  */
 class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
@@ -34,6 +36,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     Closure httpPostHandler = null
 
     def setupSpec() {
+        appExecutor.getApp() >> new support.TestChildApp(id: 1L, label: 'MCP')
         appExecutor.asynchttpGet(*_) >> { args -> asyncCalls << [cb: args[0], params: args[1]] }
         appExecutor.pauseExecution(_) >> null
         appExecutor.httpPost(_, _) >> { args -> if (httpPostHandler) httpPostHandler.call(args[0], args[1]) }
@@ -678,6 +681,43 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     }
 
     // -------- toolDeleteDevice --------
+    // Live shapes (fw 2.5.3.149): /device/fullJson/<id> carries appsUsing [{trueLabel,name,disabled,id,label}],
+    // appsUsingCount as a STRING, device.parentAppId and device.controllerType ("ZWV"/"ZGB", absent on
+    // virtual devices) and parentApp (with an oauthClientSecret that must never be returned). A missing
+    // device is a 404 with {userMessage}. /device/forceDelete/<id>/json answers {"status":"success"} even
+    // for an id that does not exist; /installedapp/deleteDevice/<app>/<device> answers {"error":false}.
+
+    private static class DeleteHttpException extends RuntimeException {
+        final Map response
+        DeleteHttpException(int status) {
+            super("HTTP ${status}")
+            response = [status: status]
+        }
+    }
+
+    private static String deviceJson(Map device, Map extra = [:]) {
+        groovy.json.JsonOutput.toJson([device: device, appsUsing: [], appsUsingCount: '0', commands: []] + extra)
+    }
+
+    /** The device reads back once, then 404s like a deleted device. */
+    private void deviceThenGone(String id, Map device, Map extra = [:]) {
+        platformApps()
+        hubGet.register("/device/fullJson/${id}") { params ->
+            def sent = hubGet.calls.any { it.path.startsWith('/device/forceDelete/') || it.path.startsWith('/installedapp/deleteDevice/') }
+            if (!sent) return deviceJson(device, extra)
+            throw new DeleteHttpException(404)
+        }
+    }
+
+    /** The platform lookup's rows, as getAppsUsingDevice returns them. */
+    private void platformApps(List rows = []) {
+        script.metaClass.getAppsUsingDevice = { Long id -> rows }
+    }
+
+    private static Map plainDevice(int id, String label = 'Old Switch') {
+        [id: id, label: label, name: 'Generic Switch', deviceTypeName: 'Virtual Switch', deviceTypeNamespace: 'hubitat',
+         deviceNetworkId: "mcp-virtual-${id}", parentAppId: null, parentDeviceId: null]
+    }
 
     def "hub_delete_device throws when confirm is not provided"() {
         given:
@@ -690,6 +730,39 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('SAFETY CHECK FAILED')
         ex.message.contains('confirm=true')
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device refuses a non-Boolean #key and deletes nothing"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42))
+
+        when:
+        script.toolDeleteDevice([deviceId: '42', confirm: true, (key): 'true'])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("${key} must be true or false")
+        hubGet.calls.isEmpty()
+
+        where:
+        key << ['review', 'acknowledgeAppsUsing']
+    }
+
+    def "hub_delete_device names an app by its plain label, not the hub's status markup"() {
+        given:
+        enableWrite()
+        def label = "Owner <span style='color:red'>(Paused)</span>"
+        deviceThenGone('42', plainDevice(42) + [parentAppId: 301], [appsUsingCount: '1', appsUsing: [
+            [id: 301, trueLabel: label, label: label, name: 'Rule-5.1']], parentApp: [id: 301, label: label]])
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', review: true])
+
+        then:
+        result.appsUsing == [[id: '301', label: 'Owner (Paused)']]
+        result.parentApp == [id: '301', label: 'Owner (Paused)']
     }
 
     def "hub_delete_device throws when Write tools are disabled"() {
@@ -716,51 +789,76 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         ex.message.contains('deviceId is required')
     }
 
-    def "hub_delete_device throws when the device is not found on the hub"() {
+    @spock.lang.Unroll
+    def "hub_delete_device of a missing device fails before any delete (useGateways=#useGateways)"() {
         given:
+        settingsMap.useGateways = useGateways
         enableWrite()
-        hubGet.register('/device/fullJson/999') { params -> null }
+        hubGet.register('/device/fullJson/999') { params -> throw new DeleteHttpException(404) }
 
         when:
-        script.toolDeleteDevice([deviceId: '999', confirm: true])
+        def response = mcpDriver.callTool('hub_delete_device', [deviceId: '999', confirm: true])
 
         then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('not found on hub')
-        ex.message.contains('999')
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.contains('Device 999 does not exist on the hub; nothing was deleted.')
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') || it.path.startsWith('/installedapp/') }
+
+        where:
+        useGateways << [true, false]
     }
 
-    def "hub_delete_device force-deletes the device and verifies the deletion"() {
+    @spock.lang.Unroll
+    def "hub_delete_device does not delete when the first read fails or is malformed: #scenario"() {
         given:
         enableWrite()
-
-        and: 'lookup returns the device first, then an explicit empty native device model'
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/42') { params ->
-            lookupCalls++
-            // Non-radio DNI (not 2 hex digits) + no zigbeeId so isRadioDevice=false,
-            // skipping the Z-Wave/Zigbee endpoint probes entirely.
-            lookupCalls == 1
-                ? '{"device":{"id":42,"label":"Old Switch","name":"Generic Switch","deviceTypeName":"Virtual Switch","deviceTypeNamespace":"hubitat","deviceNetworkId":"mcp-virtual-123"},"commands":[]}'
-                : '{"device":null}'
-        }
-        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
+        hubGet.register('/device/fullJson/42') { params -> if (failure) throw failure; body }
 
         when:
         def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
 
-        then: 'reports success with audit info, post-delete verify saw the device gone'
-        lookupCalls == 2
+        then:
+        result.success == false
+        result.error.contains('Could not read device 42')
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
+
+        where:
+        scenario         | body                                  | failure
+        'HTTP 500'       | null                                  | new DeleteHttpException(500)
+        'timeout'        | null                                  | new RuntimeException('Read timed out')
+        'blank'          | null                                  | null
+        'list'           | '[]'                                  | null
+        'no device'      | '{}'                                  | null
+        'null device'    | '{"device":null}'                     | null
+        'other id'       | '{"device":{"id":77}}'                | null
+        'flat legacy'    | '{"id":42,"label":"Flat legacy shape"}' | null
+        'html'           | '<html>login</html>'                  | null
+    }
+
+    def "hub_delete_device force-deletes through the json endpoint and verifies the 404"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42))
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
         result.success == true
         result.deviceId == '42'
         result.deviceName == 'Old Switch'
+        result.deletedVia == 'forceDelete'
+        result.deleteStatus == 'success'
         result.message.contains('permanently deleted')
         result.auditInfo.deviceType == 'Virtual Switch'
-        result.auditInfo.deviceNetworkId == 'mcp-virtual-123'
+        result.auditInfo.deviceNetworkId == 'mcp-virtual-42'
         result.auditInfo.driverName == 'Virtual Switch'
         result.auditInfo.deletedAt
         result.auditInfo.lastHubBackup
-        result.warnings instanceof List
+        !hubGet.calls.any { it.path.endsWith('/yes') }
     }
 
     @spock.lang.Unroll
@@ -771,14 +869,8 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         def rule = new support.TestChildApp(id: 5L, label: 'Uses 42')
         rule.ruleData = [id: '5', name: 'Uses 42', actions: [[type: 'device_command', deviceId: '42']]]
         childAppsList << rule
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/42') { params ->
-            lookupCalls++
-            lookupCalls == 1
-                ? '{"device":{"id":42,"label":"Old Switch","name":"Generic Switch","deviceTypeName":"Virtual Switch","deviceTypeNamespace":"hubitat","deviceNetworkId":"mcp-virtual-123"},"commands":[]}'
-                : '{"device":null}'
-        }
-        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
+        deviceThenGone('42', plainDevice(42))
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
 
         when:
         def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
@@ -796,14 +888,8 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/42') { params ->
-            lookupCalls++
-            lookupCalls == 1
-                ? '{"device":{"id":42,"label":"Old Switch","name":"Generic Switch","deviceTypeName":"Virtual Switch","deviceTypeNamespace":"hubitat","deviceNetworkId":"mcp-virtual-123"},"commands":[]}'
-                : '{"device":null}'
-        }
-        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
+        deviceThenGone('42', plainDevice(42))
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
 
         when:
         def response = mcpDriver.callTool('hub_delete_device', [deviceId: '42', confirm: true])
@@ -812,171 +898,588 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         response.error == null
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
-        lookupCalls == 2
         inner.success == true
-        inner.deviceId == '42'
-        inner.deviceName == 'Old Switch'
+        inner.deletedVia == 'forceDelete'
         inner.message.contains('permanently deleted')
-        inner.auditInfo.deviceType == 'Virtual Switch'
 
         where:
         useGateways << [true, false]
     }
 
-    def "hub_delete_device reports force-delete failure without throwing"() {
-        given:
-        enableWrite()
-        hubGet.register('/device/fullJson/77') { params ->
-            '{"device":{"id":77,"label":"Unlucky Device","name":"Bulb","deviceTypeName":"Virtual Bulb","deviceTypeNamespace":"hubitat","deviceNetworkId":"mcp-virtual-77"},"commands":[]}'
-        }
-        hubGet.register('/device/forceDelete/77/yes') { params ->
-            throw new RuntimeException('Hub API returned 500')
-        }
-
-        when:
-        def result = script.toolDeleteDevice([deviceId: '77', confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('Force delete failed')
-        result.deviceId == '77'
-        result.deviceName == 'Unlucky Device'
-    }
-
-    def "hub_delete_device on a Hub Mesh linked device warns it unlinks locally and surfaces appsUsing"() {
-        given:
-        enableWrite()
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/55') { params ->
-            lookupCalls++
-            lookupCalls == 1
-                ? '{"device":{"id":55,"label":"Linked Bulb","name":"Generic Bulb","deviceTypeName":"Generic Bulb","deviceNetworkId":"mesh-linked-55","linkedDevice":true},"commands":[]}'
-                : '{"device":null}'
-        }
-        hubGet.register('/hub2/hubMeshJson') { params ->
-            '{"localLinkedDevices":[{"id":55,"name":"Linked Bulb","appsUsing":["Kitchen Rule","Away Lights"]}]}'
-        }
-        hubGet.register('/device/forceDelete/55/yes') { params -> 'ok' }
-
-        when:
-        def result = script.toolDeleteDevice([deviceId: '55', confirm: true])
-
-        then: 'success, plus the linked-mesh and appsUsing warnings'
-        result.success == true
-        result.deviceId == '55'
-        result.warnings.any { it.contains('LINKED MESH DEVICE') && it.contains('peer hub is untouched') }
-        result.warnings.any { it.contains('IN USE BY 2 APP(S)') && it.contains('Kitchen Rule') && it.contains('Away Lights') }
-    }
-
-    // Item: a linked device whose mesh read FAILS is not "no apps use it" -- the appsUsing check simply
-    // did not run, so warn distinctly rather than let an unchecked destructive delete look safe.
-    def "hub_delete_device on a linked device warns it could not check appsUsing when the mesh read fails"() {
-        given:
-        enableWrite()
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/55') { params ->
-            lookupCalls++
-            lookupCalls == 1
-                ? '{"device":{"id":55,"label":"Linked Bulb","name":"Generic Bulb","deviceTypeName":"Generic Bulb","deviceNetworkId":"mesh-linked-55","linkedDevice":true},"commands":[]}'
-                : '{"device":null}'
-        }
-        hubGet.register('/hub2/hubMeshJson') { params -> throw new RuntimeException('mesh JSON unreachable') }
-        hubGet.register('/device/forceDelete/55/yes') { params -> 'ok' }
-
-        when:
-        def result = script.toolDeleteDevice([deviceId: '55', confirm: true])
-
-        then: 'still deletes, but surfaces the could-not-check warning alongside the linked-mesh warning'
-        result.success == true
-        result.warnings.any { it.contains('LINKED MESH DEVICE') }
-        result.warnings.any { it.contains('COULD NOT CHECK') }
-    }
-
-    // Item: mesh readable but the row for this device is MISSING -> also could-not-check, not "no apps".
-    def "hub_delete_device on a linked device warns could-not-check when its row is missing from the mesh read"() {
-        given:
-        enableWrite()
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/55') { params ->
-            lookupCalls++
-            lookupCalls == 1
-                ? '{"device":{"id":55,"label":"Linked Bulb","name":"Generic Bulb","deviceTypeName":"Generic Bulb","deviceNetworkId":"mesh-linked-55","linkedDevice":true},"commands":[]}'
-                : '{"device":null}'
-        }
-        hubGet.register('/hub2/hubMeshJson') { params -> '{"localLinkedDevices":[{"id":99,"name":"Other","appsUsing":[]}]}' }
-        hubGet.register('/device/forceDelete/55/yes') { params -> 'ok' }
-
-        when:
-        def result = script.toolDeleteDevice([deviceId: '55', confirm: true])
-
-        then:
-        result.success == true
-        result.warnings.any { it.contains('COULD NOT CHECK') }
-    }
-
-    def "hub_delete_device does NOT read Hub Mesh for an ordinary (non-linked) device"() {
-        given:
-        enableWrite()
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/56') { params ->
-            lookupCalls++
-            lookupCalls == 1
-                ? '{"device":{"id":56,"label":"Plain Switch","name":"Generic Switch","deviceTypeName":"Virtual Switch","deviceNetworkId":"mcp-virtual-56"},"commands":[]}'
-                : '{"device":null}'
-        }
-        hubGet.register('/device/forceDelete/56/yes') { params -> 'ok' }
-        // Note: /hub2/hubMeshJson is deliberately NOT registered -- an unregistered call throws in the
-        // mock, so this test proves the mesh read is gated behind linkedDevice.
-
-        when:
-        def result = script.toolDeleteDevice([deviceId: '56', confirm: true])
-
-        then:
-        result.success == true
-        !hubGet.calls.any { it.path == '/hub2/hubMeshJson' }
-        !result.warnings.any { it.contains('LINKED MESH DEVICE') }
-    }
-
     @spock.lang.Unroll
-    def "hub_delete_device rejects malformed identity before force delete: #body"() {
+    def "hub_delete_device never reports success unless the hub said success and the device 404s: #scenario"() {
         given:
         enableWrite()
-        hubGet.register('/device/fullJson/42') { params -> body }
-        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
-
-        when:
-        script.toolDeleteDevice([deviceId: '42', confirm: true])
-
-        then:
-        thrown(IllegalArgumentException)
-        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
-
-        where:
-        body << ['[]', '"unexpected"', '{}', '{"device":null}', '{"device":[]}',
-                 '{"device":"unexpected"}', '{"device":{}}', '{"device":{"id":77}}',
-                 '{"id":42,"label":"Flat legacy shape"}']
-    }
-
-    def "hub_delete_device does not verify deletion when native device still exists"() {
-        given:
-        enableWrite()
+        def reads = 0
         hubGet.register('/device/fullJson/42') { params ->
-            '{"device":{"id":42,"name":"Remaining Device","deviceTypeName":"Virtual Switch","deviceNetworkId":"scratch-42"}}'
+            if (++reads == 1) return deviceJson(plainDevice(42))
+            if (stillThere) return deviceJson(plainDevice(42))
+            throw new DeleteHttpException(scenario.contains('re-read failed') ? 500 : 404)
         }
-        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
+        platformApps()
+        hubGet.register('/device/forceDelete/42/json') { params -> if (reply == null) throw new RuntimeException('Hub API returned 500'); reply }
 
         when:
         def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
 
         then:
-        !result.success
-        result.deviceName == 'Remaining Device'
-        result.message.contains('may still exist')
-        result.auditInfo.deviceType == 'Virtual Switch'
+        result.success == false
+        result.deleteStatus == status
+        result.error.contains(errorText)
+        (result.outcomeUnknown == true) == scenario.contains('re-read failed')
+        (result.partial == true) == (scenario == 'partial')
+        result.note.contains('do not retry the delete') == (scenario in ['partial', 'failed, yet gone'])
+
+        where:
+        scenario               | reply                   | stillThere || status    | errorText
+        'partial'              | '{"status":"partial"}'  | false      || 'partial' | "reported 'partial'"
+        'failed'               | '{"status":"failed"}'   | true       || 'failed'  | 'still exists'
+        'failed, yet gone'     | '{"status":"failed"}'   | false      || 'failed'  | "reported 'failed'"
+        'success, still there' | '{"status":"success"}'  | true       || 'success' | 'still exists'
+        'no answer'            | null                    | true       || 'unknown' | 'Hub API returned 500'
+        're-read failed'       | '{"status":"success"}'  | false      || 'success' | 'could not be read back'
+        'no answer, re-read failed' | null               | false      || 'unknown' | 'could not be read back'
+        'empty body, still there' | ''                     | true       || 'unknown' | 'still exists'
+        'no status, still there'  | '{}'                   | true       || 'unknown' | "still exists after the delete (hub status 'unknown': {})"
     }
 
     @spock.lang.Unroll
-    def "hub_delete_device audits native activity and #radio warnings without selected SDK access (bypass=#bypass)"() {
+    def "hub_delete_device whose reply carries no #field succeeds with a warning when the device is gone"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: []]
+        deviceThenGone('42', plainDevice(42) + (parentAppId ? [parentAppId: parentAppId] : [:]),
+            parentAppId ? [parentApp: [id: parentAppId, label: 'Bond']] : [:])
+        hubGet.register(path) { params -> reply }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then: 'a reply without the field the route reports says nothing; the 404 re-read decides'
+        result.success == true
+        result.deleteStatus == 'unknown'
+        result.warnings.any { it.contains("reply to the delete was lost or did not confirm it (${shown})") }
+
+        where:
+        field    | parentAppId | path                                  | reply || shown
+        'status' | null        | '/device/forceDelete/42/json'         | ''    || 'empty reply'
+        'status' | null        | '/device/forceDelete/42/json'         | ' {} ' || '{}'
+        'error'  | 300         | '/installedapp/deleteDevice/300/42'   | ''    || 'empty reply'
+        'error'  | 300         | '/installedapp/deleteDevice/300/42'   | '{"ok":1}' || '{"ok":1}'
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device refuses a device apps use unless acknowledgeAppsUsing (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        deviceThenGone('42', plainDevice(42), [appsUsingCount: '2', appsUsing: [
+            [trueLabel: 'Kitchen Rule', name: 'Rule-5.1', disabled: false, id: 301, label: 'Kitchen Rule'],
+            [trueLabel: 'MCP', name: 'MCP Rule Server', disabled: false, id: 1, label: 'MCP']]])
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
+
+        when:
+        def refused = mcpDriver.parseInner(mcpDriver.callTool('hub_delete_device', [deviceId: '42', confirm: true]))
+
+        then: 'the refusal names the apps and the argument, and nothing is deleted'
+        refused.success == false
+        refused.error.contains('used by 1 app(s): Kitchen Rule (app 301).')
+        refused.note.contains('acknowledgeAppsUsing=true')
+        refused.appsUsing == [[id: '301', label: 'Kitchen Rule']]
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
+
+        when:
+        def deleted = mcpDriver.parseInner(mcpDriver.callTool('hub_delete_device', [deviceId: '42', confirm: true, acknowledgeAppsUsing: true]))
+
+        then:
+        deleted.success == true
+        deleted.warnings.any { it.contains('IN USE BY 1 APP(S)') }
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_delete_device does not count this server's own device selection as an app using the device"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42), [appsUsingCount: '1', appsUsing: [
+            [trueLabel: 'MCP', name: 'MCP Rule Server', disabled: false, id: 1, label: 'MCP']]])
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == true
+        !result.warnings.any { it.contains('IN USE BY') }
+    }
+
+    def "hub_delete_device whose reply is lost succeeds with a warning when the device is gone"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42))
+        hubGet.register('/device/forceDelete/42/json') { params -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == true
+        result.deleteStatus == 'unknown'
+        result.warnings.any { it.contains('reply to the delete was lost') && it.contains('Read timed out') }
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device review returns the warnings and deletes nothing, without a backup (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: []]
+        stateMap.lastBackupTimestamp = null
+        platformApps()
+        hubGet.register('/device/fullJson/42') { params ->
+            deviceJson(plainDevice(42) + [ZWave: true, parentAppId: 300],
+                [appsUsingCount: '1', appsUsing: [[id: 301, label: 'Kitchen Rule', name: 'Rule-5.1']],
+                 parentApp: [id: 300, label: 'Bond Integration', name: 'Bond', oauthClientSecret: 'SECRET-xyz']])
+        }
+
+        when:
+        def response = mcpDriver.callTool('hub_delete_device', [deviceId: '42', review: true])
+
+        then:
+        !response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.success == true
+        inner.review == true
+        inner.radio == 'zwave'
+        inner.appsUsingCount == 1
+        inner.appsUsing == [[id: '301', label: 'Kitchen Rule']]
+        inner.parentApp == [id: '300', label: 'Bond Integration']
+        inner.warnings.any { it.startsWith('Z-WAVE DEVICE:') }
+        inner.blocked == null
+        inner.note.contains('acknowledgeAppsUsing=true')
+        !groovy.json.JsonOutput.toJson(inner).contains('SECRET-xyz')
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') || it.path.startsWith('/installedapp/') }
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_delete_device review refuses confirm or acknowledgeAppsUsing"() {
+        when:
+        script.toolDeleteDevice([deviceId: '42', review: true, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('review deletes nothing')
+    }
+
+    def "hub_delete_device review needs the Write master, because it reads devices outside the selection"() {
+        given:
+        settingsMap.enableWrite = false
+
+        when:
+        script.executeTool('hub_delete_device', [deviceId: '42', review: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('Write tools are disabled')
+        hubGet.calls.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device refuses a device a protected app uses, acknowledged or not, and review says so (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: ['301']]
+        platformApps()
+        hubGet.register('/device/fullJson/42') { params ->
+            deviceJson(plainDevice(42), [appsUsingCount: '1', appsUsing: [[id: 301, label: 'Kitchen Rule', name: 'Rule-5.1']]])
+        }
+
+        when:
+        def refused = mcpDriver.parseInner(mcpDriver.callTool('hub_delete_device', [deviceId: '42', confirm: true, acknowledgeAppsUsing: true]))
+        def review = mcpDriver.parseInner(mcpDriver.callTool('hub_delete_device', [deviceId: '42', review: true]))
+
+        then:
+        refused.success == false
+        refused.error.contains('used by Kitchen Rule (app 301), on Protected apps')
+        review.blocked == refused.error
+        !review.note.contains('confirm=true')
+        !hubGet.calls.any { it.path.startsWith('/installedapp/') || it.path.startsWith('/device/forceDelete/') }
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_delete_device deletes an app's child through its parent app, with the parent id from the hub"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: []]
+        deviceThenGone('42', plainDevice(42) + [parentAppId: 300], [parentApp: [id: 300, label: 'Bond', oauthClientSecret: 'SECRET-xyz']])
+        hubGet.register('/installedapp/deleteDevice/300/42') { params -> '{"error":false}' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == true
+        result.deletedVia == 'parentApp'
+        result.deleteStatus == 'success'
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
+        !groovy.json.JsonOutput.toJson(result).contains('SECRET-xyz')
+    }
+
+    def "hub_delete_device reports the parent app's error"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: []]
+        platformApps()
+        hubGet.register('/device/fullJson/42') { params -> deviceJson(plainDevice(42) + [parentAppId: 300], [parentApp: [id: 300, label: 'Bond']]) }
+        hubGet.register('/installedapp/deleteDevice/300/42') { params -> '{"error":true,"errorMessage":"device 42 not found"}' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == false
+        result.deleteStatus == 'failed'
+        result.error.contains('device 42 not found')
+    }
+
+    def "hub_delete_device refuses this server's own child device and names the tool that deletes it"() {
+        given:
+        enableWrite()
+        platformApps()
+        hubGet.register('/device/fullJson/42') { params ->
+            deviceJson(plainDevice(42) + [parentAppId: 1], [parentApp: [id: 1, label: 'MCP']])
+        }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('belongs to this MCP server')
+        result.note.contains('hub_manage_virtual_device')
+        !hubGet.calls.any { it.path.startsWith('/installedapp/') || it.path.startsWith('/device/forceDelete/') }
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device refuses the child of a protected app with no override (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: ['300']]
+        platformApps()
+        hubGet.register('/device/fullJson/42') { params ->
+            deviceJson(plainDevice(42) + [parentAppId: 300], [parentApp: [id: 300, label: 'Bond']])
+        }
+
+        when:
+        def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_delete_device', [deviceId: '42', confirm: true, acknowledgeAppsUsing: true]))
+
+        then:
+        inner.success == false
+        inner.error.contains('belongs to app 300 (Bond), which is on Protected apps')
+        !hubGet.calls.any { it.path.startsWith('/installedapp/') || it.path.startsWith('/device/forceDelete/') }
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_delete_device on a Hub Mesh linked device lists the hub's own dashboards once and needs no acknowledgement"() {
+        given:
+        enableWrite()
+        deviceThenGone('55', [id: 55, label: 'Linked Bulb', name: 'Generic Bulb', deviceTypeName: 'Generic Bulb',
+                              deviceNetworkId: 'mesh-linked-55', linkedDevice: true])
+        platformApps([[id: 2L, name: 'Easy Mobile Dashboard', label: 'All Devices'], [id: 3L, name: 'Easy Mobile Dashboard', label: 'Devices without room']])
+        hubGet.register('/hub2/appsList') { p ->
+            '{"apps":[{"data":{"id":2,"name":"All Devices","hidden":true},"children":[]},{"data":{"id":3,"name":"Devices without room","hidden":true},"children":[]}]}'
+        }
+        hubGet.register('/device/forceDelete/55/json') { params -> '{"status":"success"}' }
+
+        when:
+        def review = script.toolDeleteDevice([deviceId: '55', review: true])
+        def result = script.toolDeleteDevice([deviceId: '55', confirm: true])
+
+        then: 'the mesh list names the same dashboards by app type and without ids, so it is not read'
+        review.appsUsing == [[id: '2', label: 'All Devices', notAddedByUser: true], [id: '3', label: 'Devices without room', notAddedByUser: true]]
+        review.appsUsingCount == 0
+        result.success == true
+        result.warnings.any { it.contains('LINKED MESH DEVICE') && it.contains('peer hub is untouched') }
+        !hubGet.calls.any { it.path == '/hub2/hubMeshJson' }
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device uses the hub's plain delete when the parent app #scenario"() {
+        given: 'the device record keeps parentAppId after the app is gone; the page then returns no parentApp'
+        enableWrite()
+        deviceThenGone('42', plainDevice(42) + [parentAppId: 300], [parentApp: null])
+        atomicStateMap.protectedAppsPolicy = [ids: protectedIds]
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
+
+        when:
+        def review = script.toolDeleteDevice([deviceId: '42', review: true])
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        review.parentApp == null
+        review.blocked == null
+        result.success == true
+        result.deletedVia == 'forceDelete'
+        !hubGet.calls.any { it.path.startsWith('/installedapp/deleteDevice/') }
+
+        where:
+        scenario                               | protectedIds
+        'no longer exists'                     | []
+        'no longer exists but was protected'   | ['300']
+    }
+
+    def "hub_delete_device tells the caller not to retry a partial Z-Wave delete and where the node stays"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42) + [ZWave: true])
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"partial"}' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == false
+        result.partial == true
+        result.note.contains('do not retry the delete')
+        result.note.contains('Z-Wave details')
+        result.note.contains('hub_call_zwave')
+    }
+
+    def "hub_delete_device says a radio other than Z-Wave may still list a partly removed device"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42) + [matter: true])
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"partial"}' }
+
+        when:
+        def review = script.toolDeleteDevice([deviceId: '42', review: true])
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        review.radio == 'matter'
+        result.success == false
+        result.partial == true
+        result.note.contains('do not retry the delete')
+        result.note.contains('The matter radio may still list it; check with hub_get_radio_details.')
+    }
+
+    def "hub_delete_device counts an app only the platform lookup reports, and refuses it when protected"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: protectedIds]
+        deviceThenGone('42', plainDevice(42))
+        platformApps([[id: 415L, name: 'Easy Mobile Dashboard', label: 'Lobby'], [id: 3L, name: 'Easy Mobile Dashboard', label: 'All Devices']])
+        hubGet.register('/hub2/appsList') { p ->
+            groovy.json.JsonOutput.toJson([apps: [[data: [id: 415, name: 'Lobby', hidden: false], children: []],
+                                                  [data: [id: 3, name: 'All Devices', hidden: true], children: []]]])
+        }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true] + ack)
+
+        then: 'a dashboard the hub made itself is listed but never needs the acknowledgement'
+        result.success == false
+        result.error.contains(error)
+        result.appsUsing == [[id: '415', label: 'Lobby'], [id: '3', label: 'All Devices', notAddedByUser: true]]
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
+
+        where:
+        protectedIds | ack                          || error
+        []           | [:]                          || 'used by 1 app(s): Lobby (app 415).'
+        ['415']      | [acknowledgeAppsUsing: true] || 'used by Lobby (app 415), on Protected apps'
+        ['3']        | [acknowledgeAppsUsing: true] || 'used by All Devices (app 3), on Protected apps'
+    }
+
+    def "hub_delete_device needs no acknowledgement when only the hub's own dashboards use the device"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42))
+        platformApps([[id: 3L, name: 'Easy Mobile Dashboard', label: 'All Devices']])
+        hubGet.register('/hub2/appsList') { p -> '{"apps":[{"data":{"id":3,"name":"All Devices","hidden":true},"children":[]}]}' }
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == true
+        !result.warnings.any { it.contains('IN USE BY') }
+    }
+
+    def "hub_delete_device review of a device no app uses needs no acknowledgement and checked every app"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: ['1', '500']]
+        deviceThenGone('42', plainDevice(42))
+
+        when:
+        def review = script.toolDeleteDevice([deviceId: '42', review: true])
+
+        then:
+        review.success == true
+        review.blocked == null
+        review.note == 'Nothing was deleted. To delete, call again with confirm=true.'
+        !review.warnings.any { it.contains('COULD NOT CHECK') }
+    }
+
+    def "hub_delete_device deletes without acknowledgement when only this server uses the device, though it is on Protected apps"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: ['1']]
+        deviceThenGone('55', [id: 55, label: 'Bulb', name: 'Generic Bulb', deviceNetworkId: 'dni-55'],
+            [appsUsingCount: '1', appsUsing: [[id: 1, label: 'MCP', name: 'MCP Rule Server']]])
+        hubGet.register('/device/forceDelete/55/json') { params -> '{"status":"success"}' }
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '55', confirm: true])
+
+        then:
+        result.success == true
+        !result.warnings.any { it.contains('IN USE BY') || it.contains('COULD NOT CHECK') }
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device fails closed when #failure and another app is on Protected apps"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: ['1', '500']]
+        deviceThenGone('42', plainDevice(42), page)
+        if (failure == 'the platform lookup throws') script.metaClass.getAppsUsingDevice = { Long d -> throw new RuntimeException('lookup down') }
+        hubGet.register("/device/forceDelete/42/json") { params -> '{"status":"success"}' }
+
+        when:
+        def refused = script.toolDeleteDevice([deviceId: '42', confirm: true, acknowledgeAppsUsing: true])
+        def review = script.toolDeleteDevice([deviceId: '42', review: true])
+
+        then: 'no argument gets past it'
+        refused.success == false
+        refused.error == "Could not check whether an app on Protected apps uses device 42 (${reason}); nothing was deleted."
+        refused.note == "Retry; if it keeps failing, remove the device from those apps by hand, or take them off Protected apps on the MCP app's Advanced page."
+        review.blocked == refused.error
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
+
+        where:
+        failure                       | page                   || reason
+        'the platform lookup throws'  | [:]                    || "the hub's app lookup failed"
+        'appsUsing is malformed'      | [appsUsing: [id: 301]] || "the hub's app lookup failed"
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device still only asks for acknowledgement when #failure and no other app is on Protected apps"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: ['1']]
+        deviceThenGone('42', plainDevice(42), page)
+        if (failure == 'the platform lookup throws') script.metaClass.getAppsUsingDevice = { Long d -> throw new RuntimeException('lookup down') }
+        hubGet.register("/device/forceDelete/42/json") { params -> '{"status":"success"}' }
+
+        when:
+        def refused = script.toolDeleteDevice([deviceId: '42', confirm: true])
+        boolean sent = hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
+        def deleted = script.toolDeleteDevice([deviceId: '42', confirm: true, acknowledgeAppsUsing: true])
+
+        then:
+        refused.success == false
+        refused.error.contains("Could not check which apps use device 42 (the hub's app lookup failed).")
+        refused.note == 'Check the apps with the user, then call again with acknowledgeAppsUsing=true.'
+        !sent
+        deleted.success == true
+
+        where:
+        failure                       | page
+        'the platform lookup throws'  | [:]
+        'appsUsing is malformed'      | [appsUsing: [id: 301]]
+    }
+
+    // The hub deletes a device's children with it (read live: the parent's own appsUsing does not name their apps).
+    private void parentWithChild(Map childPage) {
+        deviceThenGone('42', plainDevice(42), [childDevices: ['42': [[id: 43, label: 'Outlet 1', name: 'Virtual Switch', parentDeviceId: 42]]], hasChildren: true])
+        hubGet.register('/device/fullJson/43') { p ->
+            if (childPage == null) throw new RuntimeException('offline')
+            groovy.json.JsonOutput.toJson([device: plainDevice(43)] + childPage)
+        }
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device refuses a parent whose child device #scenario"() {
+        given:
+        enableWrite()
+        atomicStateMap.protectedAppsPolicy = [ids: protectedIds]
+        parentWithChild(childPage)
+        hubGet.register('/device/fullJson/44') { p ->
+            groovy.json.JsonOutput.toJson([device: plainDevice(44), appsUsing: [[id: 302, name: 'Attic']], appsUsingCount: 1])
+        }
+        script.metaClass.getAppsUsingDevice = { Long d ->
+            if (d == 43L && childLookup == 'fails') throw new RuntimeException('lookup down')
+            d == 43L ? childLookup : []
+        }
+        hubGet.register('/hub2/appsList') { p -> '{"apps":[{"data":{"id":415,"name":"Lobby","hidden":false},"children":[]}]}' }
+
+        when:
+        def review = script.toolDeleteDevice([deviceId: '42', review: true])
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true] + ack)
+
+        then:
+        review.childDevices == [[id: '43', label: 'Outlet 1']] + (childPage?.childDevices ? [[id: '44', label: 'Socket A']] : [])
+        review.warnings.any { it.startsWith("HAS ${review.childDevices.size()} CHILD DEVICE(S): Outlet 1 (43)") && it.endsWith('The hub deletes them with this device.') }
+        result.success == false
+        result.error.contains(error)
+        !hubGet.calls.any { it.path.startsWith('/device/forceDelete/') }
+
+        where:
+        scenario                            | childPage                                                  | childLookup                                     | protectedIds | ack                          || error
+        'an app uses'                       | [appsUsing: [[id: 301, name: 'Porch']], appsUsingCount: 1] | []                                              | []           | [:]                          || 'used by 1 app(s): Porch (app 301), through child device 43.'
+        'a protected app uses'              | [appsUsing: [[id: 301, name: 'Porch']], appsUsingCount: 1] | []                                              | ['301']      | [acknowledgeAppsUsing: true] || 'used by Porch (app 301), through child device 43, on Protected apps'
+        'cannot be read'                    | null                                                       | []                                              | []           | [:]                          || 'the apps using child device(s) 43 could not be read'
+        'cannot be read, one protected'     | null                                                       | []                                              | ['301']      | [acknowledgeAppsUsing: true] || 'Could not check whether an app on Protected apps uses device 42'
+        'has a child a protected app uses'  | [childDevices: ['43': [[id: 44, label: 'Socket A']]]]      | []                                              | ['302']      | [acknowledgeAppsUsing: true] || 'used by Attic (app 302), through child device 44, on Protected apps'
+        'fails the app lookup'              | [:]                                                        | 'fails'                                         | []           | [:]                          || 'the apps using child device(s) 43 could not be read'
+        'only the app lookup shows in use'  | [:]                                                        | [[id: 415L, name: 'Easy Mobile Dashboard', label: 'Lobby']] | [] | [:]                       || 'used by 1 app(s): Lobby (app 415), through child device 43.'
+    }
+
+    def "hub_delete_device reads the hub's app list once, however many child devices need it"() {
+        given:
+        enableWrite()
+        def kids = (43..47).collect { [id: it, label: "Outlet ${it}".toString()] }
+        deviceThenGone('42', plainDevice(42), [childDevices: ['42': kids], hasChildren: true])
+        kids.each { k -> hubGet.register("/device/fullJson/${k.id}") { p -> deviceJson(plainDevice(k.id), [:]) } }
+        platformApps([[id: 3L, name: 'Easy Mobile Dashboard', label: 'All Devices']])
+        hubGet.register('/hub2/appsList') { p -> '{"apps":[{"data":{"id":3,"name":"All Devices","hidden":true},"children":[]}]}' }
+
+        when:
+        def review = script.toolDeleteDevice([deviceId: '42', review: true])
+
+        then:
+        review.childDevices.size() == 5
+        review.appsUsing == [[id: '3', label: 'All Devices', notAddedByUser: true]]
+        hubGet.calls.count { it.path == '/hub2/appsList' } == 1
+    }
+
+    def "hub_delete_device deletes a parent with an unused child without an acknowledgement, naming the child"() {
+        given:
+        enableWrite()
+        parentWithChild([appsUsing: [], appsUsingCount: 0])
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        result.success == true
+        result.warnings.any { it.contains('HAS 1 CHILD DEVICE(S): Outlet 1 (43)') }
+    }
+
+    @spock.lang.Unroll
+    def "hub_delete_device audits native activity and warns for the radio the device page flags: #radio (bypass=#bypass)"() {
         given:
         enableWrite()
         settingsMap.bypassDeviceAllowlist = bypass
@@ -984,20 +1487,12 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         script.metaClass.findDevice = { Object id -> throw new AssertionError('Delete audit must not read SDK device state') }
         def auditLogs = []
         script.metaClass.mcpLog = { String level, String category, String message -> auditLogs << message }
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/42') { params ->
-            lookupCalls++
-            lookupCalls == 1 ? groovy.json.JsonOutput.toJson([
-                device: [id: 42, name: 'Native Name', label: null, deviceNetworkId: dni,
-                         deviceTypeName: 'Native Driver', deviceTypeNamespace: 'hubitat', zigbeeId: zigbeeId,
-                         lastActivityTime: '2009-02-13T22:31:30+0000'], commands: []]) : '{"device":null}'
-        }
+        deviceThenGone('42', [id: 42, name: 'Native Name', label: null, deviceNetworkId: dni,
+                              deviceTypeName: 'Native Driver', deviceTypeNamespace: 'hubitat', lastActivityTime: '2009-02-13T22:31:30+0000'] + flags)
         hubGet.register('/device/eventsJson/42') { params ->
             '[{"name":"switch","value":"on","date":"2009-02-13T22:31:30+0000","descriptionText":"Native Name is on","isStateChange":true}]'
         }
-        hubGet.register('/hub/zwaveDetails/json') { params -> '{"nodes":[]}' }
-        hubGet.register('/hub/zigbeeDetails/json') { params -> '{"devices":[]}' }
-        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
 
         when:
         def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
@@ -1009,14 +1504,17 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.auditInfo.deviceNetworkId == dni
         result.warnings.any { it.contains('ACTIVE DEVICE:') && it.contains('1.0 hours ago') }
         result.warnings.any { it.contains('HAS RECENT EVENTS:') && it.contains('switch=on') && it.contains('2009-02-13T22:31:30') }
-        result.warnings.any { it.startsWith(radio + ' DEVICE:') }
+        result.warnings.findAll { it ==~ /(Z-WAVE|ZIGBEE|MATTER|BLUETOOTH) DEVICE: .*/ }.collect { it.take(text?.size() ?: 0) } == (text ? [text] : [])
         auditLogs.any { it.contains('DELETE DEVICE AUDIT:') && it.contains("'Native Name'") && it.contains('Type: Native Driver') && it.contains('DNI: ' + dni) }
-        hubGet.calls.any { it.path == '/device/eventsJson/42' }
+        !hubGet.calls.any { it.path.contains('zwaveDetails') || it.path.contains('zigbeeDetails') || it.path.contains('zwaveInfo') || it.path.contains('zigbeeInfo') }
 
-        where:
-        bypass | radio    | dni            | zigbeeId
-        false  | 'Z-WAVE' | '2A'           | null
-        true   | 'ZIGBEE' | 'zigbee-node'  | '00124B0001234567'
+        where: 'the hub flags the radio itself; a 2-hex DNI on a virtual device is not Z-Wave'
+        bypass | radio       | dni           | flags                                                              || text
+        false  | 'zwave'     | 'node-7'      | [ZWave: true, zigbee: false, matter: false, bluetooth: false]      || 'Z-WAVE DEVICE: Exclude it first'
+        true   | 'zigbee'    | 'zigbee-node' | [ZWave: false, zigbee: true, matter: false, bluetooth: false]      || 'ZIGBEE DEVICE: No step is needed first'
+        true   | 'matter'    | 'matter-node' | [ZWave: false, zigbee: false, matter: true, bluetooth: false]      || 'MATTER DEVICE: No step is needed first'
+        true   | 'bluetooth' | 'ble-node'    | [ZWave: false, zigbee: false, matter: false, bluetooth: true]      || 'BLUETOOTH DEVICE: No step is needed first'
+        true   | 'none'      | '2A'          | [ZWave: false, zigbee: false, matter: false, bluetooth: false]     || null
     }
 
     def "hub_delete_device names a last credential-named event with its value hidden, in the warning and the audit log"() {
@@ -1025,18 +1523,11 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         settingsMap.bypassDeviceAllowlist = true
         def auditLogs = []
         script.metaClass.mcpLog = { String level, String category, String message -> auditLogs << message }
-        def lookupCalls = 0
-        hubGet.register('/device/fullJson/42') { params ->
-            lookupCalls++
-            lookupCalls == 1 ? groovy.json.JsonOutput.toJson([device: [id: 42, name: 'Door Lock', deviceNetworkId: 'lock-42',
-                deviceTypeName: 'Virtual Lock', deviceTypeNamespace: 'hubitat'], commands: []]) : '{"device":null}'
-        }
+        deviceThenGone('42', [id: 42, name: 'Door Lock', deviceNetworkId: 'lock-42', deviceTypeName: 'Virtual Lock', deviceTypeNamespace: 'hubitat'])
         hubGet.register('/device/eventsJson/42') { params ->
             '[{"name":"lockCodes","value":"{\\"1\\":{\\"code\\":\\"4321\\"}}","date":"2009-02-13T22:31:30+0000","descriptionText":"codes 4321"}]'
         }
-        hubGet.register('/hub/zwaveDetails/json') { params -> '{"nodes":[]}' }
-        hubGet.register('/hub/zigbeeDetails/json') { params -> '{"devices":[]}' }
-        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"success"}' }
 
         when:
         def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
@@ -1046,54 +1537,6 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.warnings.any { it.contains('HAS RECENT EVENTS: Last event was lockCodes=' + script._appConfigRedactedMarker()) }
         !groovy.json.JsonOutput.toJson(result).contains('4321')
         !auditLogs.any { it.contains('4321') }
-    }
-
-    private static class DeleteHttpException extends RuntimeException {
-        final Map response
-        DeleteHttpException(int status) {
-            super("HTTP ${status}")
-            response = [status: status]
-        }
-    }
-
-    @spock.lang.Unroll
-    def "hub_delete_device verification only accepts explicit absence: #scenario"() {
-        given:
-        enableWrite()
-        def lookups = 0
-        hubGet.register('/device/fullJson/42') { params ->
-            if (++lookups == 1) {
-                return '{"device":{"id":42,"name":"Audit Device","deviceTypeName":"Virtual Switch","deviceNetworkId":"scratch-42"}}'
-            }
-            if (failure != null) throw failure
-            return body
-        }
-        hubGet.register('/device/eventsJson/42') { params -> '[]' }
-        hubGet.register('/device/forceDelete/42/yes') { params -> 'ok' }
-
-        when:
-        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
-
-        then:
-        result.success == verified
-        result.deviceId == '42'
-        result.deviceName == 'Audit Device'
-        result.message.contains('permanently deleted') == verified
-        result.warnings.any { it.contains('UNVERIFIED') } == !verified
-        hubGet.calls.count { it.path == '/device/forceDelete/42/yes' } == 1
-
-        where:
-        scenario          | body                      | failure                                       | verified
-        'timeout'         | null                      | new RuntimeException('Read timed out')         | false
-        'HTTP 500'        | null                      | new DeleteHttpException(500)                   | false
-        'malformed JSON'  | '<html>Unavailable</html>' | null                                          | false
-        'blank response'  | ''                        | null                                          | false
-        'wrong root'      | '[]'                      | null                                          | false
-        'missing device'  | '{}'                      | null                                          | false
-        'invalid device'  | '{"device":[]}'           | null                                          | false
-        'explicit null'   | '{"device":null}'         | null                                          | true
-        'empty device'    | '{"device":{}}'           | null                                          | true
-        'HTTP 404'        | null                      | new DeleteHttpException(404)                   | true
     }
 
     @spock.lang.Unroll
@@ -1115,34 +1558,12 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "hub_delete_device via dispatch maps device-not-found IAE to isError validation result (useGateways=#useGateways)"() {
-        given:
-        settingsMap.useGateways = useGateways
-        enableWrite()
-        hubGet.register('/device/fullJson/999') { params -> null }
-
-        when:
-        def response = mcpDriver.callTool('hub_delete_device', [deviceId: '999', confirm: true])
-
-        then:
-        response.error == null
-        response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('not found on hub')
-        mcpDriver.parseInner(response).error.contains('999')
-
-        where:
-        useGateways << [true, false]
-    }
-    @spock.lang.Unroll
     def 'delete distinguishes unavailable activity history from a quiet device with events=#events'() {
         given:
         enableWrite()
-        def reads = 0
-        hubGet.register('/device/fullJson/42') {
-            ++reads == 1 ? '{"device":{"id":42,"name":"Audit Device","deviceNetworkId":"scratch-42","lastActivityTime":"unparseable"}}' : '{"device":null}'
-        }
+        deviceThenGone('42', [id: 42, name: 'Audit Device', deviceNetworkId: 'scratch-42', lastActivityTime: 'unparseable'])
         hubGet.register('/device/eventsJson/42') { events }
-        hubGet.register('/device/forceDelete/42/yes') { 'ok' }
+        hubGet.register('/device/forceDelete/42/json') { '{"status":"success"}' }
 
         when:
         def result = script.toolDeleteDevice([deviceId: '42', confirm: true])

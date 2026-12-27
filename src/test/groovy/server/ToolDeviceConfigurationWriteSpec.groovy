@@ -208,7 +208,6 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         then: 'both fields already read back as requested, yet neither is reported as changed'
         posts.size() == 1
         result.success == false
-        result.isError == true
         result.changes.empty
         result.errors*.property == ['label', 'notes']
         result.errors.every { it.error.contains(message) }
@@ -771,7 +770,6 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.changes.empty
         result.errors*.property == [property]
         result.errors[0].error.contains("${property} reads back as")

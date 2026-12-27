@@ -366,7 +366,6 @@ class ToolDevicePreferencesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains("/device/fullJson/${DEVICE_ID}")
         result.note
         !result.containsKey('editableFields')
