@@ -16312,7 +16312,7 @@ def updated() {}
 
         modes = listed()
         anchors = {str(m["id"]) for m in modes if m.get("name") == anchor_name}
-        delete_made(modes, anchors | {anchor_name, early_name, new_name})
+        delete_made(modes, anchors | {anchor_name, anchor_name.swapcase(), early_name, new_name})
         modes = listed()
         known = {str(m.get("id")) for m in modes}
         taken = None
@@ -16341,18 +16341,25 @@ def updated() {}
             mode("rename", mode=early, name=anchor_name)
             current = self.client.call_tool("hub_list_modes", {}).get("currentMode")
             try:
-                for target in (early, anchor_name):
-                    self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": target}, "shares the name")
+                self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": early}, "shares the name")
+                for args in ({"action": "activate"}, {"action": "rename", "name": f"{anchor_name}x"}, {"action": "delete", "confirm": True}):
+                    self._expect_tool_refusal("hub_manage_mode", {**args, "mode": anchor_name}, "matches 2 modes")
             finally:
                 if self.client.call_tool("hub_list_modes", {}).get("currentMode") != current:
                     mode("activate", mode=current)
+            # Names that differ only by case: the exact one is picked, not the first in the list. The anchor is last.
+            mode("delete", mode=new_id, confirm=True)
+            made.pop(new_id)
+            mode("rename", mode=early, name=anchor_name.swapcase())
+            assert mode("delete", mode=anchor_name, confirm=True).get("deletedModeId") == taken, "delete must take the exact name"
+            made.pop(taken)
             refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": too_long})
             assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
             assert {str(m.get("id")) for m in listed()} == known | set(made), "a refused create must leave the modes as they were"
         finally:
             # A failed delete stops here with the anchor still in place, so the next run can finish the job.
             try:
-                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, new_name, taken, too_long})
+                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, anchor_name.swapcase(), early_name, new_name, taken, too_long})
             except Exception as exc:
                 print(f"    [WARN] numeric-name mode cleanup failed: {exc}")
 
@@ -16369,19 +16376,18 @@ def updated() {}
         #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate)
         #   4 currentMode/currentModeId read-back reflects the activate; restore the original mode by numeric
         #     id (confirmed result), then activate it again (already active: nothing sent)
-        #   5 set_mode_manager applies manager + conditions in ONE call (both asserted)
+        #   5 set_mode_manager applies manager + conditions in ONE call (both asserted), then selects none and reads it back
         #   6 rejection gates (cheap, fail before any hub write): delete-without-confirm, missing/unknown
         #     action, activate missing/unknown, rename unknown target, invalid manager, no-arg manager,
-        #     conditions that are not an object or name an unknown mode, and (when the hub reports no such
+        #     conditions that are not an object, name an unknown mode or hold a value that is not a list of objects, and (when the hub reports no such
         #     app) selecting the app and legacy managers
         #   7 delete WITH confirm -> asserts success + deletedModeId + the mode is gone; the conditions it leaves can be sent back
         # Every server-app write goes through _mode_call: on an "excessive hub load" block it resets
         # the runtime statistics via the watchdog and retries once (the limiter contract the dispatch
         # tests use) -- coverage is unchanged, only a limited call is retried. The hub is sacrificial +
         # watchdog-recoverable; the runner's startup backup satisfies the delete confirm gate.
-        # NOTE: the unreadable-/modes/json failure of hub_list_modes, the activate read-back mismatch, a lost
-        # reply and the structured create/delete write-FAILURE contracts need fault injection, so they are
-        # proven in ToolModeSpec, not here.
+        # NOTE: the unreadable-/modes/json failure of hub_list_modes, the activate read-back mismatch, a refused
+        # delete and a lost reply need fault injection, so they are proven in ToolModeSpec, not here.
         import time as _time
         STEP = 0.2      # spacing between actions inside a portion
         PORTION = 1.0   # pause between portions (keeps a limiter trip localisable to a portion)

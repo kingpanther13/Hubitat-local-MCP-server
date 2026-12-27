@@ -85,6 +85,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.note.contains('retry')
         !result.containsKey('modes')
         !result.containsKey('easyConditions')
+        result.easyConditionsUnavailable == true
     }
 
     def "hub_list_modes returns the stored conditions when the hub cannot build its mode list"() {
@@ -328,6 +329,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.activeModeId == '3'
         result.error.contains("'Away' is active")
         result.note.contains('changed the mode straight back')
+        result.outcomeUnknown == true
         !result.containsKey('newMode')
     }
 
@@ -435,12 +437,57 @@ class ToolModeSpec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains("shares the name 'Night'")
+        ex.message.contains(target == 'Night' ? "'Night' matches 2 modes: 2 (Night), 3 (Night)" : "shares the name 'Night'")
         ex.message.contains('Nothing was changed')
         sent.path == null
 
         where:
         [target, active] << [['2', '3', 'Night'], ['Day', 'Night']].combinations()
+    }
+
+    def "hub_manage_mode #action by '#target' is refused when the name fits several modes"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = modes
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> posts << path; [success: true] }
+
+        when:
+        script.toolManageMode([action: action, mode: target, name: 'Late', confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("'${target}' matches 2 modes: 2 (${modes[0].name}), 3 (${modes[1].name})")
+        ex.message.contains('Nothing was changed')
+        posts.empty
+        hubGet.calls.empty
+
+        where:
+        [action, target, modes] << [['activate', 'rename', 'delete'],
+            [['Night', [[id: 2, name: 'Night'], [id: 3, name: 'Night']]], ['NIGHT', [[id: 2, name: 'Night'], [id: 3, name: 'night']]]]]
+            .combinations().collect { [it[0]] + it[1] }
+    }
+
+    def "hub_manage_mode #action takes the mode with the exact name over an earlier one in another case"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: 'Day'], [id: 2, name: 'Night'], [id: 3, name: 'night']]
+        def ids = []
+        hubGet.register('/modes/jsonDelete/3') { params -> ids << 3; '{"success":true}' }
+        hubGet.register('/modes/json') { params -> '{"modes":[{"id":3,"name":"night"}],"currentModeId":3}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
+            def sent = new groovy.json.JsonSlurper().parseText(body); ids << (sent.modeId ?: sent.id); [success: true]
+        }
+
+        when:
+        def result = script.toolManageMode([action: action, mode: 'night', name: 'Late', confirm: true])
+
+        then:
+        result.success == true
+        ids == [3]
+
+        where:
+        action << ['activate', 'rename', 'delete']
     }
 
     def "hub_manage_mode #action picks the mode with that id over an earlier mode named like it"() {
@@ -724,7 +771,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         seedManagers()
-        hubGet.register('/modes/setModeManager/builtIn') { params -> '{"success":false}' }
+        hubGet.register('/modes/setModeManager/builtIn') { params -> '{"success":false,"message":"Invalid mode manager"}' }
         def condCalled = false
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> condCalled = true; return [success: true] }
 
@@ -733,6 +780,8 @@ class ToolModeSpec extends ToolSpecBase {
 
         then:
         result.success == false
+        result.toString().contains('Invalid mode manager')
+        !result.outcomeUnknown
         condCalled == false   // conditions NOT applied after the manager leg failed (no partial apply)
     }
 
@@ -894,6 +943,7 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         thrown == null
         result.success == (lost == null)
+        (result.outcomeUnknown == true) == (lost != null)
         !(lost instanceof Exception) || result.error == "Mode ${args.action} failed: ${lost.message}".toString()
         lost == null || result.note == "The ${args.action} may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_system').".toString()
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
@@ -936,6 +986,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.error == (status ? "Mode ${action} failed: status code: ${status}, reason phrase: Error".toString() : 'refused by the hub')
         result.note.contains(action == 'delete' ? 'Nothing was deleted' : 'Nothing was changed')
         result.note.contains('Hub Security credentials')
+        !result.containsKey('outcomeUnknown')
         formMap('NATIVE_FORM_CONTEXTS').keySet() == ['a|50'] as Set
 
         cleanup:
@@ -1067,7 +1118,7 @@ class ToolModeSpec extends ToolSpecBase {
         atomicStateMap.protectedAppsPolicy = [ids: [appId]]
 
         when:
-        script.toolSetModeManager([manager: 'app'])
+        script.toolSetModeManager([manager: manager])
 
         then:
         def error = thrown(IllegalArgumentException)
@@ -1075,7 +1126,10 @@ class ToolModeSpec extends ToolSpecBase {
         hubGet.calls*.path == ['/modes/json']
 
         where:
-        appId << ['24', '23']
+        manager | appId
+        'app'   | '24'
+        'app'   | '23'
+        'none'  | '24'
     }
 
     def "hub_set_mode_manager reports an unknown outcome when the conditions write gets #label"() {
@@ -1269,6 +1323,7 @@ class ToolModeSpec extends ToolSpecBase {
 
         then:
         result.lastAlert.value == 'rule'
+        result.lastAlert.description.startsWith('http://cam.local/snap?password=')
         !result.lastAlert.description.contains('hunter2')
     }
 

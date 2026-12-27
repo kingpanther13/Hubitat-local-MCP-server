@@ -942,8 +942,8 @@ def toolGetModes() {
         if (!(parsed instanceof Map)) {
             // A malformed stored block makes the hub fail /modes/json, so return the block needed to repair it.
             def stored = _storedModeConditions()
-            return [success: false, error: parsed] + (stored instanceof Map && stored ? [easyConditions: stored] : [:]) +
-                [note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. If it keeps failing, malformed Mode Manager conditions can be the cause: correct easyConditions and send it with hub_set_mode_manager(conditions). See hub_get_tool_guide(section='hub_admin_write_system')."]
+            return [success: false, error: parsed] + (stored instanceof Map ? [easyConditions: stored] : [easyConditionsUnavailable: true]) +
+                [note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. If it keeps failing, a malformed value in easyConditions can be the cause: correct it and send the whole block with hub_set_mode_manager(conditions). See hub_get_tool_guide(section='hub_admin_write_system')."]
         }
         def currentModeId = parsed.currentModeId?.toString()
         def modes = parsed.modes.collect { m ->
@@ -992,11 +992,18 @@ private _storedModeConditions() {
     return why
 }
 
-// The mode with this id, else the one with this name: a mode can be named like another mode's id. Null if neither.
+// The mode with this id (a mode can be named like another mode's id), else with this exact name, else with this name in
+// another case. Null if none. The hub accepts a name twice, so a name that fits several modes is refused.
 private _findMode(idOrName) {
     def s = idOrName?.toString()?.trim()
     if (!s) return null
-    return location.modes?.find { it?.id?.toString() == s } ?: location.modes?.find { it?.name?.equalsIgnoreCase(s) }
+    def byId = location.modes?.find { it?.id?.toString() == s }
+    if (byId) return byId
+    def named = location.modes?.findAll { it?.name == s } ?: location.modes?.findAll { it?.name?.equalsIgnoreCase(s) }
+    if (named?.size() > 1) {
+        throw new IllegalArgumentException("'${s}' matches ${named.size()} modes: ${named.collect { "${it.id} (${it.name})" }.join(', ')}. Nothing was changed. Pass the mode's id; to activate a mode that shares its exact name, rename one of them first.")
+    }
+    return named ? named[0] : null
 }
 
 def toolManageMode(args) {
@@ -1058,6 +1065,8 @@ private Map _modeThrown(String op, String name, Exception e) {
 
 private boolean _modeRefused(parsed) { parsed instanceof Map && parsed.success == false }
 
+private Map _modeUnconfirmed(parsed) { _modeRefused(parsed) ? [:] : [outcomeUnknown: true] }
+
 private _modeWriteResult(String op, parsed) {
     if (parsed instanceof Map && parsed.success == true) {
         // Don't re-read the full mode list here -- that's an extra /modes/json round-trip per write,
@@ -1066,8 +1075,8 @@ private _modeWriteResult(String op, parsed) {
         return [success: true, action: op, note: "Read the updated mode list with hub_list_modes."]
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
-    return [success: false, action: op, error: err ?: "/modes/${op == 'create' ? 'jsonCreate' : 'jsonUpdate'} did not report success",
-            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_system')."
+    return [success: false, action: op, error: err ?: "/modes/${op == 'create' ? 'jsonCreate' : 'jsonUpdate'} did not report success"] + _modeUnconfirmed(parsed) +
+           [note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_system')."
                 : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_system')."]
 }
 
@@ -1084,8 +1093,8 @@ private _modeDelete(modeId, String name) {
                 note: "Read the updated mode list with hub_list_modes."]
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
-    return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
-            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted. See hub_get_tool_guide(section='hub_admin_write_system')."
+    return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300)] + _modeUnconfirmed(parsed) +
+           [note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted. See hub_get_tool_guide(section='hub_admin_write_system')."
                 : "The delete may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_system')."]
 }
 
@@ -1113,18 +1122,17 @@ private _modeActivate(target) {
             return result
         }
         String sendError = null
-        boolean unanswered = false
+        boolean refused = false
         try {
             def reply = _modePost("/location/mode/update", [modeId: (modeId instanceof Number) ? modeId : (modeId.toString() as Long)])
             if (reply instanceof Map && (reply.success == false || reply._unparseable)) {
                 sendError = reply.message ?: reply.error
-                unanswered = reply._unparseable == true
+                refused = !reply._unparseable
                 mcpLog("warn", "modes", "activate mode ${modeId}: /location/mode/update reported: ${sendError}")
             }
         } catch (Exception e) {
-            sendError = e.message
-            unanswered = true
-            mcpLog("warn", "modes", "activate mode ${modeId}: /location/mode/update failed: ${e.message}")
+            sendError = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "activate mode ${modeId}: /location/mode/update failed: ${sendError}")
         }
         def after = _modesJson()
         String sent = sendError ? " (the request reported: ${sendError})" : ""
@@ -1135,7 +1143,7 @@ private _modeActivate(target) {
         def nowId = after.currentModeId?.toString()
         if (nowId == modeId.toString()) return result
         def nowName = after.modes.find { it?.id?.toString() == nowId }?.name
-        return failed + (unanswered ? [outcomeUnknown: true] : [:]) + [activeMode: nowName, activeModeId: nowId,
+        return failed + (refused ? [:] : [outcomeUnknown: true]) + [activeMode: nowName, activeModeId: nowId,
                          error: "The hub did not switch to '${name}'${sent}; '${nowName}' is active.".toString(),
                          note: (sendError ? "" : "A Mode Manager or rule may have changed the mode straight back. ") + "Check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."]
     }.call(null)
@@ -1207,7 +1215,7 @@ def toolSetModeManager(args) {
                 }
             } catch (Exception e) {
                 mcpLogError("modes", "setModeManager ${wire} failed", e)
-                return [success: false, outcomeUnknown: true, error: "Set mode manager failed: ${e.message}",
+                return [success: false, outcomeUnknown: true, error: "Set mode manager failed: ${_hubErrorMessage(e)}",
                         note: "The switch may or may not have landed${conditions != null ? '; the conditions were not applied' : ''}. Check hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_system')."]
             }
         }
@@ -1231,7 +1239,7 @@ def toolSetModeManager(args) {
                 mcpLogError("modes", "easyModeManager update failed", e)
                 result.success = false
                 result.outcomeUnknown = true
-                result.conditionsError = "Integrated Mode Manager conditions update failed: ${e.message}"
+                result.conditionsError = "Integrated Mode Manager conditions update failed: ${_hubErrorMessage(e)}"
             }
         }
         if (result.success == false) {
