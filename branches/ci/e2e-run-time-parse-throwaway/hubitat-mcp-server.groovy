@@ -23535,8 +23535,8 @@ private Map _rmDecodeRuleExport(Integer ruleId, Object raw) {
     _rmNativeSettingPlan(data.appSettings)
     payload
 }
-Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, String activePage = null, Map page = null) {
-    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage, page)
+Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, activePage = null) {
+    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage)
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
@@ -23614,11 +23614,11 @@ private Map _rmBuildNativeEditSnapshot(Integer ruleId, String reason, String cap
     if (redacted) snapshot.redactedSettings = redacted.toList().sort()
     [snapshot: snapshot]
 }
-private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePage = null, Map page = null) {
+private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, activePage = null) {
     def config
     def status
     try {
-        config = page ?: _rmFetchConfigJson(ruleId, activePage)
+        config = activePage instanceof Map ? activePage : _rmFetchConfigJson(ruleId, activePage as String)
     } catch (Exception e) {
         def vrbFallback = null
         try { vrbFallback = _vrbFetchGraph(ruleId) } catch (Exception ignored) { }
@@ -24331,7 +24331,7 @@ def toolDeleteNativeApp(args) {
         error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
         note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
     def backup
-    try { backup = _rmBackupRuleSnapshot(appId, force ? "pre-forcedelete" : "pre-delete", false, null, null, page) }
+    try { backup = _rmBackupRuleSnapshot(appId, force ? "pre-forcedelete" : "pre-delete", false, null, page) }
     catch (Exception backupErr) {
         Map unavailable = _itemBackupIndexUnavailableResult(backupErr)
         if (unavailable != null) return unavailable + [appId: appId]
