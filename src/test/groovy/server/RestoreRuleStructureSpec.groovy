@@ -543,6 +543,31 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "a restore names each temporary app the hub would not remove (#scenario)"() {
+        given: "one left by the import, and one by the backup made before a delete"
+        def rec = nativeStubs(importResult: [temporaryApps: [900], note: 'Temporary app 900 ...'] + imported, mismatch: mismatch,
+            deleteResult: [success: !deleteFails, backup: [backupKey: 'k', note: 'Temporary app 901 ...']])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+
+        then:
+        out.success == success
+        out.note.contains("Temporary app 900, made to run the hub's own call, could not be removed: delete it with hub_delete_native_app(appId=900, force=true).")
+        out.note.count('Temporary app 900') == 1
+        out.note.contains('Temporary app 901') == (rec.deletes as boolean)
+
+        where:
+        scenario           | imported                                                | mismatch  | deleteFails || success
+        "restored"         | [success: true, newAppId: 200, stagedDisabled: [200]]   | null      | false       || true
+        "old rule kept"    | [success: true, newAppId: 200, stagedDisabled: [200]]   | null      | true        || false
+        "copy differs"     | [success: true, newAppId: 200, stagedDisabled: [200]]   | "differs" | false       || false
+        "import unclean"   | [success: false, newAppId: 200, error: 'lost']          | null      | false       || false
+        "nothing created"  | [success: false, error: 'no app']                       | null      | false       || false
+        "copy not found"   | [success: false, partial: true, error: 'not found']     | null      | false       || false
+    }
+
+    @spock.lang.Unroll
     def "a rule stopped at backup time is stopped again once its copy is enabled (#scenario)"() {
         given: "the import starts a stopped rule, and a disabled rule cannot be stopped"
         def rec = nativeStubs(liveDisabled: liveOff, deleteResult: [success: !deleteFails, backup: [backupKey: "k"]])

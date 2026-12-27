@@ -3702,7 +3702,8 @@ private Map _naSetType(Long id, Long typeId) {
         // A finished change leaves no trace of the old type on the hub, so a repeat after a lost answer reads it here.
         Map last = atomicState.lastAppTypeChange as Map
         boolean moved = pending && last?.appId?.toString() == id.toString() && last.typeId?.toString() == typeId.toString()
-        if (moved) base.putAll([previousType: last.previousType, previousTypeId: last.previousTypeId])
+        // The first call can have failed to read the old id, and this one found it.
+        if (moved) base.putAll([previousType: last.previousType] + (last.previousTypeId != null ? [previousTypeId: last.previousTypeId] : [:]))
         if (already) return base + [success: true, type: record.type, changed: false, note: "App ${id} already has this type; nothing was changed.${moved ? ' An earlier set_type call moved it from previousType.' : ''}".toString()]
         if (!pending) {
             String answer = null
@@ -3842,8 +3843,16 @@ Map _naRoomConfig(Object roomId, Map config) {
         } else if (!off && config.enabled != true) {
             throw new IllegalArgumentException("Room Occupancy Lighting is off in room ${room}, and its settings exist only while it is on: add enabled:true. Nothing was changed.".toString())
         }
-        if (sent == ['enabled'] && config.enabled == on) return base + [success: true, changed: false, config: before,
-            note: "Room Occupancy Lighting is already ${on ? 'on' : 'off'} in room ${room}; nothing was changed.".toString()]
+        // The room is as someone asked for it, so a restore that did not finish no longer owns its app.
+        Closure settled = { ignored ->
+            Map open = atomicState.unfinishedRoomRestores as Map
+            if (open?.containsKey(room)) atomicState.unfinishedRoomRestores = open.findAll { it.key != room }
+        }
+        if (sent == ['enabled'] && config.enabled == on) {
+            settled(null)
+            return base + [success: true, changed: false, config: before,
+                note: "Room Occupancy Lighting is already ${on ? 'on' : 'off'} in room ${room}; nothing was changed.".toString()]
+        }
         parents.each { _requireUnprotectedAppMutation(it, 'create a child app under') }
         // The hub stores the id of a device that does not exist.
         List picked = (['selectedLightIds', 'manualPresenceButtons'].collect { config.get(it) } + [config.triggerDevice instanceof Map ? config.triggerDevice.keySet() : []])
@@ -3921,9 +3930,7 @@ Map _naRoomConfig(Object roomId, Map config) {
         List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : _naPlainValue(after.get(key)) != _naPlainValue(config.get(key)) || !after.containsKey(key) }
         String said = replies ? "The save returned: ${replies.join('; ')}.".toString() : null
         Map result = base + [configApplied: sent - lost, config: after]
-        // The room is as someone asked for it, so a restore that did not finish no longer owns its app.
-        Map open = atomicState.unfinishedRoomRestores as Map
-        if (!lost && open?.containsKey(room)) atomicState.unfinishedRoomRestores = open.findAll { it.key != room }
+        if (!lost) settled(null)
         if (!lost) return result + [success: true] + (said ? [note: "${said} The config read back holds everything sent, so the change landed.".toString()] : [:])
         String missed = unknown ? "${unknown} Turning Room Occupancy Lighting off again failed, so it is on in room ${room} with its default settings." :
             unanswered ? "The room does not show ${lost.join(', ')} yet, and the hub may still be storing it." : "The hub did not store ${lost.join(', ')}."

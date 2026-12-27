@@ -35,9 +35,14 @@ private def _appDataCall(Map live, Map kind, Closure work) {
 }
 
 private void _appDataNoteLeftovers(Map result, Map live) {
-    live.findAll { id, row -> row.leftover }.keySet().each {
-        result.note = "${result.note ? result.note + ' ' : ''}Temporary app ${it}, made to run the hub's own call, could not be removed: delete it with hub_delete_native_app(appId=${it}, force=true).".toString()
-    }
+    List left = live.findAll { id, row -> row.leftover }.keySet().toList()
+    if (!left) return
+    result.temporaryApps = left
+    result.note = ([result.note] + _appDataLeftNotes(left)).findAll { it }.join(' ')
+}
+
+private List _appDataLeftNotes(List ids) {
+    ids.collect { "Temporary app ${it}, made to run the hub's own call, could not be removed: delete it with hub_delete_native_app(appId=${it}, force=true).".toString() }
 }
 
 // The app with every app below it, each parent before its children.
@@ -460,7 +465,8 @@ private boolean _rmIsStopped(Integer ruleId) {
 // app, then the old app is deleted. Returns [fallback: reason] for the settings replay when the
 // export cannot be used: unparseable, or a device that no longer exists (the import refuses it). Throws IllegalArgumentException, before anything is created, when the rule is still there and
 // the backup is unfinished, or when the old rule cannot be deleted because of app protection.
-private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null) {
+// leftNotes gets a note for each temporary app the hub would not remove, from the import and from the backup each delete makes.
+private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null, List leftNotes = []) {
     def parsed
     try { parsed = new groovy.json.JsonSlurper().parseText(snapshot.nativeExport.toString()) } catch (Exception e) {
         mcpLog("warn", "rm-native", "Restore of app ${savedId}: the export in the backup does not parse (${e.message}); restoring by settings replay")
@@ -497,6 +503,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         mcpLog("error", "rm-native", "Restore of app ${savedId}: the hub's import threw (${impExc.message})")
         imp = [success: false, partial: true, error: impExc.message ?: impExc.toString()]
     }
+    if (imp?.temporaryApps) leftNotes.addAll(_appDataLeftNotes(imp.temporaryApps as List))
     Integer newId = imp?.newAppId as Integer
     if (newId == null) {
         def out = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName]
@@ -534,7 +541,11 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         String leftOut = _rmRedactedSettings(snapshot).join(', ')
         boolean keep = leftOut && !exists && mismatch.endsWith('broken')
         def dropped = false
-        if (!keep) try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
+        if (!keep) try {
+            Map removed = toolDeleteNativeApp([appId: newId, force: true, confirm: true]) as Map
+            dropped = removed?.success == true
+            if (removed?.backup?.note) leftNotes << removed.backup.note
+        } catch (Exception dropExc) {
             mcpLog("warn", "rm-native", "Restore of app ${savedId}: deleting the mismatched copy ${newId} threw (${dropExc.message})")
         }
         def failed = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName,
@@ -567,6 +578,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         try { del = toolDeleteNativeApp([appId: savedId, confirm: true]) } catch (Exception delExc) {
             del = [success: false, error: delExc.message ?: delExc.toString()]
         }
+        if (del?.backup?.note) leftNotes << del.backup.note
         if (del?.success != true) {
             out.success = false
             out.partial = true
@@ -1254,10 +1266,12 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             if (savedAppType != "rule_machine") {
                 nativeSkipped = "the hub's import is used for Rule Machine rules only"
             } else {
-                def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey)
+                List leftNotes = []
+                def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey, leftNotes)
                 if (nativeOut?.fallback && snapshot.captureFormat == 'native-rule-edit-v1') return [success: false, type: 'rm-rule', originalRuleId: savedId, error: "Exact native recovery is unavailable: ${nativeOut.fallback}".toString()]
                 if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
                 else {
+                    if (leftNotes) nativeOut.note = ([nativeOut.note] + leftNotes).findAll { it }.join(' ')
                     return nativeOut
                 }
             }

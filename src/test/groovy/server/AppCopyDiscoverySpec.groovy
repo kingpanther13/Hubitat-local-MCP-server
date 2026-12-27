@@ -233,6 +233,7 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         hub.disabled == (operation == 'export' ? [] : [COPY])
         result.note.contains("Temporary app 900, made to run the hub's own call, could not be removed: delete it with hub_delete_native_app(appId=900, force=true).")
         result.note.count('Temporary app') == 1
+        result.temporaryApps == [900]
 
         where:
         [era, operation] << [['legacy', 'export'], ['legacy', 'clone'], ['legacy', 'import'], ['modern', 'clone'], ['modern', 'import']]

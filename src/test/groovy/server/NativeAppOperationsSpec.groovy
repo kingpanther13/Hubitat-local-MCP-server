@@ -2643,6 +2643,32 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success && result.previousType == 'NA561 A' && result.previousTypeId == 174
     }
 
+    @Unroll
+    def 'a retry names the old type the first call could not tell apart (still unknown: #unknown)'() {
+        given: 'two types named as the old one, and a first call that can neither read the page nor save the code'
+        Map hub = typeHub()
+        Closure listed = pages['/hub2/userAppTypes']
+        pages['/hub2/userAppTypes'] = { -> listed() + [[id: 176, name: 'NA561 A', namespace: 'third', usedBy: []]] }
+        def page = pages['/installedapp/configure/json/23']
+        pages['/installedapp/configure/json/23'] = { -> throw new RuntimeException('Read timed out') }
+        hubPosts(['/app/saveOrUpdateJson': { Map body -> [success: false, message: 'busy'] }])
+
+        when:
+        Map first = run('set_type', [appTypeId: 175], 23)
+        if (!unknown) pages['/installedapp/configure/json/23'] = page
+        hubPosts(['/app/saveOrUpdateJson': { Map body -> hub.live = hub.stored; [success: true, id: 175, message: '', version: 5] }])
+        Map retry = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        first.partial && first.previousType == 'NA561 A' && first.previousTypeId == null
+        retry.success && retry.previousType == 'NA561 A'
+        retry.previousTypeId == (unknown ? null : 174)
+        retry.containsKey('previousTypeId') == !unknown
+
+        where:
+        unknown << [false, true]
+    }
+
     def 'a refused type change keeps the record of the last one that landed'() {
         given:
         typeHub()
@@ -3152,6 +3178,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         if (between == 'other config') assert run('config', [roomId: 2, config: [offDelayMinutes: 9]]).configApplied == ['offDelayMinutes']
         if (between == 'other restore') assert restore('g.json', 2).configNotLanded == ['offDelayMinutes']
         if (between == 'config') run('config', [roomId: 1, config: [offDelayMinutes: 9]])
+        if (between == 'enable') assert run('config', [roomId: 1, config: [enabled: true]]).changed == false
         Map back = restore(file)
         List disabled = asked.collect()
         Map after = restore(file)
@@ -3168,6 +3195,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'disable refused'         | [stores: true] | true    | false | null     | 'f.json' || true
         'no answer to switch-on'  | [silent: true] | false   | true  | null     | 'f.json' || true
         'finished with config'    | [:]            | false   | false | 'config' | 'f.json' || false
+        'kept on with config'     | [:]            | false   | false | 'enable' | 'f.json' || false
         'another room set'        | [:]            | false   | false | 'other config'  | 'f.json' || true
         'another room unfinished' | [:]            | false   | false | 'other restore' | 'f.json' || true
         'another backup'          | [:]            | false   | false | null     | 'g.json' || false

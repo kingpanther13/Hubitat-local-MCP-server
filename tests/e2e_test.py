@@ -4174,6 +4174,18 @@ def updated() {}
                 # Turning the room off refuses a disabled app.
                 with self._teardown_step(f"enabling app {partly['ruleId']} again"):
                     self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": partly["ruleId"], "disabled": False}})
+            assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
+
+            # Asked for as it is, the app is no longer the unfinished restore's to disable.
+            kept = restore_edited({"offDelayMinutes": "abc"})
+            same = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
+            assert same.get("success") is True and same.get("changed") is False, same
+            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
+            later = self._rm_restore(backup_key)
+            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(kept["ruleId"]))
+            if row.get("disabled"):
+                self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": kept["ruleId"], "disabled": False}})
+            assert later.get("success") is True and later.get("recreated") is False and not row.get("disabled"), f"{later} / {row}"
             assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True}).get("success") is True
             assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
 
