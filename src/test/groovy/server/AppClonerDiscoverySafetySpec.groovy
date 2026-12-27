@@ -6,100 +6,24 @@ import support.ToolSpecBase
 
 class AppClonerDiscoverySafetySpec extends ToolSpecBase {
 
-    @Unroll
-    def "#era #operation refuses creation when the parent snapshot is #failure"() {
-        given:
+    def setup() {
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
-        def rawRequests = []
-        def posts = []
-        def disabled = []
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/100') {
-            JsonOutput.toJson([app: [id: 100, label: 'Source Rule', parentAppId: 21], childApps: []])
-        }
-        hubGet.register('/installedapp/configure/json/21') {
-            parentReads++
-            if (parentReads > 1) {
-                return JsonOutput.toJson([app: [id: 21], childApps: [
-                    [id: 100, label: 'Source Rule'],
-                    [id: 150, label: 'Requested Copy'],
-                    [id: 200, label: 'Requested Copy']
-                ]])
-            }
-            if (failure == 'unavailable') throw new IOException('parent snapshot unavailable')
-            if (failure == 'invalid JSON') return '<html>parent unavailable</html>'
-            if (failure == 'missing app') return '{}'
-            if (failure == 'missing childApps') return '{"app":{"id":21}}'
-            return '{"app":{"id":21},"childApps":{}}'
-        }
-        hubGet.register('/hub2/appsList') {
-            JsonOutput.toJson([apps: [
-                [data: [id: 150], children: []], [data: [id: 200], children: []]
-            ]])
-        }
-        // Keep the real wizard callable so the regression fails on attempted work,
-        // rather than on an unrelated missing HTTP fixture after unsafe admission.
-        stubClonerWizard(rawRequests, posts, disabled)
-        Map args = [confirm: true, stageDisabled: true, newName: 'Requested Copy']
-        if (operation == 'clone') {
-            args.sourceAppId = 100
-        } else {
-            args.parentHintAppId = 100
-            args.jsonContent = JsonOutput.toJson([
-                appReplacements: ['100': [appLabel: 'Source Rule']], deviceReplacements: [:]
-            ])
-        }
-        String tool = "hub_${operation}_native_app".toString()
-        Map rec = [outerTool: tool, leafTool: tool]
-
-        when:
-        def result
-        if (era == 'modern') {
-            result = operation == 'clone' ? script._mrtrCloneNativeAppSlice(rec, args) :
-                script._mrtrImportNativeAppSlice(rec, args)
-        } else {
-            result = operation == 'clone' ? script.toolCloneNativeApp(args) : script.toolImportNativeApp(args)
-        }
-
-        then:
-        noExceptionThrown()
-        parentReads == 1
-        rawRequests == []
-        posts == []
-        disabled == []
-        result.success == false
-        result.isError == true
-        result.newAppId == null
-        !result.containsKey('__mrtrContinue')
-        "${result.error ?: ''} ${result.note ?: ''}".toLowerCase().contains('parent')
-        "${result.error ?: ''} ${result.note ?: ''}".toLowerCase().contains('nothing was created')
-        "${result.error ?: ''} ${result.note ?: ''}".toLowerCase().contains('retry')
-
-        where:
-        [era, operation, failure] << [['legacy', 'modern'], ['clone', 'import'],
-            ['unavailable', 'invalid JSON', 'missing app', 'missing childApps', 'non-list childApps']].combinations()
     }
 
     @Unroll
     def "#era clone refuses a #scenario parent identity before any wizard request"() {
         given:
-        settingsMap.enableWrite = true
-        stateMap.lastBackupTimestamp = 1234567890000L
-        def rawRequests = []
-        def posts = []
-        def disabled = []
-        int parentReads = 0
         Map sourceApp = [id: 100, label: 'Source Rule']
         if (scenario != 'missing') sourceApp.parentAppId = parentValue
         hubGet.register('/installedapp/configure/json/100') {
             JsonOutput.toJson([app: sourceApp, childApps: []])
         }
-        hubGet.register('/installedapp/configure/json/21') {
-            parentReads++
-            JsonOutput.toJson([app: [id: 21], childApps: []])
+        List opened = []
+        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
+            opened << path
+            [status: 302]
         }
-        stubClonerWizard(rawRequests, posts, disabled)
         Map args = [sourceAppId: 100, confirm: true, stageDisabled: true, newName: 'Requested Copy']
         Map rec = [outerTool: 'hub_clone_native_app', leafTool: 'hub_clone_native_app']
 
@@ -110,10 +34,7 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('no numeric parentAppId')
-        parentReads == 0
-        rawRequests == []
-        posts == []
-        disabled == []
+        opened == []
         !rec.containsKey('continuation')
 
         where:
@@ -126,98 +47,90 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "#era #operation accepts a verified empty parent child list"() {
-        given:
-        settingsMap.enableWrite = true
-        stateMap.lastBackupTimestamp = 1234567890000L
-        def rawRequests = []
-        def posts = []
-        def disabled = []
-        int parentReads = 0
+    def "#era #operation takes the new app from the cloner's state and never reads the parent's page"() {
+        given: "a cloner whose importedAppId names the parent, as a hub showed for a paused rule"
         hubGet.register('/installedapp/configure/json/100') {
             JsonOutput.toJson([app: [id: 100, label: 'Source Rule', parentAppId: 21], childApps: []])
         }
-        hubGet.register('/installedapp/configure/json/21') {
-            parentReads++
-            JsonOutput.toJson([app: [id: 21], childApps:
-                parentReads == 1 ? [] : [[id: 250, label: 'Requested Copy']]])
-        }
-        stubClonerWizard(rawRequests, posts, disabled)
-        Map args = [confirm: true, newName: 'Requested Copy']
-        if (operation == 'clone') {
-            args.sourceAppId = 100
-        } else {
-            args.parentHintAppId = 100
-            args.jsonContent = JsonOutput.toJson([
-                appReplacements: ['100': [appLabel: 'Source Rule']], deviceReplacements: [:]
-            ])
-        }
-        String tool = "hub_${operation}_native_app".toString()
-        Map rec = [outerTool: tool, leafTool: tool]
+        Map cloner = stubCloner(900, 100, [created: [5001: 21, 5002: 5001]])
 
         when:
-        def result
-        if (era == 'modern') {
-            result = operation == 'clone' ? script._mrtrCloneNativeAppSlice(rec, args) :
-                script._mrtrImportNativeAppSlice(rec, args)
-        } else {
-            result = operation == 'clone' ? script.toolCloneNativeApp(args) : script.toolImportNativeApp(args)
-        }
+        def result = runCloner(era, operation, [newName: 'Requested Copy'])
 
         then:
-        noExceptionThrown()
-        rawRequests.contains('/installedapp/sysAppApi/appCloner/app/100')
-        result.isError != true
-        era == 'modern' ? result.__mrtrContinue.kind == "${operation}_native_app" :
-            (result.success == true && result.newAppId == 250)
-        disabled == []
+        cloner.state.importedAppId == 21
+        result.success == true
+        result.newAppId == 5001
+        clonerClicks(cloner, 'importNow') == 1
+        !hubGet.calls.any { it.path == '/installedapp/configure/json/21' }
+        cloner.deleted == ['/installedapp/forcedelete/900/quiet']
 
         where:
         [era, operation] << [['legacy', 'modern'], ['clone', 'import']].combinations()
     }
 
     @Unroll
-    def "new-child discovery #scenario"() {
+    def "#era #operation that fails while the cloner opens returns how to go on and removes the copy"() {
         given:
-        hubGet.register('/installedapp/configure/json/21') {
-            JsonOutput.toJson([app: [id: 21],
-                childApps: [[id: 100, label: 'Source Rule']] + candidates])
+        hubGet.register('/installedapp/configure/json/100') {
+            JsonOutput.toJson([app: [id: 100, label: 'Source Rule', parentAppId: 21], childApps: []])
         }
+        Map cloner = stubCloner(900, 100)
+        hubGet.register('/apps/api/900/app/100') { throw new IOException('hub read failed') }
 
-        expect:
-        script._appClonerDiscoverNewChild(21, ['100'] as Set, 'Source Rule', hint) == expected
+        when:
+        def result = runCloner(era, operation, [:])
+
+        then:
+        result.success == false
+        result.error.contains('source-context render failed')
+        result.note.startsWith('No app was created or changed. Call again.')
+        cloner.posts == []
+        cloner.deleted == ['/installedapp/forcedelete/900/quiet']
 
         where:
-        scenario                            | candidates                                                                                     | hint             | expected
-        'accepts one new ID'                 | [[id: 250, label: 'Source Rule clone']]                                                         | null             | 250
-        'accepts one renamed new ID'         | [[id: 250, label: 'Requested Copy']]                                                            | 'Requested Copy' | 250
-        'ignores the preexisting source'     | []                                                                                             | 'Source Rule'    | null
-        'selects a unique exact hint'        | [[id: 250, label: 'Requested Copy'], [id: 251, label: 'Other Rule']]                              | 'Requested Copy' | 250
-        'selects an exact hint after others' | [[id: 250, label: 'Other Rule'], [id: 251, label: 'Requested Copy']]                              | 'Requested Copy' | 251
-        'rejects duplicate exact hints'      | [[id: 250, label: 'Requested Copy'], [id: 251, label: 'Requested Copy']]                          | 'Requested Copy' | null
-        'rejects duplicate default labels'   | [[id: 250, label: 'Source Rule clone'], [id: 251, label: 'Source Rule clone']]                    | null             | null
-        'rejects competing default prefixes' | [[id: 250, label: 'Source Rule clone one'], [id: 251, label: 'Source Rule import two']]           | null             | null
-        'does not guess from a prefix'       | [[id: 250, label: 'Source Rule clone unrelated'], [id: 251, label: 'Other Rule']]                 | null             | null
-        'does not choose the largest ID'     | [[id: 250, label: 'Unrelated A'], [id: 999, label: 'Unrelated B']]                                 | null             | null
-        'rejects an unmatched requested name'| [[id: 250, label: 'Source Rule clone'], [id: 251, label: 'Other Rule']]                            | 'Requested Copy' | null
+        [era, operation] << [['legacy', 'modern'], ['clone', 'import']].combinations()
     }
 
-    private void stubClonerWizard(List rawRequests, List posts, List disabled) {
-        stubClonerOpen(900, 100)
-        hubGet.register('/apps/api/900/app/100') { '<html>source context</html>' }
-        hubGet.register('/installedapp/configure/json/900/main') { '_action_href_name|importRule|0' }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            rawRequests << path
-            [status: 302, location: '/apps/api/900/app/100', data: '']
+    @Unroll
+    def "#era #operation whose hub stops answering #moment is reported #outcome"() {
+        given:
+        hubGet.register('/installedapp/configure/json/100') {
+            JsonOutput.toJson([app: [id: 100, label: 'Source Rule', parentAppId: 21], childApps: []])
         }
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << path
-            [status: 200]
+        Map cloner = stubCloner(900, 100, [created: [5001: 21]])
+        cloner.unanswered = { Map body -> sent ? cloner.state.importNow : body.keySet().any { it.startsWith('_action_href_name') } }
+
+        when:
+        def result = runCloner(era, operation, [:])
+
+        then:
+        result.success == false
+        result.error.contains('read timed out')
+        (result.outcomeUnknown == true) == sent
+        (result.partial == true) == sent
+        result.note.contains(sent ? 'a new app may exist' : 'No app was created or changed')
+        cloner.deleted == ['/installedapp/forcedelete/900/quiet']
+
+        where:
+        [era, operation, sent] << [['legacy', 'modern'], ['clone', 'import'], [false, true]].combinations()
+        moment = sent ? 'after the import was sent' : 'before the import was sent'
+        outcome = sent ? 'as possibly done' : 'as not done'
+    }
+
+    // The tool's result; the modern era runs every slice, carrying the checkpoint from one to the next.
+    private Map runCloner(String era, String operation, Map extra) {
+        Map args = [confirm: true] + extra + (operation == 'clone' ? [sourceAppId: 100] : [parentHintAppId: 100,
+            jsonContent: JsonOutput.toJson([appReplacements: ['100': [appLabel: 'Source Rule']], deviceReplacements: [:]])])
+        if (era == 'legacy') return operation == 'clone' ? script.toolCloneNativeApp(args) : script.toolImportNativeApp(args)
+        String tool = "hub_${operation}_native_app".toString()
+        Map rec = [outerTool: tool, leafTool: tool]
+        Map result = null
+        for (int slice = 0; slice < 4; slice++) {
+            result = operation == 'clone' ? script._mrtrCloneNativeAppSlice(rec, args) : script._mrtrImportNativeAppSlice(rec, args)
+            if (!result.__mrtrContinue) break
+            rec.checkpoint = result.__mrtrContinue.checkpoint
         }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << path
-            [status: 200]
-        }
-        script.metaClass.toolSetAppDisabled = { Map args -> disabled << args.appId; [success: true] }
+        return result
     }
 }

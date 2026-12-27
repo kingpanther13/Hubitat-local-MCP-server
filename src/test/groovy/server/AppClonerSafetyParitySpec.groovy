@@ -5,25 +5,15 @@ import spock.lang.Unroll
 
 class AppClonerSafetyParitySpec extends ToolSpecBase {
 
-    def setup() { stubClonerOpen(900, 100) }
-
     @Unroll
-    def "modern #operation reports that requested staging could not run on a discovery miss"() {
+    def "modern #operation ends without staging when the hub shows an import failure"() {
         given:
-        def cleaned = []
-        hubGet.register('/installedapp/configure/json/900/main') { '_action_href_name|importRule|0' }
-        hubGet.register('/installedapp/configure/json/21') { '{"app":{"id":21},"childApps":[{"id":100}]}' }
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 -> [status: 200] }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 -> [status: 200] }
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            cleaned << path
-            [status: 302]
-        }
+        Map cloner = stubCloner(900, 100, [linked: true, error: "<span class='text-hubitat-danger'>Error importing:</span> java.lang.Exception: App type not found"])
         def tool = "hub_${operation}_native_app".toString()
         def rec = [outerTool: tool, leafTool: tool, checkpoint: [
             phase: "${operation}_commit".toString(), clonerAppId: 900,
             sourceAppId: 100, originalSourceId: 100, parentAppId: 21,
-            sourceLabel: 'Source', originalLabel: 'Source', preIds: ['100'], stageDisabled: true
+            originalLabel: 'Source', stageDisabled: true
         ]]
 
         when:
@@ -32,12 +22,10 @@ class AppClonerSafetyParitySpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
-        result.stagedDisabled == []
-        result.error.contains('stageDisabled was requested but could NOT run')
-        result.error.contains('ENABLED and live')
-        result.error.contains('hub_set_app_disabled')
-        cleaned == ['/installedapp/forcedelete/900/quiet']
+        !result.containsKey('__mrtrContinue')
+        result.error == 'The App Cloner created no app: Error importing: java.lang.Exception: App type not found'
+        clonerClicks(cloner, 'importNow') == 1
+        cloner.deleted == ['/installedapp/forcedelete/900/quiet']
 
         where:
         operation << ['clone', 'import']
@@ -46,30 +34,20 @@ class AppClonerSafetyParitySpec extends ToolSpecBase {
     @Unroll
     def "modern #operation carries discovered descendants and enumeration failures into staging (fallback=#fallback)"() {
         given:
-        def cleaned = []
         def disabled = []
-        hubGet.register('/installedapp/configure/json/900/main') { '_action_href_name|importRule|0' }
-        hubGet.register('/installedapp/configure/json/21') {
-            '{"app":{"id":21},"childApps":[{"id":100},{"id":200,"label":"Source clone"}]}'
-        }
+        def cleaned = stubCloner(900, 100, [linked: true, created: [200: 21, 201: 200]]).deleted
         hubGet.register('/hub2/appsList') {
             if (fallback) throw new IOException('tree unavailable')
             '{"apps":[{"data":{"id":200},"children":[{"data":{"id":201}}]}]}'
         }
         hubGet.register('/installedapp/configure/json/200') { '{"app":{"id":200},"childApps":[{"id":201}]}' }
         hubGet.register('/installedapp/configure/json/201') { throw new IOException('child unreadable') }
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 -> [status: 200] }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 -> [status: 200] }
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            cleaned << path
-            [status: 302]
-        }
         script.metaClass.toolSetAppDisabled = { Map args -> disabled << args.appId; [success: true] }
         def tool = "hub_${operation}_native_app".toString()
         def rec = [outerTool: tool, leafTool: tool, checkpoint: [
             phase: "${operation}_commit".toString(), clonerAppId: 900,
             sourceAppId: 100, originalSourceId: 100, parentAppId: 21,
-            sourceLabel: 'Source', originalLabel: 'Source', preIds: ['100'], stageDisabled: true
+            originalLabel: 'Source', stageDisabled: true
         ]]
 
         when:

@@ -765,6 +765,18 @@ pause span to a paused rule of either builder (see "Paused rules" above).
   still reads `<name> (Stopped)`. Rule Machine keeps the plain name in its `origLabel` setting, which the
   source's configure/json `settings` and the export's `appData.<id>.appSettings` both carry, so the server
   posts it as the copy's name. `state.paused` survives the copy. `state.stopped` does not: the copy runs.
+- App Cloner import, as its app status shows it (2026-12-27, platform 2.5.3.161): `importNow: true` from the button click
+  until the next render of page `importRule`, which does the import. After a success, `imported: true` and `importedAppIds`,
+  the parent first, then the new app, then its children: `[40, 1129]` for a rule, `[304, 1134, 1135]` for a Button
+  Controller with one Button Rule. Do not use `importedAppId`: for a copy whose shown label differs from the name asked
+  for it was the parent (40, Rule Machine, for a paused rule). Before an import, and after a rejected one, these keys are absent.
+- App Cloner rejection: the reason is a paragraph in the `body` of the reply to the form refresh after the click ("Error
+  importing: ... App type not found for namespace: hubitat and name: ..."). The next read of the page no longer has it.
+- App Cloner export is handed out once: the first read of page `main` after the Export click, by any client, has the
+  `ruledownload` input with `filecontent`, and the next one has the Export button again. Another click brings the export
+  back; a refresh does not. The `fileName` prompt stays until it is answered.
+- App Cloner on a Button Rule: page `main` has no Clone button and says "Use parent app to Export or Clone Button Rules".
+  A posted `cloneRuleButton` click still copies the rule, under a new Button Controller that has no parent.
 - `/app/ajax/code` and `/driver/ajax/code` answer `status:"success"` with an empty `source` for built-in code.
   An app ID that does not exist (`99999`, `0`, `abc`) answers the same with `id:null`; a driver ID that does
   not exist answers HTTP 500. No read answers an empty body or `status:"error"`.

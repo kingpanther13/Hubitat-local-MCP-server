@@ -87,6 +87,50 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.structureError.contains("not the backup's")
     }
 
+    // Drives the real _rmMoveAction: action 2 of [1, 2, 3] moves up, and each order read runs the next step.
+    private Map moveSecondActionUp(Closure readOrder) {
+        int reads = 0
+        script.metaClass._rmOrderedActionIndices = { Integer appId -> readOrder(++reads) }
+        hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[],"appState":[]}' }
+        def out = script._rmMoveAction(100, 2, "up")
+        return [out: out, reads: reads]
+    }
+
+    def "a move whose order changes on a later read is confirmed without a second click"() {
+        when: "the read right after the click and the first re-check still show the old order"
+        def move = moveSecondActionUp { int read -> read <= 3 ? [1, 2, 3] : [2, 1, 3] }
+
+        then:
+        move.out.success == true
+        move.out.beforePosition == 1
+        move.out.afterPosition == 0
+        move.reads == 4
+        calls == ["2"]
+    }
+
+    @spock.lang.Unroll
+    def "a move that cannot be confirmed returns a soft result after one click: #why"() {
+        when:
+        def move = moveSecondActionUp { int read ->
+            if (throwsOnRecheck && read == 3) throw new IOException("relay 504")
+            [1, 2, 3]
+        }
+
+        then: "at most 8 re-check reads after the ones before and right after the click"
+        noExceptionThrown()
+        move.out.success == false
+        move.out.asyncCommitLikely == true
+        move.out.partial == true
+        move.out.verifyHint.contains("VERIFY before retrying")
+        move.reads == reads
+        calls == ["2"]
+
+        where:
+        why                        | throwsOnRecheck || reads
+        "the order never changes"  | false           || 10
+        "a re-check read throws"   | true            || 3
+    }
+
     def "a failed closing updateRule is reported even when nothing extra remains"() {
         given:
         script.metaClass._rmClickAppButton = { Integer appId, String btn, String attr = null, String page = null, Map cache = null ->
@@ -1348,24 +1392,32 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.note.contains("hub_set_app_disabled(disabled=false)")
     }
 
-    def "an import that never started deletes and creates nothing"() {
+    @spock.lang.Unroll
+    def "an import that #how deletes and creates nothing"() {
         given:
-        def rec = nativeStubs(importResult: [success: false, isError: true, error: "Cannot read the child-app snapshot"])
+        def rec = nativeStubs(importResult: result)
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
 
         then:
         out.success == false
-        out.error.contains("could not start")
+        out.error.contains("did not complete: ${result.error}")
         out.note.contains("Nothing was created or deleted")
+        !out.partial
         rec.deletes.isEmpty()
         rec.replays.isEmpty()
+
+        where:
+        how                | result
+        "never opened"     | [success: false, error: "appCloner 900 did not open for source 100"]
+        "the hub rejected" | [success: false, clonerAppId: 900, newAppId: null, error: "The App Cloner created no app: Error importing: App type not found"]
     }
 
-    def "an import that ran but whose copy was not found never advises a retry"() {
+    @spock.lang.Unroll
+    def "an import that may have made a copy never advises a retry (#uncertain)"() {
         given:
-        def rec = nativeStubs(importResult: [success: false, clonerAppId: 900, newAppId: null, error: "no new child appeared"])
+        def rec = nativeStubs(importResult: [success: false, clonerAppId: 900, newAppId: null, error: "unclear"] + uncertain)
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(appLabel: "Porch"), false)
@@ -1377,6 +1429,9 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.note.contains("Do not retry")
         !out.note.contains("Retry,")
         rec.deletes.isEmpty()
+
+        where:
+        uncertain << [[importedAppIds: [901, 902]], [outcomeUnknown: true]]
     }
 
     def "an import that throws is treated as possibly having created a copy"() {

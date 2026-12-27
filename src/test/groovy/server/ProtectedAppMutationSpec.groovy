@@ -186,7 +186,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         def tool = "hub_${operation}_native_app".toString()
         def rec = [outerTool: tool, leafTool: tool, checkpoint: [
             phase: "${operation}_commit".toString(), parentAppId: 42, clonerAppId: 900,
-            sourceAppId: 100, originalSourceId: 100, preIds: ['100']
+            sourceAppId: 100, originalSourceId: 100
         ]]
 
         when:

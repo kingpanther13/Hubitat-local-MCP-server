@@ -32,7 +32,6 @@ class MrtrContinuationSpec extends ToolSpecBase {
         lifecycleApp.settingsStore.clear()
         stateMap.lastBackupTimestamp = script.now()
         runBackgroundWorkersAtOnce()
-        stubClonerOpen(4242, 100)
     }
 
     // The compiled script is shared across specs, and a server-side resume sets the field.
@@ -140,35 +139,6 @@ class MrtrContinuationSpec extends ToolSpecBase {
                          error: null, sections: [[title: '', input: []]]],
             settings: settings, childApps: []
         ])
-    }
-
-    private String nativeParentConfig(int parentAppId, List<Map> children) {
-        return groovy.json.JsonOutput.toJson([
-            app: [id: parentAppId, label: 'Rule Machine'],
-            configPage: [name: 'mainPage', title: 'RM', install: true,
-                         error: null, sections: []],
-            settings: [:], childApps: children
-        ])
-    }
-
-    private String clonerPageState(String action, int index) {
-        return groovy.json.JsonOutput.toJson([configPage: [name: 'main', sections: [
-            [input: [], body: [[description:
-                "<button name='_action_href_name|${action}|${index}'>Go</button>".toString()]]]
-        ]]])
-    }
-
-    private Map decodeForm(String encoded) {
-        if (!encoded) return [:]
-        Map decoded = [:]
-        encoded.split('&').each { pair ->
-            int equalsAt = pair.indexOf('=')
-            String key = equalsAt < 0 ? pair : pair.substring(0, equalsAt)
-            String value = equalsAt < 0 ? '' : pair.substring(equalsAt + 1)
-            decoded[java.net.URLDecoder.decode(key, 'UTF-8')] =
-                java.net.URLDecoder.decode(value, 'UTF-8')
-        }
-        return decoded
     }
 
     def "round zero dispatches #caseName to the canonical worker"() {
@@ -1804,30 +1774,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21, [origLabel: 'Source Rule'])
         }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
-                                          [id: 250, label: 'Source Rule clone']])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
+        def posts = stubCloner(4242, 100, [created: [250: 21]]).posts
         def args = [sourceAppId: 100, confirm: true]
 
         when: 'the first request initializes and checkpoints the click phase'
@@ -1865,7 +1812,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         }
         def commitNavigations = posts.findAll {
             it.path == '/installedapp/update/json' &&
-                it.body.containsKey('_action_href_name|importRule|0')
+                it.body.containsKey('_action_href_name|importRule|55')
         }
 
         then:
@@ -1892,30 +1839,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, 'Existing Rule', 21)
         }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 55)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Existing Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Existing Rule'],
-                                          [id: 700, label: 'Source Rule import']])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
+        def posts = stubCloner(4242, 100, [created: [700: 21]]).posts
         def args = [jsonContent: importJson, parentHintAppId: 100, confirm: true]
 
         when: 'the first request uploads once and checkpoints import_commit'
@@ -2032,31 +1956,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21, [origLabel: 'Source Rule'])
         }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
-                                          [id: 250, label: 'Source Rule clone']])
-        }
+        def posts = stubCloner(4242, 100, [created: [250: 21]]).posts
         int clonerOpens = 0
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
             clonerOpens++
             [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
         }
         def args = [sourceAppId: 100, confirm: true]
 
@@ -2801,37 +2705,15 @@ class MrtrContinuationSpec extends ToolSpecBase {
         List expectedStaged = expectedAttempted.findAll { it != 251 }
         List expectedRemaining = targets.drop(expectedAttempted.size())
         def disabled = []
-        def posts = []
-        def cleaned = []
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, 'Source Rule', 21)
         }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            nativeParentConfig(21, parentReads == 1
-                ? [[id: 100, label: 'Source Rule']]
-                : [[id: 100, label: 'Source Rule'], [id: 250, label: 'Source Rule clone']])
-        }
+        Map cloner = stubCloner(4242, 100, [created: [250: 21]])
+        def posts = cloner.posts
+        def cleaned = cloner.deleted
         hubGet.register('/hub2/appsList') { params ->
             groovy.json.JsonOutput.toJson([apps: [[data: [id: 250],
                 children: targets.drop(1).collect { [data: [id: it]] }]]])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            if (path.startsWith('/installedapp/forcedelete/')) cleaned << path
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, data: '{"status":"success"}']
         }
         script.metaClass._timeBudgetExceeded = { Long start -> true }
         script.metaClass.toolSetAppDisabled = { Map disableArgs ->
@@ -2880,7 +2762,6 @@ class MrtrContinuationSpec extends ToolSpecBase {
         terminal.mrtr.rounds == cap
         disabled == expectedAttempted
         cleaned == ['/installedapp/forcedelete/4242/quiet']
-        parentReads == 2
         posts.count { it.path == '/installedapp/btn' && it.body.name == 'importNow' } == 1
         !mrtrRecords()[requestState].containsKey('checkpoint')
 
@@ -4343,33 +4224,13 @@ class MrtrContinuationSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, 'Source Rule', 21)
         }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
-                                          [id: 250, label: 'Source Rule clone']])
-        }
+        stubCloner(4242, 100, [created: [250: 21]])
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
             // The cloner is being initialized, i.e. the first slice is mid-flight: sweep the
             // durable record so the checkpoint has nowhere to go.
             Map seededMrtr = [:]
             seedMrtrRecords(seededMrtr)
             [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
         }
         def args = [sourceAppId: 100, confirm: true]
 
@@ -4391,7 +4252,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         !inner.containsKey('__mrtrContinue')
         !wire.contains('__mrtrContinue')
         !wire.contains('clonerAppId')
-        !wire.contains('preIds')
+        !wire.contains('configUrl')
     }
 
     def "a state-only reply and an unresumed expiry are visible in the MCP log without debug logging"() {
@@ -4434,30 +4295,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, 'Source Rule', 21)
         }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
-                                          [id: 250, label: 'Source Rule clone']])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
+        def posts = stubCloner(4242, 100, [created: [250: 21]]).posts
         def args = [sourceAppId: 100, confirm: true]
 
         when: 'the first request checkpoints; each server-side job runs the next phase'
