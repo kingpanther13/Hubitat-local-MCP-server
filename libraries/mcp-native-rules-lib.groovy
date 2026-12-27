@@ -1741,10 +1741,9 @@ private Map _rmDecodeRuleExport(Integer ruleId, Object raw) {
     payload
 }
 
-// page: the app's default page when the caller has just read it.
-Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, String activePage = null, Map page = null) {
+Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, activePage = null) {
     // Strict edit capture never renders the editor before its recovery point is saved.
-    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage, page)
+    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage)
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 
@@ -1841,12 +1840,13 @@ private Map _rmBuildNativeEditSnapshot(Integer ruleId, String reason, String cap
 }
 
 // activePage: the page a form workflow is on. Its render is read instead of the app's default page,
-// which resets a stateful wizard (HPM clears its pending install settings there).
-private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePage = null, Map page = null) {
+// which resets a stateful wizard (HPM clears its pending install settings there). A Map is the app's
+// default page, already read by the caller.
+private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, activePage = null) {
     def config
     def status
     try {
-        config = page ?: _rmFetchConfigJson(ruleId, activePage)
+        config = activePage instanceof Map ? activePage : _rmFetchConfigJson(ruleId, activePage as String)
     } catch (Exception e) {
         // Vue-JSON children (Visual Rules) may not serve configure/json. If the id speaks a
         // VRB serialization, the VRB-flavored snapshot below is still a full backup --
@@ -2713,7 +2713,7 @@ def toolDeleteNativeApp(args) {
         note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
 
     def backup
-    try { backup = _rmBackupRuleSnapshot(appId, force ? "pre-forcedelete" : "pre-delete", false, null, null, page) }
+    try { backup = _rmBackupRuleSnapshot(appId, force ? "pre-forcedelete" : "pre-delete", false, null, page) }
     catch (Exception backupErr) {
         Map unavailable = _itemBackupIndexUnavailableResult(backupErr)
         if (unavailable != null) return unavailable + [appId: appId]
