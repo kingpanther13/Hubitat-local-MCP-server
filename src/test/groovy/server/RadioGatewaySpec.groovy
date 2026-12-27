@@ -1251,7 +1251,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     }
 
 
-    // Live (software hub): the reboot answers the plain text "done", as rebuild_network does.
+    // Live: the reboot answers the plain text "done", as rebuild_network does.
     def "hub_call_zigbee radio_reboot succeeds only on the hub's done: #label"() {
         given:
         zigbeeDetails()
@@ -3672,7 +3672,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         'supported, the hub reboots it'       | '{"supportsRadioReboot":true}'       | '{"success":true}'                                            | true  | null                                                                                                  | ['/hub/zwaveDetails/json', '/hub/zwave/rebootRadio']
         'supported, the hub says unsupported' | '{"supportsRadioReboot":true}'       | '{"success":false,"message":"Radio reboot is unsupported."}'  | false | 'The hub did not reboot the Z-Wave radio: Radio reboot is unsupported.'                               | ['/hub/zwaveDetails/json', '/hub/zwave/rebootRadio']
         'supported, a text answer'            | '{"supportsRadioReboot":true}'       | 'OK'                                                          | false | 'The hub did not reboot the Z-Wave radio: OK'                                                         | ['/hub/zwaveDetails/json', '/hub/zwave/rebootRadio']
-        'not supported (live: software hub)'  | '{"supportsRadioReboot":false}'      | '{"success":true}'                                            | false | "radio_reboot not sent: this hub's Z-Wave radio does not support a reboot (supportsRadioReboot is false)." | ['/hub/zwaveDetails/json']
+        'not supported (live)'  | '{"supportsRadioReboot":false}'      | '{"success":true}'                                            | false | "radio_reboot not sent: this hub's Z-Wave radio does not support a reboot (supportsRadioReboot is false)." | ['/hub/zwaveDetails/json']
         'the details lack the flag'           | '{"enabled":true}'                   | '{"success":true}'                                            | false | "radio_reboot not sent: this hub's Z-Wave radio does not support a reboot (supportsRadioReboot is null)."  | ['/hub/zwaveDetails/json']
     }
 
