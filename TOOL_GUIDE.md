@@ -194,7 +194,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
 ## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (hub info, system settings, Hub Mesh) AND the destructive write tools. Modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'). The read-only / non-destructive entries below (e.g. hub_get_info) do not take the `confirm` parameter. Only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (hub info, system settings, Hub Mesh) AND the destructive write tools. The device write tools are in hub_get_tool_guide(section='hub_admin_write_devices'); modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'). The read-only / non-destructive entries below (e.g. hub_get_info) do not take the `confirm` parameter. Only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 
