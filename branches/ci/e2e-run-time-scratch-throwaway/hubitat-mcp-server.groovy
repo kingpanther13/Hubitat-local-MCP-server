@@ -3524,7 +3524,10 @@ private Map _toolRestoreSourceBackup(args) {
     }
     if (earlyResult != null) return earlyResult
     if (ruleSnapshot != null) {
-        try { return _rmRestoreFromBackup(entry, ruleSnapshot, args?.preserveRuleId != false, args.backupKey?.toString()) }
+        try {
+            Map restored = _rmRestoreFromBackup(entry, ruleSnapshot, args?.preserveRuleId != false, args.backupKey?.toString())
+            return restored.recreateButtonRule ? _rmRecreateButtonRule(ruleSnapshot, restored.recreateButtonRule, entry.fileName) : restored
+        }
         catch (Exception e) {
             mcpLogError("hub-admin", "RM rule restore failed for key ${args.backupKey}", e)
             return [success: false, error: e.message, backupKey: args.backupKey, type: "rm-rule"]
@@ -21418,33 +21421,42 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
     adapted
 }
 private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName) {
+    Map plan = _rmButtonRulePlan(snapshot, savedId)
+    Map made = _naCreateButtonRule(plan.create)
+    Map restored = null
+    if (made.success == true) {
+        try { restored = _rmRestoreNativeEdit(plan.replayOnto.call(made.appId), null) }
+        catch (Exception e) { restored = [success: false, error: e.message ?: e.toString()] }
+    }
+    return _rmButtonRuleResult(plan.create.controllerId, made, restored) + [type: 'rm-rule', originalRuleId: savedId, backupFile: fileName]
+}
+private Map _rmButtonRulePlan(Map snapshot, Integer savedId) {
     return { wrapped ->
         Map source = snapshot.containsKey('captureFormat') ? snapshot : _rmLegacyNativeRecovery(snapshot)
         if (source == null) throw new IllegalArgumentException("This backup does not hold the complete state of Button Rule ${savedId}, so nothing was created".toString())
         Map payload = _rmDecodeRuleExport(savedId, source.nativeExport)
         String oldKey = savedId.toString()
-        String controllerId = payload.appReplacements.get(oldKey).parentAppInstalledAppId.toString()
         Map settings = payload.appData.get(oldKey).appSettings.collectEntries { [(it.name): it.value] }
-        Map ids = [type: 'rm-rule', originalRuleId: savedId, backupFile: fileName]
-        Map made = _naCreateButtonRule([controllerId: controllerId, buttonNumber: settings.ButtontDev1, event: settings.tstate1])
-        if (made.success != true) return made + ids
-        String newKey = made.appId.toString()
-        ['appReplacements', 'appData'].each { part ->
-            payload.put(part, payload.get(part).collectEntries { key, value -> [(key.toString() == oldKey ? newKey : key): value] })
-        }
-        Map restored
+        [create: [controllerId: payload.appReplacements.get(oldKey).parentAppInstalledAppId.toString(), buttonNumber: settings.ButtontDev1, event: settings.tstate1],
+         replayOnto: { newId ->
+             ['appReplacements', 'appData'].each { part ->
+                 payload.put(part, payload.get(part).collectEntries { key, value -> [(key.toString() == oldKey ? newId.toString() : key): value] })
+             }
+             source + [ruleId: newId, appId: newId, nativeExport: groovy.json.JsonOutput.toJson(payload)]
+         }]
+    }.call(null)
+}
+private Map _rmButtonRuleResult(controllerId, Map made, Map restored) {
+    return { wrapped ->
+        if (restored == null) return made
+        Map out = restored.findAll { !(it.key in ['backup', 'ruleId']) }
+        if (out.success == true) return out + [ruleId: made.appId, recreated: true,
+            note: "The Button Rule was deleted; Button Controller ${controllerId} made it again as app ${made.appId}, an exact copy of the backup. Update anything that referenced the old id.".toString()]
         try {
-            restored = _rmRestoreNativeEdit(source + [ruleId: made.appId, appId: made.appId, nativeExport: groovy.json.JsonOutput.toJson(payload)], null)
+            _rmForceDeleteApp(made.appId as Integer)
+            return out + [partial: false, note: "The new rule was removed again, so the hub is as it was before this call."]
         } catch (Exception e) {
-            restored = [success: false, error: e.message ?: e.toString()]
-        }
-        restored = restored.findAll { it.key != 'backup' } + ids + [recreated: true]
-        if (restored.success == true) return restored + [note: "Button Rule ${savedId} was deleted; Button Controller ${controllerId} made it again as app ${newKey}, an exact copy of the backup. Update anything that referenced rule ${savedId}.".toString()]
-        try {
-            _rmForceDeleteApp(newKey as Integer)
-            return restored.findAll { !(it.key in ['ruleId', 'recreated']) } + [partial: false, note: "The new rule was removed again, so the hub is as it was before this call."]
-        } catch (Exception e) {
-            return restored + [partial: true, ruleId: made.appId, note: "Button Controller ${controllerId} now holds incomplete rule ${newKey}, which could not be removed (${e.message}). Delete it with hub_delete_native_app before calling again.".toString()]
+            return out + [partial: true, ruleId: made.appId, note: "Button Controller ${controllerId} now holds incomplete rule ${made.appId}, which could not be removed (${e.message}). Delete it with hub_delete_native_app before calling again.".toString()]
         }
     }.call(null)
 }
@@ -21499,7 +21511,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not a built-in app type, so this backup cannot recreate it. Nothing was created.".toString(),
                     note: "Reinstall the app from its app code, then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
         }
-        if (savedAppType == "button_rule" && !exists) return _rmRecreateButtonRule(snapshot, savedId, fileName?.toString())
+        if (savedAppType == "button_rule" && !exists) return [recreateButtonRule: savedId]
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
         if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
