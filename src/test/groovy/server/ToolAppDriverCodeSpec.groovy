@@ -4162,8 +4162,8 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "an unanswered restore that landed leaves no stale undo copy once #label"() {
-        given: 'a restore that lands without an answer, over an item with an earlier undo'
+    def "an unanswered restore keeps the right undo copies when #label"() {
+        given: 'an item with an earlier undo'
         enableWrite()
         backupIndex = [
             app_99: [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50],
@@ -4175,37 +4175,72 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         script.metaClass.deleteHubFile = { String name -> files.remove(name) }
         def live = 'current source on hub'
         hubGet.register('/app/ajax/code') { params -> groovy.json.JsonOutput.toJson([status: 'ok', version: 9, source: live]) }
-        String mode = 'landed, no answer'
+        String mode = null
         script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
             if (mode == 'refused') return [success: false, message: 'boom on line 1']
-            live = new groovy.json.JsonSlurper().parseText(body).source
-            if (mode == 'landed, no answer') throw new SocketTimeoutException('Read timed out')
+            if (mode != 'lost') live = new groovy.json.JsonSlurper().parseText(body).source
+            if (mode != 'ok') throw new SocketTimeoutException('Read timed out')
             return [success: true, id: 99]
         }
-        def contentOf = { key -> backupIndex.get(key) ? new String(files.get(backupIndex.get(key).fileName.toString()), 'UTF-8') : null }
-        script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
-        assert contentOf('prerestore_app_99_earlier') == 'earlier undo'
-
-        when: 'answered restores follow, then the hub refuses one'
-        mode = 'answered'
-        next.each { assert script.toolRestoreItemBackup([backupKey: it, confirm: true]).success }
-
-        then:
-        contentOf('prerestore_app_99_earlier') == null
 
         when:
-        mode = 'refused'
-        def refused = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+        steps.each { step, key ->
+            mode = step
+            if (step == 'edit') { live = key; return }
+            assert script.toolRestoreItemBackup([backupKey: key, confirm: true]).success == (step == 'ok')
+        }
+        def kept = backupIndex.findAll { it.key.startsWith('prerestore_') }
+            .collectEntries { [it.key - 'prerestore_app_99', new String(files.get(it.value.fileName.toString()), 'UTF-8')] }
 
-        then: 'the undo of the restore that landed is still there'
-        !refused.success
-        contentOf('prerestore_app_99') == 'current source on hub'
+        then: 'every remaining file is indexed'
+        kept == left
         backupIndex.values()*.fileName.toSet() == files.keySet()
 
-        where:
-        label                         | next
-        'it is undone'                | ['prerestore_app_99']
-        'a retry finds it had landed' | ['app_99', 'prerestore_app_99']
+        where: "'lost' never reached the hub, 'landed' was saved but not answered"
+        label                                       | steps                                                                                                          | left
+        'it landed'                                 | [['landed', 'app_99']]                                                                                         | ['': 'current source on hub', _earlier: 'earlier undo']
+        'it landed and was retried'                 | [['landed', 'app_99'], ['ok', 'app_99']]                                                                       | ['': 'current source on hub']
+        'it landed and the source was then edited'  | [['landed', 'app_99'], ['edit', 'edited since'], ['refused', 'app_99']]                                        | ['': 'current source on hub']
+        'the kept copy was restored'                | [['lost', 'app_99'], ['ok', 'prerestore_app_99_earlier']]                                                      | ['': 'current source on hub', _earlier: 'earlier undo']
+        'restoring the kept copy was refused'       | [['lost', 'app_99'], ['refused', 'prerestore_app_99_earlier']]                                                 | ['': 'current source on hub', _earlier: 'earlier undo']
+        'it landed and was undone'                  | [['landed', 'app_99'], ['ok', 'prerestore_app_99'], ['refused', 'app_99']]                                     | ['': 'current source on hub', _undo: 'old source v4']
+        'it landed, was retried and undone'         | [['landed', 'app_99'], ['ok', 'app_99'], ['ok', 'prerestore_app_99'], ['refused', 'app_99']]                   | ['': 'current source on hub', _undo: 'old source v4']
+        'the undo went unanswered and was retried'  | [['landed', 'app_99'], ['landed', 'prerestore_app_99'], ['ok', 'prerestore_app_99'], ['refused', 'app_99']]    | ['': 'current source on hub', _undo: 'old source v4']
+        'it did not land and was undone anyway'     | [['lost', 'app_99'], ['ok', 'prerestore_app_99']]                                                              | ['': 'current source on hub', _earlier: 'earlier undo']
+        'the kept copy was restored and undone'     | [['lost', 'app_99'], ['landed', 'prerestore_app_99_earlier'], ['ok', 'prerestore_app_99']]                     | ['': 'current source on hub', _undo: 'earlier undo']
+    }
+
+    def "dropping a kept undo copy spares a file the current undo shares, and names one it cannot delete"() {
+        given: 'a hold whose new undo was never published, so both keys name one file'
+        enableWrite()
+        String source = 'old source v4'
+        Map undo = [type: 'app', id: '99', fileName: 'shared.groovy', timestamp: 1_233_000_000_000L, sourceLength: 13,
+                    sourceHash: script._mrtrSha256('earlier undo'), undoForBackupKey: 'app_99', undoForSourceHash: script._mrtrSha256(source)]
+        backupIndex = [app_99: [type: 'app', id: '99', fileName: 'v4.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 13],
+                       prerestore_app_99: undo, prerestore_app_99_earlier: undo + [sizeBytes: 0]]
+        def files = ['v4.groovy': source.getBytes('UTF-8'), 'shared.groovy': 'earlier undo'.getBytes('UTF-8'), 'own.groovy': 'x'.getBytes('UTF-8')]
+        def logged = []
+        script.metaClass.mcpLog = { String level, String component, String msg -> logged << msg }
+        script.metaClass.downloadHubFile = { String name -> files.get(name) }
+        script.metaClass.deleteHubFile = { String name -> throw new RuntimeException('locked') }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> [success: true, id: 99] }
+        hubGet.register('/app/ajax/code') { params -> groovy.json.JsonOutput.toJson([status: 'ok', version: 9, source: source]) }
+
+        when:
+        def shared = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then: 'no delete was tried'
+        shared.success
+        backupIndex.keySet() == ['app_99', 'prerestore_app_99'] as Set
+        !logged.any { it.contains('locked') }
+
+        when:
+        script._publishItemBackup('prerestore_app_99_earlier', undo + [fileName: 'own.groovy'])
+        def failed = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then:
+        failed.success
+        logged.any { it.contains("'own.groovy'") && it.contains('locked') && it.contains('File Manager') }
     }
 
     def "a held undo copy gets its size back after a call that never settled it"() {

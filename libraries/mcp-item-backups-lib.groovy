@@ -452,11 +452,11 @@ private Map _toolRestoreSourceBackup(args, Map live) {
         if (isSelfRestore) _stashSelfRestore(success, success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"), unconfirmed, source, success && parsed == null)
 
         if (success) {
-            _settleEarlierUndo(heldUndo, "dropped")
-            // An undo, or a retry that finds the source in place, shows that an unanswered restore landed: drop the copy it kept.
-            [args.backupKey, preRestoreBackupKey].each {
-                String key = it.toString() + "_earlier"
-                if (key != args.backupKey) _settleEarlierUndo([key: key, entry: _itemBackupManifest().get(key)], "dropped")
+            // undoAvailable: this restore, or the unanswered one it retries, changed the source, so every kept copy is out of
+            // date. Otherwise nothing changed, and a kept copy may be the only useful undo.
+            if (undoAvailable) {
+                _itemBackupManifest().findAll { it.key.startsWith("prerestore_${entry.type}_${entry.id}_") && it.key.contains("_earlier") && it.key != args.backupKey }
+                    .each { _settleEarlierUndo([key: it.key, entry: it.value], "dropped") }
             }
             mcpLog("info", "hub-admin", "Restore succeeded: ${entry.type} ID ${entry.id} restored to version ${entry.version}")
             def restoreResult = [
@@ -548,7 +548,7 @@ private Map _holdEarlierUndo(String undoKey, String backupKey, String liveHash) 
 // action: dropped (the save landed), putBack (the hub refused it) or kept (unknown). Never changes the restore's result.
 private _settleEarlierUndo(Map held, String action) {
     return { wrapped ->
-        if (held?.entry == null) return null
+        if (held == null) return null
         String file = held.entry.fileName
         try {
             if (action == "kept") {
@@ -561,7 +561,7 @@ private _settleEarlierUndo(Map held, String action) {
                 if (!_itemBackupManifest().values().any { it.fileName == file }) deleteHubFile(file)
             }
         } catch (Exception e) {
-            mcpLog("error", "hub-admin", "The earlier undo copy '${held.key}' could not be ${action == 'putBack' ? 'put back' : action}: ${e.message}. Check it with hub_list_backups.")
+            mcpLog("error", "hub-admin", "The earlier undo copy '${file}' could not be ${action == 'putBack' ? 'put back' : action}: ${e.message}. Check it in Settings > File Manager.")
         }
     }.call(null)
 }
