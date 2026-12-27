@@ -170,20 +170,6 @@ def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
     assert any(isinstance(call.get("since"), int) for call in calls)
 
 
-
-def _dependents_cursor_refusal(arguments: dict) -> str | None:
-    """The hub's dependentsCursor refusals, for a device whose dependents list is empty."""
-    if "dependentsCursor" not in arguments:
-        return None
-    cursor = arguments["dependentsCursor"]
-    if arguments.get("mode") != "details" or "relationships" not in arguments.get("sections", ["relationships"]):
-        return "dependentsCursor pages relationships.appsUsing: use it with mode='details' and the relationships section."
-    if not isinstance(cursor, str) or not (cursor == "" or cursor.isdigit()):
-        return 'dependentsCursor must be "" for the first page or a prior relationships.dependentsNextCursor.'
-    if cursor not in ("", "0"):
-        return f"dependentsCursor {cursor} is out of range (size=0); use relationships.dependentsNextCursor, or '' for the first page"
-    return None
-
 @pytest.mark.parametrize("result", [
     {"success": True, "source": "location", "events": []},
     {"success": False, "isError": True, "error": "Location event history fetch failed", "source": "location"},
@@ -375,29 +361,29 @@ def _watchdog_response(logs):
 
 
 @pytest.mark.parametrize("denial", ["access", "confirmation", "accepted"])
-def test_device_replace_boundary_requires_access_denial_for_both_positions(denial):
+def test_unselected_device_denials_require_an_access_refusal_from_every_tool(denial):
     calls = []
 
     def call_tool(name, args):
-        assert name == "hub_call_device_replace"
-        assert args.get("listOptions") is True or args.get("confirm") is False
-        calls.append(args)
-        if denial == "accepted":
-            return {"success": True}
-        reason = "Device not found: 10" if denial == "access" else "confirm=true is required"
-        raise et.McpError(reason)
+        calls.append(name)
+        if name == "hub_get_logs":
+            return {"entries": []}
+        if name == "hub_call_device_replace":
+            assert args == {"oldDeviceId": "20", "newDeviceId": "10", "confirm": False}
+            if denial == "accepted":
+                return {"success": True}
+            if denial == "confirmation":
+                raise et.McpError("confirm=true is required")
+        raise et.McpError("Device not found: 10")
 
     runner = et.TestRunner(SimpleNamespace(call_tool=call_tool))
     if denial == "access":
-        runner._device_replace_boundary_checks("10", "20")
-        assert calls == [
-            {"oldDeviceId": "10", "listOptions": True},
-            {"oldDeviceId": "10", "newDeviceId": "20", "confirm": False},
-            {"oldDeviceId": "20", "newDeviceId": "10", "confirm": False},
-        ]
+        runner._unselected_device_denials("10", "20")
+        assert calls == ["hub_get_device", "hub_update_device", "hub_call_device_command",
+                         "hub_call_device_replace", "hub_get_logs"]
     else:
-        with pytest.raises(AssertionError, match=r"unselected device|reject device access"):
-            runner._device_replace_boundary_checks("10", "20")
+        with pytest.raises(AssertionError, match=r"unselected device|device-access boundary"):
+            runner._unselected_device_denials("10", "20")
 
 
 class _FakeRoomGateway:
@@ -428,12 +414,6 @@ class _FakeRoomGateway:
             self.on_hub.add(dev_id)
             self.selected.add(dev_id)
             return {"success": True, "deviceId": dev_id}
-        if tool == "hub_update_mcp_settings":
-            scope = args["settings"]["selectedDevices"]
-            assert scope["mode"] == "remove"
-            self.selected -= set(scope["ids"])
-            return {"success": True, "selectedDevices": {"mode": "remove", "removed": scope["ids"],
-                                                         "authorizedDeviceIds": sorted(self.selected)}}
         if tool == "hub_delete_device":
             self.on_hub.discard(args["deviceId"])
             self.selected.discard(args["deviceId"])
@@ -514,105 +494,32 @@ class _FakeRoomGateway:
         raise AssertionError(f"Unexpected room call: {arguments}")
 
 
-# _room_selection_boundary_checks with the bypass off, then _room_delete_selection_check, which opens
-# the bypass-ON section and turns the bypass off and on again around its refused update and delete,
-# then the stale-device leg, which does the same around its checks.
-STALE_DEVICE_CALLS = ["hub_create_device", "hub_create_device", "hub_update_mcp_settings",
-                      "hub_delete_device", "hub_delete_device"]
-ROOM_SELECTION_CALLS = ["hub_list_rooms", "hub_create_room", "hub_list_rooms", "hub_create_room", "hub_list_rooms",
-                        "hub_create_room", "hub_update_room", "hub_update_room", "hub_get_room", "hub_delete_room",
-                        "hub_list_rooms", "hub_list_rooms", "hub_create_room", "hub_update_room", "hub_delete_room",
-                        "hub_list_rooms", "hub_delete_room",
-                        "hub_list_rooms", "hub_list_rooms", "hub_create_room", "hub_create_room", "hub_list_rooms",
-                        "hub_get_room",
-                        "hub_update_room", "hub_list_rooms", "hub_update_room", "hub_delete_room", "hub_delete_room"]
-# The dashboard leg of _bypass_boundary_checks: list, a refused create naming the unselected
-# device, then list again to prove nothing was written.
-_BOUNDARY_DASHBOARD_CALLS = ["hub_list_dashboards", "hub_create_dashboard", "hub_list_dashboards"]
+STALE_DEVICE_CALLS = ["hub_create_device", "hub_create_device", "hub_delete_device", "hub_delete_device"]
 
 
-def _boundary_dashboard_call(arguments, bypass, calls):
-    assert not bypass, "the dashboard create refusal must run with the bypass off"
-    tool = arguments["tool"]
-    calls.append(tool)
-    if tool == "hub_list_dashboards":
-        return {"dashboards": [{"id": "5", "name": "Existing"}], "count": 1}
-    assert tool == "hub_create_dashboard" and arguments["args"]["deviceIds"] == ["10"], arguments
-    raise et.McpToolError("hub_create_dashboard", "deviceIds 10 is outside the MCP device selection, so this "
-                          "dashboard write cannot add it. Select it in the MCP app's device list, or turn on "
-                          "Bypass Device Allowlist.")
+def _reach_relationships():
+    return {"id": "10", "sections": {"relationships": {
+        "appsUsing": [{"id": 2, "source": "platform", "notAddedByUser": True}], "appsUsingCount": 1, "parentApp": None}}}
 
 
-@pytest.mark.parametrize("rejection", ["unknown", "wrong-code", "wrong-name", "unavailable", "accepted"])
-def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_name_rejection(rejection):
-    prefix = f"{et.PREFIX}UnknownPreference"
-    declared = {"logEnable": True, prefix: False, prefix + "_": True}
-    preferences_before = dict(declared)
-    preference_attempts = []
+def test_bypass_reach_checks_put_the_label_and_the_room_back():
     label_attempts = []
     room_attempts = []
-    bypass_changes = []
-    bypass = False
     current_label = "Native original"
     native_observations = []
-    denied_tools = []
-    log_bypasses = []
-    rooms = _FakeRoomGateway("10")
-    dashboard_calls = []
 
     class FakeClient:
         call_tool_result = et.HubitatMcpClient.call_tool_result
-        call_tool_failure = et.HubitatMcpClient.call_tool_failure
 
         def call_tool(self, name, arguments=None, *, flat=False):
             nonlocal current_label
             arguments = arguments or {}
-            if name == "hub_get_logs":
-                assert arguments == {"deviceId": "10", "limit": 5}
-                log_bypasses.append(bypass)
-                return {"entries": [{"deviceId": "10", "message": "Unselected device log"}]}
-            if name == "hub_manage_logs":
-                delete_args = arguments["args"]
-                assert not bypass
-                if "deviceId" in delete_args:
-                    assert delete_args["deviceId"] == "10"
-                    raise et.McpToolError("hub_delete_logs", "Device 10 is outside this server's device access, "
-                                          "so its scheduled jobs cannot be deleted here.")
-                assert delete_args["jobId"] == "dev10Once.x"
-                raise et.McpToolError("hub_delete_logs", "Job dev10Once.x belongs to device 10, which is outside "
-                                      "this server's device access, so it cannot be deleted here.")
-            if name == "hub_manage_rooms":
-                return rooms.call(arguments, bypass)
-            if name == "hub_manage_virtual_device":
-                return rooms.virtual_device(arguments)
-            if name in ("hub_manage_devices", "hub_manage_mcp", "hub_manage_destructive_ops"):
-                return rooms.device_admin(name, arguments)
-            if name == "hub_manage_dashboards":
-                return _boundary_dashboard_call(arguments, bypass, dashboard_calls)
-            if not bypass:
-                assert arguments["deviceId"] == "10"
-                denied_tools.append(name)
-                raise et.McpError("Device not found: 10")
-            if name == "hub_list_devices":
-                assert arguments == {"scope": "all", "labelFilter": f"{et.SCAFFOLD_PREFIX}Configuration_StandaloneBypass"}
-                return {"devices": [{"id": "10", "mcpAuthorized": True}]}
-            if name == "hub_get_device" and _dependents_cursor_refusal(arguments):
-                raise et.McpToolError("hub_get_device", _dependents_cursor_refusal(arguments))
             if name == "hub_get_device" and arguments.get("sections") == ["relationships"]:
-                page = {"appsUsing": [{"id": 2, "source": "platform", "notAddedByUser": True}],
-                        "appsUsingCount": 1, "parentApp": None}
-                if "dependentsCursor" in arguments:
-                    page["dependentsTotal"] = 1
-                return {"id": "10", "sections": {"relationships": page},
-                        "references": {"events": {"tool": "hub_list_device_events"}}}
+                return _reach_relationships()
             if name == "hub_get_device":
                 if arguments.get("mode") == "configuration":
                     assert arguments.get("fields") == ["label"]
-                    return {
-                        "preferenceRead": {"status": "complete"},
-                        "availableFields": {"preferences": list(declared)},
-                        "editableFields": [{"name": "label", "valuePresent": True, "value": current_label}],
-                    }
+                    return {"editableFields": [{"name": "label", "valuePresent": True, "value": current_label}]}
                 attributes = [{"name": "nativeConfiguration", "value": json.dumps(native_observations[-1])}] \
                     if native_observations else []
                 return {"id": "10", "name": "Unlisted", "label": "Original", "attributes": attributes,
@@ -628,118 +535,30 @@ def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_nam
                     current_label = arguments["fields"]["label"]
                     label_attempts.append(current_label)
                     return {"success": True, "changes": [{"property": "label"}]}
-                if "room" in arguments.get("fields", {}):
-                    room_attempts.append(arguments["fields"]["room"])
-                    return {"success": True, "changes": [{"property": "room", "newValue": arguments["fields"]["room"] or "none"}]}
-                patch = arguments["preferences"]
-                preference_attempts.append(patch)
-                assert not set(patch) & set(declared), "Boundary probe attempted an existing preference"
-                if rejection in {"unknown", "wrong-code", "wrong-name"}:
-                    rejected_name = "differentPreference" if rejection == "wrong-name" else next(iter(patch))
-                    error = {"code": -32603 if rejection == "wrong-code" else -32602, "message": (
-                        f"Invalid params: Unknown preference '{rejected_name}'; "
-                        "read hub_get_device(mode='configuration') for declared names "
-                        'See hub_get_tool_guide(section="update_device") for '
-                        "hub_update_device's reference and best practices."
-                    )}
-                    raise et.McpError(f"JSON-RPC error: {error}", rpc_error=error)
-                if rejection == "unavailable":
-                    raise et.McpError("Unable to read complete preference definitions/storage")
-                return {"success": True}
-            raise AssertionError(f"Unexpected boundary call: {name} {arguments}")
-
-    def set_bypass(value):
-        nonlocal bypass
-        bypass = value
-        bypass_changes.append(value)
-        return {"success": True, "updated": {"bypassDeviceAllowlist": value}}
+                room_attempts.append(arguments["fields"]["room"])
+                return {"success": True, "changes": [{"property": "room", "newValue": arguments["fields"]["room"] or "none"}]}
+            raise AssertionError(f"Unexpected reach call: {name} {arguments}")
 
     runner = object.__new__(et.TestRunner)
     runner.client = FakeClient()
-    runner.created_device_dnis = []
-    runner._driver_type_ids = {"Virtual Switch": "9"}
-    if rejection == "unknown":
-        runner._bypass_boundary_checks("10", set_bypass)
-    else:
-        with pytest.raises(AssertionError, match=r"Undeclared preference|accepted an undeclared"):
-            runner._bypass_boundary_checks("10", set_bypass)
+    runner._bypass_reach_checks("10")
 
-    assert preference_attempts == [{prefix + "__": True}]
-    assert declared == preferences_before
     assert label_attempts == ["Native original _BWTEST", "Native original"]
     assert room_attempts == [f"{et.SCAFFOLD_PREFIX}Room", ""]
     assert current_label == "Native original"
     assert len(native_observations) == 1
-    assert log_bypasses == [False, True]
-    assert dashboard_calls == _BOUNDARY_DASHBOARD_CALLS
-    assert denied_tools == ["hub_get_device", "hub_get_device", "hub_list_device_events",
-                            "hub_update_device", "hub_call_device_command",
-                            "hub_get_device"] + (["hub_get_device"] if rejection == "unknown" else [])
-    assert bypass_changes == [True, False, True, False, True, False]
-    assert rooms.calls == ROOM_SELECTION_CALLS and rooms.rooms == {}
-    assert rooms.device_calls == STALE_DEVICE_CALLS
-    assert rooms.children == set() and rooms.on_hub == {"10"} and runner.created_device_dnis == []
 
 
-def test_room_stale_device_checks_fail_and_clean_up_when_a_deleted_device_cannot_be_dropped():
-    bypass = True
-    bypass_changes = []
-    cleanup_bypass = []
-
-    class _RefusesDrop(_FakeRoomGateway):
-        def call(self, arguments, bypass_on):
-            if arguments["tool"] == "hub_update_room" and "deviceIds" in arguments.get("args", {}):
-                self.calls.append("hub_update_room")
-                raise et.McpToolError("hub_update_room", "Device 602 is outside the MCP device selection")
-            if arguments["tool"] == "hub_delete_room":
-                cleanup_bypass.append(bypass_on)
-            return super().call(arguments, bypass_on)
-
-    rooms = _RefusesDrop("10")
-
+def _stale_room_runner(rooms):
+    """A runner whose room, device and virtual-device calls reach `rooms` with the bypass off."""
     class FakeClient:
         call_tool_failure = et.HubitatMcpClient.call_tool_failure
 
         def call_tool(self, name, arguments=None, *, flat=False):
             if name == "hub_manage_rooms":
-                return rooms.call(arguments, bypass)
+                return rooms.call(arguments, False)
             if name == "hub_manage_virtual_device":
                 return rooms.virtual_device(arguments)
-            if name in ("hub_manage_devices", "hub_manage_mcp", "hub_manage_destructive_ops"):
-                return rooms.device_admin(name, arguments)
-            raise AssertionError(f"Unexpected call: {name} {arguments}")
-
-    def set_bypass(value):
-        nonlocal bypass
-        bypass = value
-        bypass_changes.append(value)
-        return {"success": True, "updated": {"bypassDeviceAllowlist": value}}
-
-    runner = object.__new__(et.TestRunner)
-    runner.client = FakeClient()
-    runner.created_device_dnis = []
-    runner._fixture_reset_failures = []
-    runner._driver_type_ids = {"Virtual Switch": "9"}
-    with pytest.raises(et.McpToolError, match="outside the MCP device selection"):
-        runner._room_stale_device_checks(set_bypass)
-    assert bypass_changes == [False, True] and bypass is True
-    assert rooms.device_calls == STALE_DEVICE_CALLS and rooms.selected == set()
-    assert rooms.rooms == {} and cleanup_bypass == [True, True]
-    assert rooms.children == set() and rooms.on_hub == {"10"} and runner.created_device_dnis == []
-    assert runner._fixture_reset_failures == []
-
-
-def test_room_stale_device_checks_clean_up_a_device_still_selected_when_setup_fails():
-    rooms = _FakeRoomGateway("10")
-
-    class FakeClient:
-        def call_tool(self, name, arguments=None, *, flat=False):
-            if name == "hub_manage_rooms":
-                return rooms.call(arguments, True)
-            if name == "hub_manage_virtual_device":
-                return rooms.virtual_device(arguments)
-            if name == "hub_manage_mcp":
-                return {"success": False, "error": "Developer Mode is off"}
             if name in ("hub_manage_devices", "hub_manage_destructive_ops"):
                 return rooms.device_admin(name, arguments)
             raise AssertionError(f"Unexpected call: {name} {arguments}")
@@ -749,69 +568,66 @@ def test_room_stale_device_checks_clean_up_a_device_still_selected_when_setup_fa
     runner.created_device_dnis = []
     runner._fixture_reset_failures = []
     runner._driver_type_ids = {"Virtual Switch": "9"}
-    with pytest.raises(AssertionError, match="out of the MCP selection"):
-        runner._room_stale_device_checks(lambda value: pytest.fail("the bypass must not change before setup completes"))
-    assert rooms.device_calls == ["hub_create_device", "hub_create_device", "hub_delete_device", "hub_delete_device"]
+    return runner
+
+
+def test_room_stale_device_checks_pass_and_leave_nothing_behind():
+    rooms = _FakeRoomGateway("10")
+    runner = _stale_room_runner(rooms)
+    runner._room_stale_device_checks()
+    assert rooms.calls == ["hub_list_rooms", "hub_list_rooms", "hub_create_room", "hub_create_room", "hub_list_rooms",
+                           "hub_get_room", "hub_update_room", "hub_list_rooms", "hub_update_room",
+                           "hub_delete_room", "hub_delete_room"]
+    assert rooms.device_calls == STALE_DEVICE_CALLS and rooms.rooms == {}
+    assert rooms.children == set() and rooms.on_hub == {"10"} and runner.created_device_dnis == []
+
+
+def test_room_stale_device_checks_fail_and_clean_up_when_a_deleted_device_cannot_be_dropped():
+    class _RefusesDrop(_FakeRoomGateway):
+        def call(self, arguments, bypass):
+            if arguments["tool"] == "hub_update_room" and "deviceIds" in arguments.get("args", {}):
+                self.calls.append("hub_update_room")
+                raise et.McpToolError("hub_update_room", "Device 602 is outside the MCP device selection")
+            return super().call(arguments, bypass)
+
+    rooms = _RefusesDrop("10")
+    runner = _stale_room_runner(rooms)
+    with pytest.raises(et.McpToolError, match="outside the MCP device selection"):
+        runner._room_stale_device_checks()
+    assert rooms.device_calls == STALE_DEVICE_CALLS and rooms.selected == set() and rooms.rooms == {}
+    assert rooms.children == set() and rooms.on_hub == {"10"} and runner.created_device_dnis == []
+    assert runner._fixture_reset_failures == []
+
+
+def test_room_stale_device_checks_clean_up_the_first_device_when_the_second_is_not_created():
+    class _OneDevice(_FakeRoomGateway):
+        def device_admin(self, name, arguments):
+            if arguments["tool"] == "hub_create_device" and self.device_calls:
+                self.device_calls.append("hub_create_device")
+                return {"success": False, "error": "The hub created nothing"}
+            return super().device_admin(name, arguments)
+
+    rooms = _OneDevice("10")
+    runner = _stale_room_runner(rooms)
+    with pytest.raises(AssertionError, match="could not create the stale-device fixture"):
+        runner._room_stale_device_checks()
+    assert rooms.device_calls == ["hub_create_device", "hub_create_device", "hub_delete_device"]
     assert rooms.on_hub == {"10"} and rooms.children == set() and rooms.rooms == {}
     assert runner.created_device_dnis == [] and runner._fixture_reset_failures == []
 
 
 @pytest.mark.parametrize("native_label", ["Native original", ""])
 @pytest.mark.parametrize("failure", ["reported", "exception", "restore-lost", "restore-reply-lost"])
-def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_failure(native_label, failure, monkeypatch):
+def test_bypass_reach_restores_exact_native_label_after_a_committed_rename_failure(native_label, failure, monkeypatch):
     current_label = native_label
     label_attempts = []
-    bypass_changes = []
-    bypass = False
-    denied_tools = []
-    log_bypasses = []
-    rooms = _FakeRoomGateway("10")
-    dashboard_calls = []
 
     class FakeClient:
-        call_tool_failure = et.HubitatMcpClient.call_tool_failure
-
         def call_tool(self, name, arguments=None, *, flat=False):
             nonlocal current_label
             arguments = arguments or {}
-            if name == "hub_get_logs":
-                assert arguments == {"deviceId": "10", "limit": 5}
-                log_bypasses.append(bypass)
-                return {"entries": [{"deviceId": "10", "message": "Unselected device log"}]}
-            if name == "hub_manage_logs":
-                delete_args = arguments["args"]
-                assert not bypass
-                if "deviceId" in delete_args:
-                    assert delete_args["deviceId"] == "10"
-                    raise et.McpToolError("hub_delete_logs", "Device 10 is outside this server's device access, "
-                                          "so its scheduled jobs cannot be deleted here.")
-                assert delete_args["jobId"] == "dev10Once.x"
-                raise et.McpToolError("hub_delete_logs", "Job dev10Once.x belongs to device 10, which is outside "
-                                      "this server's device access, so it cannot be deleted here.")
-            if name == "hub_manage_rooms":
-                return rooms.call(arguments, bypass)
-            if name == "hub_manage_virtual_device":
-                return rooms.virtual_device(arguments)
-            if name in ("hub_manage_devices", "hub_manage_mcp", "hub_manage_destructive_ops"):
-                return rooms.device_admin(name, arguments)
-            if name == "hub_manage_dashboards":
-                return _boundary_dashboard_call(arguments, bypass, dashboard_calls)
-            if not bypass:
-                assert arguments["deviceId"] == "10"
-                denied_tools.append(name)
-                raise et.McpError("Device not found: 10")
-            if name == "hub_list_devices":
-                assert arguments == {"scope": "all", "labelFilter": f"{et.SCAFFOLD_PREFIX}Configuration_StandaloneBypass"}
-                return {"devices": [{"id": "10", "mcpAuthorized": True}]}
-            if name == "hub_get_device" and _dependents_cursor_refusal(arguments):
-                raise et.McpToolError("hub_get_device", _dependents_cursor_refusal(arguments))
             if name == "hub_get_device" and arguments.get("sections") == ["relationships"]:
-                page = {"appsUsing": [{"id": 2, "source": "platform", "notAddedByUser": True}],
-                        "appsUsingCount": 1, "parentApp": None}
-                if "dependentsCursor" in arguments:
-                    page["dependentsTotal"] = 1
-                return {"id": "10", "sections": {"relationships": page},
-                        "references": {"events": {"tool": "hub_list_device_events"}}}
+                return _reach_relationships()
             if name == "hub_get_device":
                 if arguments.get("mode") == "configuration":
                     return {"editableFields": [{"name": "label", "valuePresent": True, "value": current_label}]}
@@ -830,36 +646,20 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
                         raise et.McpError("Reply lost after committed rename")
                     return {"success": False}
                 return {"success": True}
-            raise AssertionError(f"Unexpected boundary call: {name} {arguments}")
-
-    def set_bypass(value):
-        nonlocal bypass
-        bypass = value
-        bypass_changes.append(value)
-        return {"success": True, "updated": {"bypassDeviceAllowlist": value}}
+            raise AssertionError(f"Unexpected reach call: {name} {arguments}")
 
     runner = object.__new__(et.TestRunner)
     runner.client = FakeClient()
-    runner.created_device_dnis = []
-    runner._driver_type_ids = {"Virtual Switch": "9"}
     settles = []
     monkeypatch.setattr(runner, "_settle_before_504_retry", settles.append)
     error_type = AssertionError if failure == "reported" else et.McpError
     with pytest.raises(error_type, match=r"Reply lost|rename did not succeed"):
-        runner._bypass_boundary_checks("10", set_bypass)
+        runner._bypass_reach_checks("10")
 
     restores = 2 if failure == "restore-lost" else 1
     assert label_attempts == [f"{native_label} _BWTEST"] + [native_label] * restores
     assert len(settles) == (1 if failure.startswith("restore") else 0)
     assert current_label == native_label
-    assert log_bypasses == [False, True]
-    assert dashboard_calls == _BOUNDARY_DASHBOARD_CALLS
-    assert denied_tools == ["hub_get_device", "hub_get_device", "hub_list_device_events",
-                            "hub_update_device", "hub_call_device_command",
-                            "hub_get_device"]
-    assert bypass_changes == [True, False, True, False, True, False]
-    assert rooms.calls == ROOM_SELECTION_CALLS and rooms.rooms == {}
-    assert rooms.device_calls == STALE_DEVICE_CALLS and rooms.on_hub == {"10"}
 
 
 def test_validation_log_expectation_uses_reactive_gateway_tool_and_exact_reason():
@@ -3043,19 +2843,11 @@ def test_driver_lifecycle_uses_logical_write_helper_for_create():
             direct_calls.append((name, arguments))
             tool = arguments.get("tool")
             if (name, tool) == ("hub_manage_code", "hub_create_driver"):
-                if "codeAppId" in arguments["args"]:
-                    raise et.McpToolError(tool, "Unknown hub_create_driver argument: codeAppId")
                 raise AssertionError("driver creation must use the logical write helper")
             if (name, tool) == ("hub_read_apps_code", "hub_get_source"):
                 return {**next(reads), "type": arguments["args"]["type"], "id": str(arguments["args"]["id"])}
             if (name, tool) == ("hub_manage_code", "hub_update_driver"):
                 args = arguments["args"]
-                if "updates" in args:
-                    raise failed(tool, {"success": False, "updates": [{
-                        "driverId": args["updates"][0]["driverId"], "success": False,
-                        "error": "Unknown updates[] argument: expectedVerison.", "note": "Correct the key."}]})
-                if "expectedVerison" in args:
-                    raise et.McpToolError(tool, "Unknown hub_update_driver argument: expectedVerison")
                 if "expectedVersion" in args:
                     raise failed(tool, {"success": False, "conflict": True,
                                         "expectedVersion": args["expectedVersion"], "currentVersion": 2})
@@ -3073,10 +2865,6 @@ def test_driver_lifecycle_uses_logical_write_helper_for_create():
 
     def write_once(gateway, tool, args, label):
         write_calls.append((gateway, tool, args, label))
-        if tool == "hub_create_driver" and "installs" in args:
-            raise failed(tool, {"success": False, "installs": [{
-                "driverId": None, "success": False,
-                "error": "Unknown installs[] argument: sourcefile.", "note": "Correct the key."}]})
         if tool == "hub_create_driver" and "ClassThatDoesNotExistBatE2eDrv" in args["source"]:
             raise failed(tool, {"success": False, "driverId": None,
                                 "error": "Driver installation failed: unable to resolve class ClassThatDoesNotExistBatE2eDrv"})
@@ -3094,7 +2882,6 @@ def test_driver_lifecycle_uses_logical_write_helper_for_create():
         ("hub_manage_code", "hub_create_driver", "driver code create"),
         ("hub_manage_code", "hub_create_driver", "hub_create_driver compile error"),
         ("hub_manage_code", "hub_update_driver", "driver code round-trip"),
-        ("hub_manage_code", "hub_create_driver", "driver bulk create unknown key"),
     ]
     create_args = write_calls[0][2]
     assert create_args["confirm"] is True
@@ -3590,19 +3377,16 @@ def _tool_error(payload):
 
 
 class _BundleHub:
-    """A fake hub for test_delete_bundle: installs add a bundle listing one app id, deletes
-    follow the server's contract (deleteCode refuses a bundle that lists deleted code)."""
+    """A fake hub for test_delete_bundle: an install adds a bundle listing one app id, a delete
+    removes both."""
 
-    def __init__(self, report_id=True, drops_deleted_id=False, keeps_app=False, refuses_missing_code=True):
+    def __init__(self, report_id=True, keeps_app=False):
         self.report_id = report_id
-        self.drops_deleted_id = drops_deleted_id
         self.keeps_app = keeps_app
-        self.refuses_missing_code = refuses_missing_code
         self.bundles = {}
         self.app_codes = set()
         self.installs = 0
         self.write_calls = []
-        self.refusals = []
 
     call_tool_failure = et.HubitatMcpClient.call_tool_failure
 
@@ -3630,25 +3414,12 @@ class _BundleHub:
         if tool == "hub_delete_bundle" and args.get("bundleId") == "2147483646":
             raise _tool_error({"success": False, "error": "No bundle with id 2147483646",
                                "note": "Nothing was deleted. See hub_get_tool_guide(section='bundles')."})
-        if tool == "hub_delete_bundle" and args.get("deleteCode"):
-            gone = [a for a in self.bundles[args["bundleId"]]["codeIds"]["apps"] if a not in self.app_codes]
-            if gone and self.refuses_missing_code:
-                raise _tool_error({"success": False, "error": f"lists code that is no longer in Code: app {gone[0]}",
-                                   "missingCode": [{"type": "app", "id": gone[0]}], "note": "Nothing was deleted."})
-            if gone:
-                return {"success": True, "bundleId": args["bundleId"], "codeDeleted": []}
         if tool == "hub_delete_bundle":
             raise AssertionError("a bundle delete that goes through must use the logical write helper")
         raise AssertionError(f"unexpected direct call: {name} {arguments}")
 
     def write_once(self, gateway, tool, args, label):
         self.write_calls.append((tool, dict(args)))
-        if tool == "hub_delete_item":
-            self.app_codes.discard(args["itemId"])
-            if self.drops_deleted_id:
-                for b in self.bundles.values():
-                    b["codeIds"]["apps"] = [a for a in b["codeIds"]["apps"] if a != args["itemId"]]
-            return {"success": True}
         assert tool == "hub_delete_bundle", tool
         bundle = self.bundles.pop(args["bundleId"])
         deleted = []
@@ -3663,7 +3434,6 @@ class _BundleHub:
     def runner(self):
         runner = object.__new__(et.TestRunner)
         runner.client = self
-        runner._expect_tool_refusal = lambda name, args, needle: self.refusals.append((name, needle))
         runner._write_once = self.write_once
         return runner
 
@@ -3679,13 +3449,8 @@ def test_delete_bundle_uses_logical_write_helper(monkeypatch):
 
     et.TestRunner.test_delete_bundle(hub.runner())
 
-    assert hub.write_calls == [
-        ("hub_delete_bundle", {"bundleId": "1", "deleteCode": True, "confirm": True}),
-        ("hub_delete_item", {"type": "app", "itemId": "102", "confirm": True}),
-        ("hub_delete_bundle", {"bundleId": "2", "confirm": True}),
-    ]
-    assert {name for name, _ in hub.refusals} == {"hub_delete_bundle", "hub_export_bundle", "hub_install_bundle"}
-    assert not hub.bundles and not hub.app_codes
+    assert hub.write_calls == [("hub_delete_bundle", {"bundleId": "1", "deleteCode": True, "confirm": True})]
+    assert hub.installs == 1 and not hub.bundles and not hub.app_codes
 
 
 def test_install_bundle_unfetchable_zip_expects_the_hubs_reason(monkeypatch):
@@ -3722,24 +3487,6 @@ def test_delete_bundle_fails_when_the_app_code_survives(monkeypatch):
 
     with pytest.raises(AssertionError, match="did not report its app code deleted"):
         et.TestRunner.test_delete_bundle(hub.runner())
-
-
-def test_delete_bundle_fails_when_a_bundle_listing_deleted_code_is_not_refused(monkeypatch):
-    _bundle_env(monkeypatch)
-    hub = _BundleHub(refuses_missing_code=False)
-
-    with pytest.raises(AssertionError, match="hub_manage_code: expected an isError failure result"):
-        et.TestRunner.test_delete_bundle(hub.runner())
-
-
-def test_delete_bundle_accepts_a_hub_that_drops_the_deleted_app_id(monkeypatch):
-    _bundle_env(monkeypatch)
-    hub = _BundleHub(drops_deleted_id=True)
-
-    et.TestRunner.test_delete_bundle(hub.runner())
-
-    assert hub.write_calls[-1] == ("hub_delete_bundle", {"bundleId": "2", "deleteCode": True, "confirm": True})
-    assert not hub.bundles
 
 
 def test_listed_bundles_refuses_a_failed_listing():

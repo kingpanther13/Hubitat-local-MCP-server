@@ -98,6 +98,8 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         'hub_set_native_app' | [operation: 'update', appId: 42, args: [fields: [comments: 'x']], confirm: true] || 'set_native_app_reference'
         'hub_set_hsm'        | [armCommand: 'armHome']                  || 'best_practice_reference'
         'hub_delete_logs'    | [mode: 'mcp']                            || 'performance_diagnostics'
+        'hub_delete_bundle'  | [bundleId: '9', confirm: true]           || 'bundles'
+        'hub_call_device_command' | [deviceId: '99999', command: 'on']  || 'hub_admin_write_devices'
     }
 
     def "the calling tool's section key passes; another section's key is refused -- #tool"() {
