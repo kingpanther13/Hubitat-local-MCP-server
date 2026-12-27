@@ -1448,7 +1448,10 @@ private Map _rmButtonRulePlan(Map snapshot, Integer savedId) {
         Map payload = _rmDecodeRuleExport(savedId, source.nativeExport)
         String oldKey = savedId.toString()
         Map settings = payload.appData.get(oldKey).appSettings.collectEntries { [(it.name): it.value] }
-        [create: [controllerId: payload.appReplacements.get(oldKey).parentAppInstalledAppId.toString(), buttonNumber: settings.ButtontDev1, event: settings.tstate1],
+        String controllerId = payload.appReplacements.get(oldKey).parentAppInstalledAppId.toString()
+        if (getAppByAppId(controllerId.toLong()) == null) throw new IllegalArgumentException(("Button Controller ${controllerId}, which held Button Rule ${savedId}, no longer exists, so nothing was created. " +
+            "Make a new rule under another controller with hub_set_native_app (appType button_rule) and set its actions from this backup (hub_get_backup) with hub_set_rule.").toString())
+        [create: [controllerId: controllerId, buttonNumber: settings.ButtontDev1, event: settings.tstate1],
          replayOnto: { newId ->
              ['appReplacements', 'appData'].each { part ->
                  payload.put(part, payload.get(part).collectEntries { key, value -> [(key.toString() == oldKey ? newId.toString() : key): value] })
@@ -1462,7 +1465,9 @@ private Map _rmButtonRuleResult(controllerId, Map made, Map restored) {
     return { wrapped ->
         if (restored == null) return made
         // The recovery point holds the new rule while it was empty.
-        Map out = restored.findAll { !(it.key in ['backup', 'ruleId']) }
+        Map out = [:] + restored
+        out.remove('backup')
+        out.remove('ruleId')
         if (out.success == true) return out + [ruleId: made.appId, recreated: true,
             note: "The Button Rule was deleted; Button Controller ${controllerId} made it again as app ${made.appId}, an exact copy of the backup. Update anything that referenced the old id.".toString()]
         try {

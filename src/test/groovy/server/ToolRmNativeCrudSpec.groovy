@@ -2035,7 +2035,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         }
 
         expect:
-        script._rmNativeExportForBackup(100) == [json: '{"appReplacements":{}}']
+        script._appClonerExportJson(100).json == '{"appReplacements":{}}'
         cloner.posts*.body*.name == ['exportRuleButton']
     }
 

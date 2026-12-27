@@ -744,6 +744,21 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         calls.forced.isEmpty()
     }
 
+    def 'a Button Rule whose controller is gone is not made'() {
+        given:
+        Map calls = deletedButtonRule()
+        script.metaClass.getAppByAppId = { Long id -> null }
+
+        when:
+        def result = restoreButtonRule()
+
+        then:
+        result.success == false
+        result.error.startsWith('Button Controller 28, which held Button Rule 42, no longer exists, so nothing was created.')
+        calls.created.isEmpty()
+        events.isEmpty()
+    }
+
     def 'the restore lock also refuses a form started during undo capture'() {
         given:
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean strict, String protectedKey ->
