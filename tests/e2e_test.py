@@ -5182,6 +5182,8 @@ class TestRunner:
             f"Room '{PREFIX}NoSuchRoom' not found")
         rooms = self.client.call_tool("hub_read_rooms", {"tool": "hub_list_rooms", "args": {}}).get("rooms") or []
         room = str(rooms[0].get("name")) if rooms else None
+        if not room:
+            print("      SKIP room leg: this hub has no rooms")
         count_before = self.client.call_tool("hub_get_info", {}).get("mcpDeviceCount")
         created = self.client.call_tool("hub_manage_devices", {
             "tool": "hub_create_device",
@@ -5339,12 +5341,16 @@ def updated() {}
             ({"mqttRead": {}, "confirm": True}, "takes no confirm"),
             ({"mqttRead": {}, "mqttImport": {}}, "not both"),
             ({"mqttRead": {}, "label": "x"}, "label cannot be combined with mqttRead"),
+            ({"mqttRead": {}, "room": "x"}, "room cannot be combined with mqttRead"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": "x"}, "confirm": True}, "sourceIds must be a list"),
+            ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "label": "x", "capabilities": "Switch"},
+              "confirm": True}, "capabilities must be a list"),
             ({"mqttRead": {"type": "ha"}}, "both type and sourceKey"),
             ({"mqttRead": {"type": "bad", "sourceKey": bogus}}, "mqttRead.type must be one of"),
             ({"mqttRead": {"type": "ha", "deviceId": "1"}}, "mqttRead.deviceId goes with type manual only"),
-            ({"mqttRead": {"type": "manual", "deviceId": self.get_test_switch_id()}}, "Could not read MQTT device"),
+            ({"mqttRead": {"type": "manual", "deviceId": self.get_test_switch_id()}}, "Manual MQTT device not found"),
             ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(), "label": "x"}, "confirm": True},
-             "nothing was changed"),
+             "Manual MQTT device not found); nothing was changed"),
             ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(),
                              "commandPayloads": {"on": "***redacted (access token)***"}}, "confirm": True},
              "mqttImport contains a redaction marker"),
@@ -5448,6 +5454,9 @@ def updated() {}
         self._expect_tool_refusal("hub_manage_virtual_device", {
             **base, "deviceType": "Virtual Switch", "args": {"deviceNetworkId": f"{PREFIX}nested"}},
             "args takes only bestPracticeKey (got: deviceNetworkId)")
+        self._expect_tool_refusal("hub_manage_virtual_device", {
+            **base, "deviceType": "Virtual Switch", "args": json.dumps({"deviceNetworkId": f"{PREFIX}nested"})},
+            "args must be an object holding only bestPracticeKey")
         self._expect_tool_refusal("hub_manage_virtual_device", base, "Either deviceType or customDriver is required")
 
     @test("virtual_device_lifecycle")
@@ -5773,7 +5782,10 @@ def updated() {}
         sw_a = self._ensure_perm_fixture("switch_a")
         sw_b = self._ensure_perm_fixture("switch_b")
         dim = self._ensure_perm_fixture("dimmer")
+        color = self._ensure_perm_fixture("color")
         switches = (sw_a, sw_b)
+        # The hub parses a COLOR_MAP argument sent as JSON text, the form the tool's own example shows.
+        hue = "33" if self._read_attribute(color, "hue") != "33" else "66"
 
         start = self._read_attribute(sw_a, "switch")
         target = "off" if start == "on" else "on"
@@ -5790,17 +5802,18 @@ def updated() {}
             {"deviceId": sw_a, "command": target},
             {"deviceId": int(sw_b), "command": target},
             {"deviceId": dim, "command": "setLevel", "parameters": ["40"]},
+            {"deviceId": color, "command": "setColor", "parameters": [json.dumps({"hue": int(hue), "saturation": 100, "level": 50})]},
         ]})
         assert isinstance(batch, dict), f"unexpected response: {batch!r}"
         assert batch.get("success") is True, f"batch reported a failure: {batch}"
-        assert batch.get("count") == 3 and batch.get("sentCount") == 3, f"wrong counts: {batch}"
+        assert batch.get("count") == 4 and batch.get("sentCount") == 4, f"wrong counts: {batch}"
         # failedCount is reported even when nothing failed, so a client reading the three counts
         # never has to treat an absent key as zero.
         assert batch.get("failedCount") == 0, f"failedCount must be present and 0 on a clean batch: {batch}"
 
         results = batch.get("results")
-        assert isinstance(results, list) and len(results) == 3, f"missing per-entry results: {batch}"
-        assert [str(r.get("deviceId")) for r in results] == [str(sw_a), str(sw_b), str(dim)], \
+        assert isinstance(results, list) and len(results) == 4, f"missing per-entry results: {batch}"
+        assert [str(r.get("deviceId")) for r in results] == [str(sw_a), str(sw_b), str(dim), str(color)], \
             f"results are not in request order with their deviceIds: {results}"
         assert all(r.get("success") is True for r in results), f"an entry failed: {results}"
         # A successful entry names its device -- but carries NO state snapshot. The batch fires
@@ -5808,6 +5821,8 @@ def updated() {}
         assert results[0].get("device"), f"entry is missing the device label: {results[0]}"
         assert "state" not in results[0], \
             f"a batch entry must not carry a state snapshot: {results[0]}"
+        painted = self._wait_devices((color,), "hue", hue, "all", timeoutMs=8000)
+        assert painted.get("converged") is True, f"setColor from JSON text never set hue {hue}: {painted}"
 
         # Confirm the group with the multi-device poll -- one batch to fire, one poll to confirm.
         poll = _confirm()

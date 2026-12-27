@@ -1809,16 +1809,13 @@ class ToolDeviceBasicsSpec extends ToolSpecBase {
         def batched = sendBatch([[deviceId: '10', command: 'setColor', parameters: mangled]])
         def single = script.toolSendCommand('10', 'setColor', mangled)
 
-        then: 'both routes handed the device the same repaired Map argument'
-        nativeWrites.count { it.id == bulb.id && it.method == 'setColor' && it.args == [[type: 'JSON_OBJECT', value: [hue: 120, saturation: 50, level: 75]]] } == 2
+        then: 'both routes handed the device the same repaired JSON text'
+        nativeWrites.count { it.id == bulb.id && it.method == 'setColor' && it.args == [[type: 'STRING', value: '{"hue":120,"saturation":50,"level":75}']] } == 2
         0 * bulb.setColor(_)
 
         and: 'both report the same normalized parameters back'
         batched.results[0].parameters == single.parameters
-        batched.results[0].parameters.size() == 1
-        batched.results[0].parameters[0].hue == 120
-        batched.results[0].parameters[0].saturation == 50
-        batched.results[0].parameters[0].level == 75
+        single.parameters == ['{"hue":120,"saturation":50,"level":75}']
     }
 
     def "a batch nearing the relay time budget stops early and hands back the untried tail"() {

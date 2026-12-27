@@ -2244,10 +2244,8 @@ private List _commandParamTypes(cmdDef) {
     return []
 }
 
-// Fallback runmethod arg type when the command declares none: a Map/List value is a
-// JSON_OBJECT (e.g. setColor), a Number is a NUMBER, everything else a STRING.
+// Fallback runmethod arg type when the command declares none.
 private String _inferRunMethodArgType(v) {
-    if (v instanceof Map || v instanceof List) return "JSON_OBJECT"
     if (v instanceof Number) return "NUMBER"
     return "STRING"
 }
@@ -2306,7 +2304,7 @@ def normalizeCommandParams(params, List declaredTypes = []) {
     def s = params.toString().trim()
 
     if (declaredTypes) {
-        // The hub converts text to the declared type, so only the outer array is undone here.
+        // Only the outer array is undone here; convertParamElements handles each value by its declared type.
         try {
             def parsed = new groovy.json.JsonSlurper().parseText(s)
             if (parsed instanceof List) return convertParamElements(parsed, declaredTypes)
@@ -2339,25 +2337,20 @@ def normalizeCommandParams(params, List declaredTypes = []) {
     return convertParamElements([s], declaredTypes)
 }
 
-// Text is converted only for an argument the command declares no type for; the hub converts the others itself.
+// The hub converts text to the declared type itself. An object goes as JSON text, as the hub's device
+// page sends it: the hub would hand the driver "[a:1]" for a raw one. Only a text number for an argument
+// with no declared type is converted here.
 def convertParamElements(List params, List declaredTypes = []) {
     return params.withIndex().collect { param, index ->
-        if (param == null || param instanceof Map || param instanceof List) return param
-        if (index < declaredTypes.size() && declaredTypes[index]) return param instanceof CharSequence ? param.toString() : param
+        if (param instanceof Map || param instanceof List) return groovy.json.JsonOutput.toJson(param)
+        if (!(param instanceof CharSequence)) return param
         def s = param.toString()
-        // Numeric conversion
+        if ((index < declaredTypes.size() && declaredTypes[index]) || !s.isNumber()) return s
         try {
-            if (s.isNumber()) {
-                return s.contains(".") ? s.toDouble() : s.toInteger()
-            }
-        } catch (Exception e) {}
-        // JSON object/array string → parse to Map/List
-        if ((s.startsWith("{") || s.startsWith("[")) && s.length() > 1) {
-            try {
-                return new groovy.json.JsonSlurper().parseText(s)
-            } catch (Exception e) {}
+            return s.contains(".") ? s.toDouble() : s.toInteger()
+        } catch (NumberFormatException e) {
+            return s
         }
-        return param
     }
 }
 
@@ -3585,8 +3578,8 @@ def toolCreateDevice(args) {
                 outcomeUnknown: true, note: "Check with hub_list_devices(scope='all') before retrying, so a second device is not created."]
     }
     // The hub answers a driver it cannot instantiate with {"success":true,"deviceId":0} and creates nothing.
-    if (resp?.success != true || !_isCreatedDeviceId(resp?.deviceId)) {
-        return [success: false, error: resp?.errorMessage ?: "The hub created nothing for driver-type ${typeId} (it returned no device id).",
+    if (resp.success == false || !_isCreatedDeviceId(resp.deviceId)) {
+        return [success: false, error: resp.errorMessage ?: "The hub created nothing for driver-type ${typeId} (it returned no device id).",
                 note: "Check the driver: verify the deviceTypeId via hub_list_drivers(include='all', nameFilter='<driver name>') and that the driver compiles."]
     }
     def newId = resp.deviceId.toString()
@@ -3599,7 +3592,8 @@ def toolCreateDevice(args) {
         mcpLog("warn", "device", "hub_create_device: could not read back device ${newId}: ${e.message}")
     }
     if (info == null) {
-        warnings << "Created device ${newId} but could not read it back; check it with hub_get_device."
+        def asked = [wantLabel ? "label '${wantLabel}'" : null, wantRoom ? "room '${wantRoom}'" : null].findAll()
+        warnings << "Created device ${newId} but could not read it back${asked ? ", so ${asked.join(' and ')} ${asked.size() == 1 ? 'is' : 'are'} not confirmed" : ''}; check it with hub_get_device."
     } else {
         if (wantLabel && info.label?.toString() != wantLabel) warnings << "The hub did not apply label '${wantLabel}'. Set it with hub_update_device(fields={label: ...})."
         if (wantRoom && info.roomName?.toString() != wantRoom) warnings << "The hub did not put the device in room '${wantRoom}'. Set it with hub_update_device(fields={room: ...})."
@@ -3710,7 +3704,7 @@ private Map _createDeviceMqtt(Map args) {
                     return [success: true, type: type, device: _mqttManualDevice(r.deviceId),
                             note: "To change it, send mqttImport={type:'manual', deviceId, ...} with the fields to change."]
                 } catch (IllegalStateException e) {
-                    return [success: false, error: "${e.message}.", note: "Retry, or check the device on the hub's Devices page."]
+                    return [success: false, error: "${e.message}.", note: "Only a device imported with type manual can be read here; check the deviceId. If the read itself failed, retry."]
                 }
             }
             try {
@@ -3751,6 +3745,7 @@ private Map _createDeviceMqtt(Map args) {
                 (type in types ? " Valid keys for type ${type}: ${allowed.join(', ')}." : " Set type first: ${types.join(', ')}."))
         }
         if (!(type in types)) throw new IllegalArgumentException("mqttImport.type must be one of ${types.join(', ')}.")
+        if (m.capabilities != null && !(m.capabilities instanceof List)) throw new IllegalArgumentException("mqttImport.capabilities must be a list.")
         def notText = ['sourceKey', 'label', 'rootTopic'].findAll { m.get(it) != null && !(m.get(it) instanceof String) }
         if (notText) throw new IllegalArgumentException("mqttImport ${notText.join(', ')} must be text.")
         // Editing a manual device keeps what the call leaves out or sends as null: the hub replaces the whole definition.
@@ -3762,7 +3757,7 @@ private Map _createDeviceMqtt(Map args) {
             } catch (IllegalArgumentException e) {
                 throw e
             } catch (Exception e) {
-                return [success: false, error: "${e.message}; nothing was changed.", note: "Retry, or check the device on the hub's Devices page."]
+                return [success: false, error: "${e.message}; nothing was changed.", note: "Only a device imported with type manual can be changed here; check the deviceId. If the read itself failed, retry."]
             }
             m = allowed.findAll { current.get(it) != null }.collectEntries { [(it): current.get(it)] } + m.findAll { k, v -> v != null }
         }
@@ -3796,8 +3791,8 @@ private Map _createDeviceMqtt(Map args) {
             if (key && type != 'manual' && (type == 'ha' ? payload.sourceIds : payload.rootTopic?.trim())) {
                 def d = _mqttGetJson("${type}/detectedDevicesJson", [sourceKey: key])
                 if (!(d instanceof Map && d.devices instanceof List)) throw new IllegalStateException(_mqttNoList(d, 'detected device'))
-                // The hub creates a dead device for a rootTopic it has not detected, and an ha import with one
-                // unknown sourceId creates the others but reports only the failure.
+                // The hub creates a dead device for a rootTopic it has not detected, and an ha import still
+                // creates the sourceIds listed before an unknown one but reports only the failure.
                 def undetected = (type == 'ha' ? payload.sourceIds : [payload.rootTopic.toString()]) -
                     d.devices.findAll { it instanceof Map }.collect { (type == 'ha' ? it.sourceId : it.rootTopic)?.toString() }
                 if (undetected) throw new IllegalArgumentException("mqttImport.${type == 'ha' ? 'sourceIds' : 'rootTopic'} is not a detected device on this connection: ${undetected.join(', ')}. Copy it from mqttRead={type:'${type}', sourceKey}. Nothing was imported.")
@@ -4214,11 +4209,11 @@ def toolDeleteDevice(args) {
         }
 
         // The page's own radio flags. The Remove dialog excludes a Z-Wave node first; every other radio gets the plain delete.
-        String radio = [ZWave: 'zwave', zigbee: 'zigbee', matter: 'matter', bluetooth: 'bluetooth'].find { k, v -> _deviceFlag(deviceInfo.get(k)) }?.value
+        String radio = ['ZWave', 'zigbee', 'matter', 'bluetooth'].find { _deviceFlag(deviceInfo.get(it)) }?.toLowerCase()
         if (radio == "zwave") {
             warnings << "Z-WAVE DEVICE: Exclude it first (hub_call_zwave action=exclusion_start). Force-deleting a paired node leaves a ghost node that degrades the mesh."
         } else if (radio) {
-            warnings << "${radio.toUpperCase()} DEVICE: The hub removes it with this one request, as its Remove dialog does. Reset the device itself before pairing it again."
+            warnings << "${radio.toUpperCase()} DEVICE: No step is needed first; the hub's Remove dialog sends this same request. Reset the device itself before pairing it again."
         }
 
         // Check if any legacy MCP rules reference this device
@@ -4338,12 +4333,13 @@ def toolDeleteDevice(args) {
         if (ok) {
             result.message = "Device '${deviceName}' (ID: ${deviceId}) has been permanently deleted."
         } else {
-            // The Remove dialog's "partially removed": off the Devices list, but a Z-Wave node stays behind.
+            // The Remove dialog's "partially removed": off the Devices list, but the radio may still hold it.
             if (gone && deleteStatus == "partial") result.partial = true
             result.error = gone ? "The hub reported '${deleteStatus}' for the delete of device ${deviceId}, although the device no longer reads back${hubError ? ": ${hubError}" : ''}."
                 : "Device ${deviceId} ${after.error ? "could not be read back (${after.error})" : 'still exists'} after the delete (hub status '${deleteStatus}'${hubError ? ": ${hubError}" : ''})."
             result.note = !gone ? "Check the device on the hub's Devices page before retrying." : "The device is gone from the Devices list; do not retry the delete." +
-                (radio == "zwave" ? " Its node stays in the hub's Z-Wave details until the radio marks it failed; remove it there with hub_call_zwave." : "")
+                (radio == "zwave" ? " Its node stays in the hub's Z-Wave details until the radio marks it failed; remove it there with hub_call_zwave." :
+                    (radio && deleteStatus == "partial" ? " The ${radio} radio may still list it; check with hub_get_radio_details." : ""))
             if (after.error) result.outcomeUnknown = true
         }
         return result
@@ -4866,7 +4862,7 @@ A malformed `waitFor` spec, including an unknown key (named in the error), is re
 - **Mutually exclusive with `deviceId`/`command`**, and cannot be combined with `waitFor` -- that would block a hub thread per device.
 - **Batch entries return no state snapshot.** Confirm with hub_list_devices `deviceIds` + `waitFor`: one call to fire, one to confirm each target state (a waitFor applies one condition to every listed device).
 - **What it does NOT change.** The hub still actuates the devices one at a time, so they do not all move simultaneously. What disappears is the protocol overhead, not the hub's own work.
-- **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- an unknown key in an entry (named in the error), a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
+- **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command, disabled device) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- an unknown key in an entry (named in the error), a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
 - **A very large batch of slow bridged devices can outlast the relay time budget.** A 2026-07-28 client continues it automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail. Re-send only that in a new call, replacing a parameter that reads redacted with the value you sent (a redaction marker is refused); the attempted entries already went.
 - **Groups and scenes are better for a set you command repeatedly** -- one device to command, with the hub doing the fan-out. `commands` is for the set nobody defined in advance: the arbitrary collection of devices a spoken sentence resolves to, which cannot be anticipated as a group without predicting the sentence.
 
@@ -4904,6 +4900,7 @@ Creates a device from a driver TYPE id (the `id` from `hub_list_drivers(include=
 - For built-in LAN/integration/cloud and software/component drivers with no pairing flow.
 - NOT for Z-Wave/Zigbee/Matter hardware -- pair those with `hub_call_zwave`/`zigbee`/`matter`. A radio driver created here makes a device with no hardware behind it.
 - For MCP-managed virtual devices use `hub_manage_virtual_device` instead.
+- `label` and `room` (a room name or id) are set with the create. An unknown room is refused before anything is created.
 - A create the hub answers without a real device id (it returns id 0 for a driver it cannot instantiate) is `success: false`: nothing was created, so check the driver.
 
 **MQTT import** (the hub's MQTT device import, for a broker connection already set up on the hub):

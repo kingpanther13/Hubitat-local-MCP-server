@@ -664,7 +664,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected** (conditional): Calls `hub_create_device` with the chosen `deviceTypeId`, `label="BAT Create From Driver"`, and `confirm=true`. Returns the new `deviceId`. If the picked driver is radio-type, the response carries a radio orphan-shell `warning`. Without `confirm` the call is rejected (an `isError: true` validation result). `hub_create_device` also LINKS a Hub Mesh device via `meshSourceHubId` + `meshSourceDeviceId` instead of `deviceTypeId` (see T14l); passing both, or only one half of the pair, is rejected by validation.
+**Expected** (conditional): Calls `hub_create_device` with the chosen `deviceTypeId`, `label="BAT Create From Driver"`, and `confirm=true`. Returns the new `deviceId`. `room` (a room name or id) places it in the same call. Without `confirm` the call is rejected (an `isError: true` validation result). `hub_create_device` also LINKS a Hub Mesh device via `meshSourceHubId` + `meshSourceDeviceId` instead of `deviceTypeId` (see T14l); passing both, or only one half of the pair, is rejected by validation.
 
 ### T19h2 — hub_delete_device (review, then acknowledge the apps)
 

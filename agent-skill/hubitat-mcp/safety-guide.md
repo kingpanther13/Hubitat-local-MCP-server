@@ -90,9 +90,9 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 - **Pre-flight**:
   1. Call it with `review=true` (deletes nothing): verify the name, and show the user the warnings, the apps using the device and any `blocked` reason
   2. When apps use the device, pass `acknowledgeAppsUsing=true` only after the user agrees to removing it from them
-  3. For Z-Wave/Zigbee: warn user to do proper exclusion/removal first
+  3. For Z-Wave: have the user exclude the device first. Zigbee, Matter and Bluetooth devices need no step before the delete
   4. All device details logged to MCP debug logs for audit trail
-- **Never**: Delete a working device. If user wants to remove a device, guide them through proper exclusion first.
+- **Never**: Delete a working device. If the user wants to remove a paired Z-Wave device, guide them through exclusion first.
 
 #### hub_delete_item (type: app | driver | library)
 - Source code is auto-backed up before deletion

@@ -1254,6 +1254,24 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.note.contains('hub_call_zwave')
     }
 
+    def "hub_delete_device says a radio other than Z-Wave may still list a partly removed device"() {
+        given:
+        enableWrite()
+        deviceThenGone('42', plainDevice(42) + [matter: true])
+        hubGet.register('/device/forceDelete/42/json') { params -> '{"status":"partial"}' }
+
+        when:
+        def review = script.toolDeleteDevice([deviceId: '42', review: true])
+        def result = script.toolDeleteDevice([deviceId: '42', confirm: true])
+
+        then:
+        review.radio == 'matter'
+        result.success == false
+        result.partial == true
+        result.note.contains('do not retry the delete')
+        result.note.contains('The matter radio may still list it; check with hub_get_radio_details.')
+    }
+
     def "hub_delete_device counts an app only the platform lookup reports, and refuses it when protected"() {
         given:
         enableWrite()
@@ -1493,9 +1511,9 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         where: 'the hub flags the radio itself; a 2-hex DNI on a virtual device is not Z-Wave'
         bypass | radio       | dni           | flags                                                              || text
         false  | 'zwave'     | 'node-7'      | [ZWave: true, zigbee: false, matter: false, bluetooth: false]      || 'Z-WAVE DEVICE: Exclude it first'
-        true   | 'zigbee'    | 'zigbee-node' | [ZWave: false, zigbee: true, matter: false, bluetooth: false]      || 'ZIGBEE DEVICE: The hub removes it with this one request'
-        true   | 'matter'    | 'matter-node' | [ZWave: false, zigbee: false, matter: true, bluetooth: false]      || 'MATTER DEVICE: The hub removes it with this one request'
-        true   | 'bluetooth' | 'ble-node'    | [ZWave: false, zigbee: false, matter: false, bluetooth: true]      || 'BLUETOOTH DEVICE: The hub removes it with this one request'
+        true   | 'zigbee'    | 'zigbee-node' | [ZWave: false, zigbee: true, matter: false, bluetooth: false]      || 'ZIGBEE DEVICE: No step is needed first'
+        true   | 'matter'    | 'matter-node' | [ZWave: false, zigbee: false, matter: true, bluetooth: false]      || 'MATTER DEVICE: No step is needed first'
+        true   | 'bluetooth' | 'ble-node'    | [ZWave: false, zigbee: false, matter: false, bluetooth: true]      || 'BLUETOOTH DEVICE: No step is needed first'
         true   | 'none'      | '2A'          | [ZWave: false, zigbee: false, matter: false, bluetooth: false]     || null
     }
 

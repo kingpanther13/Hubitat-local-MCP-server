@@ -471,6 +471,13 @@ class HandleGatewaySpec extends ToolSpecBase {
         def nested = thrown(IllegalArgumentException)
         nested.message == "args takes only bestPracticeKey (got: b, schedule). Pass the tool's own arguments at the top level. Nothing was changed."
 
+        when: 'nor text in place of the object'
+        script._rejectUnknownArgs('hub_create_backup', [confirm: true, args: '{"schedule":"x"}'])
+
+        then:
+        def text = thrown(IllegalArgumentException)
+        text.message.startsWith('args must be an object holding only bestPracticeKey.')
+
         when: 'while a tool that reads its own args keeps them'
         script._rejectUnknownArgs('hub_set_rule', [operation: 'update', ruleId: 1, args: [changes: []], confirm: true])
         script._rejectUnknownArgs('hub_set_native_app', [operation: 'update', appId: 1, args: [fields: [:]], confirm: true])

@@ -8,7 +8,7 @@ import support.ToolSpecBase
 
 class ToolCommandParameterTypesSpec extends ToolSpecBase {
     @Unroll
-    def 'an argument declared #type is sent as given, for the hub to convert: #input (#path)'() {
+    def 'an argument declared #type reaches the hub in the form it takes: #input (#path)'() {
         given:
         def received = []
         if (path == 'bypass') {
@@ -28,7 +28,7 @@ class ToolCommandParameterTypesSpec extends ToolSpecBase {
             def payload = new JsonSlurper().parseText(body)
             assert payload.id == 10
             assert payload.method == 'probe'
-            assert payload.args[0].type == (type ?: (expected instanceof Map ? 'JSON_OBJECT' : 'NUMBER'))
+            assert payload.args[0].type == (type ?: (expected instanceof Number ? 'NUMBER' : 'STRING'))
             received << payload.args[0].value
             [success: true]
         }
@@ -40,7 +40,7 @@ class ToolCommandParameterTypesSpec extends ToolSpecBase {
         result.success == true
         result.parameters == [expected]
         received == [expected]
-        received[0].getClass() == expected.getClass() || (expected instanceof Map && received[0] instanceof Map)
+        received[0].getClass() == expected.getClass()
 
         where:
         [path, type, input, expected] << ['selected', 'child', 'bypass'].collectMany { path ->
@@ -55,9 +55,15 @@ class ToolCommandParameterTypesSpec extends ToolSpecBase {
                 ['NUMBER', 75, 75],
                 ['number', '75', '75'],
                 ['COLOR_MAP', '{"hue":1}', '{"hue":1}'],
-                ['COLOR_MAP', [hue: 1], [hue: 1]],
+                ['COLOR_MAP', [hue: 1], '{"hue":1}'],
+                ['DATE', '2026-01-02', '2026-01-02'],
+                ['JSON_OBJECT', '{"a":1}', '{"a":1}'],
+                ['JSON_OBJECT', [a: 1], '{"a":1}'],
+                ['JSON_OBJECT', [1, 2], '[1,2]'],
                 [null, '75', 75],
-                [null, '{"a":1}', [a: 1]],
+                [null, '{"a":1}', '{"a":1}'],
+                [null, [a: 1], '{"a":1}'],
+                [null, 'on', 'on'],
             ].collect { [path] + it }
         }
     }
@@ -65,5 +71,19 @@ class ToolCommandParameterTypesSpec extends ToolSpecBase {
     def 'serialized argument array respects declared text before legacy embedded JSON repair'() {
         expect:
         script.normalizeCommandParams('["0007","{\\"a\\":1}"]', ['STRING', 'STRING']) == ['0007', '{"a":1}']
+    }
+
+    @Unroll
+    def 'an array the hub could not parse is split by the declared types #types: #raw'() {
+        expect:
+        script.normalizeCommandParams(raw, types) == expected
+
+        where:
+        raw                                    | types                 || expected
+        '["{"hue":120,"saturation":50}"]'      | ['COLOR_MAP']         || ['{"hue":120,"saturation":50}']
+        '["{"a":1}"]'                          | ['JSON_OBJECT']       || ['{"a":1}']
+        '["say "a","b" now"]'                  | ['STRING']            || ['say "a","b" now']
+        '["{"hue":1}","5"]'                    | ['COLOR_MAP', 'NUMBER'] || ['{"hue":1}', '5']
+        'plain'                                | ['STRING']            || ['plain']
     }
 }

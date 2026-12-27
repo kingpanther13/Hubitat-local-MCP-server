@@ -44,7 +44,7 @@ For broad "what's going on / what's in this house" questions, start with `hub_li
 Use `hub_call_device_command` with the device ID and command name. Common commands:
 - Switches: `on`, `off`
 - Dimmers: `setLevel` (params: `[level]` or `[level, duration]`)
-- Color lights: `setColor` (params: `[hue, saturation, level]`), `setColorTemperature`
+- Color lights: `setColor` (params: one color map as JSON text, `['{"hue":33,"saturation":100,"level":50}']`), `setColorTemperature`
 - Locks: `lock`, `unlock`
 - Thermostats: `setHeatingSetpoint`, `setCoolingSetpoint`, `setThermostatMode`
 

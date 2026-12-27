@@ -397,13 +397,13 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         hubGet.register('/device/fullJson/777') { params -> '' }
 
         when:
-        def result = script.toolCreateDevice([deviceTypeId: '500', confirm: true])
+        def result = script.toolCreateDevice([deviceTypeId: '500', label: 'Porch', confirm: true])
 
         then:
         result.success == true
         result.deviceId == '777'
         result.warnings != null
-        result.warnings.any { it.contains('could not read it back') }
+        result.warnings.any { it.contains("could not read it back, so label 'Porch' is not confirmed") }
     }
 
     @spock.lang.Unroll
@@ -605,6 +605,9 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         [mqttRead: [:], confirm: true]                                                         || 'takes no confirm'
         [mqttRead: [:], mqttImport: [:]]                                                       || 'not both'
         [mqttRead: [:], label: 'x']                                                            || 'label cannot be combined with mqttRead'
+        [mqttRead: [:], room: 'x']                                                             || 'room cannot be combined with mqttRead'
+        [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: 'a'], confirm: true]             || 'mqttImport.sourceIds must be a list.'
+        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', label: 'L', capabilities: 'Switch'], confirm: true] || 'mqttImport.capabilities must be a list.'
         [mqttRead: [type: 'ha', deviceId: '9']]                                                 || 'mqttRead.deviceId goes with type manual only'
         [mqttRead: [type: 'manual', sourceKey: 's1', deviceId: '9']]                           || 'mqttRead.deviceId goes with type manual only'
         [mqttImport: [type: 'manual', deviceId: '9', label: 'L']]                              || 'confirm=true is required to change'
@@ -1312,14 +1315,18 @@ class ToolDeviceEditSpec extends ToolSpecBase {
 
     // Item: the mesh-link form rejects create-only fields (a linked proxy mirrors the peer's source, so
     // it cannot carry a local label).
-    def "toolCreateDevice mesh link rejects a create-only field (label)"() {
+    @spock.lang.Unroll
+    def "toolCreateDevice mesh link rejects a create-only field (#field)"() {
         when:
-        script.toolCreateDevice([meshSourceHubId: 'HUB-A', meshSourceDeviceId: '42', label: 'Nope', confirm: true])
+        script.toolCreateDevice([meshSourceHubId: 'HUB-A', meshSourceDeviceId: '42', (field): 'Nope', confirm: true])
 
         then: 'rejected before any hub call'
         def ex = thrown(IllegalArgumentException)
-        ex.message.toLowerCase().contains('label')
-        !hubGet.calls.any { it.key == '/device/createLinked/HUB-A/42' }
+        ex.message.contains(field)
+        !hubGet.calls.any { it.path == '/device/createLinked/HUB-A/42' }
+
+        where:
+        field << ['label', 'room']
     }
 
     def "toolCreateDevice mesh link requires BOTH hub id and device id"() {

@@ -6260,7 +6260,7 @@ def getGatewayConfig() {
                     hub_call_device_swap: "Swap a device: apps/rules using fromDeviceId run on toDeviceId's hardware afterwards (the hub exchanges the two identities); review=true previews it. Args: fromDeviceId, toDeviceId, review?, confirm",
                     hub_call_device_replace: "Replace a dead device's hardware while KEEPING its id + all app/rule references (re-points to newDeviceId; listOptions=true reads compatible candidates). Args: oldDeviceId, newDeviceId?, listOptions?, confirm",
                     hub_update_device: "Change a device's Device Info fields, driver preferences, assistants or enabled state after hub_get_device(mode='configuration'). Args: deviceId, fields?, preferences?, confirm (for requiresConfirmation fields)",
-                    hub_create_device: "Create a device from a driver-type id (hub_list_drivers include='all'); for LAN/integration/software drivers, NOT radio hardware (pair those); or import MQTT devices. Args: deviceTypeId, label?, confirm, or mqttRead / mqttImport",
+                    hub_create_device: "Create a device from a driver-type id (hub_list_drivers include='all'); for LAN/integration/software drivers, NOT radio hardware (pair those); or import MQTT devices. Args: deviceTypeId, label?, room?, confirm, or mqttRead / mqttImport",
                     hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot. Args: scope?, format?, labelFilter?, capabilityFilter?, roomFilter?, tagFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
@@ -7099,7 +7099,7 @@ def getAllToolDefinitions() {
     return _legacyEngineShown() ? defs : _withoutLegacyTools(defs)
 }
 
-// Only names and required parameter lists are shared; raw definitions stay mutable per call.
+// Only names, argument names and required lists are shared; raw definitions stay mutable per call.
 private Map _toolCatalogIndexes() {
     def cached = _toolMetadataGet("catalogIndexes")
     if (cached != null) return cached as Map
@@ -7139,7 +7139,8 @@ private boolean _isLegacyEngineTool(String name) {
 // flat mode alike (both reach executeTool), so a misspelled guard such as expectedVersion fails
 // instead of being silently dropped. A gateway takes only tool and args: it re-enters here per
 // sub-tool with the leaf's arguments, so a lock beside them would otherwise never reach the leaf.
-// A direct write tool's opaque args object is a declared property that carries bestPracticeKey only.
+// A direct write tool's opaque args object is a declared property that carries bestPracticeKey only
+// (hub_set_rule and hub_set_native_app read their own).
 // Exempt: bestPracticeKey (every write tool takes it for the mandatory guide gate) and the server's
 // own double-underscore keys (the __reqT0 budget clock).
 def _rejectUnknownArgs(toolName, args) {
@@ -7149,7 +7150,8 @@ def _rejectUnknownArgs(toolName, args) {
     def unknown = (args as Map).keySet().collect { it as String }.findAll {
         !allowed.contains(it) && it != "bestPracticeKey" && !it.startsWith("__")
     }
-    if (!unknown && args.args instanceof Map && toolName in _toolCatalogIndexes().keyArgs) {
+    if (!unknown && args.args != null && toolName in _toolCatalogIndexes().keyArgs) {
+        if (!(args.args instanceof Map)) throw new IllegalArgumentException("args must be an object holding only bestPracticeKey. Pass the tool's own arguments at the top level. Nothing was changed.")
         def nested = args.args.keySet().collect { it as String } - 'bestPracticeKey'
         if (nested) throw new IllegalArgumentException("args takes only bestPracticeKey (got: ${nested.sort().join(', ')}). Pass the tool's own arguments at the top level. Nothing was changed.")
     }
@@ -12211,10 +12213,10 @@ Only run Z-Wave radio operations when the user explicitly asks for them.
 
 **hub_delete_device** - MOST DESTRUCTIVE, NO UNDO. For ghost/orphaned devices and stale DB records. This server's own virtual devices are refused: use `hub_manage_virtual_device(action='delete')`.
 - Call with `review: true` first (no confirm; deletes nothing): it returns `warnings` (recent activity, apps using it, the radio), `appsUsing` ([{id, label}]), `appsUsingCount`, `radio` (zwave, zigbee, matter, bluetooth or null), `parentApp` ({id, label} when an app owns the device) and `blocked` (why the delete is refused whatever you pass, else null). Review needs the Write master. Show the warnings to the user.
-- Exclude a Z-Wave device first; deleting a paired node leaves a ghost. A Zigbee, Matter or Bluetooth device needs no step before: the hub removes it with the delete, as its Remove dialog does.
+- Exclude a Z-Wave device first; deleting a paired node leaves a ghost. A Zigbee, Matter or Bluetooth device needs no step before: the hub's Remove dialog sends the same single request.
 - When apps use the device (this MCP server's own device selection does not count), the delete is refused, naming them, unless `acknowledgeAppsUsing: true` is also passed, once the user has approved removing it from them. The list includes apps the hub's Remove dialog leaves out, such as Easy Mobile Dashboards; a dashboard the hub made itself carries `notAddedByUser: true` and needs no acknowledgement. When not every app could be checked the tool says COULD NOT CHECK and asks for `acknowledgeAppsUsing` too. There is no override when a listed app is on Protected apps, or when the check was incomplete and any other app is on it.
 - A device that belongs to an app is deleted through that app (`deletedVia: parentApp`), unless the app no longer exists. It is refused when that app is on Protected apps (no override). Other devices go through the hub's force delete (`deletedVia: forceDelete`); `deleteStatus` is the hub's answer.
-- A missing device id returns `success: false` before anything is sent. Success means the device no longer reads back and the hub reported no problem; otherwise it is `success: false` with `error` and `note`. `partial: true` means the hub removed the device from its Devices list only (a Z-Wave node stays in Z-Wave details until the radio marks it failed): do not retry. `outcomeUnknown: true` means the device could not be read back. A lost hub reply with the device gone is a success with a warning.
+- A missing device id returns `success: false` before anything is sent. Success means the device no longer reads back and the hub reported no problem; otherwise it is `success: false` with `error` and `note`. `partial: true` means the hub removed the device from its Devices list only (a Z-Wave node stays in Z-Wave details until the radio marks it failed; another radio may still list the device, see hub_get_radio_details): do not retry. `outcomeUnknown: true` means the device could not be read back. A lost hub reply with the device gone is a success with a warning.
 - The hub deletes a device's child devices with it. `review` lists them in `childDevices`, and an app that uses one counts like an app using the device itself (its `appsUsing` row carries `childDeviceId`), for the acknowledgement and for Protected apps.
 - A Hub Mesh LINKED device (a local proxy for a peer's shared device) is UNLINKED local-only: only this hub's proxy is removed, the peer's source device is untouched. Local apps that use it need `acknowledgeAppsUsing` like any other device.
 - All details logged to MCP debug logs for audit

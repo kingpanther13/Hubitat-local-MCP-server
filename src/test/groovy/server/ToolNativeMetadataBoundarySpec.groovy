@@ -173,6 +173,21 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
         'batch'  | [commands: [[deviceId: '10', command: 'on']]]
     }
 
+    def 'a batch refuses its disabled device and still sends the others'() {
+        given:
+        model.device.disabled = true
+        hubGet.register('/device/fullJson/11') { groovy.json.JsonOutput.toJson(model + [device: model.device + [id: 11, disabled: false]]) }
+        settingsMap.bypassDeviceAllowlist = true
+
+        when:
+        def result = script.executeTool('hub_call_device_command', [commands: [[deviceId: '10', command: 'on'], [deviceId: '11', command: 'on']]])
+
+        then:
+        result.failedDeviceIds == ['10']
+        result.sentCount == 1
+        writes.collect { new groovy.json.JsonSlurper().parseText(it.body).id } == [11]
+    }
+
     def 'genuine empty native collections remain valid and reject an unsupported command'() {
         given:
         model.device.currentStates = [:]
