@@ -20257,7 +20257,7 @@ def _toolDisplayMeta_partSelfAdmin() {
 private Map _appClonerFailed(Exception e, boolean sent = false) {
     return { wrapped ->
         Map failed = [success: false, error: e.message ?: e.toString()]
-        sent ? failed + [partial: true, outcomeUnknown: true, note: "The import was sent, so a new app may exist, enabled. Look for it with hub_list_apps(scope='instances') before calling again: another call would make another copy."] :
+        sent ? failed + [partial: true, outcomeUnknown: true, note: "The import was sent, so a new app may exist, enabled even if stageDisabled was asked for. Look for it with hub_list_apps(scope='instances') before calling again: another call would make another copy."] :
             failed + [note: "No app was created or changed. Call again. If it fails the same way, open the app in the Hubitat UI and try Export/Import/Clone there."]
     }.call(null)
 }
@@ -20478,8 +20478,8 @@ private Map _appClonerRunImport(Integer clonerAppId, Integer sourceAppId, String
         Map failed = [success: false, newAppId: null]
         if (made) {
             return failed + [partial: true, importedAppIds: made,
-                error: "The hub created app(s) ${made.join(', ')}, but none of them under parent ${parentAppId}. They are enabled.".toString(),
-                note: "Check them with hub_get_app_config and delete the ones you do not want with hub_delete_native_app before calling again, which would create more."]
+                error: "The hub created app(s) ${made.join(', ')}, but none of them under parent ${parentAppId}.".toString(),
+                note: "Each is enabled unless stagedDisabled lists it. Check them with hub_get_app_config and delete the ones you do not want with hub_delete_native_app before calling again, which would create more."]
         }
         return failed + [error: "The App Cloner created no app${reason ? ": ${reason}" : ', and its page gives no reason.'}".toString(),
             note: "The hub reports no new app. Correct the cause, then call again."]
@@ -20556,7 +20556,7 @@ def toolCloneNativeApp(args) {
         Integer newAppId = made.newAppId
         String note = "Cloned source ${sourceAppId} -> new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
         def result = [success: true, sourceAppId: sourceAppId, clonerAppId: clonerAppId, note: note] + made
-        if (args?.stageDisabled == true && newAppId != null) _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
+        if (args?.stageDisabled == true) _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
         return result
     } catch (Exception e) {
         return _appClonerFailed(e)
@@ -20752,7 +20752,7 @@ def toolImportNativeApp(args) {
         String note = "Imported '${origLabel ?: originalLabel ?: 'app'}' as new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
         def result = [success: true, clonerAppId: clonerAppId, originalSourceId: originalSourceId, originalLabel: originalLabel,
                       contentLength: jsonContent.length(), note: note] + made
-        if (args?.stageDisabled == true && newAppId != null) _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
+        if (args?.stageDisabled == true) _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
         return result
     } catch (Exception e) {
         return _appClonerFailed(e)
@@ -20760,7 +20760,8 @@ def toolImportNativeApp(args) {
         _appClonerCleanup(clonerAppId)
     }
 }
-private Map _appClonerStagePlan(Integer newAppId) {
+private Map _appClonerStagePlan(Integer newAppId, listed = null) {
+    if (newAppId == null) return [targets: listed ?: [], failures: []]
     List failures = []
     List targets = []
     try {
@@ -20827,26 +20828,32 @@ private Map _appClonerDisableTargets(List targets, Long reqT0, List staged, List
     return [staged: staged.unique(), failures: failures, remaining: stageRemaining]
 }
 private void _appClonerFinishStaging(Map result, Integer newAppId, Map outcome) {
-    List staged = outcome.staged
-    List failures = outcome.failures
-    List stageRemaining = outcome.remaining
-    result.stagedDisabled = staged
-    if (failures || stageRemaining) {
+    ({ wrapped ->
+        List staged = outcome.staged
+        List failures = outcome.failures
+        List stageRemaining = outcome.remaining
+        result.stagedDisabled = staged
         if (failures) result.stageFailures = failures
         if (stageRemaining) result.stageRemaining = stageRemaining
-        result.partial = true
-        result.success = false
-        result.isError = true
-        def newAppItselfFailed = failures.any { it.kind == "disable" && it.appId == newAppId }
-        def remainderText = stageRemaining ? "Response budget ran out before ${stageRemaining.size()} app(s) were disabled (${stageRemaining.join(', ')}). " : ""
-        result.error = "stageDisabled did NOT fully land: ${failures.size()} failure(s)${stageRemaining ? " + ${stageRemaining.size()} not yet attempted" : ""} -- see stageFailures/stageRemaining. ${newAppItselfFailed ? "The NEW APP ITSELF (${newAppId}) is still ENABLED and live. " : ""}${remainderText}The clone/import DID commit (newAppId=${newAppId}) -- do NOT re-issue this call (that would create a duplicate app); disable the listed apps via hub_set_app_disabled(appId=<id>, disabled=true) instead."
-        result.note = "${result.note} STAGING ${stageRemaining ? 'INCOMPLETE' : 'FAILED'} -- see error/stageFailures."
-    } else {
-        result.note = "${result.note} Staged inactive: ${staged.size()} app(s) disabled (the new app${staged.size() > 1 ? ' + descendants' : ''}); re-enable with hub_set_app_disabled(disabled=false)."
-    }
+        if (newAppId == null) {
+            List live = failures*.appId + stageRemaining
+            result.error = "${result.error} stageDisabled: ${live ? "app(s) ${live.join(', ')} are still ENABLED; disable them with hub_set_app_disabled(disabled=true)" : 'all of them are disabled'}.".toString()
+        } else if (failures || stageRemaining) {
+            result.partial = true
+            result.success = false
+            result.isError = true
+            def newAppItselfFailed = failures.any { it.kind == "disable" && it.appId == newAppId }
+            def remainderText = stageRemaining ? "Response budget ran out before ${stageRemaining.size()} app(s) were disabled (${stageRemaining.join(', ')}). " : ""
+            result.error = "stageDisabled did NOT fully land: ${failures.size()} failure(s)${stageRemaining ? " + ${stageRemaining.size()} not yet attempted" : ""} -- see stageFailures/stageRemaining. ${newAppItselfFailed ? "The NEW APP ITSELF (${newAppId}) is still ENABLED and live. " : ""}${remainderText}The clone/import DID commit (newAppId=${newAppId}) -- do NOT re-issue this call (that would create a duplicate app); disable the listed apps via hub_set_app_disabled(appId=<id>, disabled=true) instead."
+            result.note = "${result.note} STAGING ${stageRemaining ? 'INCOMPLETE' : 'FAILED'} -- see error/stageFailures."
+        } else {
+            result.note = "${result.note} Staged inactive: ${staged.size()} app(s) disabled (the new app${staged.size() > 1 ? ' + descendants' : ''}); re-enable with hub_set_app_disabled(disabled=false)."
+        }
+    }).call(null)
 }
 private void _appClonerApplyStageDisabled(Map result, Integer newAppId, Long reqT0 = null) {
-    Map plan = _appClonerStagePlan(newAppId)
+    Map plan = _appClonerStagePlan(newAppId, result.importedAppIds)
+    if (!plan.targets) return
     Map outcome = _appClonerDisableTargets(plan.targets as List, reqT0, [], plan.failures as List)
     _appClonerFinishStaging(result, newAppId, outcome)
 }
@@ -20991,7 +20998,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         }
         out.partial = true
         out.error = "The App Cloner import of the backup ran, but its new app could not be identified: ${imp?.error ?: imp?.note}".toString()
-        out.note = ("A copy labelled '${label}' may now exist under Rule Machine, enabled. Find it with hub_list_apps(scope='instances') and disable or delete it before anything else. " +
+        out.note = ("A copy labelled '${label}' may now exist and be enabled. Find it with hub_list_apps(scope='instances') and disable or delete it before anything else. " +
             (exists ? "Rule ${savedId} was NOT deleted. " : "") + "Do not retry the restore until you have checked.").toString()
         return out
     }
@@ -21819,11 +21826,11 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
             Integer newAppId = made.newAppId
             String note = "Cloned source ${cp.sourceAppId} -> new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
             def baseResult = [success: true, sourceAppId: cp.sourceAppId, clonerAppId: clonerAppId, note: note] + made
-            if (newAppId == null || cp.stageDisabled != true) {
+            Map stagePlan = cp.stageDisabled == true ? _appClonerStagePlan(newAppId, made.importedAppIds) : null
+            if (!stagePlan?.targets) {
                 _appClonerCleanup(clonerAppId)
                 return baseResult
             }
-            def stagePlan = _appClonerStagePlan(newAppId)
             cp.phase = "stage_disable"
             cp.newAppId = newAppId
             cp.stageTargets = stagePlan.targets
@@ -21914,11 +21921,11 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
             String note = "Imported '${cp.origLabel ?: cp.originalLabel ?: 'app'}' as new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
             def baseResult = [success: true, clonerAppId: clonerAppId, originalSourceId: cp.originalSourceId,
                               originalLabel: cp.originalLabel, contentLength: cp.contentLength, note: note] + made
-            if (newAppId == null || cp.stageDisabled != true) {
+            Map stagePlan = cp.stageDisabled == true ? _appClonerStagePlan(newAppId, made.importedAppIds) : null
+            if (!stagePlan?.targets) {
                 _appClonerCleanup(clonerAppId)
                 return baseResult
             }
-            def stagePlan = _appClonerStagePlan(newAppId)
             cp.phase = "stage_disable"
             cp.newAppId = newAppId
             cp.stageTargets = stagePlan.targets
@@ -37454,7 +37461,7 @@ Native CRUD (also requires the Write master):
 - **hub_export_native_app** — the appCloner's export JSON (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
 - **hub_import_native_app** — creates the app from that JSON under the parent of `parentHintAppId`; the import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
 
-- Clone and import read the parent's child apps first: if that read fails nothing is created and the call can be retried, and an ambiguous new child is never guessed at. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
+- A clone or import returns newAppId only for an app under the expected parent. The hub places a copy by its app type, so an import can land elsewhere: the result is then success:false with importedAppIds, and stageDisabled still disables those apps. outcomeUnknown:true means an app may exist: look for it before calling again. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
 - **hub_get_rule** — read-only: one rule's health, document and local variables; see hub_get_rule below.
 
 hub_get_app_config remains available for native configuration diagnostics; with includeStatus=true it also returns any app's appState, eventSubscriptions and scheduledJobs.
