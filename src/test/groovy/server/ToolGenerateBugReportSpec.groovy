@@ -2790,6 +2790,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         "[name:wifiKey, values:[a, b], value:abcdefgh]"                  | "[name:wifiKey, values:[a, b], value:<redacted>]"
         'password:'                                                      | 'password:'
         "{'name':'apiKey','values':['a','b'],'value':'fakeRow6key'}"     | "{'name':'apiKey','values':['a','b'],'value':'<redacted>'}"
+        "{'name':'pin','value':1234,'unit':'keep'} after retry"          | "{'name':'pin','value':<redacted>,'unit':'keep'} after retry"
+        "{'name':'wifiKey','value':correct horse,'unit':'keep'}"          | "{'name':'wifiKey','value':<redacted>,'unit':'keep'}"
+        "{'name':'pin','value':1234} after retry"                         | "{'name':'pin','value':<redacted>} after retry"
         // A value glued to a scheme word does not take the word and leave the token.
         'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'
         '[name:wifiPassword, value:fakeGlue2]Bearer abcdefghijklmnop123' | '[name:wifiPassword, value:<redacted>]Bearer <redacted>'

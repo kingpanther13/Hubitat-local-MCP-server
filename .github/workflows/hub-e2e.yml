@@ -879,6 +879,7 @@ jobs:
           # takes -- the dev-tool validation step below builds the identical URL on-hub.
           echo "PR_RAW_BASE=https://raw.githubusercontent.com/$DEFAULT_REPO" >> "$GITHUB_ENV"
           echo "PR_HEAD_SHA_RESOLVED=$SHA" >> "$GITHUB_ENV"
+          echo "PR_HEAD_REPO_RESOLVED=$REPO" >> "$GITHUB_ENV"
           echo "::notice::importUrl deploy source: $URL"
 
       # The watchdog is NOT deployed by e2e: e2e never writes to the watchdog app, it only drives the
@@ -1029,14 +1030,15 @@ jobs:
             fi
             # Only a full run that installed the PR head speaks for the PR, on the head that install resolved.
             # A skip_install or one-off dispatch tested other code or fewer tests: it posts on its own commit.
-            if [ "$LANE" = "full" ] && [ "${SKIP_INSTALL:-}" != "true" ]; then
+            # A fork PR's head keeps the fork-scan verdict: a dispatch skips that scan, so it must not replace it.
+            if [ "$LANE" = "full" ] && [ "${SKIP_INSTALL:-}" != "true" ] && [ "${PR_HEAD_REPO_RESOLVED:-}" = "${{ github.repository }}" ]; then
               PR="$PR_INPUT"
               SHA="${PR_HEAD_SHA_RESOLVED:-}"
               if ! printf '%s' "$SHA" | grep -qE '^[0-9a-f]{40}$'; then
                 echo "::error::the install resolved no head of PR $PR; gate status not posted."; exit 1
               fi
             else
-              echo "::notice::this dispatch did not run the full suite on PR $PR_INPUT's head; its status goes on the dispatched commit."
+              echo "::notice::this dispatch did not run the full suite on a same-repo head of PR $PR_INPUT; its status goes on the dispatched commit."
             fi
           fi
           [ -z "$SHA" ] && SHA="${{ github.sha }}"
@@ -1114,8 +1116,16 @@ jobs:
             fi
             if [ -n "$HOLD" ]; then
               echo "::warning::$HOLD -- re-posting the gate PENDING."
-              gh api -X POST "repos/${{ github.repository }}/statuses/$SHA" \
-                -f state=pending -f context="Full e2e (runs with label)" -f description="$HOLD" >/dev/null
+              for attempt in 1 2 3 4 5; do
+                if gh api -X POST "repos/${{ github.repository }}/statuses/$SHA" \
+                     -f state=pending -f context="Full e2e (runs with label)" -f description="$HOLD" >/dev/null; then
+                  break
+                fi
+                if [ "$attempt" = 5 ]; then
+                  echo "::error::Gate PENDING re-post failed after 5 attempts; the gate may show a result over e2e:skip."; exit 1
+                fi
+                sleep 5
+              done
             fi
           fi
 
