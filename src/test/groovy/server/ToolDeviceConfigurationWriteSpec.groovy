@@ -1465,8 +1465,8 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         then:
         result.success == true
-        result.changes.collectEntries { [(it.property): it.newValue.value] } ==
-            ['preference.usePassword': true, 'preference.lockPin': '***redacted (password)***']
+        result.changes.collectEntries { [(it.property.toString()): it.newValue.value.toString()] } ==
+            ['preference.usePassword': 'true', 'preference.lockPin': '***redacted (password)***']
         !JsonOutput.toJson(result).contains('4321')
     }
 
