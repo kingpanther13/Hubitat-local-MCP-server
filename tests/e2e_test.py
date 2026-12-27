@@ -15914,8 +15914,8 @@ def updated() {}
     def test_delete_bundle(self) -> None:
         """Delete a bundle together with the unused app code it delivered
         (hub_delete_bundle(deleteCode=true)), verified by re-listing the bundles and
-        the app code. The argument refusals and a bundle listing code that is already
-        gone are in ToolBundlesSpec and ToolInstallBundleSpec.
+        the app code; then a bundle whose app code is already gone. The argument refusals
+        are in ToolBundlesSpec and ToolInstallBundleSpec.
 
         The fixture creates no running app instance or library. The install and delete
         are skipped on local runs where the PR raw URL env isn't set.
@@ -15947,6 +15947,23 @@ def updated() {}
             bid = None
             assert not self._throwaway_app_codes(), "the bundle's app code is still installed after deleteCode"
             print("    BUNDLE_DELETE ok -- throwaway installed, deleted with its app code, both verified gone")
+
+            # App code deleted by hand: the bundle goes on listing its id, so deleteCode is refused up front and a
+            # plain delete removes the bundle.
+            bid = self._install_throwaway_bundle()
+            app_ids = (next(b for b in self._listed_bundles() if b.get("id") == bid).get("codeIds") or {}).get("apps") or []
+            assert len(app_ids) == 1, f"the fixture bundle does not list exactly one app id: {app_ids}"
+            self._write_once("hub_manage_code", "hub_delete_item",
+                             {"type": "app", "itemId": str(app_ids[0]), "confirm": True}, "throwaway bundle app delete")
+            refused = self.client.call_tool_failure("hub_manage_code", {
+                "tool": "hub_delete_bundle", "args": {"bundleId": bid, "deleteCode": True, "confirm": True}})
+            assert refused.get("missingCode") == [{"type": "app", "id": str(app_ids[0])}] \
+                and "Nothing was deleted" in str(refused.get("note")), refused
+            assert bid in self._listed_bundle_ids(), f"the refused deleteCode removed bundle {bid}"
+            plain = self._write_once("hub_manage_code", "hub_delete_bundle",
+                                     {"bundleId": bid, "confirm": True}, "throwaway bundle plain delete")
+            assert plain.get("success") is True and bid not in self._listed_bundle_ids(), plain
+            bid = None
         finally:
             if bid:
                 self._delete_bundle_quietly(bid, "throwaway bundle cleanup")
