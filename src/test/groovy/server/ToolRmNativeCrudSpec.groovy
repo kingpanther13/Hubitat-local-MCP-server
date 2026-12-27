@@ -984,12 +984,12 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "a baseline taken during a restore keeps the backup being restored in full storage (baseline reused: #reused, named: #key)"() {
         given:
         def (clock, files, deleted) = editBackupRule504("keep", false)
+        backupIndex = ["rm-rule_9_source": [type: "rm-rule", id: 9, ruleId: 9, fileName: "source.json", timestamp: 1L, sizeBytes: 10L * 1024 * 1024]]
         if (reused) {
-            script._rmBackupBeforeEdit(504, "pre-native-form")
+            script._rmBackupBeforeEdit(504, "pre-native-form", null, "rm-rule_9_source")
             clock[0] += 1000L
+            assert backupIndex.containsKey("rm-rule_9_source")
         }
-        backupIndex = backupIndex + ["rm-rule_9_source": [type: "rm-rule", id: 9, ruleId: 9, fileName: "source.json", timestamp: 1L, sizeBytes: 10L * 1024 * 1024]]
-        assert backupIndex.containsKey("rm-rule_9_source")
 
         when:
         def backup = script._rmBackupBeforeEdit(504, "pre-native-create", null, key)
