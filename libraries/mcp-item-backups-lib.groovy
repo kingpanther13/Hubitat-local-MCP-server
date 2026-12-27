@@ -453,6 +453,11 @@ private Map _toolRestoreSourceBackup(args, Map live) {
 
         if (success) {
             _settleEarlierUndo(heldUndo, "dropped")
+            // An undo, or a retry that finds the source in place, shows that an unanswered restore landed: drop the copy it kept.
+            [args.backupKey, preRestoreBackupKey].each {
+                String key = it.toString() + "_earlier"
+                if (key != args.backupKey) _settleEarlierUndo([key: key, entry: _itemBackupManifest().get(key)], "dropped")
+            }
             mcpLog("info", "hub-admin", "Restore succeeded: ${entry.type} ID ${entry.id} restored to version ${entry.version}")
             def restoreResult = [
                 success: true,
@@ -533,6 +538,8 @@ private Map _holdEarlierUndo(String undoKey, String backupKey, String liveHash) 
         if (key == backupKey) key += "_undo"
         if (earlier?.sourceHash == liveHash) earlier = _itemBackupManifest().get(key) ?: earlier
         if (!(earlier instanceof Map) || earlier.deletePending) return null
+        // 0 is left by a call that never settled; null counts sourceLength instead
+        if (!earlier.sizeBytes) earlier = earlier + [sizeBytes: null]
         _publishItemBackup(key, earlier + [sizeBytes: 0], [backupKey, undoKey])
         return [key: key, entry: earlier, undoKey: undoKey, backupKey: backupKey]
     }.call(null)
@@ -541,15 +548,17 @@ private Map _holdEarlierUndo(String undoKey, String backupKey, String liveHash) 
 // action: dropped (the save landed), putBack (the hub refused it) or kept (unknown). Never changes the restore's result.
 private _settleEarlierUndo(Map held, String action) {
     return { wrapped ->
-        if (held == null) return null
+        if (held?.entry == null) return null
+        String file = held.entry.fileName
         try {
             if (action == "kept") {
                 _publishItemBackup(held.key, held.entry, [held.backupKey, held.undoKey])
             } else if (action == "putBack") {
                 _publishItemBackup(held.undoKey, held.entry, [held.backupKey, held.key])
-                unlinkItemBackupManifestFile(held.entry.fileName.toString(), held.key)
+                unlinkItemBackupManifestFile(file, held.key)
             } else {
-                _deleteHubFileAndUnlinkBackups(held.entry.fileName.toString())
+                unlinkItemBackupManifestFile(file, held.key)
+                if (!_itemBackupManifest().values().any { it.fileName == file }) deleteHubFile(file)
             }
         } catch (Exception e) {
             mcpLog("error", "hub-admin", "The earlier undo copy '${held.key}' could not be ${action == 'putBack' ? 'put back' : action}: ${e.message}. Check it with hub_list_backups.")

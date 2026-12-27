@@ -4161,6 +4161,78 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         'no answer'       | { throw new SocketTimeoutException('Read timed out') } || 'current source on hub' | 'earlier undo'
     }
 
+    @spock.lang.Unroll
+    def "an unanswered restore that landed leaves no stale undo copy once #label"() {
+        given: 'a restore that lands without an answer, over an item with an earlier undo'
+        enableWrite()
+        backupIndex = [
+            app_99: [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50],
+            prerestore_app_99: [type: 'app', id: '99', fileName: 'mcp-prerestore-app-99.groovy', version: 3, timestamp: 1_233_000_000_000L, sourceLength: 13]
+        ]
+        def files = ['mcp-backup-app-99.groovy': 'old source v4'.getBytes('UTF-8'), 'mcp-prerestore-app-99.groovy': 'earlier undo'.getBytes('UTF-8')]
+        script.metaClass.downloadHubFile = { String name -> files.get(name) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        script.metaClass.deleteHubFile = { String name -> files.remove(name) }
+        def live = 'current source on hub'
+        hubGet.register('/app/ajax/code') { params -> groovy.json.JsonOutput.toJson([status: 'ok', version: 9, source: live]) }
+        String mode = 'landed, no answer'
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
+            if (mode == 'refused') return [success: false, message: 'boom on line 1']
+            live = new groovy.json.JsonSlurper().parseText(body).source
+            if (mode == 'landed, no answer') throw new SocketTimeoutException('Read timed out')
+            return [success: true, id: 99]
+        }
+        def contentOf = { key -> backupIndex.get(key) ? new String(files.get(backupIndex.get(key).fileName.toString()), 'UTF-8') : null }
+        script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+        assert contentOf('prerestore_app_99_earlier') == 'earlier undo'
+
+        when: 'answered restores follow, then the hub refuses one'
+        mode = 'answered'
+        next.each { assert script.toolRestoreItemBackup([backupKey: it, confirm: true]).success }
+
+        then:
+        contentOf('prerestore_app_99_earlier') == null
+
+        when:
+        mode = 'refused'
+        def refused = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then: 'the undo of the restore that landed is still there'
+        !refused.success
+        contentOf('prerestore_app_99') == 'current source on hub'
+        backupIndex.values()*.fileName.toSet() == files.keySet()
+
+        where:
+        label                         | next
+        'it is undone'                | ['prerestore_app_99']
+        'a retry finds it had landed' | ['app_99', 'prerestore_app_99']
+    }
+
+    def "a held undo copy gets its size back after a call that never settled it"() {
+        given: 'an unanswered restore, then a retry that dies while its undo copy is being published'
+        enableWrite()
+        backupIndex = [
+            app_99: [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50],
+            prerestore_app_99: [type: 'app', id: '99', fileName: 'mcp-prerestore-app-99.groovy', version: 3, timestamp: 1_233_000_000_000L, sourceLength: 13]
+        ]
+        def files = ['mcp-backup-app-99.groovy': 'old source v4'.getBytes('UTF-8'), 'mcp-prerestore-app-99.groovy': 'earlier undo'.getBytes('UTF-8')]
+        script.metaClass.downloadHubFile = { String name -> files.get(name) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        script.metaClass.deleteHubFile = { String name -> files.remove(name) }
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "current source on hub"}' }
+        def replies = [{ throw new SocketTimeoutException('Read timed out') }, { [success: false, message: 'boom on line 1'] }]
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> replies.remove(0).call() }
+        script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+        script._publishItemBackup('prerestore_app_99_earlier', backupIndex.prerestore_app_99_earlier + [sizeBytes: 0])
+
+        when:
+        script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then:
+        new String(files.get(backupIndex.prerestore_app_99.fileName.toString()), 'UTF-8') == 'earlier undo'
+        script._itemBackupEntryBytes(backupIndex.prerestore_app_99) == 13
+    }
+
     def "a source restore over matching live source with no undo copy that times out is unknown, with no undo key"() {
         given: 'the live source already matches the backup and no pre-restore undo is recorded'
         enableWrite()
