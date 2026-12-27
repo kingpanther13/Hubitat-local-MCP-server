@@ -20569,6 +20569,7 @@ def toolExportNativeApp(args) {
     if (_srcRaw == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
     def sourceAppId = normalizeRuleId(_srcRaw)
     def saveAs = args?.saveAs?.toString()?.trim()
+    if (saveAs) _filesRequireRootName(saveAs, "hub_export_native_app")
     def sourceCfg
     try {
         sourceCfg = _rmFetchConfigJson(sourceAppId)
