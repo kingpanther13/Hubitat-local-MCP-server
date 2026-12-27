@@ -383,8 +383,7 @@
  "libraries/mcp-native-rules-lib.groovy": {
   "_collectLiveApps | /[1-9][0-9]*/": "arg",
   "_naComparable | !(field.type in ['bool', 'enum', 'mode', 'number', 'decimal', 'time']": "copies-hub",
-  "_naRoomConfig | !(it in ['appId', 'roomId', 'state']": "arg",
-  "_naRoomConfig | it in ['appId', 'roomId', 'state']": "arg",
+  "_naRoomSettings | !(key.toString() in ['appId', 'roomId', 'state']": "arg",
   "_naFailureLabel | k in ['fieldsNotLanded', 'labelRestored']": "arg",
   "_naSave | k in ['labelRestored', 'labelLost']": "arg",
   "_naValidateUpdate | /[A-Za-z_][A-Za-z0-9_.-]*/": "arg",

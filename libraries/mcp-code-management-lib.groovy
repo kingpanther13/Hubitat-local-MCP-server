@@ -603,17 +603,10 @@ private void _appConfigAttachHubSettings(Map result, String id, String builtInTy
             result.config = answer.document
             result.configStatus = answer.status
         }
-        // The hub keys these settings by room, and only the app's own state names its room.
         if (builtInType == 'Room Occupancy Lighting') read('config') { ignored ->
             // A failed status read is not repeated.
             if (status instanceof Exception) throw status
-            def state = (status ?: _rmFetchStatusJson(id as Integer)).appState
-            def room = state instanceof Map ? state.roomId : state?.find { it?.name == 'roomId' }?.value
-            if (room == null) throw new IllegalStateException("the app's state does not name its room")
-            Map answer = _naJson("/app/roomOccupancyLighting/${room}/config")
-            if (answer.success != true || !(answer.config instanceof Map)) throw new IllegalStateException((answer.message ?: 'the hub returned no config').toString())
-            if (answer.config.appId?.toString() != id) throw new IllegalStateException("room ${room} is held by app ${answer.config.appId}, not this one".toString())
-            result.config = answer.config
+            result.config = _naRoomConfigOfApp(id, status ?: _rmFetchStatusJson(id as Integer))
         }
         if (result.childApps) read('childAppGroups') { ignored -> result.childAppGroups = _naChildGroups(_naJson("/installedapp/grouping/${id}")) }
         Closure over = { ignored -> _toolResultEnvelopeBytes(result) > _responseSizeLimitBytes() - 1024 }

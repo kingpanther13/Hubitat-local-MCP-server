@@ -2824,6 +2824,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     }
 
     // Room Occupancy Lighting: turning it on answers HTTP 500 yet lands. stores=false drops every other value; stores='rendered' keeps them once the app's page was read.
+    private List roomBackups = []
+
     private Map roomHub(Map opts = [:]) {
         Map on = [enabled: true, appId: 25, roomId: 1, selectedLightIds: [], targetLevel: null, dimBeforeOff: false, dimLevelBeforeOff: 25, offDelayMinutes: 5,
                   manualPresenceButtons: [], manualPresenceButtonNumber: null, triggerDevice: [:], logging: true, debugLogging: false,
@@ -2834,11 +2836,16 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.getRooms = { -> [[id: 1, name: 'NA561 room', deviceIds: []]] }
         pages['/hub2/appsList'] = [apps: [[id: 24, data: [id: 24, name: 'Room Occupancy Lighting Parent', type: 'Room Occupancy Lighting Parent'], children: []]]]
         pages['/app/roomOccupancyLighting/1/config'] = { -> [success: true, message: '', config: hub.config] }
+        if (!opts.realBackup) script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason ->
+            if (opts.noBackup) throw opts.noBackup
+            roomBackups << [id: id, reason: reason, postsBefore: jsonPosts.size()]
+            [backupKey: 'rm-rule_25_a']
+        }
         hubPosts(['/app/roomOccupancyLighting/1/config': { Map body ->
             if (opts.dead) return [success: false, message: null]
             if (opts.silent) return new RuntimeException('Read timed out')
             if (body.enabled != true && opts.stuck) return [success: false, message: 'busy']
-            if (body.enabled != true) { hub.config = [:]; return [success: true, message: '', config: [:]] }
+            if (body.enabled != true) { hub.config = [:]; on = on + [appId: 26]; return [success: true, message: '', config: [:]] }
             boolean keeps = opts.stores == true || (opts.stores == 'rendered' && hub.rendered)
             hub.config = (hub.config ?: on) + (keeps ? body : [:])
             keeps ? [success: true, message: '', config: hub.config] : new HubHttpException(500, 'java.lang.StackOverflowError')
@@ -2965,6 +2972,74 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.config == [:]
         result.previousConfig.appId == 25
         jsonPosts*.body == [[enabled: false]]
+
+        and: 'the settings were saved to a file before the delete was sent'
+        result.backup.backupKey == 'rm-rule_25_a'
+        roomBackups == [[id: 25, reason: 'pre-delete', postsBefore: 0]]
+    }
+
+    @Unroll
+    def 'the backup of a deleted room app turns its room on again with its settings (deleted by #tool)'() {
+        given:
+        settingsMap.enableWrite = true
+        Map hub = roomHub(on: true, stores: true, realBackup: true)
+        Map files = [:]
+        script.metaClass.uploadHubFile = { String name, byte[] bytes -> files.put(name, bytes) }
+        script.metaClass.downloadHubFile = { String name -> files.get(name) }
+        Map type = [namespace: 'hubitat', name: 'Room Occupancy Lighting']
+        [25, 26].each { id ->
+            pages['/installedapp/configure/json/' + id] = [app: [id: id, label: 'NA561 room', appType: type, parentAppId: 24], configPage: [name: 'mainPage', sections: []], settings: [offDelayMinutes: 7], childApps: []]
+            pages['/installedapp/statusJson/' + id] = [appSettings: [[name: 'offDelayMinutes', type: 'number', value: '7']], appState: roomless ? [] : [[name: 'roomId', value: 1]]]
+        }
+        apps[24L] = [id: 24L, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting Parent']]
+        apps[25L] = [id: 25L, appType: type, parentAppId: 24L]
+        hub.config = hub.config + [offDelayMinutes: 7, targetLevel: 40]
+        pages['/hub2/appsList'].apps << [data: [id: 24, name: 'Room Occupancy Lighting Parent', type: 'Room Occupancy Lighting Parent', user: false, hidden: false],
+            children: [[data: [id: 25, name: 'NA561 room', type: 'Room Occupancy Lighting', user: false, hidden: false], children: []]]]
+
+        when:
+        Map off = tool == 'config' ? run('config', [roomId: 1, config: [enabled: false]]) : script.toolDeleteNativeApp([appId: 25, force: true, confirm: true])
+
+        then:
+        off.success == !(roomless && tool == 'config')
+
+        when:
+        if (tool != 'config') { hub.config = [:]; pages.remove('/installedapp/configure/json/25') }
+        jsonPosts.clear()
+        Map back = roomless ? null : script.toolRestoreItemBackup([backupKey: off.backup.backupKey, confirm: true])
+
+        then: 'the room holds the saved settings, under the app the hub made for it'
+        roomless || (back.success && back.restoredVia == 'roomConfig' && back.originalRuleId == 25 && back.ruleId == hub.config.appId)
+        roomless || (hub.config.enabled && hub.config.offDelayMinutes == 7 && hub.config.targetLevel == 40)
+        roomless || jsonPosts.every { it.path == '/app/roomOccupancyLighting/1/config' }
+
+        and: 'an app whose room cannot be read is kept by config, and deleted with a settings-only backup by the delete tool'
+        !roomless || (tool == 'config' ? off.error.contains("the room's settings could not be read into the backup") && jsonPosts.isEmpty() : off.backup.settingsOnly == true)
+
+        where:
+        [tool, roomless] << [['config', 'hub_delete_native_app'], [false, true]].combinations()
+    }
+
+    @Unroll
+    def 'a room whose settings cannot be backed up is not turned off: #label'() {
+        given:
+        roomHub(on: true, noBackup: failure)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: false]])
+
+        then:
+        !result.success && !result.partial
+        result.error.contains(error)
+        result.note.startsWith('Nothing was changed')
+        !result.containsKey('previousConfig') && !result.containsKey('backup')
+        jsonPosts.isEmpty()
+
+        where:
+        label              | failure                                                                    || error
+        'settings unread'  | new IllegalStateException('App 25: its settings could not be read')         || 'was not turned off, because its settings could not be backed up: App 25: its settings could not be read'
+        'file not written' | new IllegalArgumentException("Cannot save backup file 'x' for rule/app 25") || "could not be backed up: Cannot save backup file 'x'"
+        'index unreadable' | new IllegalStateException('Backup index unavailable: timed out')           || 'Backup index unavailable: timed out'
     }
 
     @Unroll
@@ -2981,6 +3056,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !result.success && result.partial
         result.error.contains(text)
         result.previousConfig?.appId == held
+        result.backup?.backupKey == (held ? 'rm-rule_25_a' : null)
         result.note.contains(retry)
 
         where:

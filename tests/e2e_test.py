@@ -4138,6 +4138,11 @@ def updated() {}
             off = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
             assert off.get("success") is True and off.get("config") == {} and off["previousConfig"].get("offDelayMinutes") == wanted, off
             assert not self._app_still_present(app_id), f"app {app_id} outlived turning the room off"
+            backup_key = (off.get("backup") or {}).get("backupKey")
+            assert backup_key, f"the room's app was deleted without a backup: {off}"
+            back = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {"scope": "source", "backupKey": backup_key, "confirm": True}})
+            assert back.get("success") is True and back["config"].get("enabled") is True, f"the room did not come back: {back}"
+            assert back["config"].get("offDelayMinutes") == wanted and back.get("ruleId") == back["config"].get("appId"), back
         finally:
             with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
                 reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)

@@ -1183,6 +1183,13 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
 
         _requireUnprotectedAppMutation(savedId, "restore settings for")
+        if (snapshot.roomConfig instanceof Map) {
+            // Turns the room's app on again when it is off, and sends the saved settings.
+            Map back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map))
+            Map out = [type: "rm-rule", originalRuleId: savedId, backupFile: fileName, restoredVia: "roomConfig"] + back
+            if (back.config?.appId != null) out.putAll([ruleId: back.config.appId, recreated: back.config.appId.toString() != savedId.toString()])
+            return out
+        }
         def exists = true
         try {
             _rmFetchConfigJson(savedId)
@@ -1209,6 +1216,11 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             return [success: false, type: "rm-rule", originalRuleId: savedId,
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it. Nothing was created.".toString(),
                     note: "Add the app again (a built-in app with Add Built-In App; reinstall a user app from its code), then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
+        }
+        if (!exists && savedTypeName == 'Room Occupancy Lighting') {
+            return [success: false, type: "rm-rule", originalRuleId: savedId,
+                    error: "App ${savedId} no longer exists and this backup does not hold its room settings, so it cannot recreate it. Nothing was created.".toString(),
+                    note: "Turn it on for its room with hub_set_native_app(operation:'config', args:{roomId, config:{enabled:true}}), with the settings hub_get_backup shows."]
         }
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
