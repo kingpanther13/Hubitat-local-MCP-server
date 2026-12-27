@@ -2887,7 +2887,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             roomBackups << [id: id, reason: reason, postsBefore: jsonPosts.size()]
             [backupKey: 'rm-rule_25_a']
         }
-        hubPosts(['/app/roomOccupancyLighting/1/config': { Map body ->
+        hub.post = { Map body ->
             if (opts.dead) return [success: false, message: null]
             if (opts.silent) return new RuntimeException('Read timed out')
             if (body.enabled != true && opts.stuck) return [success: false, message: 'busy']
@@ -2895,7 +2895,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             boolean keeps = opts.stores == true || (opts.stores == 'rendered' && hub.rendered)
             hub.config = (hub.config ?: on) + (keeps ? body : [:])
             keeps ? [success: true, message: '', config: hub.config] : new HubHttpException(500, 'java.lang.StackOverflowError')
-        }])
+        }
+        hubPosts(['/app/roomOccupancyLighting/1/config': hub.post])
         hub
     }
 
@@ -3129,8 +3130,17 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         List asked = []
         boolean busy = refused
         script.metaClass.toolSetAppDisabled = { Map args -> asked << args.appId; busy ? [success: false, error: 'busy'] : [success: true] }
-        Closure restore = { String name -> script._rmRestoreFromBackup([fileName: name], [ruleId: 20, appType: 'app', appTypeName: 'Room Occupancy Lighting',
-            roomConfig: [roomId: 1, offDelayMinutes: 7], configJson: [app: [id: 20, disabled: true]]], true) }
+        Closure restore = { String name, int room = 1 -> script._rmRestoreFromBackup([fileName: name], [ruleId: 20, appType: 'app', appTypeName: 'Room Occupancy Lighting',
+            roomConfig: [roomId: room, offDelayMinutes: 7], configJson: [app: [id: 20, disabled: true]]], true) }
+        Map other = between == 'other config' ? [enabled: true, appId: 27, offDelayMinutes: 5] : [:]
+        script.metaClass.getRooms = { -> [[id: 1, name: 'NA561 room', deviceIds: []], [id: 2, name: 'NA561 other', deviceIds: []]] }
+        pages['/installedapp/configure/json/27'] = [app: [id: 27], configPage: [name: 'mainPage', sections: []]]
+        pages['/app/roomOccupancyLighting/2/config'] = { -> [success: true, config: other] }
+        hubPosts(['/app/roomOccupancyLighting/1/config': hub.post,
+                  '/app/roomOccupancyLighting/2/config': { Map body ->
+                      other = (other ?: [appId: 27, offDelayMinutes: 5]) + (between == 'other config' ? body : [enabled: true])
+                      [success: true, config: other]
+                  }])
 
         when:
         Map failed = restore('f.json')
@@ -3139,11 +3149,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         opts.silent = false
         opts.stores = true
         if (late) hub.config = [enabled: true, appId: 25, offDelayMinutes: 5]
-        if (between == 'other room') {
-            script.metaClass.getRooms = { -> [[id: 1, name: 'NA561 room', deviceIds: []], [id: 2, name: 'NA561 other', deviceIds: []]] }
-            pages['/app/roomOccupancyLighting/2/config'] = [success: true, config: [enabled: true, appId: 27, offDelayMinutes: 5]]
-            assert run('config', [roomId: 2, config: [enabled: true]]).success
-        }
+        if (between == 'other config') assert run('config', [roomId: 2, config: [offDelayMinutes: 9]]).configApplied == ['offDelayMinutes']
+        if (between == 'other restore') assert restore('g.json', 2).configNotLanded == ['offDelayMinutes']
         if (between == 'config') run('config', [roomId: 1, config: [offDelayMinutes: 9]])
         Map back = restore(file)
         List disabled = asked.collect()
@@ -3161,7 +3168,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'disable refused'         | [stores: true] | true    | false | null     | 'f.json' || true
         'no answer to switch-on'  | [silent: true] | false   | true  | null     | 'f.json' || true
         'finished with config'    | [:]            | false   | false | 'config' | 'f.json' || false
-        'other room set between'  | [stores: false] | false  | false | 'other room' | 'f.json' || true
+        'another room set'        | [:]            | false   | false | 'other config'  | 'f.json' || true
+        'another room unfinished' | [:]            | false   | false | 'other restore' | 'f.json' || true
         'another backup'          | [:]            | false   | false | null     | 'g.json' || false
     }
 
