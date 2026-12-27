@@ -471,9 +471,8 @@ class AppLifecycleMigrationSpec extends ToolSpecBase {
         stateMap.accessToken == 'old'
         noExceptionThrown()
     }
-    // (confirmRegenerateTokenPage is static UI: dynamicPage cannot be rendered outside a
-    // preferences() reader context in this harness, so its body is compile-validated by the
-    // sandbox load; the regenerate behaviour is covered by the appButtonHandler test above.)
+    // (confirmRegenerateTokenPage is static UI, compile-validated by the sandbox load; the
+    // regenerate behaviour is covered by the appButtonHandler test above.)
 
     // -----------------------------------------------------------------------
     // handleUpdateCheckResponse failure paths stamp a checkedAt so the

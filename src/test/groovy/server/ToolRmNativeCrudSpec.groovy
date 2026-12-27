@@ -13,6 +13,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     // Apps are RM rules unless a test says otherwise.
     def setup() {
         script.metaClass.getAppByAppId = { id -> [appType: [name: 'Rule-5.1', namespace: 'hubitat']] }
+        stubClonerOpen(4242, 100)
     }
 
     private RMUtilsMock rmUtils
@@ -641,6 +642,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.backup?.backupKey?.startsWith("rm-rule_200_")
         result.backup?.type == "rm-rule"
 
+        and: "the children check and the snapshot share one read of the page"
+        hubGet.calls.count { it.path == '/installedapp/configure/json/200' } == 1
+
         and: "the snapshot is registered in the unified item-backup manifest so hub_list_backups picks it up"
         backupIndex?.values()?.any { it.type == "rm-rule" && it.ruleId == 200 }
 
@@ -693,7 +697,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "delete_rm_rule reports a structured refusal when the pre-delete snapshot cannot be taken"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String key = null, String page = null ->
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String key = null, String activePage = null, Map page = null ->
             throw new IllegalStateException("the app's settings could not be read, so no snapshot was taken; nothing was changed")
         }
         def rawCalls = []
@@ -1955,28 +1959,27 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         ex.message.toLowerCase().contains("not found")
     }
 
-    def "hub_clone_native_app drives the full appCloner wizard and returns the new appId"() {
+    @spock.lang.Unroll
+    def "hub_clone_native_app drives the full appCloner wizard and returns the new appId (first #dropped click(s) of each button dropped)"() {
         given:
         enableWrite()
+        def posts = []
+        def taken = { String button -> posts.count { it.path == "/installedapp/btn" && it.body?.name == button } > dropped }
         hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, "Source Rule", [], 21) }
-        // OAuth follow-up render. _appClonerInit now throws if this 404s — the
-        // cloner state machine relies on it to seed state.cloneSource.
+        // OAuth follow-up render. _appClonerInit throws if this 404s — it tells
+        // the cloner which app it was opened for.
         hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context page</html>' }
-        // configPage prime fetch + idx discovery target. Post-clone confirmation
-        // page exposes importRule action_href at idx 0 (clone-path live behavior).
-        hubGet.register('/installedapp/configure/json/4242/main') { params -> clonerPageStateWithIdx("importRule", 0) }
-        int parentCalls = 0
+        // The confirmation page after a clone click that took exposes the importRule
+        // action_href at idx 0 (clone-path live behavior); before it, the page has no such link.
+        hubGet.register('/installedapp/configure/json/4242/main') { params ->
+            taken("cloneRuleButton") ? clonerPageStateWithIdx("importRule", 0) : '{"configPage":{"name":"main","sections":[]}}'
+        }
         hubGet.register('/installedapp/configure/json/21') { params ->
-            parentCalls++
-            // Pre-clone snapshot: just the source. Post-commit: source + new clone.
-            parentCalls <= 1
-                ? parentConfigJson(21, [[id: 100, label: "Source Rule"]])
-                : parentConfigJson(21, [[id: 100, label: "Source Rule"], [id: 250, label: "Source Rule clone"]])
+            parentConfigJson(21, [[id: 100, label: "Source Rule"]] + (taken("importNow") ? [[id: 250, label: "Source Rule clone"]] : []))
         }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
             [status: 302, location: "/apps/api/4242/app/100", data: ""]
         }
-        def posts = []
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 ->
             posts << [path: path, body: body]
             [status: 200, location: null, data: '{"status":"success","location":"/installedapp/list?section=automations"}']
@@ -1995,18 +1998,39 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.clonerAppId == 4242
         result.newAppId == 250
 
-        and: "cloneRuleButton clicked TWICE on /installedapp/btn (state-machine race — first is silently dropped)"
+        and: "each button is clicked again only while the hub shows the click did not take"
         def cloneClicks = posts.findAll { it.path == "/installedapp/btn" && it.body?.name == "cloneRuleButton" }
-        cloneClicks.size() == 2
+        cloneClicks.size() == dropped + 1
         cloneClicks.every { it.body["settings[cloneRuleButton]"] == "clicked" && it.body["cloneRuleButton.type"] == "button" && it.body.id == "4242" }
-
-        and: "importNow clicked TWICE on /installedapp/btn (same race; second commits)"
-        def importNowClicks = posts.findAll { it.path == "/installedapp/btn" && it.body?.name == "importNow" }
-        importNowClicks.size() == 2
+        posts.count { it.path == "/installedapp/btn" && it.body?.name == "importNow" } == dropped + 1
 
         and: "page-navigation POST uses the discovered href idx (0 for clone confirmation page)"
         def navPost = posts.find { it.path == "/installedapp/update/json" && it.body?.containsKey("_action_href_name|importRule|0") }
         navPost != null
+
+        where:
+        dropped << [0, 1]
+    }
+
+    def "the App Cloner is not used when its app status never shows the source it was opened for"() {
+        given:
+        enableWrite()
+        stubClonerOpen(4242, 77)
+        hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, "Source Rule", [], 21) }
+        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context page</html>' }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
+            [status: 302, location: "/apps/api/4242/app/100", data: ""]
+        }
+        def posts = []
+        script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> posts << path; [status: 200] }
+
+        when:
+        script.toolExportNativeApp([sourceAppId: 100])
+
+        then: "another app's export is never returned"
+        def ex = thrown(IllegalStateException)
+        ex.message.contains("did not open for source 100")
+        posts.isEmpty()
     }
 
     def "hub_clone_native_app stageDisabled disables the new app AND every descendant after the clone"() {
@@ -2796,7 +2820,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         JsonOutput.toJson([configPage: [name: "main", error: null, sections: [[input: [first, [name: "ruleUpload", type: "file-text", title: "Import Apps"]]]]]])
     }
 
-    // Registers the cloner for source app 100; each form POST answers with the next page.
+    // Registers the cloner for source app 100; each form POST answers with the next page, the last one again after that.
     private List stubClonerExport(List pages) {
         enableWrite()
         hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, "Source Rule", [], 21) }
@@ -2809,7 +2833,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def posts = []
         script.metaClass.hubInternalPostFormRaw = { String path, String encodedBody, Integer t = 420 ->
             posts << decodeForm(encodedBody)
-            [status: 200, location: null, data: pages[posts.size() - 1]]
+            [status: 200, location: null, data: pages[Math.min(posts.size(), pages.size()) - 1]]
         }
         posts
     }
@@ -2834,6 +2858,19 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         declared << [[type: "text"], [type: "textarea", multiple: false], [type: "text", multiple: true]]
     }
 
+    def "hub_export_native_app reads the export from the first form refresh that carries it"() {
+        given:
+        def export = '{"appReplacements":{"100":{"appLabel":"R"}},"appData":{"100":{}}}'
+        def posts = stubClonerExport(['{"configPage":{"sections":[{"input":[]}]}}', clonerExportPage(export)])
+
+        when:
+        def result = script.toolExportNativeApp([sourceAppId: 100])
+
+        then:
+        result.jsonContent == export
+        posts.size() == 2
+    }
+
     def "hub_export_native_app fails when the cloner still renders no export (#posts form posts)"() {
         given:
         def sent = stubClonerExport(pages.collect { it == 'prompt' ? clonerExportPage(null) : it })
@@ -2850,8 +2887,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         where:
         pages                                          || posts | message
         ['prompt', 'prompt']                           || 2     | "carried no export JSON"
-        ['{"configPage":{"sections":[{"input":[]}]}}'] || 1     | "carried no export JSON"
-        [null]                                         || 1     | "empty/unreadable"
+        ['{"configPage":{"sections":[{"input":[]}]}}'] || 4     | "carried no export JSON"
+        [null]                                         || 4     | "empty/unreadable"
     }
 
     def "hub_import_native_app refuses parentHintAppId that has no parent (no diff target -> would silently false-fail)"() {

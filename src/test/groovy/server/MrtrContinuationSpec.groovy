@@ -32,6 +32,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         lifecycleApp.settingsStore.clear()
         stateMap.lastBackupTimestamp = script.now()
         runBackgroundWorkersAtOnce()
+        stubClonerOpen(4242, 100)
     }
 
     // The compiled script is shared across specs, and a server-side resume sets the field.
@@ -1851,7 +1852,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         clicked.result.resultType == 'input_required'
         clicked.result.requestState == requestState
         mrtrRecords()[requestState].checkpoint.phase == 'clone_commit'
-        cloneClicks.size() == 2
+        cloneClicks.size() == 1
         !posts.any { it.path == '/installedapp/btn' && it.body.name == 'importNow' }
 
         when: 'the final resume commits and a replay observes the retained terminal result'
@@ -1876,7 +1877,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         completedInner.note.contains("A copy of a stopped rule runs: stop it with hub_call_rule(action='stop').")
         completedInner.mrtr.rounds == 3
         commitNavigations.size() == 1
-        importNowClicks.size() == 2
+        importNowClicks.size() == 1
         replay.result.resultType == 'complete'
         mcpDriver.parseInner(replay).newAppId == 250
         posts.size() == postsAfterCommit
@@ -1959,7 +1960,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         completedInner.mrtr.rounds == 2
         uploads.size() == 1
         commitNavigations.size() == 1
-        importNowClicks.size() == 2
+        importNowClicks.size() == 1
         replay.result.resultType == 'complete'
         mcpDriver.parseInner(replay).newAppId == 700
         posts.size() == postsAfterCommit
@@ -2880,7 +2881,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         disabled == expectedAttempted
         cleaned == ['/installedapp/forcedelete/4242/quiet']
         parentReads == 2
-        posts.count { it.path == '/installedapp/btn' && it.body.name == 'importNow' } == 2
+        posts.count { it.path == '/installedapp/btn' && it.body.name == 'importNow' } == 1
         !mrtrRecords()[requestState].containsKey('checkpoint')
 
         when: 'a dropped cap response is replayed using the same requestState'
@@ -4474,7 +4475,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'the clone landed without a single state-bearing client request'
         initialized.result.resultType == 'input_required'
         fired >= 2
-        cloneClicks.size() == 2
+        cloneClicks.size() == 1
         posts.any { it.path == '/installedapp/btn' && it.body.name == 'importNow' }
         mrtrRecords()[requestState].status == 'terminal'
         replay.result.resultType == 'complete'

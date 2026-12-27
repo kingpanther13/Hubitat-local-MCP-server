@@ -5,6 +5,8 @@ import spock.lang.Unroll
 
 class AppClonerSafetyParitySpec extends ToolSpecBase {
 
+    def setup() { stubClonerOpen(900, 100) }
+
     @Unroll
     def "modern #operation reports that requested staging could not run on a discovery miss"() {
         given:

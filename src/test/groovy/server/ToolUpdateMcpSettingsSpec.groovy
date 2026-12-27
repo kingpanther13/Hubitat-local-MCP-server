@@ -46,24 +46,6 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         // Validation assertions isolate settings writes from the one-time installation migration.
         atomicStateMap.protectedAppsPolicy = [ids: [sharedAppStub.id.toString()]]
         settingsMap.protectedAppIds = [sharedAppStub.id.toString()]
-        // The tool reads each setting's type, range and options from the app's own two settings pages.
-        hubGet.register('/installedapp/configure/json/1') { params -> mainPage() }
-        hubGet.register('/installedapp/configure/json/1/advancedOverridesPage') { params -> settingsPage('advanced-page.json') }
-    }
-
-    // The capture has the legacy engine shown; while it is hidden the hub leaves these three inputs out.
-    private String mainPage() {
-        def page = new groovy.json.JsonSlurper().parseText(settingsPage('main-page.json'))
-        if (!script._legacyEngineShown()) {
-            page.configPage.sections.each { it.input?.removeAll { i -> i.name in ['maxCapturedStates', 'loopGuardMax', 'loopGuardWindowSec'] } }
-        }
-        return groovy.json.JsonOutput.toJson(page)
-    }
-
-    private static String settingsPage(String name) {
-        def stream = ToolUpdateMcpSettingsSpec.getResourceAsStream("/mcp-settings/${name}")
-        assert stream != null: "Missing mcp-settings fixture: ${name}"
-        return stream.getText('UTF-8')
     }
 
     def cleanup() {
@@ -254,6 +236,28 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def "an enum's options are read from #shape"() {
+        given:
+        def input = [name: 'x', type: 'enum', multiple: false, options: options]
+
+        expect:
+        script.coerceSettingValue('x', 'b', input) == 'b'
+
+        when:
+        script.coerceSettingValue('x', 'B label', input)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("'x' must be one of: a, b; got:")
+
+        where:
+        shape                        | options
+        'a map'                      | [a: 'A label', b: 'B label']
+        'a list of values'           | ['a', 'b']
+        'a list of one-entry maps'   | [[a: 'A label'], [b: 'B label']]
+    }
+
+    @Unroll
     def "refuses #key, which is not a setting on the app's pages, and lists the settings"() {
         given:
         enableDeveloperModeAndAdminWrite()
@@ -277,9 +281,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     def "refuses a password input, whose value would land in the result and the audit log"() {
         given:
         enableDeveloperModeAndAdminWrite()
-        hubGet.register('/installedapp/configure/json/1') { params ->
-            '{"app":{"id":1},"configPage":{"name":"mainPage","sections":[{"input":[{"name":"apiPassword","type":"password","multiple":false}]}]}}'
-        }
+        script.metaClass.mainPage = { [sections: [[input: [[name: 'apiPassword', type: 'password', multiple: false]]]]] }
 
         when:
         script.toolUpdateMcpSettings([settings: [apiPassword: 'hunter2'], confirm: true])
@@ -288,6 +290,33 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         def ex = thrown(IllegalArgumentException)
         ex.message.contains("'apiPassword' is a password input, which this tool cannot write")
         sharedAppStub.settingsStore.isEmpty()
+    }
+
+    def "the settings come from the app's own page methods, never from a hub request"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+
+        when: 'one key from each page'
+        script.toolUpdateMcpSettings([settings: [debugLogging: true, lanBudgetMs: 6000], confirm: true])
+
+        then: 'not even the app list the Advanced page fills its Protected apps picker from'
+        sharedAppStub.settingsStore.keySet() == ['debugLogging', 'lanBudgetMs'] as Set
+        hubGet.calls.isEmpty()
+    }
+
+    def "the watchdog's hub_update_mcp_settings writes only settings this tool writes too"() {
+        given: "every input on the two settings pages except the UI-only ones, with the legacy engine's shown"
+        settingsMap.enableCustomRuleEngine = true
+        def watchdog = new File('e2e-deadman-watchdog-v3-1.groovy').getText('UTF-8') =~ /(?s)Map types = \[(.*?)\]\n/
+        assert watchdog.find()
+        Set watchdogKeys = (watchdog.group(1) =~ /(\w+): "/).collect { it[1] } as Set
+        Map inputs = script._mcpSettingInputs(script.mainPage()) +
+            script._mcpSettingInputs(script._advancedPage([options: [:]], [gateways: [:], tools: [:]]))
+
+        expect:
+        watchdogKeys.contains('backupBeforeRuleEdits')
+        inputs.keySet().containsAll(watchdogKeys)
+        !watchdogKeys.any { script._mcpSettingsBlocked().contains(it) }
     }
 
     @Unroll

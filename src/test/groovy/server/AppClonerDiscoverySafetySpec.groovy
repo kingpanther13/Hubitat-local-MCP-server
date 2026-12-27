@@ -203,6 +203,7 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
     }
 
     private void stubClonerWizard(List rawRequests, List posts, List disabled) {
+        stubClonerOpen(900, 100)
         hubGet.register('/apps/api/900/app/100') { '<html>source context</html>' }
         hubGet.register('/installedapp/configure/json/900/main') { '_action_href_name|importRule|0' }
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->

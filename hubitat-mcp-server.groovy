@@ -1033,6 +1033,11 @@ private String _wrappedEnumOptionsStyle() {
 // they never drift. The two list settings (disabled_tools / disabled_gateways) feed
 // getHiddenToolNames() (catalog + search) and the executeTool dispatch guard.
 def advancedOverridesPage() {
+    _advancedPage(_protectedAppChoices(), buildOverrideOptions())
+}
+
+// hub_update_mcp_settings reads the inputs from here too, without the pickers' option lists.
+def _advancedPage(Map choices, Map overrideOptions) {
     dynamicPage(name: "advancedOverridesPage", title: "Advanced: Per-tool Overrides & Expert Settings") {
         section {
             paragraph _wrappedEnumOptionsStyle() +
@@ -1044,7 +1049,6 @@ def advancedOverridesPage() {
                  description: "Give an MCP client its own token with narrower access: which tools it can call, Read/Write, local/cloud and the tool-name number. The main token above is unaffected."
         }
         section("Protected apps") {
-            def choices = _protectedAppChoices()
             input "protectedAppIds", "enum", title: "Protect installed apps from generic mutations",
                   options: choices.options, multiple: true, required: false,
                   description: "Selected apps cannot be edited, controlled, disabled, deleted, or have children created beneath them through generic app/native-rule/dashboard tools, even with Developer Mode on, and a device they use or own cannot be deleted (this server's own use of a device does not count). Reads and dedicated Developer Mode maintenance remain available."
@@ -1053,7 +1057,6 @@ def advancedOverridesPage() {
             }
             paragraph "The MCP server is selected by default. You can remove it or clear the list; later updates preserve your choice. Return to the main page and click Done to apply protection changes."
         }
-        def overrideOptions = buildOverrideOptions()
         section("Disable whole gateways") {
             input "disabled_gateways", "enum", title: "Gateways to disable",
                   description: "Every tool inside a disabled gateway is hidden (including tools shared with other gateways).",
@@ -10691,6 +10694,16 @@ private Map _rmFetchStatusJson(Integer appId) {
         throw new IllegalArgumentException("Unexpected statusJson shape for app ${appId}")
     }
     return parsed
+}
+
+// Reads the hub until read answers true, at most `reads` times, 250 ms apart. Returns the last answer.
+private _awaitHubState(int reads, Closure read) {
+    def seen = read.call()
+    for (int i = 1; i < reads && !seen; i++) {
+        pauseExecution(250)
+        seen = read.call()
+    }
+    return seen
 }
 
 // An app's stored flag: Hubitat keeps a Boolean, but a new Rule Machine rule stores 'true'/'false' text.

@@ -756,6 +756,10 @@ pause span to a paused rule of either builder (see "Paused rules" above).
   `filecontent`. Submitting `settings[fileName]` on page `main` returns the export. Rule Machine's
   status tags hold an apostrophe in their markup (`<span class='text-hubitat-danger'>(Paused)</span>`),
   so paused, stopped and Required Expression false rules all get this prompt.
+- App Cloner instance: `GET /installedapp/sysAppApi/appCloner/app/<sourceId>` redirects to
+  `/apps/api/<clonerId>/app/<sourceId>`. Following it stores the source id as `id` in the cloner's app state
+  (`/installedapp/statusJson/<clonerId>`). The cloner is listed in `/hub2/appsList` as "Export/Import/Clone" with
+  `hidden: true` and is not shown on the Apps page.
 - App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label text, status tag included.
   Rule Machine adds nothing, so the copied tag is stale: a clone of a stopped rule runs (`stopped: false`) yet
   still reads `<name> (Stopped)`. Rule Machine keeps the plain name in its `origLabel` setting, which the

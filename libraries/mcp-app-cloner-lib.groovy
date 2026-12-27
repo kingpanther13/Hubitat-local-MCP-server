@@ -11,8 +11,7 @@ private Map _appClonerInit(Integer sourceAppId) {
     if (!loc) {
         throw new IllegalStateException("appCloner entry returned no Location header for source ${sourceAppId} (status=${resp?.status})")
     }
-    // regex covers two redirect shapes seen across firmwares (apps/api/* current, installedapp/configure/* older)
-    def m = (loc =~ /\/(?:apps\/api|installedapp\/configure)\/(\d+)/)
+    def m = (loc =~ /\/apps\/api\/(\d+)/)
     Integer clonerId = m.find() ? (m[0][1] as Integer) : null
     if (clonerId == null) {
         throw new IllegalStateException("Unexpected appCloner Location: ${loc}")
@@ -26,10 +25,9 @@ private Map _appClonerInit(Integer sourceAppId) {
     if (!hubIp) hubIp = "127.0.0.1"
     String sourceContextUrl = loc.startsWith("http") ? loc : "http://${hubIp}${loc}"
     String configUrl = "http://${hubIp}/installedapp/configure/${clonerId}/main".toString()
-    // CRITICAL: follow the redirect target. The cloner's `app(sourceId)`
-    // mapping renders the source-context page and sets internal state
-    // (state.cloneSource, etc.). Without this GET, the cloner accepts our
-    // form POSTs but its state machine never knows what rule to clone, so
+    // CRITICAL: follow the redirect target. It is what tells the cloner which
+    // app it was opened for (its state `id`). Without this GET, the cloner
+    // accepts our form POSTs but never knows what rule to clone, so
     // cloneRuleButton/importNow clicks register but no new rule appears.
     // The Location is OAuth-token-protected (/apps/api/<clonerId>/app/<sourceId>
     // ?access_token=...) — split path + query so HTTPBuilder doesn't URL-encode
@@ -50,9 +48,14 @@ private Map _appClonerInit(Integer sourceAppId) {
         // Source-context render is load-bearing — clone/import will silently
         // produce no new rule without it. Surface the failure instead of
         // letting the wizard fire and reporting "no new child appeared".
-        throw new IllegalStateException("appCloner source-context render failed for source ${sourceAppId} (cloner ${clonerId}): ${followErr.message}. Without this step the cloner state machine never seeds state.cloneSource and subsequent clicks silently produce no rule.")
+        throw new IllegalStateException("appCloner source-context render failed for source ${sourceAppId} (cloner ${clonerId}): ${followErr.message}. Without this step the cloner never learns its source app and subsequent clicks silently produce no rule.")
     }
-    pauseExecution(1000)
+    def seeded = _awaitHubState(8) {
+        _rmFetchStatusJson(clonerId).appState?.find { it?.name?.toString() == "id" }?.value?.toString() == sourceAppId.toString()
+    }
+    if (!seeded) {
+        throw new IllegalStateException("appCloner ${clonerId} did not open for source ${sourceAppId}: its app status never showed that app. Nothing was cloned, exported or imported; retry.")
+    }
     // Mimic browser flow: fetch the configPage JSON before any settings POSTs.
     // Without this, file-text widgets (`settings[ruleUpload]`) silently drop
     // their values — the cloner accepts the POST (200, ruleUpload key
@@ -197,28 +200,26 @@ private String _appClonerOrigLabel(settings) {
     return name ? name.toString() : null
 }
 
-private void _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl) {
+// The new app's id, found as the parent's one new child (hint: the name asked for), or null when none could be identified.
+private Integer _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl,
+                                           Integer parentAppId, Set<String> preIds, String sourceLabel, String hint) {
     // Step 3: navigate /main → /main/importRule via _action_href_name. The
     // cloner is in either confirmation (post-clone) or restore-or-import
     // (post-upload) state — both expose an importRule action_href but at
     // different session-scoped indices.
-    // The cloner re-renders asynchronously after a state-transition POST;
-    // poll the page state a few times to give the action_href button time
-    // to appear. Fail loudly if it never shows — the import path silently
+    // The link appears once the cloner has processed the click or parsed the
+    // upload. Fail loudly if it never shows — the import path silently
     // no-ops when this idx is wrong (the very symptom we're fighting).
     Integer hrefIdx = null
-    for (int attempt = 0; attempt < 4 && hrefIdx == null; attempt++) {
-        if (attempt > 0) pauseExecution(500)
-        hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")
-    }
+    _awaitHubState(16) { (hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")) != null }
     if (hrefIdx == null) {
-        throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 4 polls (~2s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
+        throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
     }
     _appClonerSubmitForm(clonerAppId, "main", "confirmation", referrer, configUrl, [
         ("_action_href_name|importRule|${hrefIdx}".toString()): "",
         ("params_for_action_href_name|importRule|${hrefIdx}".toString()): ""
     ])
-    pauseExecution(500)
+    _awaitHubState(4) { _rmCollectInputSchema(_rmFetchConfigJson(clonerAppId, "importRule").configPage as Map)?.containsKey("importNow") }
 
     // Step 4 (optional): override the cloner's default new-app label. The
     // setting name is dynamic per source: settings[newName<sourceId>].
@@ -235,7 +236,7 @@ private void _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId
 
     // Step 5: click importNow — fires the actual create. The button is
     // named `importNow` regardless of which path (clone vs import) brought
-    // us here. Same double-click pattern: first click drops, second commits.
+    // us here. The hub can drop the first click; the new child shows that one took.
     def btnBody = [
         id: clonerAppId.toString(),
         name: "importNow",
@@ -255,13 +256,14 @@ private void _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId
         if (resp?.status != null && resp.status >= 400) {
             throw new IllegalStateException("appCloner importNow click failed: status=${resp.status}")
         }
-        pauseExecution(500)
         // Form refresh on importRule that the UI fires after the click.
-        // Body includes newName and importNow fields. The actual create
-        // commits on the hub side during the second pass's form refresh.
+        // Body includes newName and importNow fields.
         _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
-        pauseExecution(500)
+        Integer newAppId = null
+        _awaitHubState(attempt == 0 ? 3 : 8) { (newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, hint)) != null }
+        if (newAppId != null) return newAppId
     }
+    return null
 }
 
 private Map _appClonerSnapshotChildren(Integer parentAppId) {
@@ -315,18 +317,17 @@ private boolean _appClonerCleanup(Integer clonerAppId) {
 }
 
 private void _appClonerClickClone(Integer clonerAppId, String referrer, String configUrl) {
-    // Hubitat can swallow the first click; repeat both the click and form refresh.
+    // Hubitat can swallow the first click; the importRule link on the main page shows that one took.
     def btnBody = [
         id: clonerAppId.toString(),
         name: "cloneRuleButton",
         ("settings[cloneRuleButton]".toString()): "clicked",
         ("cloneRuleButton.type".toString()): "button"
     ]
-    for (int attempt = 0; attempt < 2; attempt++) {
+    for (int attempt = 0; attempt < 3; attempt++) {
         hubInternalPostForm("/installedapp/btn", btnBody)
-        pauseExecution(500)
         _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
-        pauseExecution(500)
+        if (_awaitHubState(3) { _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule") != null }) return
     }
 }
 
@@ -372,9 +373,8 @@ def toolCloneNativeApp(args) {
         _appClonerClickClone(clonerAppId, referrer, configUrl)
 
         // Steps 3-5: navigate importRule, optional rename, click importNow.
-        _appClonerCommitImportRule(clonerAppId, sourceAppId, newName ?: _appClonerOrigLabel(sourceCfg.settings), referrer, configUrl)
-
-        Integer newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, newName)
+        Integer newAppId = _appClonerCommitImportRule(clonerAppId, sourceAppId, newName ?: _appClonerOrigLabel(sourceCfg.settings), referrer, configUrl,
+            parentAppId, preIds, sourceLabel, newName)
 
         String note = newAppId
             ? "Cloned source ${sourceAppId} -> new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
@@ -470,12 +470,10 @@ Map _appClonerExportJson(Integer sourceAppId) {
 
     try {
         // Step 2: click exportRuleButton, then capture the form-refresh response.
-        // Unlike clone (which writes persistent state and needs a double-click
-        // to commit the state transition), export's serialized JSON is rendered
-        // INTO the form-refresh POST response itself as
-        // configPage.sections[].input[].filecontent — session-keyed and not
-        // persisted to the cloner's settings. So we must capture the response
-        // body of the same POST that fires the click rather than fetching the
+        // Unlike clone, export's serialized JSON is rendered INTO the form-refresh
+        // POST response itself as configPage.sections[].input[].filecontent —
+        // session-keyed and not persisted to the cloner's settings. So we must
+        // capture the response body of that POST rather than fetching the
         // cloner's state in a subsequent request (different session = bare view,
         // no JSON). One click is sufficient here.
         def btnBody = [
@@ -485,12 +483,17 @@ Map _appClonerExportJson(Integer sourceAppId) {
             ("exportRuleButton.type".toString()): "button"
         ]
         hubInternalPostForm("/installedapp/btn", btnBody)
-        pauseExecution(500)
-        def refreshResp = _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
-        String jsonContent = _appClonerExtractJsonFromResponse(refreshResp?.data)
-        // When the app's label holds an apostrophe, the cloner asks for a download file name first. Rule Machine's
-        // status tags hold one in their markup: <span class='...'>(Paused)</span>.
-        Map fileName = jsonContent ? null : _appClonerPageInput(refreshResp?.data, "fileName")
+        def refreshResp = null
+        String jsonContent = null
+        Map fileName = null
+        _awaitHubState(4) {
+            refreshResp = _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
+            jsonContent = _appClonerExtractJsonFromResponse(refreshResp?.data)
+            // When the app's label holds an apostrophe, the cloner asks for a download file name first. Rule Machine's
+            // status tags hold one in their markup: <span class='...'>(Paused)</span>.
+            fileName = jsonContent ? null : _appClonerPageInput(refreshResp?.data, "fileName")
+            jsonContent || fileName
+        }
         if (fileName) {
             Map answer = ["fileName.type": fileName.type?.toString(), "settings[fileName]": "mcp-export-${sourceAppId}".toString()]
             if (fileName.multiple != null) answer["fileName.multiple"] = fileName.multiple.toString()
@@ -642,15 +645,11 @@ def toolImportNativeApp(args) {
         _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, [
             ("settings[ruleUpload]".toString()): jsonContent
         ])
-        // Cloner needs ~2s to JSON-parse large uploads + transition to
-        // restore-or-import; <1s races on multi-KB exports.
-        pauseExecution(2000)
 
         // Steps 3-5: navigate importRule, optional rename, click importNow.
         String origLabel = _appClonerOrigLabel(parsed.appData?.get(originalSourceId.toString())?.appSettings)
-        _appClonerCommitImportRule(clonerAppId, originalSourceId, newName ?: origLabel, referrer, configUrl)
-
-        Integer newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, originalLabel, newName)
+        Integer newAppId = _appClonerCommitImportRule(clonerAppId, originalSourceId, newName ?: origLabel, referrer, configUrl,
+            parentAppId, preIds, originalLabel, newName)
 
         String note = newAppId
             ? "Imported '${origLabel ?: originalLabel ?: 'app'}' as new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
@@ -1941,10 +1940,9 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
             return _mrtrControl("clone_native_app", cp)
         }
         if (cp.phase == "clone_commit") {
-            _appClonerCommitImportRule(clonerAppId, cp.sourceAppId as Integer,
-                cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString())
-            Integer newAppId = _appClonerDiscoverNewChild(cp.parentAppId as Integer,
-                (cp.preIds ?: []) as Set, cp.sourceLabel?.toString(), cp.newName?.toString())
+            Integer newAppId = _appClonerCommitImportRule(clonerAppId, cp.sourceAppId as Integer,
+                cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString(),
+                cp.parentAppId as Integer, (cp.preIds ?: []) as Set, cp.sourceLabel?.toString(), cp.newName?.toString())
             String note = newAppId
                 ? "Cloned source ${cp.sourceAppId} -> new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
                 : "Clone fired but no new child appeared under parent ${cp.parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
@@ -2033,7 +2031,6 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
             String configUrl = initRes.configUrl?.toString()
             _appClonerSubmitForm(clonerAppId, "main", "source", configUrl, configUrl,
                 [("settings[ruleUpload]".toString()): jsonContent])
-            pauseExecution(2000)
             cp = [phase: "import_commit", clonerAppId: clonerAppId,
                   referrer: configUrl, configUrl: configUrl,
                   parentAppId: parentAppId, preIds: preIds,
@@ -2052,10 +2049,9 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
     try {
         if (cp.phase != "stage_disable") _requireUnprotectedAppMutation(cp.parentAppId, "clone or import a child app under")
         if (cp.phase == "import_commit") {
-            _appClonerCommitImportRule(clonerAppId, cp.originalSourceId as Integer,
-                cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString())
-            Integer newAppId = _appClonerDiscoverNewChild(cp.parentAppId as Integer,
-                (cp.preIds ?: []) as Set, cp.originalLabel?.toString(), cp.newName?.toString())
+            Integer newAppId = _appClonerCommitImportRule(clonerAppId, cp.originalSourceId as Integer,
+                cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString(),
+                cp.parentAppId as Integer, (cp.preIds ?: []) as Set, cp.originalLabel?.toString(), cp.newName?.toString())
             String note = newAppId
                 ? "Imported '${cp.origLabel ?: cp.originalLabel ?: 'app'}' as new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
                 : "Import fired but no new child appeared under parent ${cp.parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."

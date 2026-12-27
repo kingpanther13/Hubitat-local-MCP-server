@@ -23,6 +23,21 @@ abstract class ToolSpecBase extends HarnessSpec {
     }
 
     /**
+     * What the App Cloner answers once it is open for sourceId: its App Status names that app, and its
+     * importRule page carries the importNow button.
+     */
+    protected void stubClonerOpen(int clonerId, int sourceId) {
+        hubGet.register("/installedapp/statusJson/${clonerId}") {
+            groovy.json.JsonOutput.toJson([installedApp: [id: clonerId], appSettings: [],
+                appState: [[name: 'id', value: sourceId.toString(), type: 'String']]])
+        }
+        hubGet.register("/installedapp/configure/json/${clonerId}/importRule") {
+            groovy.json.JsonOutput.toJson([app: [id: clonerId], settings: [:], childApps: [],
+                configPage: [name: 'importRule', error: null, sections: [[input: [[name: 'importNow', type: 'button', multiple: false]]]]]])
+        }
+    }
+
+    /**
      * Every MRTR continuation record the server holds. They live in the app class's memory only,
      * never in atomicState.
      */
