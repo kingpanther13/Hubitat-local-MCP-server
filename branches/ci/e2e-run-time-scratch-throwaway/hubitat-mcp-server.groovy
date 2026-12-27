@@ -20254,24 +20254,34 @@ def _toolDisplayMeta_partSelfAdmin() {
         hub_update_package: [title: "Deploy MCP Package", summary: "Full repair-install of the MCP package at a git ref (Developer Mode)."]
     ]
 }
+private Map _appClonerFailed(Exception e, boolean sent = false) {
+    return { wrapped ->
+        Map failed = [success: false, error: e.message ?: e.toString()]
+        sent ? failed + [partial: true, outcomeUnknown: true, note: "The import was sent, so a new app may exist, enabled. Look for it with hub_list_apps(scope='instances') before calling again: another call would make another copy."] :
+            failed + [note: "No app was created or changed. Call again. If it fails the same way, open the app in the Hubitat UI and try Export/Import/Clone there."]
+    }.call(null)
+}
 private Map _appClonerInit(Integer sourceAppId, String neededButton = null) {
-    def resp
+    Integer clonerId = null
+    def page = null
+    Map opened
     try {
-        resp = hubInternalGetRaw("/installedapp/sysAppApi/appCloner/app/${sourceAppId}")
-    } catch (Exception e) {
-        throw new IllegalStateException("appCloner entry failed for source ${sourceAppId}: ${e.message}. The source app may not exist or appCloner may be unavailable.")
-    }
-    def loc = resp?.location
-    if (!loc) {
-        throw new IllegalStateException("appCloner entry returned no Location header for source ${sourceAppId} (status=${resp?.status})")
-    }
-    def m = (loc =~ /\/apps\/api\/(\d+)/)
-    Integer clonerId = m.find() ? (m[0][1] as Integer) : null
-    if (clonerId == null) {
-        throw new IllegalStateException("Unexpected appCloner Location: ${loc}")
-    }
-    try {
-        return { wrapped ->
+        opened = { wrapped ->
+            def resp
+            try {
+                resp = hubInternalGetRaw("/installedapp/sysAppApi/appCloner/app/${sourceAppId}")
+            } catch (Exception e) {
+                throw new IllegalStateException("appCloner entry failed for source ${sourceAppId}: ${e.message}. The source app may not exist or appCloner may be unavailable.")
+            }
+            def loc = resp?.location
+            if (!loc) {
+                throw new IllegalStateException("appCloner entry returned no Location header for source ${sourceAppId} (status=${resp?.status})")
+            }
+            def m = (loc =~ /\/apps\/api\/(\d+)/)
+            clonerId = m.find() ? (m[0][1] as Integer) : null
+            if (clonerId == null) {
+                throw new IllegalStateException("Unexpected appCloner Location: ${loc}")
+            }
             String hubIp = null
             try { hubIp = location?.hub?.localIP?.toString() } catch (Exception ignored) {   }
             if (!hubIp) hubIp = "127.0.0.1"
@@ -20295,23 +20305,24 @@ private Map _appClonerInit(Integer sourceAppId, String neededButton = null) {
                 _rmFetchStatusJson(clonerId).appState?.find { it?.name?.toString() == "id" }?.value?.toString() == sourceAppId.toString()
             }
             if (!seeded) {
-                throw new IllegalStateException("appCloner ${clonerId} did not open for source ${sourceAppId}: its app status never showed that app. Nothing was cloned, exported or imported; retry.")
+                throw new IllegalStateException("appCloner ${clonerId} did not open for source ${sourceAppId}: its app status never showed that app.")
             }
-            def page
             try {
                 page = _appClonerPage(hubInternalGet("/installedapp/configure/json/${clonerId}/main", [:]))
             } catch (Exception primeErr) {
                 throw new IllegalStateException("appCloner configPage prime failed for cloner ${clonerId}: ${primeErr.message}. Without this step settings[ruleUpload] writes are silently dropped on the import path.")
             }
-            if (neededButton && !_appClonerPageInput(page, neededButton)) {
-                throw new IllegalArgumentException("The App Cloner does not offer this for app ${sourceAppId}, so nothing was created. Its page says: ${_appClonerPageText(page) ?: 'nothing'}".toString())
-            }
             return [clonerAppId: clonerId, referrer: sourceContextUrl, configUrl: configUrl]
         }.call(null)
     } catch (Exception e) {
         _appClonerCleanup(clonerId)
-        throw e
+        return _appClonerFailed(e)
     }
+    if (neededButton && !_appClonerPageInput(page as Map, neededButton)) {
+        _appClonerCleanup(clonerId)
+        throw new IllegalArgumentException("The App Cloner does not offer this for app ${sourceAppId}, so nothing was created. Its page says: ${_appClonerPageText(page as Map) ?: 'nothing'}".toString())
+    }
+    return opened
 }
 private Map _appClonerSubmitForm(Integer clonerAppId, String currentPage, String formState, String referrer, String configUrl, Map extras = null) {
     def pageBreadcrumbs = currentPage == "main" ? "[]" : '["main"]'
@@ -20407,11 +20418,16 @@ private String _appClonerOrigLabel(settings) {
     return name ? name.toString() : null
 }
 private Map _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl, Integer parentAppId) {
+    Map progress = [:]
+    try { return _appClonerRunImport(clonerAppId, sourceAppId, newName, referrer, configUrl, parentAppId, progress) }
+    catch (Exception e) { return _appClonerFailed(e, progress.sent == true) }
+}
+private Map _appClonerRunImport(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl, Integer parentAppId, Map progress) {
     return { wrapped ->
         Integer hrefIdx = null
         _awaitHubState(16) { (hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")) != null }
         if (hrefIdx == null) {
-            throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
+            throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s): the App Cloner offers no copy or import for this app.")
         }
         _appClonerSubmitForm(clonerAppId, "main", "confirmation", referrer, configUrl, [
             ("_action_href_name|importRule|${hrefIdx}".toString()): "",
@@ -20451,14 +20467,15 @@ private Map _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId,
             }
             clicked = _awaitHubState(3) { clonerState("importNow") }
         }
-        if (!clicked) throw new IllegalStateException("appCloner ${clonerAppId} did not take the importNow click, so nothing was created; retry.")
+        if (!clicked) throw new IllegalStateException("appCloner ${clonerAppId} did not take the importNow click.")
+        progress.sent = true
         def refresh = _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
         String reason = _appClonerPageText(_appClonerPage(refresh?.data))
         List ids = (_awaitHubState(reason ? 1 : 8) { clonerState("imported") } ? clonerState("importedAppIds") : null) ?: []
         def newAppId = ids.find { getAppByAppId(it as Long)?.parentAppId?.toString() == parentAppId.toString() }
         if (newAppId != null) return [newAppId: newAppId as Integer]
         List made = ids.findAll { (it as Integer) > clonerAppId }
-        Map failed = [success: false, isError: true, newAppId: null]
+        Map failed = [success: false, newAppId: null]
         if (made) {
             return failed + [partial: true, importedAppIds: made,
                 error: "The hub created app(s) ${made.join(', ')}, but none of them under parent ${parentAppId}. They are enabled.".toString(),
@@ -20529,6 +20546,7 @@ def toolCloneNativeApp(args) {
     }
     _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
     def initRes = _appClonerInit(sourceAppId, "cloneRuleButton")
+    if (initRes.error) return initRes
     Integer clonerAppId = initRes.clonerAppId
     String referrer = initRes.referrer
     String configUrl = initRes.configUrl
@@ -20540,6 +20558,8 @@ def toolCloneNativeApp(args) {
         def result = [success: true, sourceAppId: sourceAppId, clonerAppId: clonerAppId, note: note] + made
         if (args?.stageDisabled == true && newAppId != null) _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
         return result
+    } catch (Exception e) {
+        return _appClonerFailed(e)
     } finally {
         _appClonerCleanup(clonerAppId)
     }
@@ -20560,7 +20580,9 @@ def toolExportNativeApp(args) {
         throw new IllegalArgumentException("Source app ${sourceAppId} not found or unreadable")
     }
     def sourceLabel = sourceCfg.app.label?.toString() ?: "app-${sourceAppId}"
-    def exported = _appClonerExportJson(sourceAppId)
+    Map exported
+    try { exported = _appClonerExportJson(sourceAppId) }
+    catch (Exception e) { return _appClonerFailed(e) }
     String jsonContent = exported.json
     Integer clonerAppId = exported.clonerAppId
     def result = [
@@ -20584,7 +20606,10 @@ def toolExportNativeApp(args) {
                 mcpLog("warn", "rm-native", "hub_export_native_app: location.hub.localIP unavailable; savedUrl omitted from result")
             }
         } catch (Exception fileErr) {
-            result.saveError = fileErr.message
+            result.success = false
+            result.partial = true
+            result.error = "The export worked, but saving it as '${saveAs}' failed: ${fileErr.message}".toString()
+            result.note = "The export is in jsonContent. Call again with another saveAs name (.json or .txt), or save jsonContent with hub_write_file."
             mcpLog("warn", "rm-native", "hub_export_native_app: saveAs '${saveAs}' upload failed: ${fileErr.message}")
         }
     }
@@ -20592,6 +20617,7 @@ def toolExportNativeApp(args) {
 }
 Map _appClonerExportJson(Integer sourceAppId) {
     def initRes = _appClonerInit(sourceAppId)
+    if (initRes.error) throw new IllegalStateException(initRes.error.toString())
     Integer clonerAppId = initRes.clonerAppId
     String referrer = initRes.referrer
     String configUrl = initRes.configUrl
@@ -20711,6 +20737,7 @@ def toolImportNativeApp(args) {
     }
     _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
     def initRes = _appClonerInit(parentHintAppId)
+    if (initRes.error) return initRes
     Integer clonerAppId = initRes.clonerAppId
     try {
         String referrer = initRes.configUrl
@@ -20726,6 +20753,8 @@ def toolImportNativeApp(args) {
                       contentLength: jsonContent.length(), note: note] + made
         if (args?.stageDisabled == true && newAppId != null) _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
         return result
+    } catch (Exception e) {
+        return _appClonerFailed(e)
     } finally {
         _appClonerCleanup(clonerAppId)
     }
@@ -20953,7 +20982,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     Integer newId = imp?.newAppId as Integer
     if (newId == null) {
         def out = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName]
-        if (imp?.clonerAppId != -1 && !imp?.importedAppIds) {
+        if (imp?.clonerAppId != -1 && !imp?.importedAppIds && !imp?.outcomeUnknown) {
             out.error = "The App Cloner import of the backup did not complete: ${imp?.error ?: imp?.note}".toString()
             out.note = (exists ? "Nothing was created or deleted. Retry, or pass preserveRuleId:true to restore rule ${savedId} in place by settings replay." :
                 "Nothing was created. Retry the restore.").toString()
@@ -21766,6 +21795,7 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
         }
         _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
         def initRes = _appClonerInit(sourceAppId, "cloneRuleButton")
+        if (initRes.error) return initRes
         cp = [phase: "clone_clicks", clonerAppId: initRes.clonerAppId,
               referrer: initRes.referrer, configUrl: initRes.configUrl,
               sourceAppId: sourceAppId, origLabel: _appClonerOrigLabel(sourceCfg.settings),
@@ -21804,8 +21834,9 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
         if (cp.phase == "stage_disable") return _mrtrAppClonerStageSlice(cp, "clone")
         throw new IllegalStateException("Unknown clone continuation phase '${cp.phase}'")
     } catch (Exception e) {
-        try { _appClonerCleanup(clonerAppId) } catch (Exception ignored) { }
-        throw e
+        _appClonerCleanup(clonerAppId)
+        if (e instanceof IllegalArgumentException) throw e
+        return _appClonerFailed(e)
     }
 }
 private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
@@ -21852,6 +21883,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
         }
         _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
         def initRes = _appClonerInit(parentHintAppId)
+        if (initRes.error) return initRes
         Integer clonerAppId = initRes.clonerAppId as Integer
         try {
             String configUrl = initRes.configUrl?.toString()
@@ -21866,8 +21898,8 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
                   stageDisabled: args?.stageDisabled == true]
             return _mrtrControl("import_native_app", cp)
         } catch (Exception e) {
-            try { _appClonerCleanup(clonerAppId) } catch (Exception ignored) { }
-            throw e
+            _appClonerCleanup(clonerAppId)
+            return _appClonerFailed(e)
         }
     }
     Integer clonerAppId = cp.clonerAppId as Integer
@@ -21897,8 +21929,9 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
         if (cp.phase == "stage_disable") return _mrtrAppClonerStageSlice(cp, "import")
         throw new IllegalStateException("Unknown import continuation phase '${cp.phase}'")
     } catch (Exception e) {
-        try { _appClonerCleanup(clonerAppId) } catch (Exception ignored) { }
-        throw e
+        _appClonerCleanup(clonerAppId)
+        if (e instanceof IllegalArgumentException) throw e
+        return _appClonerFailed(e)
     }
 }
 private Map _mrtrAppClonerStageSlice(Map cp, String operationLabel) {
