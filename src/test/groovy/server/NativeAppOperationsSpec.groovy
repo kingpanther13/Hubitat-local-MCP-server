@@ -3052,7 +3052,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'room already on, other app' | [on: true, stores: true]   | 20      | true        | false   || true  | false | false    | ['this restore did not disable']
         'the same app, enabled now'  | [on: true, stores: true]   | 25      | true        | false   || true  | false | false    | []
         'no answer to the switch-on' | [silent: true]             | 20      | true        | false   || false | null  | false    | ['repeat hub_restore_backup', 'this restore did not disable']
-        'the hub refuses it'         | [dead: true]               | 20      | true        | false   || false | null  | false    | ['Nothing was changed', 'repeat hub_restore_backup']
+        'the hub refuses it'         | [dead: true]               | 20      | true        | false   || false | null  | false    | ['repeat hub_restore_backup']
+        'on, but settings not kept'  | [:]                        | 20      | true        | false   || false | true  | false    | ['repeat hub_restore_backup', 'this restore did not disable', "operation:'config'"]
     }
 
     @Unroll
@@ -3078,6 +3079,20 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'on'       | [enabled: true]
         'off'      | [enabled: false]
         'restore'  | null
+    }
+
+    def 'a room restore with a setting the hub no longer has leaves the room off and says how to use the rest'() {
+        given:
+        Map hub = roomHub(stores: true)
+
+        when:
+        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, enabled: true, bogus: 1]], true)
+
+        then:
+        back.success == false
+        back.error.contains('Unknown config key: bogus')
+        back.note.contains("a saved setting no longer exists, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')")
+        hub.config == [:]
     }
 
     def 'a refused room restore says how to use the rest of the backup'() {

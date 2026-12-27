@@ -1185,18 +1185,20 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         _requireUnprotectedAppMutation(savedId, "restore settings for")
         if (snapshot.roomConfig instanceof Map) {
             // Turns the room's app on again when it is off, and sends the saved settings. A disabled app's config says enabled:false.
+            String rest = "If the room, a saved device or a saved setting no longer exists, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
             Map back
             try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true]) }
             catch (IllegalArgumentException refused) {
-                throw new IllegalArgumentException("${refused.message} If the room, a saved device or a saved setting no longer exists, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config').".toString())
+                throw new IllegalArgumentException("${refused.message} ${rest}".toString())
             }
             Map out = [type: "rm-rule", originalRuleId: savedId, backupFile: fileName, restoredVia: "roomConfig"] + back
             // previousConfig means the room was already on, so its app is not one this restore made.
             def liveId = back.config?.appId
             boolean made = liveId != null && !back.containsKey('previousConfig')
             if (liveId != null) out.putAll([ruleId: liveId, recreated: made])
-            if (back.success != true) out.note = "${back.partial ? 'The hub may still be saving: wait a minute.' : 'Nothing was changed.'} Then repeat hub_restore_backup with the same backupKey; it makes no second app for the room.".toString()
-            if (made) _rmDisableRestored(out, snapshot, "")
+            if (back.success != true) out.note = "If the hub did not answer or was busy, wait a minute and repeat hub_restore_backup with the same backupKey; it makes no second app for the room. ${rest}".toString()
+            // A disabled app refuses the repeat, so it is disabled only once its settings are in.
+            if (made && back.success) _rmDisableRestored(out, snapshot, "")
             else if (snapshot.configJson?.app?.disabled == true && liveId?.toString() != savedId.toString() && (back.success || back.partial)) {
                 out.note = "${out.note ? out.note + ' ' : ''}The app was disabled when it was backed up, and this restore did not disable the room's app: use hub_set_app_disabled if it should not run.".toString()
             }

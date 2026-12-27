@@ -4163,7 +4163,8 @@ def updated() {}
                 assert row.get("disabled") is True, row
             finally:
                 # Turning the room off below refuses a disabled app.
-                disable(False)
+                with self._teardown_step(f"enabling app {live} again"):
+                    disable(False)
         finally:
             with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
                 reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
