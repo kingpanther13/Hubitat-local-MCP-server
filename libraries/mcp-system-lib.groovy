@@ -942,8 +942,12 @@ def toolGetModes() {
         if (!(parsed instanceof Map)) {
             // A malformed stored block makes the hub fail /modes/json, so return the block needed to repair it.
             def stored = _storedModeConditions()
-            return [success: false, error: parsed] + (stored instanceof Map ? [easyConditions: stored] : [easyConditionsUnavailable: true]) +
-                [note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. If it keeps failing, a malformed value in easyConditions can be the cause: correct it and send the whole block with hub_set_mode_manager(conditions). See hub_get_tool_guide(section='hub_admin_write_system')."]
+            boolean readable = stored instanceof Map
+            return [success: false, error: parsed] + (readable ? [easyConditions: stored] : [easyConditionsUnavailable: true]) +
+                [note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. " +
+                       (readable ? "If it keeps failing, a malformed value in easyConditions can be the cause: correct it and send the whole block with hub_set_mode_manager(conditions). "
+                                 : "The stored conditions could not be read either, so do not send conditions until a retry returns them: a write replaces the whole block. ") +
+                       "See hub_get_tool_guide(section='hub_admin_write_system')."]
         }
         def currentModeId = parsed.currentModeId?.toString()
         def modes = parsed.modes.collect { m ->

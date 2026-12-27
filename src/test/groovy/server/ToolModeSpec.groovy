@@ -86,6 +86,7 @@ class ToolModeSpec extends ToolSpecBase {
         !result.containsKey('modes')
         !result.containsKey('easyConditions')
         result.easyConditionsUnavailable == true
+        result.note.contains('do not send conditions until a retry returns them')
     }
 
     def "hub_list_modes returns the stored conditions when the hub cannot build its mode list"() {
