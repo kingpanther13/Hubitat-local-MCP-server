@@ -518,7 +518,7 @@ def command_deploy_pr(args):
 
 def stray_basic_rules(transport, v3, *, attempts=3):
     """Ids of the Basic Rules a test created and lost: they have no label, so the hub lists them
-    under their type name."""
+    under their type name, or under no name when the app was never finished."""
     for attempt in range(attempts):
         try:
             listed = transport.call(v3, "hub_list_app_instances", {})
@@ -529,7 +529,7 @@ def stray_basic_rules(transport, v3, *, attempts=3):
     if not isinstance(listed.get("apps"), list):
         raise HubError(listed.get("error") or "The watchdog returned no app list")
     return [app["id"] for app in listed["apps"]
-            if str(app.get("type")).startswith("Basic Rule-") and app.get("name") == app["type"]]
+            if str(app.get("type")).startswith("Basic Rule-") and (app.get("name") or app["type"]) == app["type"]]
 
 
 def delete_stray_basic_rules(transport, v3):

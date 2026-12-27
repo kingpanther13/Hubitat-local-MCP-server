@@ -499,11 +499,12 @@ def test_teardown_releases_the_hold_purges_and_installs_nothing(cli, monkeypatch
     assert seen["deploys"] == []
 
 
-# Rows as hub_list_app_instances gives them: an unlabelled Basic Rule carries its type as its name.
+# Rows as hub_list_app_instances gives them: an unlabelled Basic Rule carries its type as its name, one
+# never finished an empty name.
 BASIC_RULES = [{"id": 4, "name": "Basic Rules", "type": "Basic Rules"},
                {"id": 51, "name": "Basic Rule-1.0", "type": "Basic Rule-1.0"},
                {"id": 52, "name": "Porch light at dusk", "type": "Basic Rule-1.0"},
-               {"id": 53, "name": "Basic Rule-1.0", "type": "Basic Rule-1.0"},
+               {"id": 53, "name": "", "type": "Basic Rule-1.0"},
                {"id": 54, "name": "Basic Rule-1.0", "type": "Rule-5.1"}]
 
 
