@@ -3938,6 +3938,16 @@ def test_run_one_sets_pre_edit_backups_per_test_for_any_caller(monkeypatch):
     assert writes[-2:] == [True, False]
 
 
+def test_backup_proving_tests_run_next_to_each_other():
+    rows = [("g", name, name) for name in ("a", "p1", "b", "p2", "c")]
+    moved = et._backup_tests_together(rows, frozenset({"p1", "p2"}))
+    assert [row[2] for row in moved] == ["a", "p1", "p2", "b", "c"]
+    assert et._backup_tests_together(rows, frozenset()) == rows
+    # The registry is already in that order: one unbroken block.
+    proving = [i for i, row in enumerate(et.TEST_REGISTRY) if row[2] in et.TestRunner.BACKUP_PROVING_TESTS]
+    assert len(proving) == len(et.TestRunner.BACKUP_PROVING_TESTS) and proving == list(range(proving[0], proving[-1] + 1))
+
+
 def test_run_one_records_one_failure_when_the_backup_toggle_fails(monkeypatch):
     runner = et.TestRunner(SimpleNamespace(call_tool=lambda name, args: {"success": False}))
     monkeypatch.setattr(et.TestRunner, "BACKUP_PROVING_TESTS", frozenset({"test_proves"}))
