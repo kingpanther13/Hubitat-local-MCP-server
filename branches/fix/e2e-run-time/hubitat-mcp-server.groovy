@@ -20254,54 +20254,75 @@ def _toolDisplayMeta_partSelfAdmin() {
         hub_update_package: [title: "Deploy MCP Package", summary: "Full repair-install of the MCP package at a git ref (Developer Mode)."]
     ]
 }
-private Map _appClonerInit(Integer sourceAppId) {
-    def resp
+private Map _appClonerFailed(Exception e, boolean sent = false) {
+    return { wrapped ->
+        Map failed = [success: false, error: e.message ?: e.toString()]
+        sent ? failed + [partial: true, outcomeUnknown: true, note: "The import was sent, so a new app may exist, enabled even if stageDisabled was asked for. Look for it with hub_list_apps(scope='instances') before calling again: another call would make another copy."] :
+            failed + [note: "No app was created or changed. Call again. If it fails the same way, open the app in the Hubitat UI and try Export/Import/Clone there."]
+    }.call(null)
+}
+private Map _appClonerInit(Integer sourceAppId, String neededButton = null) {
+    Integer clonerId = null
+    def page = null
+    Map opened
     try {
-        resp = hubInternalGetRaw("/installedapp/sysAppApi/appCloner/app/${sourceAppId}")
+        opened = { wrapped ->
+            def resp
+            try {
+                resp = hubInternalGetRaw("/installedapp/sysAppApi/appCloner/app/${sourceAppId}")
+            } catch (Exception e) {
+                throw new IllegalStateException("appCloner entry failed for source ${sourceAppId}: ${e.message}. The source app may not exist or appCloner may be unavailable.")
+            }
+            def loc = resp?.location
+            if (!loc) {
+                throw new IllegalStateException("appCloner entry returned no Location header for source ${sourceAppId} (status=${resp?.status})")
+            }
+            def m = (loc =~ /\/apps\/api\/(\d+)/)
+            clonerId = m.find() ? (m[0][1] as Integer) : null
+            if (clonerId == null) {
+                throw new IllegalStateException("Unexpected appCloner Location: ${loc}")
+            }
+            String hubIp = null
+            try { hubIp = location?.hub?.localIP?.toString() } catch (Exception ignored) {   }
+            if (!hubIp) hubIp = "127.0.0.1"
+            String sourceContextUrl = loc.startsWith("http") ? loc : "http://${hubIp}${loc}"
+            String configUrl = "http://${hubIp}/installedapp/configure/${clonerId}/main".toString()
+            def relPath = loc.replaceFirst(/^https?:\/\/[^\/]+/, '')
+            def parts = relPath.split(/\?/, 2)
+            def query = [:]
+            if (parts.length > 1) {
+                parts[1].split('&').each { kv ->
+                    def eq = kv.indexOf('=')
+                    if (eq > 0) query[kv.substring(0, eq)] = kv.substring(eq + 1)
+                }
+            }
+            try {
+                hubInternalGet(parts[0], query)
+            } catch (Exception followErr) {
+                throw new IllegalStateException("appCloner source-context render failed for source ${sourceAppId} (cloner ${clonerId}): ${followErr.message}. Without this step the cloner never learns its source app and subsequent clicks silently produce no rule.")
+            }
+            def seeded = _awaitHubState(8) {
+                _rmFetchStatusJson(clonerId).appState?.find { it?.name?.toString() == "id" }?.value?.toString() == sourceAppId.toString()
+            }
+            if (!seeded) {
+                throw new IllegalStateException("appCloner ${clonerId} did not open for source ${sourceAppId}: its app status never showed that app.")
+            }
+            try {
+                page = _appClonerPage(hubInternalGet("/installedapp/configure/json/${clonerId}/main", [:]))
+            } catch (Exception primeErr) {
+                throw new IllegalStateException("appCloner configPage prime failed for cloner ${clonerId}: ${primeErr.message}. Without this step settings[ruleUpload] writes are silently dropped on the import path.")
+            }
+            return [clonerAppId: clonerId, referrer: sourceContextUrl, configUrl: configUrl]
+        }.call(null)
     } catch (Exception e) {
-        throw new IllegalStateException("appCloner entry failed for source ${sourceAppId}: ${e.message}. The source app may not exist or appCloner may be unavailable.")
+        _appClonerCleanup(clonerId)
+        return _appClonerFailed(e)
     }
-    def loc = resp?.location
-    if (!loc) {
-        throw new IllegalStateException("appCloner entry returned no Location header for source ${sourceAppId} (status=${resp?.status})")
+    if (neededButton && !_appClonerPageInput(page as Map, neededButton)) {
+        _appClonerCleanup(clonerId)
+        throw new IllegalArgumentException("The App Cloner does not offer this for app ${sourceAppId}, so nothing was created. Its page says: ${_appClonerPageText(page as Map) ?: 'nothing'}".toString())
     }
-    def m = (loc =~ /\/apps\/api\/(\d+)/)
-    Integer clonerId = m.find() ? (m[0][1] as Integer) : null
-    if (clonerId == null) {
-        throw new IllegalStateException("Unexpected appCloner Location: ${loc}")
-    }
-    String hubIp = null
-    try { hubIp = location?.hub?.localIP?.toString() } catch (Exception ignored) {   }
-    if (!hubIp) hubIp = "127.0.0.1"
-    String sourceContextUrl = loc.startsWith("http") ? loc : "http://${hubIp}${loc}"
-    String configUrl = "http://${hubIp}/installedapp/configure/${clonerId}/main".toString()
-    def relPath = loc.replaceFirst(/^https?:\/\/[^\/]+/, '')
-    def parts = relPath.split(/\?/, 2)
-    def justPath = parts[0]
-    def query = [:]
-    if (parts.length > 1) {
-        parts[1].split('&').each { kv ->
-            def eq = kv.indexOf('=')
-            if (eq > 0) query[kv.substring(0, eq)] = kv.substring(eq + 1)
-        }
-    }
-    try {
-        hubInternalGet(justPath, query)
-    } catch (Exception followErr) {
-        throw new IllegalStateException("appCloner source-context render failed for source ${sourceAppId} (cloner ${clonerId}): ${followErr.message}. Without this step the cloner never learns its source app and subsequent clicks silently produce no rule.")
-    }
-    def seeded = _awaitHubState(8) {
-        _rmFetchStatusJson(clonerId).appState?.find { it?.name?.toString() == "id" }?.value?.toString() == sourceAppId.toString()
-    }
-    if (!seeded) {
-        throw new IllegalStateException("appCloner ${clonerId} did not open for source ${sourceAppId}: its app status never showed that app. Nothing was cloned, exported or imported; retry.")
-    }
-    try {
-        hubInternalGet("/installedapp/configure/json/${clonerId}/main", [:])
-    } catch (Exception primeErr) {
-        throw new IllegalStateException("appCloner configPage prime failed for cloner ${clonerId}: ${primeErr.message}. Without this step settings[ruleUpload] writes are silently dropped on the import path.")
-    }
-    return [clonerAppId: clonerId, referrer: sourceContextUrl, configUrl: configUrl]
+    return opened
 }
 private Map _appClonerSubmitForm(Integer clonerAppId, String currentPage, String formState, String referrer, String configUrl, Map extras = null) {
     def pageBreadcrumbs = currentPage == "main" ? "[]" : '["main"]'
@@ -20396,13 +20417,17 @@ private String _appClonerOrigLabel(settings) {
     def name = settings instanceof Map ? settings.origLabel : (settings instanceof List ? settings.find { it instanceof Map && it.name == 'origLabel' }?.value : null)
     return name ? name.toString() : null
 }
-private Integer _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl,
-                                           Integer parentAppId, Set<String> preIds, String sourceLabel, String hint) {
+private Map _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl, Integer parentAppId) {
+    Map progress = [:]
+    try { return _appClonerRunImport(clonerAppId, sourceAppId, newName, referrer, configUrl, parentAppId, progress) }
+    catch (Exception e) { return _appClonerFailed(e, progress.sent == true) }
+}
+private Map _appClonerRunImport(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl, Integer parentAppId, Map progress) {
     return { wrapped ->
         Integer hrefIdx = null
         _awaitHubState(16) { (hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")) != null }
         if (hrefIdx == null) {
-            throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
+            throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s): the App Cloner offers no copy or import for this app.")
         }
         _appClonerSubmitForm(clonerAppId, "main", "confirmation", referrer, configUrl, [
             ("_action_href_name|importRule|${hrefIdx}".toString()): "",
@@ -20433,50 +20458,42 @@ private Integer _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAp
             ("importNow.multiple".toString()): "false",
             ("settings[importNow]".toString()): ""
         ]
-        for (int attempt = 0; attempt < 2; attempt++) {
+        def clonerState = { name -> _rmFetchStatusJson(clonerAppId).appState?.find { it?.name == name }?.value }
+        boolean clicked = false
+        for (int attempt = 0; attempt < 2 && !clicked; attempt++) {
             def resp = hubInternalPostForm("/installedapp/btn", btnBody)
             if (resp?.status != null && resp.status >= 400) {
                 throw new IllegalStateException("appCloner importNow click failed: status=${resp.status}")
             }
-            _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
-            Integer newAppId = null
-            _awaitHubState(attempt == 0 ? 3 : 8) { (newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, hint)) != null }
-            if (newAppId != null) return newAppId
+            clicked = _awaitHubState(3) { clonerState("importNow") }
         }
-        return null
+        if (!clicked) throw new IllegalStateException("appCloner ${clonerAppId} did not take the importNow click.")
+        progress.sent = true
+        def refresh = _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
+        String reason = _appClonerPageText(_appClonerPage(refresh?.data))
+        List ids = (_awaitHubState(reason ? 1 : 8) { clonerState("imported") } ? clonerState("importedAppIds") : null) ?: []
+        def newAppId = ids.find { getAppByAppId(it as Long)?.parentAppId?.toString() == parentAppId.toString() }
+        if (newAppId != null) return [newAppId: newAppId as Integer]
+        List made = ids.findAll { (it as Integer) > clonerAppId }
+        Map failed = [success: false, newAppId: null]
+        if (made) {
+            return failed + [partial: true, importedAppIds: made,
+                error: "The hub created app(s) ${made.join(', ')}, but none of them under parent ${parentAppId}.".toString(),
+                note: "Each is enabled unless stagedDisabled lists it. Check them with hub_get_app_config and delete the ones you do not want with hub_delete_native_app before calling again, which would create more."]
+        }
+        return failed + [error: "The App Cloner created no app${reason ? ": ${reason}" : ', and its page gives no reason.'}".toString(),
+            note: "The hub reports no new app. Correct the cause, then call again."]
     }.call(null)
 }
-private Map _appClonerSnapshotChildren(Integer parentAppId) {
-    try {
-        def cfg = _rmFetchConfigJson(parentAppId)
-        if (!(cfg.childApps instanceof List)) {
-            throw new IllegalStateException("missing childApps list")
-        }
-        return [ids: cfg.childApps.collect { it?.id?.toString() }.findAll { it }]
-    } catch (Exception e) {
-        return [success: false, isError: true,
-                error: "Cannot read the child-app snapshot for parent ${parentAppId}: ${e.message}".toString(),
-                note: "Nothing was created. Restore access to the parent app and retry the clone/import."]
-    }
+private Map _appClonerPage(responseBody) {
+    try { return responseBody ? new groovy.json.JsonSlurper().parseText(responseBody.toString()).configPage as Map : null }
+    catch (Exception ignored) { return null }
 }
-private Integer _appClonerDiscoverNewChild(Integer parentAppId, Set<String> preCloneIds, String sourceLabel, String hint) {
-    if (parentAppId == null) return null
-    def afterCfg
-    try {
-        afterCfg = _rmFetchConfigJson(parentAppId)
-    } catch (Exception e) {
-        mcpLog("warn", "rm-native", "appCloner: parent ${parentAppId} fetch after commit failed: ${e.message}")
-        return null
-    }
-    def afterIds = ((afterCfg?.childApps ?: []) as List).collect { it?.id?.toString() }.findAll { it }
-    def added = afterIds.findAll { !preCloneIds.contains(it) }
-    if (added.isEmpty()) return null
-    if (added.size() == 1) return added[0] as Integer
-    def candidates = (afterCfg.childApps as List).findAll { added.contains(it?.id?.toString()) }
-    def hintMatches = hint ? candidates.findAll { (it.label?.toString() ?: "") == hint } : []
-    if (hintMatches.size() == 1) return hintMatches[0].id as Integer
-    mcpLog("warn", "rm-native", "appCloner: ambiguous new children ${added} for '${hint ?: sourceLabel}'; no app selected")
-    return null
+private String _appClonerPageText(Map page) {
+    return { wrapped ->
+        page?.sections?.collectMany { it.body ?: [] }?.findAll { it.element == "paragraph" }
+            ?.collect { stripAppConfigHtml(it.description) }?.findAll { it }?.join(" ")
+    }.call(null)
 }
 private boolean _appClonerCleanup(Integer clonerAppId) {
     if (clonerAppId == null) return false
@@ -20518,7 +20535,6 @@ def toolCloneNativeApp(args) {
     if (!sourceCfg?.app) {
         throw new IllegalArgumentException("Source app ${sourceAppId} not found or unreadable")
     }
-    def sourceLabel = sourceCfg.app.label?.toString()
     Integer parentAppId = null
     try {
         parentAppId = (sourceCfg.app.parentAppId != null) ? (sourceCfg.app.parentAppId.toString() as Integer) : null
@@ -20529,37 +20545,21 @@ def toolCloneNativeApp(args) {
         throw new IllegalArgumentException("Source app ${sourceAppId} has no numeric parentAppId. MCP cannot safely discover its clone; pass a child of the target parent app.")
     }
     _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
-    Map snapshot = _appClonerSnapshotChildren(parentAppId)
-    if (snapshot.isError == true) return snapshot
-    def preIds = snapshot.ids as Set
-    def initRes = _appClonerInit(sourceAppId)
+    def initRes = _appClonerInit(sourceAppId, "cloneRuleButton")
+    if (initRes.error) return initRes
     Integer clonerAppId = initRes.clonerAppId
     String referrer = initRes.referrer
     String configUrl = initRes.configUrl
     try {
         _appClonerClickClone(clonerAppId, referrer, configUrl)
-        Integer newAppId = _appClonerCommitImportRule(clonerAppId, sourceAppId, newName ?: _appClonerOrigLabel(sourceCfg.settings), referrer, configUrl,
-            parentAppId, preIds, sourceLabel, newName)
-        String note = newAppId
-            ? "Cloned source ${sourceAppId} -> new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
-            : "Clone fired but no new child appeared under parent ${parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
-        def result = [
-            success: newAppId != null,
-            sourceAppId: sourceAppId,
-            clonerAppId: clonerAppId,
-            newAppId: newAppId,
-            note: note
-        ]
-        if (newAppId == null) {
-            result.isError = true
-            result.error = note
-        }
-        if (args?.stageDisabled == true && newAppId != null) {
-            _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
-        } else if (args?.stageDisabled == true) {
-            _appClonerStagingDiscoveryMiss(result, "clone")
-        }
+        Map made = _appClonerCommitImportRule(clonerAppId, sourceAppId, newName ?: _appClonerOrigLabel(sourceCfg.settings), referrer, configUrl, parentAppId)
+        Integer newAppId = made.newAppId
+        String note = "Cloned source ${sourceAppId} -> new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
+        def result = [success: true, sourceAppId: sourceAppId, clonerAppId: clonerAppId, note: note] + made
+        if (args?.stageDisabled == true) _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
         return result
+    } catch (Exception e) {
+        return _appClonerFailed(e)
     } finally {
         _appClonerCleanup(clonerAppId)
     }
@@ -20569,6 +20569,7 @@ def toolExportNativeApp(args) {
     if (_srcRaw == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
     def sourceAppId = normalizeRuleId(_srcRaw)
     def saveAs = args?.saveAs?.toString()?.trim()
+    if (saveAs) _filesRequireRootName(saveAs, "hub_export_native_app")
     def sourceCfg
     try {
         sourceCfg = _rmFetchConfigJson(sourceAppId)
@@ -20580,7 +20581,9 @@ def toolExportNativeApp(args) {
         throw new IllegalArgumentException("Source app ${sourceAppId} not found or unreadable")
     }
     def sourceLabel = sourceCfg.app.label?.toString() ?: "app-${sourceAppId}"
-    def exported = _appClonerExportJson(sourceAppId)
+    Map exported
+    try { exported = _appClonerExportJson(sourceAppId) }
+    catch (Exception e) { return _appClonerFailed(e) }
     String jsonContent = exported.json
     Integer clonerAppId = exported.clonerAppId
     def result = [
@@ -20604,7 +20607,10 @@ def toolExportNativeApp(args) {
                 mcpLog("warn", "rm-native", "hub_export_native_app: location.hub.localIP unavailable; savedUrl omitted from result")
             }
         } catch (Exception fileErr) {
-            result.saveError = fileErr.message
+            result.success = false
+            result.partial = true
+            result.error = "The export worked, but saving it as '${saveAs}' failed: ${fileErr.message}".toString()
+            result.note = "The export is in jsonContent. Call again with another saveAs name (.json or .txt), or save jsonContent with hub_write_file."
             mcpLog("warn", "rm-native", "hub_export_native_app: saveAs '${saveAs}' upload failed: ${fileErr.message}")
         }
     }
@@ -20612,6 +20618,7 @@ def toolExportNativeApp(args) {
 }
 Map _appClonerExportJson(Integer sourceAppId) {
     def initRes = _appClonerInit(sourceAppId)
+    if (initRes.error) throw new IllegalStateException(initRes.error.toString())
     Integer clonerAppId = initRes.clonerAppId
     String referrer = initRes.referrer
     String configUrl = initRes.configUrl
@@ -20622,14 +20629,14 @@ Map _appClonerExportJson(Integer sourceAppId) {
             ("settings[exportRuleButton]".toString()): "clicked",
             ("exportRuleButton.type".toString()): "button"
         ]
-        hubInternalPostForm("/installedapp/btn", btnBody)
         def refreshResp = null
         String jsonContent = null
         Map fileName = null
         _awaitHubState(4) {
+            hubInternalPostForm("/installedapp/btn", btnBody)
             refreshResp = _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
             jsonContent = _appClonerExtractJsonFromResponse(refreshResp?.data)
-            fileName = jsonContent ? null : _appClonerPageInput(refreshResp?.data, "fileName")
+            fileName = jsonContent ? null : _appClonerPageInput(_appClonerPage(refreshResp?.data), "fileName")
             jsonContent || fileName
         }
         if (fileName) {
@@ -20650,12 +20657,8 @@ Map _appClonerExportJson(Integer sourceAppId) {
         _appClonerCleanup(clonerAppId)
     }
 }
-private Map _appClonerPageInput(responseBody, String name) {
-    def page
-    try { page = responseBody ? new groovy.json.JsonSlurper().parseText(responseBody.toString()) : null } catch (Exception ignored) { return null }
-    def sections = page instanceof Map ? page.configPage?.sections : null
-    if (!(sections instanceof List)) return null
-    return sections.findResult { section -> section instanceof Map && section.input instanceof List ? section.input.find { it instanceof Map && it.name == name } : null } as Map
+private Map _appClonerPageInput(Map page, String name) {
+    return page?.sections?.findResult { section -> section.input?.find { it.name == name } } as Map
 }
 private String _appClonerExtractJsonFromResponse(String responseBody) {
     if (!responseBody || !(responseBody instanceof String)) return null
@@ -20728,16 +20731,14 @@ def toolImportNativeApp(args) {
     try {
         parentAppId = (parentHintCfg.app.parentAppId != null) ? (parentHintCfg.app.parentAppId.toString() as Integer) : null
     } catch (NumberFormatException nfe) {
-        mcpLog("warn", "rm-native", "hub_import_native_app: parentHintAppId ${parentHintAppId} parentAppId not numeric: ${parentHintCfg.app.parentAppId}; new-child discovery will be skipped")
+        mcpLog("warn", "rm-native", "hub_import_native_app: parentHintAppId ${parentHintAppId} parentAppId not numeric: ${parentHintCfg.app.parentAppId}")
     }
     if (parentAppId == null) {
         throw new IllegalArgumentException("parentHintAppId ${parentHintAppId} has no numeric parentAppId — pass a hint that's a child of the target parent app (e.g. an existing RM rule for an RM import).")
     }
     _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
-    Map snapshot = _appClonerSnapshotChildren(parentAppId)
-    if (snapshot.isError == true) return snapshot
-    def preIds = snapshot.ids as Set
     def initRes = _appClonerInit(parentHintAppId)
+    if (initRes.error) return initRes
     Integer clonerAppId = initRes.clonerAppId
     try {
         String referrer = initRes.configUrl
@@ -20746,35 +20747,21 @@ def toolImportNativeApp(args) {
             ("settings[ruleUpload]".toString()): jsonContent
         ])
         String origLabel = _appClonerOrigLabel(parsed.appData?.get(originalSourceId.toString())?.appSettings)
-        Integer newAppId = _appClonerCommitImportRule(clonerAppId, originalSourceId, newName ?: origLabel, referrer, configUrl,
-            parentAppId, preIds, originalLabel, newName)
-        String note = newAppId
-            ? "Imported '${origLabel ?: originalLabel ?: 'app'}' as new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
-            : "Import fired but no new child appeared under parent ${parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
-        def result = [
-            success: newAppId != null,
-            clonerAppId: clonerAppId,
-            newAppId: newAppId,
-            originalSourceId: originalSourceId,
-            originalLabel: originalLabel,
-            contentLength: jsonContent.length(),
-            note: note
-        ]
-        if (newAppId == null) {
-            result.isError = true
-            result.error = note
-        }
-        if (args?.stageDisabled == true && newAppId != null) {
-            _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
-        } else if (args?.stageDisabled == true) {
-            _appClonerStagingDiscoveryMiss(result, "import")
-        }
+        Map made = _appClonerCommitImportRule(clonerAppId, originalSourceId, newName ?: origLabel, referrer, configUrl, parentAppId)
+        Integer newAppId = made.newAppId
+        String note = "Imported '${origLabel ?: originalLabel ?: 'app'}' as new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
+        def result = [success: true, clonerAppId: clonerAppId, originalSourceId: originalSourceId, originalLabel: originalLabel,
+                      contentLength: jsonContent.length(), note: note] + made
+        if (args?.stageDisabled == true) _appClonerApplyStageDisabled(result, newAppId, args?.__reqT0 as Long)
         return result
+    } catch (Exception e) {
+        return _appClonerFailed(e)
     } finally {
         _appClonerCleanup(clonerAppId)
     }
 }
-private Map _appClonerStagePlan(Integer newAppId) {
+private Map _appClonerStagePlan(Integer newAppId, listed = null) {
+    if (newAppId == null) return [targets: listed ?: [], failures: []]
     List failures = []
     List targets = []
     try {
@@ -20841,34 +20828,34 @@ private Map _appClonerDisableTargets(List targets, Long reqT0, List staged, List
     return [staged: staged.unique(), failures: failures, remaining: stageRemaining]
 }
 private void _appClonerFinishStaging(Map result, Integer newAppId, Map outcome) {
-    List staged = outcome.staged
-    List failures = outcome.failures
-    List stageRemaining = outcome.remaining
-    result.stagedDisabled = staged
-    if (failures || stageRemaining) {
+    ({ wrapped ->
+        List staged = outcome.staged
+        List failures = outcome.failures
+        List stageRemaining = outcome.remaining
+        result.stagedDisabled = staged
         if (failures) result.stageFailures = failures
         if (stageRemaining) result.stageRemaining = stageRemaining
-        result.partial = true
-        result.success = false
-        result.isError = true
-        def newAppItselfFailed = failures.any { it.kind == "disable" && it.appId == newAppId }
-        def remainderText = stageRemaining ? "Response budget ran out before ${stageRemaining.size()} app(s) were disabled (${stageRemaining.join(', ')}). " : ""
-        result.error = "stageDisabled did NOT fully land: ${failures.size()} failure(s)${stageRemaining ? " + ${stageRemaining.size()} not yet attempted" : ""} -- see stageFailures/stageRemaining. ${newAppItselfFailed ? "The NEW APP ITSELF (${newAppId}) is still ENABLED and live. " : ""}${remainderText}The clone/import DID commit (newAppId=${newAppId}) -- do NOT re-issue this call (that would create a duplicate app); disable the listed apps via hub_set_app_disabled(appId=<id>, disabled=true) instead."
-        result.note = "${result.note} STAGING ${stageRemaining ? 'INCOMPLETE' : 'FAILED'} -- see error/stageFailures."
-    } else {
-        result.note = "${result.note} Staged inactive: ${staged.size()} app(s) disabled (the new app${staged.size() > 1 ? ' + descendants' : ''}); re-enable with hub_set_app_disabled(disabled=false)."
-    }
+        if (newAppId == null) {
+            List live = failures*.appId + stageRemaining
+            result.error = "${result.error} stageDisabled: ${live ? "app(s) ${live.join(', ')} are still ENABLED; disable them with hub_set_app_disabled(disabled=true)" : 'all of them are disabled'}.".toString()
+        } else if (failures || stageRemaining) {
+            result.partial = true
+            result.success = false
+            result.isError = true
+            def newAppItselfFailed = failures.any { it.kind == "disable" && it.appId == newAppId }
+            def remainderText = stageRemaining ? "Response budget ran out before ${stageRemaining.size()} app(s) were disabled (${stageRemaining.join(', ')}). " : ""
+            result.error = "stageDisabled did NOT fully land: ${failures.size()} failure(s)${stageRemaining ? " + ${stageRemaining.size()} not yet attempted" : ""} -- see stageFailures/stageRemaining. ${newAppItselfFailed ? "The NEW APP ITSELF (${newAppId}) is still ENABLED and live. " : ""}${remainderText}The clone/import DID commit (newAppId=${newAppId}) -- do NOT re-issue this call (that would create a duplicate app); disable the listed apps via hub_set_app_disabled(appId=<id>, disabled=true) instead."
+            result.note = "${result.note} STAGING ${stageRemaining ? 'INCOMPLETE' : 'FAILED'} -- see error/stageFailures."
+        } else {
+            result.note = "${result.note} Staged inactive: ${staged.size()} app(s) disabled (the new app${staged.size() > 1 ? ' + descendants' : ''}); re-enable with hub_set_app_disabled(disabled=false)."
+        }
+    }).call(null)
 }
 private void _appClonerApplyStageDisabled(Map result, Integer newAppId, Long reqT0 = null) {
-    Map plan = _appClonerStagePlan(newAppId)
+    Map plan = _appClonerStagePlan(newAppId, result.importedAppIds)
+    if (!plan.targets) return
     Map outcome = _appClonerDisableTargets(plan.targets as List, reqT0, [], plan.failures as List)
     _appClonerFinishStaging(result, newAppId, outcome)
-}
-private void _appClonerStagingDiscoveryMiss(Map result, String operationLabel) {
-    result.stagedDisabled = []
-    result.success = false
-    result.isError = true
-    result.error = "${result.error ?: ''} stageDisabled was requested but could NOT run: no newAppId was discovered. If the ${operationLabel} did land, it is ENABLED and live -- find it via hub_list_apps (scope='instances') and disable it with hub_set_app_disabled. Do NOT re-issue creation: it may already have committed.".toString().trim()
 }
 private Map _appClonerCappedStaging(Map cp) {
     Map result = (cp.baseResult instanceof Map) ? ([:] + cp.baseResult) : [:]
@@ -20970,9 +20957,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     if (hint == null) {
         try {
             def parentId = _discoverParentAppId(snapshot?.appType ?: "rule_machine")
-            def kids = _appClonerSnapshotChildren(parentId)
-            if (kids?.isError) throw new IllegalStateException(kids.error?.toString())
-            hint = (kids?.ids ?: []).collect { it.toString() }.find { it.isInteger() }?.toInteger()
+            hint = _rmFetchConfigJson(parentId as Integer).childApps.find()?.id as Integer
             if (hint == null) {
                 _requireUnprotectedAppMutation(parentId, "restore a child app under")
                 String seedType = (_appTypeRegistry()[snapshot?.appType ?: "rule_machine"]?.appName ?: "Rule-5.1").toString()
@@ -21005,15 +20990,15 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     Integer newId = imp?.newAppId as Integer
     if (newId == null) {
         def out = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName]
-        if (imp?.clonerAppId == null) {
-            out.error = "The App Cloner import of the backup could not start: ${imp?.error ?: imp?.note}".toString()
+        if (imp?.clonerAppId != -1 && !imp?.importedAppIds && !imp?.outcomeUnknown) {
+            out.error = "The App Cloner import of the backup did not complete: ${imp?.error ?: imp?.note}".toString()
             out.note = (exists ? "Nothing was created or deleted. Retry, or pass preserveRuleId:true to restore rule ${savedId} in place by settings replay." :
                 "Nothing was created. Retry the restore.").toString()
             return out
         }
         out.partial = true
         out.error = "The App Cloner import of the backup ran, but its new app could not be identified: ${imp?.error ?: imp?.note}".toString()
-        out.note = ("A copy labelled '${label}' may now exist under Rule Machine, enabled. Find it with hub_list_apps(scope='instances') and disable or delete it before anything else. " +
+        out.note = ("A copy labelled '${label}' may now exist and be enabled. Find it with hub_list_apps(scope='instances') and disable or delete it before anything else. " +
             (exists ? "Rule ${savedId} was NOT deleted. " : "") + "Do not retry the restore until you have checked.").toString()
         return out
     }
@@ -21807,7 +21792,6 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
             sourceCfg = null
         }
         if (!sourceCfg?.app) throw new IllegalArgumentException("Source app ${sourceAppId} not found or unreadable")
-        String sourceLabel = sourceCfg.app.label?.toString()
         Integer parentAppId = null
         try {
             parentAppId = sourceCfg.app.parentAppId != null ? sourceCfg.app.parentAppId.toString() as Integer : null
@@ -21818,14 +21802,12 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
             throw new IllegalArgumentException("Source app ${sourceAppId} has no numeric parentAppId. MCP cannot safely discover its clone; pass a child of the target parent app.")
         }
         _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
-        Map snapshot = _appClonerSnapshotChildren(parentAppId)
-        if (snapshot.isError == true) return snapshot
-        def preIds = snapshot.ids
-        def initRes = _appClonerInit(sourceAppId)
+        def initRes = _appClonerInit(sourceAppId, "cloneRuleButton")
+        if (initRes.error) return initRes
         cp = [phase: "clone_clicks", clonerAppId: initRes.clonerAppId,
               referrer: initRes.referrer, configUrl: initRes.configUrl,
-              sourceAppId: sourceAppId, sourceLabel: sourceLabel, origLabel: _appClonerOrigLabel(sourceCfg.settings),
-              parentAppId: parentAppId, preIds: preIds, newName: newName,
+              sourceAppId: sourceAppId, origLabel: _appClonerOrigLabel(sourceCfg.settings),
+              parentAppId: parentAppId, newName: newName,
               stageDisabled: args?.stageDisabled == true]
         return _mrtrControl("clone_native_app", cp)
     }
@@ -21838,26 +21820,17 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
             return _mrtrControl("clone_native_app", cp)
         }
         if (cp.phase == "clone_commit") {
-            Integer newAppId = _appClonerCommitImportRule(clonerAppId, cp.sourceAppId as Integer,
+            Map made = _appClonerCommitImportRule(clonerAppId, cp.sourceAppId as Integer,
                 cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString(),
-                cp.parentAppId as Integer, (cp.preIds ?: []) as Set, cp.sourceLabel?.toString(), cp.newName?.toString())
-            String note = newAppId
-                ? "Cloned source ${cp.sourceAppId} -> new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
-                : "Clone fired but no new child appeared under parent ${cp.parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
-            def baseResult = [success: newAppId != null, sourceAppId: cp.sourceAppId,
-                              clonerAppId: clonerAppId, newAppId: newAppId, note: note]
-            if (newAppId == null) {
-                baseResult.isError = true
-                baseResult.error = note
-                if (cp.stageDisabled == true) _appClonerStagingDiscoveryMiss(baseResult, "clone")
+                cp.parentAppId as Integer)
+            Integer newAppId = made.newAppId
+            String note = "Cloned source ${cp.sourceAppId} -> new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
+            def baseResult = [success: true, sourceAppId: cp.sourceAppId, clonerAppId: clonerAppId, note: note] + made
+            Map stagePlan = cp.stageDisabled == true ? _appClonerStagePlan(newAppId, made.importedAppIds) : null
+            if (!stagePlan?.targets) {
                 _appClonerCleanup(clonerAppId)
                 return baseResult
             }
-            if (cp.stageDisabled != true) {
-                _appClonerCleanup(clonerAppId)
-                return baseResult
-            }
-            def stagePlan = _appClonerStagePlan(newAppId)
             cp.phase = "stage_disable"
             cp.newAppId = newAppId
             cp.stageTargets = stagePlan.targets
@@ -21869,8 +21842,9 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
         if (cp.phase == "stage_disable") return _mrtrAppClonerStageSlice(cp, "clone")
         throw new IllegalStateException("Unknown clone continuation phase '${cp.phase}'")
     } catch (Exception e) {
-        try { _appClonerCleanup(clonerAppId) } catch (Exception ignored) { }
-        throw e
+        _appClonerCleanup(clonerAppId)
+        if (e instanceof IllegalArgumentException) throw e
+        return _appClonerFailed(e)
     }
 }
 private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
@@ -21916,10 +21890,8 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
             throw new IllegalArgumentException("parentHintAppId ${parentHintAppId} has no numeric parentAppId — pass a child of the target parent app")
         }
         _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
-        Map snapshot = _appClonerSnapshotChildren(parentAppId)
-        if (snapshot.isError == true) return snapshot
-        def preIds = snapshot.ids
         def initRes = _appClonerInit(parentHintAppId)
+        if (initRes.error) return initRes
         Integer clonerAppId = initRes.clonerAppId as Integer
         try {
             String configUrl = initRes.configUrl?.toString()
@@ -21927,43 +21899,33 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
                 [("settings[ruleUpload]".toString()): jsonContent])
             cp = [phase: "import_commit", clonerAppId: clonerAppId,
                   referrer: configUrl, configUrl: configUrl,
-                  parentAppId: parentAppId, preIds: preIds,
+                  parentAppId: parentAppId,
                   originalSourceId: originalSourceId, originalLabel: originalLabel,
                   origLabel: _appClonerOrigLabel(parsed.appData?.get(originalSourceId.toString())?.appSettings),
                   contentLength: jsonContent.length(), newName: newName,
                   stageDisabled: args?.stageDisabled == true]
             return _mrtrControl("import_native_app", cp)
         } catch (Exception e) {
-            try { _appClonerCleanup(clonerAppId) } catch (Exception ignored) { }
-            throw e
+            _appClonerCleanup(clonerAppId)
+            return _appClonerFailed(e)
         }
     }
     Integer clonerAppId = cp.clonerAppId as Integer
     try {
         if (cp.phase != "stage_disable") _requireUnprotectedAppMutation(cp.parentAppId, "clone or import a child app under")
         if (cp.phase == "import_commit") {
-            Integer newAppId = _appClonerCommitImportRule(clonerAppId, cp.originalSourceId as Integer,
+            Map made = _appClonerCommitImportRule(clonerAppId, cp.originalSourceId as Integer,
                 cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString(),
-                cp.parentAppId as Integer, (cp.preIds ?: []) as Set, cp.originalLabel?.toString(), cp.newName?.toString())
-            String note = newAppId
-                ? "Imported '${cp.origLabel ?: cp.originalLabel ?: 'app'}' as new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
-                : "Import fired but no new child appeared under parent ${cp.parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
-            def baseResult = [success: newAppId != null, clonerAppId: clonerAppId,
-                              newAppId: newAppId, originalSourceId: cp.originalSourceId,
-                              originalLabel: cp.originalLabel, contentLength: cp.contentLength,
-                              note: note]
-            if (newAppId == null) {
-                baseResult.isError = true
-                baseResult.error = note
-                if (cp.stageDisabled == true) _appClonerStagingDiscoveryMiss(baseResult, "import")
+                cp.parentAppId as Integer)
+            Integer newAppId = made.newAppId
+            String note = "Imported '${cp.origLabel ?: cp.originalLabel ?: 'app'}' as new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
+            def baseResult = [success: true, clonerAppId: clonerAppId, originalSourceId: cp.originalSourceId,
+                              originalLabel: cp.originalLabel, contentLength: cp.contentLength, note: note] + made
+            Map stagePlan = cp.stageDisabled == true ? _appClonerStagePlan(newAppId, made.importedAppIds) : null
+            if (!stagePlan?.targets) {
                 _appClonerCleanup(clonerAppId)
                 return baseResult
             }
-            if (cp.stageDisabled != true) {
-                _appClonerCleanup(clonerAppId)
-                return baseResult
-            }
-            def stagePlan = _appClonerStagePlan(newAppId)
             cp.phase = "stage_disable"
             cp.newAppId = newAppId
             cp.stageTargets = stagePlan.targets
@@ -21975,8 +21937,9 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
         if (cp.phase == "stage_disable") return _mrtrAppClonerStageSlice(cp, "import")
         throw new IllegalStateException("Unknown import continuation phase '${cp.phase}'")
     } catch (Exception e) {
-        try { _appClonerCleanup(clonerAppId) } catch (Exception ignored) { }
-        throw e
+        _appClonerCleanup(clonerAppId)
+        if (e instanceof IllegalArgumentException) throw e
+        return _appClonerFailed(e)
     }
 }
 private Map _mrtrAppClonerStageSlice(Map cp, String operationLabel) {
@@ -23537,8 +23500,8 @@ private Map _rmDecodeRuleExport(Integer ruleId, Object raw) {
     _rmNativeSettingPlan(data.appSettings)
     payload
 }
-Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, activePage = null) {
-    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage)
+Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, pageOrName = null) {
+    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, pageOrName)
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
@@ -23616,11 +23579,11 @@ private Map _rmBuildNativeEditSnapshot(Integer ruleId, String reason, String cap
     if (redacted) snapshot.redactedSettings = redacted.toList().sort()
     [snapshot: snapshot]
 }
-private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, activePage = null) {
+private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, pageOrName = null) {
     def config
     def status
     try {
-        config = activePage instanceof Map ? activePage : _rmFetchConfigJson(ruleId, activePage as String)
+        config = pageOrName instanceof Map ? pageOrName : _rmFetchConfigJson(ruleId, pageOrName as String)
     } catch (Exception e) {
         def vrbFallback = null
         try { vrbFallback = _vrbFetchGraph(ruleId) } catch (Exception ignored) { }
@@ -37498,7 +37461,7 @@ Native CRUD (also requires the Write master):
 - **hub_export_native_app** — the appCloner's export JSON (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
 - **hub_import_native_app** — creates the app from that JSON under the parent of `parentHintAppId`; the import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
 
-- Clone and import read the parent's child apps first: if that read fails nothing is created and the call can be retried, and an ambiguous new child is never guessed at. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
+- A clone or import returns newAppId only for an app under the expected parent. The hub places a copy by its app type, so an import can land elsewhere: the result is then success:false with importedAppIds, and stageDisabled still disables those apps. outcomeUnknown:true means an app may exist: look for it before calling again. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
 - **hub_get_rule** — read-only: one rule's health, document and local variables; see hub_get_rule below.
 
 hub_get_app_config remains available for native configuration diagnostics; with includeStatus=true it also returns any app's appState, eventSubscriptions and scheduledJobs.
