@@ -3377,12 +3377,13 @@ def _tool_error(payload):
 
 
 class _BundleHub:
-    """A fake hub for test_delete_bundle: an install adds a bundle listing one app id, a delete
-    removes both."""
+    """A fake hub for test_delete_bundle: installs add a bundle listing one app id, deletes
+    follow the server's contract (deleteCode refuses a bundle that lists deleted code)."""
 
-    def __init__(self, report_id=True, keeps_app=False):
+    def __init__(self, report_id=True, keeps_app=False, refuses_missing_code=True):
         self.report_id = report_id
         self.keeps_app = keeps_app
+        self.refuses_missing_code = refuses_missing_code
         self.bundles = {}
         self.app_codes = set()
         self.installs = 0
@@ -3414,12 +3415,22 @@ class _BundleHub:
         if tool == "hub_delete_bundle" and args.get("bundleId") == "2147483646":
             raise _tool_error({"success": False, "error": "No bundle with id 2147483646",
                                "note": "Nothing was deleted. See hub_get_tool_guide(section='bundles')."})
+        if tool == "hub_delete_bundle" and args.get("deleteCode"):
+            gone = [a for a in self.bundles[args["bundleId"]]["codeIds"]["apps"] if a not in self.app_codes]
+            if gone and self.refuses_missing_code:
+                raise _tool_error({"success": False, "error": f"lists code that is no longer in Code: app {gone[0]}",
+                                   "missingCode": [{"type": "app", "id": gone[0]}], "note": "Nothing was deleted."})
+            if gone:
+                return {"success": True, "bundleId": args["bundleId"], "codeDeleted": []}
         if tool == "hub_delete_bundle":
             raise AssertionError("a bundle delete that goes through must use the logical write helper")
         raise AssertionError(f"unexpected direct call: {name} {arguments}")
 
     def write_once(self, gateway, tool, args, label):
         self.write_calls.append((tool, dict(args)))
+        if tool == "hub_delete_item":
+            self.app_codes.discard(args["itemId"])
+            return {"success": True}
         assert tool == "hub_delete_bundle", tool
         bundle = self.bundles.pop(args["bundleId"])
         deleted = []
@@ -3449,8 +3460,20 @@ def test_delete_bundle_uses_logical_write_helper(monkeypatch):
 
     et.TestRunner.test_delete_bundle(hub.runner())
 
-    assert hub.write_calls == [("hub_delete_bundle", {"bundleId": "1", "deleteCode": True, "confirm": True})]
-    assert hub.installs == 1 and not hub.bundles and not hub.app_codes
+    assert hub.write_calls == [
+        ("hub_delete_bundle", {"bundleId": "1", "deleteCode": True, "confirm": True}),
+        ("hub_delete_item", {"type": "app", "itemId": "102", "confirm": True}),
+        ("hub_delete_bundle", {"bundleId": "2", "confirm": True}),
+    ]
+    assert not hub.bundles and not hub.app_codes
+
+
+def test_delete_bundle_fails_when_a_bundle_listing_deleted_code_is_not_refused(monkeypatch):
+    _bundle_env(monkeypatch)
+    hub = _BundleHub(refuses_missing_code=False)
+
+    with pytest.raises(AssertionError, match="hub_manage_code: expected an isError failure result"):
+        et.TestRunner.test_delete_bundle(hub.runner())
 
 
 def test_install_bundle_unfetchable_zip_expects_the_hubs_reason(monkeypatch):
