@@ -949,6 +949,22 @@ class ToolWaitForComparatorSpec extends ToolSpecBase {
         fired == []
     }
 
+    def "a stableForMs too large for an int is refused before the command fires, not wrapped to a negative hold"() {
+        given:
+        def device = new TestDevice(id: 505, label: 'Cmd NoFire 6')
+        device.supportedAttributes = [[name: 'switch']]
+        device.supportedCommands = [[name: 'on']]
+        nativePollDevice(device)
+
+        when:
+        script.toolSendCommand('505', 'on', null, [attribute: 'switch', expectedValue: 'on', stableForMs: 3000000000L])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('waitFor.stableForMs must be a number between 0 and 30000 (got: 3000000000 (number))')
+        nativeCommandCalls == []
+    }
+
     def "waitFor explicit null stableForMs -> IAE naming stableForMs before command fires"() {
         given:
         def fired = nativeCommandCalls
