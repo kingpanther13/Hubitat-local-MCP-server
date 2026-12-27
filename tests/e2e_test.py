@@ -4095,7 +4095,7 @@ def updated() {}
 
     @test("native_apps")
     def test_set_native_app_config_room_occupancy(self) -> None:
-        """Room Occupancy Lighting on a throwaway room: a mistyped key that leaves it off, on, one setting, the refusals, off, restored, disabled."""
+        """Room Occupancy Lighting on a throwaway room: a mistyped key that leaves it off, on, one setting, the refusals, off, failed restores, restored, disabled."""
         parent_type = "Room Occupancy Lighting Parent"
         name = f"{PREFIX}RoomOccupancy"
         for stale in self.client.call_tool("hub_list_rooms").get("rooms", []):
@@ -4140,6 +4140,30 @@ def updated() {}
             assert not self._app_still_present(app_id), f"app {app_id} outlived turning the room off"
             backup_key = (off.get("backup") or {}).get("backupKey")
             assert backup_key, f"the room's app was deleted without a backup: {off}"
+            # An edited backup: a setting the hub no longer has, then one it does not store, saved while the app was disabled.
+            file_name = off["backup"]["fileName"]
+            original = self._rm_read_file(file_name)
+
+            def restore_edited(change: dict) -> dict:
+                edited = json.loads(original)
+                edited["roomConfig"].update(change)
+                edited["configJson"]["app"]["disabled"] = True
+                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(edited), "confirm": True}).get("success") is True
+                failed = self._rm_restore(backup_key, refused=True)
+                assert "repeat hub_restore_backup" in failed["note"] and "operation:'config'" in failed["note"], failed
+                return failed
+
+            unknown = restore_edited({"bogus": 1})
+            assert "Unknown config key: bogus" in unknown["error"] and "was turned off again in room" in unknown["error"], unknown
+            assert not unknown.get("ruleId"), unknown
+            partly = restore_edited({"offDelayMinutes": "abc"})
+            assert partly.get("partial") is True and partly.get("configNotLanded") == ["offDelayMinutes"], partly
+            assert "did not disable the room's app" in partly["note"], partly
+            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(partly["ruleId"]))
+            assert not row.get("disabled"), f"a disabled app would refuse the repeat the note advises: {row}"
+            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True}).get("success") is True
+            assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
+
             back = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {"scope": "source", "backupKey": backup_key, "confirm": True}})
             assert back.get("success") is True and back["config"].get("enabled") is True, f"the room did not come back: {back}"
             assert back["config"].get("offDelayMinutes") == wanted and back.get("ruleId") == back["config"].get("appId"), back

@@ -3091,7 +3091,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         back.success == false
         back.error.contains('Unknown config key: bogus')
-        back.note.contains("a saved setting no longer exists, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')")
+        back.note.contains("a saved setting no longer exists, or the hub does not accept a saved value, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')")
         hub.config == [:]
     }
 

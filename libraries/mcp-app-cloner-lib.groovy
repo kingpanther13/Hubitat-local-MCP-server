@@ -1185,7 +1185,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         _requireUnprotectedAppMutation(savedId, "restore settings for")
         if (snapshot.roomConfig instanceof Map) {
             // Turns the room's app on again when it is off, and sends the saved settings. A disabled app's config says enabled:false.
-            String rest = "If the room, a saved device or a saved setting no longer exists, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
+            String rest = "If the room, a saved device or a saved setting no longer exists, or the hub does not accept a saved value, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
             Map back
             try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true]) }
             catch (IllegalArgumentException refused) {
