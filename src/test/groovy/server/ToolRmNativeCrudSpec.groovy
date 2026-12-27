@@ -980,6 +980,27 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         backupIndex[first.backupKey].type == 'rm-rule' && backupIndex[first.backupKey].ruleId == 504
     }
 
+    @spock.lang.Unroll
+    def "a baseline taken during a restore keeps the backup being restored in full storage (baseline reused: #reused, named: #key)"() {
+        given:
+        def (clock, files, deleted) = editBackupRule504("keep", false)
+        if (reused) {
+            script._rmBackupBeforeEdit(504, "pre-native-form")
+            clock[0] += 1000L
+        }
+        backupIndex["rm-rule_9_source"] = [type: "rm-rule", id: 9, ruleId: 9, fileName: "source.json", timestamp: 1L, sizeBytes: 10L * 1024 * 1024]
+
+        when:
+        def backup = script._rmBackupBeforeEdit(504, "pre-native-create", null, key)
+
+        then:
+        backup.baselineReused == reused
+        backupIndex.containsKey("rm-rule_9_source") == (key != null)
+
+        where:
+        [reused, key] << [[false, true], ["rm-rule_9_source", null]].combinations()
+    }
+
     def "a reused baseline refuses a rule that no longer exists, without rendering its page"() {
         given:
         def (clock, files, deleted) = editBackupRule504("gone", false)

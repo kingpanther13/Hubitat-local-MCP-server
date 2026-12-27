@@ -1429,12 +1429,13 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
 // and state then replay onto the new rule.
 // Making the rule and replaying onto it are called from here, not from a closure: both run the app's own code in this
 // thread, and a deeper start overflows its stack on the first call after an update.
-private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName) {
+// backupKey: the backup being restored, which the backups taken on the way must not push out of storage.
+private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName, String backupKey) {
     Map plan = _rmButtonRulePlan(snapshot, savedId)
-    Map made = _naCreateButtonRule(plan.create)
+    Map made = _naCreateButtonRule(plan.create + [protectedBackupKey: backupKey])
     Map restored = null
     if (made.success == true) {
-        try { restored = _rmRestoreNativeEdit(plan.replayOnto.call(made.appId), null) }
+        try { restored = _rmRestoreNativeEdit(plan.replayOnto.call(made.appId), backupKey) }
         catch (Exception e) { restored = [success: false, error: e.message ?: e.toString()] }
     }
     return _rmButtonRuleResult(plan.create.controllerId, made, restored) + [type: 'rm-rule', originalRuleId: savedId, backupFile: fileName]

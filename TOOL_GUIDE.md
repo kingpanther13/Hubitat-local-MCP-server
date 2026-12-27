@@ -1155,7 +1155,6 @@ Native CRUD (also requires the Write master):
 - **hub_export_native_app** — the appCloner's export JSON (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
 - **hub_import_native_app** — creates the app from that JSON under the parent of `parentHintAppId`; the import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
 
-- A clone or import returns newAppId only for an app under the expected parent. The hub places a copy by its app type, so an import can land elsewhere: the result is then success:false with importedAppIds, and stageDisabled still disables those apps. outcomeUnknown:true means an app may exist: look for it before calling again. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
 - **hub_get_rule** — read-only: one rule's health, document and local variables; see hub_get_rule below.
 
 hub_get_app_config remains available for native configuration diagnostics; with includeStatus=true it also returns any app's appState, eventSubscriptions and scheduledJobs.
@@ -1260,6 +1259,8 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
 - Without `newName` the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.
+- `outcomeUnknown: true` means a new app may exist: look for it before calling again.
+- When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
 
 ### hub_export_native_app
 
@@ -1276,7 +1277,8 @@ Hubitat exports and clones no Button Rule on its own: use its Button Controller,
 
 - Pair with hub_export_native_app for backup/restore workflows.
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
-- `parentHintAppId` seeds the cloner instance from an existing rule under the target parent (e.g. another RM rule for an RM import). It has no semantic effect on the imported rule beyond placing it under the same parent.
+- `parentHintAppId` is an existing app under the parent you expect (e.g. another RM rule for an RM import). The hub places the copy by its app type, not by this hint: one that lands under another parent returns `success: false` with `importedAppIds`, and `stageDisabled` still disables those apps.
+- `outcomeUnknown` and a staging limit read as for hub_clone_native_app above.
 - Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 
 ## Visual Rules reference (`hub_get_visual_rule` / `hub_set_visual_rule`)

@@ -696,31 +696,6 @@ class WatchdogV31ManualSpec extends WatchdogSpec {
         deleteClicks.sort() == ["BAT_E2E_v1", "BAT_E2E_v2"]
     }
 
-    def "a purge for the Basic Rule- prefix deletes only Basic Rules the hub lists under their type name"() {
-        given: "rows as /hub2/appsList gives them: an unlabelled Basic Rule carries its type as its name"
-        def appsJson = groovy.json.JsonOutput.toJson([apps: [
-            [data: [id: 4, name: "Basic Rules", type: "Basic Rules"], children: [
-                [data: [id: 51981, name: "Basic Rule-1.0", type: "Basic Rule-1.0"], children: []],
-                [data: [id: 51990, name: "Porch light at dusk", type: "Basic Rule-1.0"], children: []]]],
-            [data: [id: 100, name: "BAT_E2E_Rule1", type: "Rule-5.1"], children: []],
-        ]])
-        def forced = []
-        script.metaClass.hubGet = { String path, Map q -> path == "/hub2/appsList" ? appsJson : "" }
-        script.metaClass.hubGetStatus = { String path, Map q ->
-            if (path.startsWith("/installedapp/forcedelete/")) { forced << path; [status: 302, location: "/installedapp/list", data: null] }
-            else { [status: 404, location: null, data: null] }
-        }
-        script.metaClass.getAllGlobalVars = { -> [BAT_E2E_v1: [type: "string"]] }
-
-        when:
-        def r = script.adminPurgeE2eArtifacts([confirm: true, prefix: "Basic Rule-"])
-
-        then: "the parent, the labelled rule and the BAT_E2E_ rule stay"
-        r.success == true
-        forced == ["/installedapp/forcedelete/51981/quiet"]
-        r.variablesDeletedCount == 0
-    }
-
     def "adminPurgeE2eArtifacts requires confirm (never deletes without it)"() {
         when:
         script.adminPurgeE2eArtifacts([:])

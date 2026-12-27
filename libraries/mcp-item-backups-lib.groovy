@@ -421,7 +421,7 @@ private Map _toolRestoreSourceBackup(args) {
     if (ruleSnapshot != null) {
         try {
             Map restored = _rmRestoreFromBackup(entry, ruleSnapshot, args?.preserveRuleId != false, args.backupKey?.toString())
-            return restored.recreateButtonRule ? _rmRecreateButtonRule(ruleSnapshot, restored.recreateButtonRule, entry.fileName) : restored
+            return restored.recreateButtonRule ? _rmRecreateButtonRule(ruleSnapshot, restored.recreateButtonRule, entry.fileName, args.backupKey.toString()) : restored
         }
         catch (Exception e) {
             mcpLogError("hub-admin", "RM rule restore failed for key ${args.backupKey}", e)

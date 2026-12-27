@@ -2891,13 +2891,13 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
 
 
 // An app's File Manager baseline. A reused one keeps the reason it was first taken under.
-Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) {
-    Map reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) }
-    _rmAppBackup(reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage), appId)
+Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null, String protectedKey = null) {
+    Map reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason, protectedKey) }
+    _rmAppBackup(reused ?: _rmBackupRuleSnapshot(appId, reason, false, protectedKey, activePage), appId)
 }
 
 
-private Map _rmBackupBeforeEditLocked(Integer appId, String reason) {
+private Map _rmBackupBeforeEditLocked(Integer appId, String reason, String protectedKey) {
     if (_effectiveBackupSetting('backupEveryRuleWrite') == 'true') return null
 
     def mfst = _itemBackupManifest()
@@ -2919,7 +2919,7 @@ private Map _rmBackupBeforeEditLocked(Integer appId, String reason) {
     if (recent != null) {
         // Repair only a validated handle: trimming to protect a handle that is then
         // discarded would evict one live rollback point for nothing.
-        _repairItemBackupRetention(mfst, recent.key.toString(), recent.value as Map, null)
+        _repairItemBackupRetention(mfst, recent.key.toString(), recent.value as Map, [protectedKey])
         mcpLog("info", "rm-native", "Reusing recent backup ${recent.key} for app ${appId} (${reason}); restoring it reverts every edit since ${formatTimestamp(recent.value.timestamp as Long)}")
         return [backupKey: recent.key, baselineReused: true] + new LinkedHashMap(recent.value as Map)
     }
@@ -3320,7 +3320,7 @@ Map _naCreateButtonRule(Map args) {
     List posted = [], rejected = []
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
-        backup = _nfBackup(controllerId, controller, null, 'pre-native-create')
+        backup = _nfBackup(controllerId, controller, null, 'pre-native-create', args.protectedBackupKey?.toString())
         Map context = _nfContext(controllerId, _nfPage(controllerId))
         Map setBut = _naSetBut(context, wanted)
         if (!setBut) {

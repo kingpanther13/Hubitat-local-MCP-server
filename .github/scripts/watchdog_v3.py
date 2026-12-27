@@ -516,18 +516,43 @@ def command_deploy_pr(args):
     warn_if_slow_install(result)
 
 
-# A Basic Rule a test created and lost has no label, so the hub lists it under its type name.
-STRAY_APP_PREFIX = "Basic Rule-"
-
-
-def purge_fixtures(transport, v3, *, prefix=None, interval=15, attempts=60):
-    """Run the hub-local sweep (BAT_E2E_ unless `prefix` names another) and return its finished
-    result. A lost response or an in-flight marker is followed by asking again: v3 never starts a
-    second sweep for the same prefix and serves a finished one from its cache."""
-    arguments = {"confirm": True, **({"prefix": prefix} if prefix else {})}
+def stray_basic_rules(transport, v3, *, attempts=3):
+    """Ids of the Basic Rules a test created and lost: they have no label, so the hub lists them
+    under their type name."""
     for attempt in range(attempts):
         try:
-            purged = transport.call(v3, "hub_purge_e2e_artifacts", arguments)
+            listed = transport.call(v3, "hub_list_app_instances", {})
+            break
+        except OSError:
+            if attempt + 1 == attempts:
+                raise HubError("The app list could not be read, so unlabelled Basic Rules were not checked") from None
+    if not isinstance(listed.get("apps"), list):
+        raise HubError(listed.get("error") or "The watchdog returned no app list")
+    return [app["id"] for app in listed["apps"]
+            if str(app.get("type")).startswith("Basic Rule-") and app.get("name") == app["type"]]
+
+
+def delete_stray_basic_rules(transport, v3):
+    """By id: the purge applies a name prefix to devices, rooms, files and variables too."""
+    strays = stray_basic_rules(transport, v3)
+    for app_id in strays:
+        try:
+            transport.call(v3, "hub_force_delete_app", {"id": app_id, "confirm": True})
+        except OSError:
+            pass  # the list read below decides
+    left = stray_basic_rules(transport, v3) if strays else []
+    log(f"Unlabelled Basic Rules: {len(strays)} found, {len(strays) - len(left)} deleted")
+    if left:
+        raise HubError(f"{len(left)} unlabelled Basic Rule(s) could not be deleted")
+
+
+def purge_fixtures(transport, v3, *, interval=15, attempts=60):
+    """Run the hub-local BAT_E2E_ sweep and return its finished result. A lost response or an
+    in-flight marker is followed by asking again: v3 never starts a second sweep for the same
+    prefix and serves a finished one from its cache."""
+    for attempt in range(attempts):
+        try:
+            purged = transport.call(v3, "hub_purge_e2e_artifacts", {"confirm": True})
         except OSError:
             # The sweep outlives the relay timeout and keeps running on the hub.
             purged = None
@@ -600,17 +625,22 @@ def cancelled_teardown():
 
 
 def command_teardown(args):
-    """Release the run's hold, purge its fixtures, then purge unlabelled Basic Rules. The PR's
-    package stays installed: the next run installs over it, and install-main restores main on demand."""
+    """Release the run's hold, purge its fixtures, then delete unlabelled Basic Rules, also after a
+    purge that left something. The PR's package stays installed: the next run installs over it, and
+    install-main restores main on demand."""
     if args.cancelled:
         cancelled_teardown()
         return
     transport, v3, _mcp = endpoints()
     clear_hold(transport, v3)
-    for prefix in (None, STRAY_APP_PREFIX):
-        purged = purge_fixtures(transport, v3, prefix=prefix)
-        if purged.get("success") is not True:
-            raise HubError(purged.get("error") or "The fixture purge reported failures")
+    purged = purge_fixtures(transport, v3)
+    problems = [] if purged.get("success") is True else [purged.get("error") or "The fixture purge reported failures"]
+    try:
+        delete_stray_basic_rules(transport, v3)
+    except HubError as error:
+        problems.append(str(error))
+    if problems:
+        raise HubError(" ".join(problems))
 
 
 def current_main_sha(repository):

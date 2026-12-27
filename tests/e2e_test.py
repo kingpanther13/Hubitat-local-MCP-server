@@ -19844,7 +19844,7 @@ def main() -> None:
     # turns it off cannot fail the next run's masking assertions.
     _mask_res = client.call_tool("hub_manage_mcp", {
         "tool": "hub_update_mcp_settings",
-        "args": {"settings": {"redactCredentials": True}, "confirm": True}})
+        "args": {"settings": {"redactCredentials": True, "redactAccessTokens": False}, "confirm": True}})
     assert _mask_res.get("success") is True, f"could not pin redactCredentials ON for the run: {_mask_res}"
 
     _grps = [s.strip() for s in args.groups.split(",") if s.strip()] if args.groups else None

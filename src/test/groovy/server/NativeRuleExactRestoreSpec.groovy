@@ -701,7 +701,8 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         def result = restoreButtonRule()
 
         then:
-        calls.created == [[controllerId: '28', buttonNumber: '1', event: 'pushed']]
+        calls.created == [[controllerId: '28', buttonNumber: '1', event: 'pushed', protectedBackupKey: 'rm-rule_42_x']]
+        events[0] == ['undo', true, 'rm-rule_42_x']
         calls.forced.isEmpty()
         result.success == true
         result.ruleId == 43L
