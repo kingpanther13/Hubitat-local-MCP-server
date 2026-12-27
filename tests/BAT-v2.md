@@ -2497,8 +2497,8 @@ These operations are too destructive for automated testing. Test manually with e
 | Z-Wave repair | `hub_call_zwave` (repair action) | hub_manage_radio | runs in the background, devices unresponsive |
 | Delete real device | `hub_delete_device` | hub_manage_destructive_ops | Permanent, no undo |
 | Destructive radio op (reset/wipe, firmware) | `hub_call_destructive_ops` (target=zwave\|zigbee\|matter\|thread) | hub_manage_destructive_ops | Orphans paired devices, no undo |
-| Thread radio ops (enable/disable, channel, network create/join/leave, log snapshot, border router discovery) | `hub_call_matter` (thread_ actions) | hub_manage_radio | Needs a hub with a Thread radio; changing the network strands Thread devices. The e2e suite covers its refusals |
-| Matter reinstall / unpair | `hub_call_matter` (reinstall\|unpair) | hub_manage_radio | Reinstall restarts Matter; unpair removes a device from the fabric. The e2e suite covers their refusals |
+| Thread radio ops (enable/disable, channel, network create/join/leave, log snapshot, border router discovery) | `hub_call_matter` (thread_ actions) | hub_manage_radio | Needs a hub with a Thread radio; changing the network strands Thread devices. Its refusals are server-side, so the RadioGatewaySpec specs cover them, not the e2e suite |
+| Matter reinstall / unpair | `hub_call_matter` (reinstall\|unpair) | hub_manage_radio | Reinstall restarts Matter; unpair removes a device from the fabric. Their refusals are server-side, so the RadioGatewaySpec specs cover them, not the e2e suite |
 | Network disconnect (WiFi/Ethernet) | `hub_call_destructive_ops` (target=network, disconnect_wifi\|disconnect_ethernet) | hub_manage_destructive_ops | Can make the hub unreachable over that link |
 | Cloud controller disable/enable | `hub_call_destructive_ops` (target=cloud, disable\|enable) | hub_manage_destructive_ops | Disabling severs Alexa/Google, cloud dashboards, cloud firmware updates, subscriptions |
 | Network config (static IP / DHCP / Ethernet autoneg / WiFi) | `hub_set_system_settings` (network=...) | core | Can disconnect the hub; confirm-gated |

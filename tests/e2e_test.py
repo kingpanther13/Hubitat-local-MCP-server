@@ -3490,6 +3490,24 @@ class TestRunner:
             if isinstance(unlisted.get("zwaveData"), dict):
                 assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
                     f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
+        # nodeId narrows the node list to that node's row, with no nodeError for a node the hub lists.
+        listed = [n for n in nodes if isinstance(n, dict) and n.get("nodeId") is not None] if isinstance(nodes, list) else []
+        if listed:
+            first_id = str(listed[0]["nodeId"])
+            one = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": first_id})
+            if isinstance(one.get("zwaveData"), dict):
+                assert "nodeError" not in one, f"a listed Z-Wave node got nodeError: {one.get('nodeError')}"
+                rows = one["zwaveData"].get("nodes")
+                assert isinstance(rows, list) and len(rows) == 1 and str(rows[0].get("nodeId")) == first_id, \
+                    f"nodeId={first_id} should leave exactly that node's row: {str(rows)[:300]}"
+        # cursor "" starts the paged read: pageTotals carries the full node count, nextCursor only past one page.
+        if isinstance(nodes, list):
+            paged = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "cursor": ""})
+            if isinstance(paged.get("zwaveData"), dict) and isinstance(paged["zwaveData"].get("nodes"), list):
+                assert (paged.get("pageTotals") or {}).get("zwaveNodes") == len(nodes), \
+                    f"pageTotals.zwaveNodes should be the full count {len(nodes)}: {paged.get('pageTotals')}"
+                assert ("nextCursor" in paged) == (len(nodes) > 25), \
+                    f"nextCursor should be present only past 25 nodes ({len(nodes)}): {paged.get('nextCursor')}"
         if "error" in topo and _zwave_radio_offline(result):
             assert _radio_unavailable_error(topo["error"]), \
                 f"offline Z-Wave radio's route fetch failed with something other than unavailable: {topo['error']}"
@@ -3793,7 +3811,7 @@ class TestRunner:
             "hub_set_zigbee", {"enabled": True}, "hub_set_zigbee(enabled=true)")
         details = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"})
         assert isinstance(details, dict), f"hub_get_radio_details read-back did not return an object: {details}"
-        # The Zigbee details carry the device list, each row with its last message.
+        # The Zigbee details carry the device list.
         zb_devices = (details.get("zigbeeData") or {}).get("devices") if isinstance(details.get("zigbeeData"), dict) else None
         assert zb_devices is None or isinstance(zb_devices, list), f"zigbeeData.devices is not a list: {str(details)[:300]}"
         # The Hub object has no zigbeeChannel on current firmware; the details JSON's channel fills it.

@@ -685,6 +685,51 @@ class HealthMrtrSpec extends ToolSpecBase {
         runInMillisCalls.size() == 1
     }
 
+    // Nothing holds a finished scan for a client that has not continued yet: its snapshot keeps the 30 s TTL.
+    def 'a channel scan continued more than 30 s after it finished returns the expired-snapshot error, not its rows'() {
+        given:
+        String token = scan().result.requestState
+        assert token != null
+        finish(runInMillisCalls[0])
+
+        when:
+        clock.addAndGet(30001L)
+        def late = scan(token)
+
+        then:
+        late.error == null
+        late.result.isError == true
+        late.result.resultType == 'complete'
+        mcpDriver.parseInner(late).error.contains('Background read snapshot expired or was lost; start a fresh call.')
+        mcpDriver.parseInner(late).channelScan == null
+        hubGet.calls*.path.count(SCAN_PATH) == 1
+        runInMillisCalls.size() == 1
+    }
+
+    // A scan still running 90 s after the call loses its snapshot: the continuation gets the expired error, and
+    // the scan's rows, when they arrive, are dropped with a warning.
+    def 'a channel scan that outlives its pending snapshot is discarded with a warning'() {
+        given:
+        seedDebugLogHistory([entries: [], config: [logLevel: 'debug', maxEntries: 100]])
+        settingsMap.mcpLogLevel = 'debug'
+        String token = scan().result.requestState
+        assert token != null
+        Map late = null
+        hubGet.register(SCAN_PATH) {
+            clock.addAndGet(90001L)
+            late = scan(token)
+            JsonOutput.toJson([scanRow(11, -70, 255, 'A1B2', '00124B0001020304')])
+        }
+
+        when:
+        finish(runInMillisCalls[0])
+
+        then:
+        late.result.isError == true
+        mcpDriver.parseInner(late).error.contains('Background read snapshot expired or was lost; start a fresh call.')
+        script.getDebugLogEntries().count { it.level == 'warn' && it.message == 'A finished hub_get_radio_details read was discarded: its snapshot had expired.' } == 1
+    }
+
     def 'a channel scan continuation that changes the arguments is refused without a hub call: #label'() {
         given:
         String token = scan().result.requestState

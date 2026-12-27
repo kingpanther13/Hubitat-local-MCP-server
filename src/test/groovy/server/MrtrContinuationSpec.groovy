@@ -4099,6 +4099,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
          'hub_set_zwave', 'hub_set_zigbee', 'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter'].every {
             !script._mrtrBackgroundWrite(it, [confirm: true])
         }
+
+        and: 'Zigbee pairing, which holds its request until the hub answers'
+        script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_start'])
+        script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_status'])
+        !script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_stop'])
     }
 
 

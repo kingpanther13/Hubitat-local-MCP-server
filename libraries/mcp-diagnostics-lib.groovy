@@ -60,7 +60,9 @@ private void _radioListPage(Map result, args, String radio) {
     Map totals = [:]
     if (zw?.nodes instanceof List) totals.zwaveNodes = zw.nodes.size()
     if (zb?.devices instanceof List) totals.zigbeeDevices = zb.devices.size()
-    int total = totals ? (totals.values().max() as int) : 0
+    // Neither list could be read: the result already carries the read errors, and there is nothing to page.
+    if (!totals) return
+    int total = totals.values().max() as int
     int start = _parseListCursor(args.cursor, total, "hub_get_radio_details")
     int end = Math.min(start + 25, total)
     Closure slice = { List l -> start < l.size() ? new ArrayList(l.subList(start, Math.min(end, l.size()))) : [] }
@@ -81,8 +83,8 @@ private void _radioKeepNodes(Map zw, List rows) {
 // so none touch the radio-mutation guardrail. radio scopes which radio-specific
 // includes are relevant, but the cross-radio ones (nodeId, includeStatus with
 // its mixed pollers) always attach when requested so a both-shape call still sees
-// them. Errors are recorded per-include rather than thrown -- an absent radio or
-// older firmware should not fail the whole read.
+// them. Errors are recorded per-include rather than thrown -- an absent radio
+// should not fail the whole read.
 private void _attachRadioIncludes(result, args, String radio) {
     if (!(result instanceof Map)) return
 
@@ -217,7 +219,7 @@ private _radioGet(String path, Map query = null, int timeout = 30) {
 }
 
 // Non-throwing read variant: a hub fault becomes an {error} map instead of
-// propagating, so one bad include (an absent radio or older firmware) does not
+// propagating, so one bad include (an absent radio) does not
 // fail the whole hub_get_radio_details read -- the miss stays visible per-include.
 private _radioGetSafe(String path, Map query = null, int timeout = 30) {
     try { return _radioGet(path, query, timeout) }
@@ -392,10 +394,8 @@ def toolGetZwaveDetails(args) {
     return result
 }
 
-// Read-only mesh route/topology for a radio. Z-Wave: /hub/zwave/getChildAndRouteInfoJson
-// (nodes + source->target connectors). Zigbee:
-// /hub/zigbee/getChildAndRouteInfoJson (children + neighbors + routes with status/age/nextHopId).
-// All GET/read-only -- no radio mutation, so this does not touch the no-radio-ops guardrail.
+// Read-only mesh route map for a radio, from its getChildAndRouteInfoJson GET: Z-Wave nodes and
+// source->target connectors, or Zigbee children, neighbours and routes (status, age, nextHopId).
 private Map _fetchRadioTopology(String radio) {
     def topo = [:]
     def jsonEndpoint = (radio == "zwave") ? "/hub/zwave/getChildAndRouteInfoJson" : "/hub/zigbee/getChildAndRouteInfoJson"
@@ -513,8 +513,9 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
         NATIVE_LOG_SNAPSHOTS.entrySet().findAll { entry ->
             Map value = entry.value as Map
             // Health permits serial 30s traceroute + 30s gateway ping + 90s speedtest + ping work, plus
-            // the Troubleshooting Center scan and the LED blink.
-            // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer.
+            // the Troubleshooting Center scan and the LED blink; 240 s outlasts those HTTP deadlines. Every other
+            // read gets 90 s, which a channel scan (a 90 s timeout after the details read) can outlast: its worker's
+            // result is then discarded with a warning. Neither is a worker cancellation timer.
             long pendingTtl = value.work?.tool == "hub_get_device_health" ? 240000L : 90000L
             // A call that passed fresh counts a finished slot for its own scope (deviceId/appId) only while
             // it is about 5 s old (once no reader holds it). Not for a device read, whose continuation slot
@@ -669,13 +670,16 @@ def _runNativeLogFetchBody(Map job = [:]) {
             mrtrWorkerSliceStartedAt = previousWorkerStart
         }
     }
+    boolean kept = false
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
             NATIVE_LOG_SNAPSHOTS.put(job.key, result + [at: now(), fetchId: job.fetchId, pending: false,
                 replayProtected: NATIVE_LOG_SNAPSHOTS[job.key].replayProtected == true,
                 readers: NATIVE_LOG_SNAPSHOTS[job.key].readers ?: 0])
+            kept = true
         }
     }
+    if (!kept) mcpLog("warn", "hub-admin", "A finished ${work?.tool ?: 'log'} read was discarded: its snapshot had expired.")
 }
 
 // hub_get_logs reads tabs of the hub's Logs page (mode = the page's own tab key, or a list of them), or
@@ -2531,9 +2535,21 @@ def toolSetZwave(args) {
             params.longRangeChannel = args.longRangeChannel
             // Drop null params -- an absent value must not reach the hub as the string "null" (a region-less hub).
             def resp = _radioGet("/hub/zwaveDetails/update", params.findAll { k, v -> v != null })
-            mcpLog("info", "hub-admin", "Z-Wave long-range channel updated via MCP")
-            return _radioChecked([success: true, radio: "zwave", action: "config update", region: params.region, longRangeChannel: params.longRangeChannel,
+            def done = _radioChecked([success: true, radio: "zwave", action: "config update", region: params.region, longRangeChannel: params.longRangeChannel,
                     message: "Z-Wave long-range channel updated.", response: resp], "zwave")
+            if (done.success != true) return done
+            // The hub can answer success without storing the channel, so the details are read back.
+            def after = _radioGetSafe("/hub/zwaveDetails/json")
+            if (!(after instanceof Map) || after.error) {
+                return done + [note: "The hub accepted the change, but the Z-Wave details could not be read back: check longRangeChannel in hub_get_radio_details(radio='zwave')."]
+            }
+            if (after.longRangeChannel?.toString() != args.longRangeChannel.toString()) {
+                return [success: false, radio: "zwave", action: "config update", longRangeChannel: after.longRangeChannel, response: resp,
+                        error: "The hub answered success, but longRangeChannel reads ${after.longRangeChannel} instead of ${args.longRangeChannel}.",
+                        note: "The channel did not change. hub_get_radio_details(radio='zwave') shows the radio's region; a hub without Z-Wave Long Range keeps no channel."]
+            }
+            mcpLog("info", "hub-admin", "Z-Wave long-range channel updated via MCP")
+            return done
         } catch (Exception e) {
             mcpLogError("hub-admin", "Z-Wave config update failed", e)
             if (_radioTimedOut(e)) return _radioNoAnswer("Z-Wave config update", "zwave")
@@ -2552,16 +2568,16 @@ Configuration and lifecycle tools for the hub's radios. Radio reset, firmware fl
 ### hub_call_zwave (Z-Wave lifecycle action grouping + routing)
 
 - Action groups: repair_start/repair_cancel + repair_node (network rebuild); inclusion_start/inclusion_stop + grant_keys/grant_code (S2 pairing); exclusion_start/exclusion_stop; node_refresh/node_rediscover/node_reinitialize + refresh_stats (per-node maintenance); node_replace + node_replace_stop; node_remove (failed-node removal); antenna_test_start/antenna_test_continue; smartstart_add/smartstart_edit/smartstart_delete; radio_reboot.
-- `nodeId` is the decimal Z-Wave node number (`nodeId` in hub_get_radio_details(radio='zwave') zwaveData.nodes); anything else, or a node the hub does not list, is refused before anything is sent. The tool reads the Z-Wave details first for every action that takes a node, and refuses when they cannot be read.
+- `nodeId` is the decimal Z-Wave node number (`nodeId` in hub_get_radio_details(radio='zwave') zwaveData.nodes); anything else, or a node the hub does not list, is refused before anything is sent. The tool reads the Z-Wave details first for every action that takes a node, and for `refresh_stats` and `failed_node_check`, and refuses when they cannot be read.
 - `node_rediscover`, `node_reinitialize` and `refresh_stats` change nothing on Z-Wave JS, so they are refused there before anything is sent; `node_refresh` and `reinterview` re-read a node on Z-Wave JS.
 - A reply in which the hub refuses (`success:false` or an `error`) returns `success:false` with the hub's reason. A text or empty reply means the hub took the request, not that it finished: confirm in hub_get_radio_details(includeStatus=true).
 - `failed_node_check` (legacy stack only; refused on Z-Wave JS, where each node's `nodeState` in hub_get_radio_details(radio='zwave', nodeId=N) shows its state): asks the radio which nodes have failed. The hub accepts it with a redirect to its Z-Wave page; a redirect anywhere else (a login page) or an error status is `success:false`. Read the list in hub_get_radio_details(radio='zwave', includeStatus=true) under `status.failedNodes`.
 - `node_ping` (nodeId; legacy stack only, refused on Z-Wave JS, where `node_refresh` contacts the node): the ping button of the hub's legacy Z-Wave page. Success means the hub accepted the ping, not that the node answered; read the node again in hub_get_radio_details(radio='zwave').
 - `exclusion_start` starts exclusion as the hub's pairing page does and reads its `excluding` answer: while an inclusion is still running the hub starts nothing and the call is `success:false` (stop it with `inclusion_stop` first). Follow it in hub_get_radio_details(includeStatus=true) `status.zwaveExclude`.
 - Pairing and SmartStart are usually done by a person in the hub's UI: use these actions only when the user asks.
-- `smartstart_add` adds a SmartStart entry from the device's QR code text (`smartStart.qrCode`, with optional nodeName and nodeLocation) or from its DSK (`nodeDsk`, with optional `smartStart` nodeName, nodeLocation, grantKeys and bootMode), as the hub's SmartStart page does. `smartstart_edit` (nodeDsk = an entry's `dsk` from hub_get_radio_details(includeSmartStart=true)) changes an entry: fields left out keep the entry's own values, and a DSK the list lacks is refused before anything is sent. grantKeys is the page's bitmask (1 S2 Unauthenticated, 2 S2 Authenticated, 4 S2 Access Control, 128 S0) and bootMode 1 SmartStart or 2 Long Range; a QR code carries them itself. Add, edit and `smartstart_delete` succeed only on the hub's status `success`.
-- `radio_reboot` restarts the Z-Wave radio, as the Reboot radio button of the hub's Z-Wave page does. It is refused before anything is sent unless hub_get_radio_details(radio='zwave') shows `supportsRadioReboot: true`. Only the hub's `success: true` counts; its refusal (for example "Radio reboot is unsupported.") returns `success:false` with the hub's text. Z-Wave devices do not answer while the radio restarts.
-- S2 pairing payloads: during an S2 inclusion, `status.zwaveJoinDiscovery.userRequest` in hub_get_radio_details(includeStatus=true) lists the keys the device asks for. grant_keys takes those key names, each true to grant it; the tool adds `accept: true`, without which the hub grants nothing (pass `accept: false` to decline). grant_code (DSK confirmation) takes e.g. {accept:true, securityCode:'12345'}.
+- `smartstart_add` adds a SmartStart entry from the device's QR code text (`smartStart.qrCode`, with optional nodeName and nodeLocation) or from its DSK (`nodeDsk`, with optional `smartStart` nodeName, nodeLocation, grantKeys and bootMode), as the hub's SmartStart page does. `smartstart_edit` (nodeDsk = an entry's `dsk` from hub_get_radio_details(includeSmartStart=true)) changes an entry: fields left out keep the entry's own values, and a DSK the list lacks is refused before anything is sent. grantKeys is the page's bitmask (1 S2 Unauthenticated, 2 S2 Authenticated, 4 S2 Access Control, 128 S0) and bootMode 1 SmartStart or 2 Long Range; a QR code carries them itself. An add by DSK without them sends grantKeys 0 (no S2 keys granted) and bootMode 1 (SmartStart), and a DSK already on the list is refused before anything is sent: change that entry with `smartstart_edit`. Add, edit and `smartstart_delete` succeed only on the hub's status `success`.
+- `radio_reboot` restarts the Z-Wave radio, as the Reboot radio button of the hub's Z-Wave page does. It is refused before anything is sent unless hub_get_radio_details(radio='zwave') shows `supportsRadioReboot: true`. Only the hub's `success: true` counts; its refusal (for example "Radio reboot is unsupported.") returns `success:false` with the hub's text. Z-Wave devices do not answer while the radio restarts. When `radio_reboot`, `exclusion_start` or `node_remove` gets no answer in time the result is `outcome: unknown`: read hub_get_radio_details(radio='zwave') before repeating it.
+- S2 pairing payloads: during an S2 inclusion, `status.zwaveJoinDiscovery.userRequest` in hub_get_radio_details(includeStatus=true) lists the keys the device asks for. grant_keys takes those key names, each true to grant it; the tool adds `accept: true`, without which the hub grants nothing (pass `accept: false` to decline). grant_code (DSK confirmation) takes e.g. {accept:true, securityCode:'12345'}. Both succeed only on the hub's status `success`; any other answer is `success:false` with the hub's reply.
 - Poll repair/operation progress with hub_get_radio_details(includeStatus=true): `status.zwaveRepair` lists the nodes pending and skipped. (repair_start disruption and off-peak guidance: see hub_call_zwave in hub_get_tool_guide(section='hub_admin_write_destructive').)
 - Related radio tools: enable/disable, long-range channel and the Z-Wave JS stack switch via hub_set_zwave; radio reset (unpairs every device), Z-Wave firmware flashes and the Z-Wave network restore via hub_call_destructive_ops.
 - **Z-Wave JS actions** (the hub must run the Z-Wave JS stack; `zwaveJS` in hub_get_radio_details(radio='zwave'). On the legacy stack the hub refuses them and the backup actions itself, and its reason is returned; `reinterview` is refused before anything is sent, because the hub accepts it on either stack):
@@ -2587,7 +2603,7 @@ Configuration and lifecycle tools for the hub's radios. Radio reset, firmware fl
 - `action=pair` (the 11- or 21-digit Matter setup code, or the MT: QR payload) sends the hub's pairing request, which carries Wi-Fi credentials for Wi-Fi Matter devices. Without `wifiSsid` the hub's selected network is sent, as the web UI does; when that is the network the hub stores a password for, the hub's own password placeholder keeps the stored password. A network without a stored password needs `wifiPassword` (`""` for an open network), and the call is refused when the hub's network cannot be read. Thread devices ignore the credentials. Read the stored network with hub_get_radio_details(radio='matter') `wifiCredentials` (the password is never returned).
 - A started pairing returns its `nodeId`; poll it with hub_get_radio_details(radio='matter', nodeId=<nodeId>) and stop it with `action=cancel_pair` (nodeId). A nodeId of 0 or an `error` means the pairing did not start.
 - `matterData.available` in hub_get_radio_details(radio='matter') says whether the hub offers Matter. A failed action returns the hub's own answer.
-- `enable` / `disable` return the hub's `rebootRequired` and `enabled`, read after the change; reboot only when `rebootRequired` is true.
+- `enable` / `disable` return the hub's `rebootRequired` and `enabled` when the details can be read back after the change; reboot only when `rebootRequired` is true. When the setting the hub's Matter page shows (`enabledByPreference`) still differs from the request and no reboot is pending, the result is `success:false`. When the details cannot be read back, the result keeps a note to check hub_get_radio_details(radio='matter').
 - `action=open_pairing_window` opens a share window for a commissioned nodeId; the response carries the setup code to add that device to another fabric. A reply in which the hub refuses (`success:false` or an `error`), here or for enable/disable, returns `success:false`. `action=disable` needs confirm=true and a hub backup less than 24 hours old.
 - `action=reinstall` and `action=unpair` each need confirm=true AND a hub backup less than 24 hours old (hub_create_backup makes one).
 - `action=reinstall` reinstalls the hub's Matter software. The hub then reports `installInProgress: true` for about 10 to 20 seconds; poll hub_get_radio_details(radio='matter') until it is false. A hub that cannot start the installation returns `success:false`; `installInProgress` shows whether one is already running.
@@ -2601,7 +2617,7 @@ Configuration and lifecycle tools for the hub's radios. Radio reset, firmware fl
 - A success means the hub accepted the request, not that it is done: confirm the result in hub_get_radio_details(radio='thread'). A call that fails with no answer has an unknown outcome; read the Thread state before repeating it.
 - `thread_enable` / `thread_disable` (thread_disable needs confirm=true plus a hub backup <24h): the tool reads the Thread state back and returns `enabled` and `status`. If the hub accepted the request but the state did not change, the result is `success:false`. If the hub accepted it but the state could not be read back, the result is `success:true` with a note and without `enabled` or `status`: read hub_get_radio_details(radio='thread') before relying on it.
 - `thread_set_channel` (channel 11 to 26): the network moves after a delay. `threadChannelChangeDelayMs` is returned only when the hub reports it; follow `threadChannelChangeInProgress` and `threadChannelChangeRemainingMs` in the Thread details.
-- `thread_network_create` (optional channel) forms a new network with this hub as border router. It is refused before anything is sent while the hub already has one (`borderRouterDatasetConfigured` true), as the hub's page offers Create only without one. `thread_network_join` (ipAddress) imports the network of another border router: get its `ipAddress` from `thread_discover_border_routers`. Both return `otbrAttached`; while it is false the border router is still attaching, so poll hub_get_radio_details(radio='thread').
+- `thread_network_create` (optional channel) forms a new network with this hub as border router. It is refused before anything is sent unless the hub's page would offer Create: a Thread radio (`threadRcpDetected` not false), Thread enabled, no network yet (`borderRouterDatasetConfigured` false) and the border router running (`otbrRunning` true). `thread_network_join` (ipAddress) imports the network of another border router: get its `ipAddress` from `thread_discover_border_routers`. Both return `otbrAttached`; while it is false the border router is still attaching, so poll hub_get_radio_details(radio='thread').
 - `thread_network_detach` (confirm=true plus a backup <24h) makes the hub leave its Thread network; Thread devices on it can no longer reach this hub. It is refused before anything is sent without a network (`borderRouterDatasetConfigured` false) and while the hub sets `threadNetworkResetWarningRequired`: there the hub's page offers only a reset, hub_call_destructive_ops(target='thread', action='reset').
 - `thread_discover_border_routers` starts a discovery and returns `borderRouters`, `discovery` (whether a scan is running, its last result) and the hub's whole answer under `response`. Results arrive over time: call it again or read hub_get_radio_details(radio='thread'). `thread_stop_discovery` ends a running discovery and returns `running`.
 - `thread_log_snapshot` asks the hub to save a Thread log snapshot.
@@ -2610,16 +2626,16 @@ Configuration and lifecycle tools for the hub's radios. Radio reset, firmware fl
 ### hub_set_zwave (configure the Z-Wave radio: enable/disable, long-range channel, Z-Wave JS stack)
 
 - Read the current values first with hub_get_radio_details(radio='zwave'). `longRangeChannel` is 255 (Auto), 0 (Channel A) or 1 (Channel B). The region is not changed: each hub's radio is made for its own region, and a `region` argument is refused.
-- A long-range-channel change keeps the current `enabled`, `region` and `secureJoin` values: the hub's zwaveDetails update replaces every setting, so the tool reads them first and sends them back.
+- A long-range-channel change keeps the current `enabled`, `region` and `secureJoin` values: the hub's zwaveDetails update replaces every setting, so the tool reads them first and sends them back. It reads `longRangeChannel` back afterwards: the hub can answer success without storing it, and then the result is `success:false` with the value read.
 - Disabling the radio strands every Z-Wave device, so it is confirm-gated (confirm=true plus a hub backup <24h).
 - `zwaveJs=true` switches the hub to the Z-Wave JS stack (`zwaveJSInstallationValid` in hub_get_radio_details(radio='zwave') is false while Z-Wave JS still has to be downloaded on the hub's Z-Wave page) and `zwaveJs=false` back to the legacy stack. The hub REBOOTS immediately, so it is confirm-gated and must be sent alone. It reads the running stack first: a hub already on the requested stack is left alone (`changed: false`), and an unreadable stack is refused, so a repeated call never reboots twice. After the reboot, `status.zwaveJs` (includeStatus=true) shows when the stack is ready and how many nodes still await their interview.
 - Scope routing: for repair / inclusion (join + S2 grants) / exclusion / per-node maintenance use hub_call_zwave; for radio reset or firmware flash use hub_call_destructive_ops.
 
 ### hub_call_zigbee (non-idempotent Zigbee radio ops)
 - Actions: radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh), clear_trust_center_keys (clear the Zigbee radio's trust center keys), pairing_start / pairing_status / pairing_stop (add devices). radio_reboot and rebuild_network have no confirm gate, but the Write master applies.
-- Each action except pairing_stop reads the Zigbee details first and is refused before anything is sent while Zigbee is disabled. radio_reboot needs `showReboot` and rebuild_network `showRebuild` to be true there, as the hub's Zigbee page offers them only then. radio_reboot and rebuild_network succeed only on the hub's answer `done`; any other reply is `success:false` with the hub's text.
+- Each action except pairing_stop reads the Zigbee details first and is refused before anything is sent while Zigbee is disabled. radio_reboot needs `showReboot` and rebuild_network `showRebuild` to be true there, as the hub's Zigbee page offers them only then. radio_reboot and rebuild_network succeed only on the hub's answer `done`; any other reply is `success:false` with the hub's text, and no answer in time is `outcome: unknown` (read the details before repeating it).
 - clear_trust_center_keys changes the radio's security state, so it needs confirm=true and a hub backup <24h. The hub answers the plain text `done`, returned as-is under `response`; any other reply is `success:false`. Afterwards check that Zigbee devices still report: `zigbeeData.devices` in hub_get_radio_details(radio='zigbee').
-- Pairing is usually done by a person in the hub's UI: use the pairing actions only when the user asks. `pairing_start` opens Zigbee pairing as the hub's Add Device page does, in `pairingMode` REGULAR (default), STRICT_Z3, KEYS_IN_CLEAR or IRIS_V1; STRICT_Z3 and KEYS_IN_CLEAR need confirm=true, as the page asks first (KEYS_IN_CLEAR sends the network key unencrypted). Its first answer can take up to 30 seconds while the hub prepares the network. The hub has one call for starting and polling, so `pairing_status` sends the same request (pass the same pairingMode): it returns `devices` (joined), `joining` (still being set up) and `reconfiguredDevices`, and also keeps pairing open. The page repeats it every second for up to 90 seconds; call pairing_status every few seconds while a device joins. `pairing_stop` ends pairing; the hub's stop also ends a Z-Wave inclusion, and only its status `success` counts.
+- Pairing is usually done by a person in the hub's UI: use the pairing actions only when the user asks. `pairing_start` opens Zigbee pairing as the hub's Add Device page does, in `pairingMode` REGULAR (default), STRICT_Z3, KEYS_IN_CLEAR or IRIS_V1; STRICT_Z3 and KEYS_IN_CLEAR need confirm=true on pairing_start and pairing_status alike, as the page asks first (KEYS_IN_CLEAR sends the network key unencrypted). Its first answer can take up to 30 seconds while the hub prepares the network; it runs in the background, so a slow answer returns a requestState to continue with. A call that gets no answer in time returns `outcome: unknown`: pairing may be open, so end it with pairing_stop. The hub has one call for starting and polling, so `pairing_status` sends the same request (pass the same pairingMode): it returns `devices` (joined), `joining` (still being set up) and `reconfiguredDevices`, and also keeps pairing open. The page repeats it every second for up to 90 seconds; call pairing_status every few seconds while a device joins. `pairing_stop` ends pairing; the hub's stop also ends a Z-Wave inclusion, and only its status `success` counts.
 - rebuild_network takes time; Zigbee devices may be briefly unresponsive during the rebuild.
 - For a channel energy scan use hub_get_radio_details(includeChannelScan=true).
 - For enable/disable, channel, or power use hub_set_zigbee (idempotent config); for radio reset or firmware flash use hub_call_destructive_ops.
@@ -2810,14 +2826,20 @@ def toolCallZwave(args) {
                     return _radioChecked([success: true, action: action, message: "Z-Wave inclusion stop requested.", response: resp], "zwave")
                 case "grant_keys":
                     if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("grant_keys requires securityKeys: the keys the device asked for in hub_get_radio_details(includeStatus=true) status.zwaveJoinDiscovery.userRequest, each true to grant it, plus accept (default true; false declines).")
-                    // The hub grants nothing without accept:true, as its pairing page sends it.
-                    resp = _radioPost("/hub/zwave/securityKeys", groovy.json.JsonOutput.toJson([accept: true] + args.securityKeys))
-                    return _radioChecked([success: true, action: action, message: "S2 security key grants submitted.",
-                            note: "Check the keys the device was granted in hub_get_radio_details(includeStatus=true) status.zwaveJoinDiscovery.", response: resp], "zwave")
                 case "grant_code":
-                    if (!(args.securityCode instanceof Map)) throw new IllegalArgumentException("grant_code requires securityCode: a map (e.g. {accept:true, securityCode:'12345'}).")
-                    resp = _radioPost("/hub/zwave/securityCode", groovy.json.JsonOutput.toJson(args.securityCode))
-                    return _radioChecked([success: true, action: action, message: "S2 DSK / security code submitted.", response: resp], "zwave")
+                    boolean keys = action == "grant_keys"
+                    if (!keys && !(args.securityCode instanceof Map)) throw new IllegalArgumentException("grant_code requires securityCode: a map (e.g. {accept:true, securityCode:'12345'}).")
+                    // The hub grants nothing without accept:true, as its pairing page sends it.
+                    resp = keys ? _radioPost("/hub/zwave/securityKeys", groovy.json.JsonOutput.toJson([accept: true] + args.securityKeys)) :
+                        _radioPost("/hub/zwave/securityCode", groovy.json.JsonOutput.toJson(args.securityCode))
+                    def granted = _radioChecked([success: true, action: action, message: keys ? "S2 security key grants submitted." : "S2 DSK / security code submitted.",
+                            note: "Check the keys the device was granted in hub_get_radio_details(includeStatus=true) status.zwaveJoinDiscovery.", response: resp], "zwave")
+                    // The hub's pairing page counts only status "success" as done.
+                    if (granted.success == true && !(resp instanceof Map && resp.status == "success")) {
+                        return [success: false, action: action, error: "The hub did not accept the ${keys ? 'security key grants' : 'security code'}: it answered ${resp instanceof Map ? 'status ' + _radioEcho(resp.status) : _radioEcho(resp)}",
+                                note: "status.zwaveJoinDiscovery in hub_get_radio_details(includeStatus=true) shows what the device still asks for; check it before retrying.", response: resp]
+                    }
+                    return granted
                 case "exclusion_start":
                     requireDestructiveConfirm(_confirmFlag(args.confirm))
                     // As the hub's pairing page does; it answers {excluding} and starts nothing while an inclusion runs.
@@ -3024,6 +3046,10 @@ def toolCallZwave(args) {
             throw iae
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_call_zwave action '${action}' failed", e)
+            // A pre-read never throws, so a request with no answer is the action's own, and it may have landed.
+            if (action in ["radio_reboot", "exclusion_start", "node_remove"] && _radioTimedOut(e)) {
+                return _radioNoAnswer("Z-Wave ${action}", "zwave") + [action: action]
+            }
             def zwJsOnly = action in ["reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys"]
             def note = action in ["failed_node_check", "node_ping"] ? "${action} needs the legacy Z-Wave stack with the radio enabled: check hub_get_radio_details(radio='zwave')." :
                 "Check that the Z-Wave radio is enabled (hub_get_radio_details(radio='zwave'))."
@@ -3055,19 +3081,22 @@ private Map _zwSmartStartSave(String action, args) {
         def resp = _radioPost("/mobileapi/zwave/smartstart/add", groovy.json.JsonOutput.toJson([nodeQRcode: qr, nodeName: ss.nodeName?.toString()?.trim() ?: "", nodeLocation: ss.nodeLocation?.toString()?.trim() ?: ""]))
         return _zwSmartStartAnswer(action, resp, "SmartStart entry added from the QR code.")
     }
-    Map entry = [:]
-    if (edit) {
-        def list = _radioGetSafe("/mobileapi/zwave/smartstart/list", [t: now()])
-        if (!(list instanceof Map) || !(list.items instanceof List)) {
-            return [success: false, action: action, error: "Could not read the SmartStart list, so nothing was sent${list instanceof Map && list.error ? ': ' + list.error : '.'}",
-                    note: "hub_get_radio_details(radio='zwave', includeSmartStart=true) shows the list."]
-        }
-        entry = list.items.find { it instanceof Map && it.dsk?.toString()?.trim() == dsk }
-        if (entry == null) {
-            return [success: false, action: action, nodeDsk: dsk, error: "No SmartStart entry has this DSK; nothing was sent.",
-                    note: "Read the entries' dsk from hub_get_radio_details(radio='zwave', includeSmartStart=true), or add it with action='smartstart_add'."]
-        }
+    // The list decides: an edit needs the DSK listed, and an add by DSK refuses one already listed (that is an edit).
+    def list = _radioGetSafe("/mobileapi/zwave/smartstart/list", [t: now()])
+    if (!(list instanceof Map) || !(list.items instanceof List)) {
+        return [success: false, action: action, error: "Could not read the SmartStart list, so nothing was sent${list instanceof Map && list.error ? ': ' + list.error : '.'}",
+                note: "hub_get_radio_details(radio='zwave', includeSmartStart=true) shows the list."]
     }
+    Map entry = list.items.find { it instanceof Map && it.dsk?.toString()?.trim() == dsk }
+    if (!edit && entry != null) {
+        return [success: false, action: action, nodeDsk: dsk, error: "A SmartStart entry already has this DSK; nothing was sent.",
+                note: "Change it with action='smartstart_edit' (nodeDsk), or remove it with action='smartstart_delete'."]
+    }
+    if (edit && entry == null) {
+        return [success: false, action: action, nodeDsk: dsk, error: "No SmartStart entry has this DSK; nothing was sent.",
+                note: "Read the entries' dsk from hub_get_radio_details(radio='zwave', includeSmartStart=true), or add it with action='smartstart_add'."]
+    }
+    if (entry == null) entry = [:]
     Map body = [nodeDSK: dsk, nodeName: (ss.nodeName != null ? ss.nodeName : entry.nodeName ?: "").toString().trim(),
                 nodeLocation: (ss.nodeLocation != null ? ss.nodeLocation : entry.nodeLocation ?: "").toString().trim(),
                 grantKeys: keys != null ? keys : ((entry.grantKeys ?: 0) as Integer), bootMode: boot != null ? boot : ((entry.bootMode ?: 1) as Integer)]
@@ -3158,8 +3187,9 @@ private boolean _zwNodeListed(List nodes, String nodeId) {
     return nodes.any { n -> n instanceof Map && n.nodeId?.toString() == want }
 }
 
-// Refuses, before anything is sent, a node the hub does not list or a stack the action does nothing on
-// ("legacy" or "js"); the hub accepts both without complaint. Null when the call may go ahead.
+// Refuses, before anything is sent, when the Z-Wave details cannot be read, when the hub runs another stack
+// than `stack` ("legacy" or "js", the stack the action needs; null for either), or when the hub does not list
+// nodeId. Null when the call may go ahead.
 private Map _zwPreCheck(String act, String nodeId, String stack) {
     def d = _radioGetSafe("/hub/zwaveDetails/json")
     if (!(d instanceof Map) || d.error || !(d.zwaveJS instanceof Boolean) || (nodeId && !(d.nodes instanceof List))) {
@@ -3275,8 +3305,8 @@ def toolCallZigbee(args) {
         String mode = (args.pairingMode ?: "REGULAR").toString().trim()
         // The mode is a path segment; the hub itself reads its value.
         if (!(mode ==~ /[A-Z0-9_]{1,20}/)) throw new IllegalArgumentException("pairingMode must be REGULAR, STRICT_Z3, KEYS_IN_CLEAR or IRIS_V1, got ${_radioEcho(args.pairingMode)}.")
-        // The hub's pairing page asks before starting either of these modes.
-        if (action == "pairing_start" && mode != "REGULAR" && mode != "IRIS_V1" && _confirmFlag(args.confirm) != true) {
+        // The hub's pairing page asks before starting either of these modes; pairing_status sends the same start request.
+        if (action in ["pairing_start", "pairing_status"] && mode != "REGULAR" && mode != "IRIS_V1" && _confirmFlag(args.confirm) != true) {
             throw new IllegalArgumentException("pairingMode ${mode} needs confirm=true: the hub's pairing page asks first, since it changes how devices join (KEYS_IN_CLEAR sends the network key unencrypted).")
         }
         try {
@@ -3324,7 +3354,7 @@ def toolCallZigbee(args) {
                                 note: "Check hub_get_radio_details(radio='zigbee'); stop any pairing with action='pairing_stop'.", response: resp]
                     }
                     return [success: true, action: action, pairingMode: mode, devices: resp.deviceMap, joining: resp.initMap ?: [:],
-                            reconfiguredDevices: resp.reconfiguredDevices ?: [], response: resp,
+                            reconfiguredDevices: resp.reconfiguredDevices, response: resp,
                             note: "The hub's own pairing page repeats this call every second for up to 90 seconds. Call pairing_status every few seconds while a device joins (devices lists the ones added, joining the ones still being set up), then end it with action='pairing_stop'."]
                 case "rebuild_network":
                     // The hub answers "done" when it starts the rebuild, and text such as "cannot rebuild network" when it does not.
@@ -3344,13 +3374,17 @@ def toolCallZigbee(args) {
                     }
                     return [success: true, action: action, message: "Zigbee trust center key clear requested.",
                             warning: "This changes the Zigbee radio's security state. Check that Zigbee devices still report: hub_get_radio_details(radio='zigbee') zigbeeData.devices.", response: resp]
-                default:
-                    throw new IllegalArgumentException("Unknown action ${_radioEcho(action)}. Valid: radio_reboot, rebuild_network, clear_trust_center_keys. For a channel scan use hub_get_radio_details(includeChannelScan=true).")
             }
         } catch (IllegalArgumentException iae) {
             throw iae
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_call_zigbee action '${action}' failed", e)
+            // The pre-read never throws, so a request with no answer is the action's own, and it may have landed.
+            if (_radioTimedOut(e)) {
+                Map unknown = _radioNoAnswer("Zigbee ${action}", "zigbee") + [action: action]
+                if (action.startsWith("pairing_")) unknown.note += " Pairing may be open: end it with action='pairing_stop'."
+                return unknown
+            }
             return [success: false, action: action, error: "Zigbee action '${action}' failed: ${_radioFault(e)}", note: "Check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee'))."]
         }
     }.call(null)
@@ -3385,14 +3419,22 @@ def toolCallMatter(args) {
                     def done = _radioChecked([success: true, action: action,
                             message: "Matter ${enable ? 'enable' : 'disable'} requested.", response: resp], "matter")
                     if (done.success != true) return done
-                    // The hub says itself whether a reboot is needed.
+                    // The hub says itself whether a reboot is needed. Its page reads the setting from enabledByPreference;
+                    // enabled is the running state, which waits for that reboot.
                     def after = _radioGetSafe("/hub/matterDetails/json")
                     if (after instanceof Map && !after.error) {
                         done.rebootRequired = after.rebootRequired
                         done.enabled = after.enabled
+                        def setting = after.enabledByPreference instanceof Boolean ? after.enabledByPreference : after.enabled
+                        if (setting != enable && after.rebootRequired != true) {
+                            done.remove("message")
+                            return done + [success: false, enabledByPreference: after.enabledByPreference,
+                                    error: "The hub accepted the request but Matter still reads ${setting ? 'enabled' : 'disabled'}.",
+                                    note: "Nothing changed. hub_get_radio_details(radio='matter') shows enabledByPreference, enabled and available."]
+                        }
                         if (after.rebootRequired == true) done.note = "The hub reports rebootRequired: reboot with hub_reboot when ready."
                     } else {
-                        done.note = "Read hub_get_radio_details(radio='matter') for the Matter state and rebootRequired."
+                        done.note = "The hub accepted the request, but the Matter details could not be read back: read enabled and rebootRequired in hub_get_radio_details(radio='matter')."
                     }
                     return done
                 case "pair":
@@ -3485,9 +3527,10 @@ private String _matterActions() {
 
 // hub_call_matter's thread_ actions: the hub's Thread page. The hub itself checks the channel range and whether
 // Thread is on, refusing with HTTP 200 {success:false, error}, so those checks are not repeated here.
-// Only the refusals and enable/disable's {success:true} were captured (no Thread radio was available). Assumed
-// success shapes: set_channel may carry threadChannelChangeDelayMs, create/import otbrAttached, detach the
-// Thread details map. A reply that is not a Map therefore counts as a refusal, and a success means accepted.
+// Only the refusals and thread_enable/thread_disable's {success:true} were captured (no Thread radio was available).
+// Assumed success shapes: thread_set_channel may carry threadChannelChangeDelayMs, thread_network_create and
+// thread_network_join otbrAttached, thread_network_detach the Thread details map. A reply that is not a Map
+// therefore counts as a refusal, and a success means accepted.
 private Map _matterThread(args, String action) {
     // A closure carries its constants in its own class, off the server class's constant pool.
     return { wrapped ->
@@ -3549,9 +3592,13 @@ private Map _matterThread(args, String action) {
                 case "network_join":
                     boolean create = (op == "network_create")
                     if (create) {
-                        // The hub's Thread page offers Create only while no network dataset is configured.
-                        resp = _threadPreCheck(action) { td -> td.borderRouterDatasetConfigured == true ?
-                            "this hub already has a Thread network (borderRouterDatasetConfigured is true${td.threadChannel != null ? ', channel ' + td.threadChannel : ''})" : null }
+                        // The hub's Thread page shows Create only while Thread is enabled with no network dataset, and
+                        // enables it only while the border router runs (otbrRunning), which needs a Thread radio.
+                        resp = _threadPreCheck(action) { td -> td.threadRcpDetected == false ? "this hub has no Thread radio (threadRcpDetected is false)" :
+                            td.enabled != true ? "Thread is disabled (enable it with action='thread_enable')" :
+                            td.borderRouterDatasetConfigured == true ?
+                            "this hub already has a Thread network (borderRouterDatasetConfigured is true${td.threadChannel != null ? ', channel ' + td.threadChannel : ''})" :
+                            td.otbrRunning != true ? "the border router is not running (otbrRunning is ${td.otbrRunning}, status ${_radioEcho(td.status)})" : null }
                         if (resp) return resp
                     }
                     resp = create ? _radioGet("/hub/thread/network/create", channel != null ? [channel: channel] : null) :
@@ -3612,13 +3659,8 @@ private Map _threadPreCheck(String action, Closure check) {
 // A Thread write the hub did not accept: a refusal, or a reply that is not a Map (none, text, a page).
 private boolean _threadRefused(resp) { !(resp instanceof Map) || _radioRefused(resp) }
 
+// A reply that is not JSON (text, or a POST's _unparseable map) is passed on like the other radio routes do.
 private Map _threadRefusal(String action, resp, String subject = action) {
-    // Text or a login page (a POST's arrives as the _unparseable map): the log keeps its start, the result does not echo it.
-    if (resp != null && (!(resp instanceof Map) || resp._unparseable)) {
-        mcpLog("warn", "hub-admin", "Thread ${action}: the hub answered ${(resp instanceof Map ? resp.message : resp).toString().take(200)}")
-        return [success: false, action: action, error: "The hub did not answer ${subject} with JSON.",
-                note: "Read the Thread state with hub_get_radio_details(radio='thread') before repeating it."]
-    }
     return [success: false, action: action, response: resp instanceof Map ? _threadMasked(resp) : resp,
             error: resp == null ? "The hub returned no answer to ${subject}." : "The hub refused ${subject}: ${_radioReason(resp)}",
             note: "Read the Thread state with hub_get_radio_details(radio='thread') before repeating it; see hub_get_tool_guide(section='hub_admin_write_radios')."]
@@ -3717,7 +3759,8 @@ def toolCallDestructiveOps(args) {
                         }
                     }
                     if (target == "thread") {
-                        // The hub's Thread page offers Reset only while the border router runs with a network dataset.
+                        // The hub's Thread page shows Reset while Thread is enabled and enables the button only while the
+                        // border router runs with a network dataset: these two conditions are checked.
                         Map pre = _preRead("/hub/threadDetails/json")
                         def td = pre.data
                         String why = !(td instanceof Map) ? "the Thread details could not be read${pre.error ? ' (' + pre.error + ')' : ''}" :
@@ -4155,7 +4198,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     cursor: [type: "string", description: "Pages Z-Wave nodes and Zigbee devices, 25 at a time: '' first, then nextCursor.[[FLAT_TRIM]] Not with nodeId, radio='matter' or 'thread'.[[/FLAT_TRIM]]"],
                     includeStatus: [type: "boolean", description: "Attach lifecycle status pollers under result.status.[[FLAT_TRIM]] Repair, join, exclude, antenna test, node replace, Zigbee, Z-Wave JS readiness, Z-Wave local backup, batch firmware.[[/FLAT_TRIM]]"],
                     includeLogs: [type: "boolean", description: "Matter chip-tool logs under result.matterLogs."],
-                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds); rows land in result.channelScan (channelScan.error when it fails). Zigbee or omitted radio only; over the cloud relay a client without requestState continuation is refused. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] On MCP 2026-07-28 over a time-budgeted transport a scan that ends within the first wait comes back inline; one still pending returns a requestState to continue with, within 3 minutes of the original call (each continuation that finds it still running restarts the 3 minutes). Over the cloud a scan gets eight continuations, about 40 seconds of waiting in all; pauses between them do not count. A scan still running at the eighth ends in slow_read_timeout and its rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts.[[/FLAT_TRIM]]"],
+                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds); rows land in result.channelScan (channelScan.error when it fails). Zigbee or omitted radio only; over the cloud relay a client without requestState continuation is refused. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] On MCP 2026-07-28 over a time-budgeted transport a scan that ends within the first wait comes back inline; one still pending returns a requestState to continue with at once: a finished scan's rows are kept for 30 seconds, and a scan still running 90 seconds after the call is dropped. Over the cloud a scan gets eight continuations, about 40 seconds of waiting in all; pauses between them do not count. A scan still running at the eighth ends in slow_read_timeout and its rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts.[[/FLAT_TRIM]]"],
                     includeSmartStart: [type: "boolean", description: "Z-Wave SmartStart list under result.smartStart."],
                     includeFirmware: [type: "boolean", description: "Attach firmware-eligible Z-Wave devices + files under result.firmware.[[FLAT_TRIM]] With nodeId also that node's targets, offered updates (updateId), progress, and batch candidates.[[/FLAT_TRIM]]"],
                     backupJobId: [type: "string", description: "[[FLAT_TRIM]]Z-Wave backup/import/restore job id to read under result.zwaveBackupJob.[[/FLAT_TRIM]]"]
@@ -4229,7 +4272,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                 properties: [
                     action: [type: "string", enum: ["radio_reboot", "rebuild_network", "clear_trust_center_keys", "pairing_start", "pairing_status", "pairing_stop"], description: "[[FLAT_TRIM]]The Zigbee operation. radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh), clear_trust_center_keys (changes radio security), or pairing_start / pairing_status / pairing_stop (add devices).[[/FLAT_TRIM]]"],
                     pairingMode: [type: "string", enum: ["REGULAR", "STRICT_Z3", "KEYS_IN_CLEAR", "IRIS_V1"], description: "Default REGULAR; STRICT_Z3 and KEYS_IN_CLEAR need confirm.[[FLAT_TRIM]] pairing_start/pairing_status: the hub pairing page's mode.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "Required true for clear_trust_center_keys (backup <24h) and for pairing_start in STRICT_Z3 or KEYS_IN_CLEAR.[[FLAT_TRIM]] Clearing the keys changes the radio's security state.[[/FLAT_TRIM]]"]
+                    confirm: [type: "boolean", description: "Required true for clear_trust_center_keys (backup <24h) and for pairing_start or pairing_status in STRICT_Z3 or KEYS_IN_CLEAR.[[FLAT_TRIM]] Clearing the keys changes the radio's security state.[[/FLAT_TRIM]]"]
                 ],
                 required: ["action"]
             ]
