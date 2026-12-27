@@ -2086,7 +2086,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         stubCloner(4242, 100, [created: [5001: 300, 5002: 5001]])
 
         when:
-        def result = script.toolCloneNativeApp([sourceAppId: 100, stageDisabled: true, confirm: true])
+        def result = script.toolCloneNativeApp([sourceAppId: 100, confirm: true])
 
         then:
         result.success == false
@@ -2094,7 +2094,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.newAppId == null
         result.importedAppIds == [5001, 5002]
         result.error.contains("5001, 5002")
-        result.error.contains("They are enabled")
+        !result.error.contains("stageDisabled")
+        !result.containsKey("stagedDisabled")
+        result.note.contains("Each is enabled")
         !result.error.contains("300")
         result.note.contains("hub_delete_native_app")
         !result.note.contains("Cloned source")

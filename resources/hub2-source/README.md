@@ -766,10 +766,13 @@ pause span to a paused rule of either builder (see "Paused rules" above).
   source's configure/json `settings` and the export's `appData.<id>.appSettings` both carry, so the server
   posts it as the copy's name. `state.paused` survives the copy. `state.stopped` does not: the copy runs.
 - App Cloner import, as its app status shows it (2026-12-27, platform 2.5.3.161): `importNow: true` from the button click
-  until the next render of page `importRule`, which does the import. After a success, `imported: true` and `importedAppIds`,
-  the parent first, then the new app, then its children: `[40, 1129]` for a rule, `[304, 1134, 1135]` for a Button
-  Controller with one Button Rule. Do not use `importedAppId`: for a copy whose shown label differs from the name asked
-  for it was the parent (40, Rule Machine, for a paused rule). Before an import, and after a rejected one, these keys are absent.
+  until the next render of page `importRule`, which does the import. After a success, `imported: true` and `importedAppIds`:
+  the existing parent, the new app and its children, `[40, 1129]` for a rule, `[304, 1134, 1135]` for a Button
+  Controller with one Button Rule. The order is not fixed: another import listed the Button Rule before its controller.
+  The hub places the copy by the app type in the export, not under the parent of the app the cloner was opened for, so a
+  controller imported through a rule lands under Button Controllers. Do not use `importedAppId`: for a copy whose shown
+  label differs from the name asked for it was the parent (40, Rule Machine, for a paused rule). Before an import, and
+  after a rejected one, these keys are absent.
 - App Cloner rejection: the reason is a paragraph in the `body` of the reply to the form refresh after the click ("Error
   importing: ... App type not found for namespace: hubitat and name: ..."). The next read of the page no longer has it.
 - App Cloner export is handed out once: the first read of page `main` after the Export click, by any client, has the
