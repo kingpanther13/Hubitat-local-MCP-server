@@ -516,13 +516,18 @@ def command_deploy_pr(args):
     warn_if_slow_install(result)
 
 
-def purge_fixtures(transport, v3, *, interval=15, attempts=60):
-    """Run the hub-local BAT_E2E_ sweep and return its finished result. A lost response or an
-    in-flight marker is followed by asking again: v3 never starts a second sweep for the same
-    prefix and serves a finished one from its cache."""
+# A Basic Rule a test created and lost has no label, so the hub lists it under its type name.
+STRAY_APP_PREFIX = "Basic Rule-"
+
+
+def purge_fixtures(transport, v3, *, prefix=None, interval=15, attempts=60):
+    """Run the hub-local sweep (BAT_E2E_ unless `prefix` names another) and return its finished
+    result. A lost response or an in-flight marker is followed by asking again: v3 never starts a
+    second sweep for the same prefix and serves a finished one from its cache."""
+    arguments = {"confirm": True, **({"prefix": prefix} if prefix else {})}
     for attempt in range(attempts):
         try:
-            purged = transport.call(v3, "hub_purge_e2e_artifacts", {"confirm": True})
+            purged = transport.call(v3, "hub_purge_e2e_artifacts", arguments)
         except OSError:
             # The sweep outlives the relay timeout and keeps running on the hub.
             purged = None
@@ -594,16 +599,17 @@ def cancelled_teardown():
 
 
 def command_teardown(args):
-    """Release the run's hold and purge its fixtures. The PR's package stays installed: the next
-    run installs over it, and install-main restores main on demand."""
+    """Release the run's hold, purge its fixtures, then purge unlabelled Basic Rules. The PR's
+    package stays installed: the next run installs over it, and install-main restores main on demand."""
     if args.cancelled:
         cancelled_teardown()
         return
     transport, v3, _mcp = endpoints()
     clear_hold(transport, v3)
-    purged = purge_fixtures(transport, v3)
-    if purged.get("success") is not True:
-        raise HubError(purged.get("error") or "The fixture purge reported failures")
+    for prefix in (None, STRAY_APP_PREFIX):
+        purged = purge_fixtures(transport, v3, prefix=prefix)
+        if purged.get("success") is not True:
+            raise HubError(purged.get("error") or "The fixture purge reported failures")
 
 
 def current_main_sha(repository):

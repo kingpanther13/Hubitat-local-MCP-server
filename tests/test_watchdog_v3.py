@@ -468,12 +468,17 @@ def cli(module, monkeypatch, tmp_path):
     return module, hub, seen, dist
 
 
-def purging(hub, seen, replies):
-    """Make the purge answer each of `replies` once (an exception is raised), recording the order."""
+def purging(hub, seen, replies, stray=({"success": True, "deletedCount": 0},)):
+    """Make the purge answer each of `replies` once (an exception is raised), recording the order.
+    The sweep of unlabelled Basic Rules answers from `stray`."""
     original = hub.call
     queue = list(replies)
+    stray_queue = list(stray)
 
     def call(url, name, args):
+        if name == "hub_purge_e2e_artifacts" and args.get("prefix"):
+            seen["order"].append(f"purge {args['prefix']}")
+            return stray_queue.pop(0)
         if name == "hub_purge_e2e_artifacts":
             seen["order"].append("purge")
             reply = queue.pop(0)
@@ -489,8 +494,15 @@ def test_teardown_releases_the_hold_purges_and_installs_nothing(cli, monkeypatch
     module, hub, seen, _dist = cli
     purging(hub, seen, [{"success": True, "deletedCount": 3}])
     module.main(["teardown"])
-    assert seen["order"] == ["clear_hold", "purge"]
+    assert seen["order"] == ["clear_hold", "purge", "purge Basic Rule-"]
     assert seen["deploys"] == []
+
+
+def test_teardown_fails_the_job_when_the_basic_rule_sweep_leaves_one(cli):
+    module, hub, seen, _dist = cli
+    purging(hub, seen, [{"success": True}], stray=[{"success": False, "error": "1 app(s) left"}])
+    with pytest.raises(SystemExit, match="1 app"):
+        module.main(["teardown"])
 
 
 def test_teardown_waits_out_a_lost_response_and_a_running_sweep(cli, monkeypatch):
@@ -499,7 +511,7 @@ def test_teardown_waits_out_a_lost_response_and_a_running_sweep(cli, monkeypatch
     purging(hub, seen, [OSError("relay timeout"), {"success": True, "inFlight": True},
                         {"success": True, "cached": True, "deletedCount": 4}])
     module.main(["teardown"])
-    assert seen["order"] == ["clear_hold", "purge", "purge", "purge"]
+    assert seen["order"] == ["clear_hold", "purge", "purge", "purge", "purge Basic Rule-"]
 
 
 def test_teardown_fails_the_job_when_the_purge_leaves_fixtures(cli, capsys):
