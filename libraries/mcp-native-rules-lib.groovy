@@ -148,6 +148,7 @@ def toolSetAppDisabled(args) {
     }
     if (observed == disable) {
         mcpLog("info", "hub-admin", "Set installed app ${appId} disabled=${disable}")
+        if (atomicState.unfinishedRoomRestore?.appId?.toString() == appId.toString()) atomicState.remove('unfinishedRoomRestore')
         return [success: true, appId: appId, disabled: disable, message: "App ${appId} disabled flag is now ${disable}."]
     }
     if (observed == null) {
@@ -3687,9 +3688,10 @@ private Map _naSetType(Long id, Long typeId) {
         if (record.id?.toString() != id.toString()) throw new IllegalArgumentException('appId must identify an installed app')
         if (record.user != true) throw new IllegalArgumentException("App ${id} is a built-in app (${record.type}); only a user app can change its type. Nothing was changed.".toString())
         base.previousType = record.type
-        // With the change stored but not in effect, the app still names its old type, and only a unique name tells its id.
-        List oldTypes = pending ? rows.findAll { !already && it.name?.toString() == record.type?.toString() && it.id?.toString() != typeId.toString() } :
-            rows.findAll { type -> type.usedBy?.any { it.id?.toString() == id.toString() } }
+        // The app names the type it runs. The hub's list names the stored one, which differs while a change is not in effect,
+        // so it only tells types that share the name apart.
+        List oldTypes = already ? [] : rows.findAll { it.name?.toString() == record.type?.toString() && it.id?.toString() != typeId.toString() }
+        if (oldTypes.size() > 1) oldTypes = oldTypes.findAll { type -> type.usedBy?.any { it.id?.toString() == id.toString() } }
         if (oldTypes.size() == 1) base.previousTypeId = oldTypes[0].id
         // A finished change leaves no trace of the old type on the hub, so a repeat after a lost answer reads it here.
         Map last = atomicState.lastAppTypeChange as Map
@@ -3699,7 +3701,6 @@ private Map _naSetType(Long id, Long typeId) {
         if (!pending) {
             String answer = null
             String failed = null
-            atomicState.lastAppTypeChange = [appId: id, typeId: typeId, previousType: base.previousType, previousTypeId: base.previousTypeId]
             try { answer = hubInternalGet("/hub/advanced/setAppType/${id}/${typeId}")?.toString()?.trim() }
             catch (Exception lost) {
                 mcpLogError('rm-native', "hub_set_native_app set_type: app ${id} to type ${typeId} got no answer", lost)
@@ -3713,6 +3714,7 @@ private Map _naSetType(Long id, Long typeId) {
                     mayBeStored = true
                 }
             }
+            if (mayBeStored || answer == 'done') atomicState.lastAppTypeChange = [appId: id, typeId: typeId, previousType: base.previousType, previousTypeId: base.previousTypeId]
             if (mayBeStored) return base + [partial: true, error: "The hub gave no usable answer to the type change${failed || answer ? ": ${failed ?: answer.take(200)}" : ''}".toString(),
                 note: "The new type may be stored without being in effect. Call set_type again with the same arguments: it finishes a stored change.${guide}".toString()]
             if (answer != 'done') return base + [error: "The hub refused the type change: ${answer ? answer.take(200) : 'it gave no reason'}".toString(),
@@ -3913,6 +3915,8 @@ Map _naRoomConfig(Object roomId, Map config) {
         List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : _naPlainValue(after.get(key)) != _naPlainValue(config.get(key)) || !after.containsKey(key) }
         String said = replies ? "The save returned: ${replies.join('; ')}.".toString() : null
         Map result = base + [configApplied: sent - lost, config: after]
+        // The room is as someone asked for it, so a restore that did not finish no longer owns its app.
+        if (!lost) atomicState.remove('unfinishedRoomRestore')
         if (!lost) return result + [success: true] + (said ? [note: "${said} The config read back holds everything sent, so the change landed.".toString()] : [:])
         String missed = unknown ? "${unknown} Turning Room Occupancy Lighting off again failed, so it is on in room ${room} with its default settings." :
             unanswered ? "The room does not show ${lost.join(', ')} yet, and the hub may still be storing it." : "The hub did not store ${lost.join(', ')}."

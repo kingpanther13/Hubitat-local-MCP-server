@@ -4167,10 +4167,13 @@ def updated() {}
             whole = json.loads(original)
             whole["configJson"]["app"]["disabled"] = True
             assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
-            repeated = self._rm_restore(backup_key)
-            assert repeated.get("success") is True and repeated.get("ruleId") == partly["ruleId"] and "disabled again" in repeated["note"], repeated
-            assert self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {
-                "appId": repeated["ruleId"], "disabled": False}}).get("success") is True
+            try:
+                repeated = self._rm_restore(backup_key)
+                assert repeated.get("success") is True and repeated.get("ruleId") == partly["ruleId"] and "disabled again" in repeated["note"], repeated
+            finally:
+                # Turning the room off refuses a disabled app.
+                with self._teardown_step(f"enabling app {partly['ruleId']} again"):
+                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": partly["ruleId"], "disabled": False}})
             assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True}).get("success") is True
             assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
 

@@ -1187,30 +1187,29 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             // Turns the room's app on again when it is off, and sends the saved settings. A disabled app's config says enabled:false.
             String rest = "If the room, a saved device or a saved setting no longer exists, or the hub does not accept a saved value, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
             Map back
+            // An earlier try of this backup that turned the room on and did not finish. Read first: a config that succeeds clears it.
+            Map unfinished = atomicState.unfinishedRoomRestore as Map
+            if (unfinished?.file != fileName) unfinished = null
             try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true]) }
             catch (IllegalArgumentException refused) {
                 throw new IllegalArgumentException("${refused.message} ${rest}".toString())
             }
             Map out = [type: "rm-rule", originalRuleId: savedId, backupFile: fileName, restoredVia: "roomConfig"] + back
-            // previousConfig means the room was already on, so its app is not one this call made. It is still this
-            // restore's own when an earlier try of the same backup turned the room on and did not finish.
+            // previousConfig means the room was already on, so its app is not one this restore made, unless that earlier try did.
             def liveId = back.config?.appId
-            boolean wasOff = !back.containsKey('previousConfig')
-            Map unfinished = atomicState.unfinishedRoomRestore as Map
-            boolean ours = !wasOff && unfinished?.file == fileName && (unfinished.appId == null || unfinished.appId?.toString() == liveId?.toString())
-            boolean made = liveId != null && (wasOff || ours)
+            boolean ours = !back.containsKey('previousConfig') || unfinished != null && (unfinished.appId == null || liveId == null || unfinished.appId.toString() == liveId.toString())
+            boolean made = liveId != null && ours
             if (liveId != null) out.putAll([ruleId: liveId, recreated: made])
             if (back.success != true) out.note = "If the hub did not answer or was busy, wait a minute and repeat hub_restore_backup with the same backupKey; it makes no second app for the room. ${rest}".toString()
             // A disabled app refuses the repeat, so it is disabled only once its settings are in.
             if (made && back.success) _rmDisableRestored(out, snapshot, "")
-            else if (snapshot.configJson?.app?.disabled == true && !back.success && (made || liveId == null && back.partial)) {
+            else if (snapshot.configJson?.app?.disabled == true && !back.success && back.partial && ours) {
                 out.note = "${out.note} The app was disabled when it was backed up. A repeat that succeeds disables it again; if you send the settings with operation:'config' instead, disable it with hub_set_app_disabled.".toString()
             }
             else if (snapshot.configJson?.app?.disabled == true && liveId?.toString() != savedId.toString() && (back.success || back.partial)) {
                 out.note = "${out.note ? out.note + ' ' : ''}The app was disabled when it was backed up, and this restore did not disable the room's app: use hub_set_app_disabled if it should not run.".toString()
             }
-            if (out.success) { if (unfinished?.file == fileName) atomicState.remove('unfinishedRoomRestore') }
-            else if (made || wasOff && back.partial) atomicState.unfinishedRoomRestore = [file: fileName, appId: liveId]
+            if (!out.success && out.partial && ours) atomicState.unfinishedRoomRestore = [file: fileName, appId: liveId ?: unfinished?.appId]
             return out
         }
         def exists = true

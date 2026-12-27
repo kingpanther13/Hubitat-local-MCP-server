@@ -2615,6 +2615,35 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         jsonPosts.isEmpty()
     }
 
+    def 'a third type sent while a change is not in effect still names the type the app runs'() {
+        given: 'the hub stored 176 and runs 174'
+        Map hub = typeHub()
+        hub.stored = 176L
+        Closure listed = pages['/hub2/userAppTypes']
+        pages['/hub2/userAppTypes'] = { -> listed() + [[id: 176, name: 'NA561 C', namespace: 'other', usedBy: hub.stored == 176L ? [[id: 23, name: 'x']] : []]] }
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success && result.previousType == 'NA561 A' && result.previousTypeId == 174
+    }
+
+    def 'a refused type change keeps the record of the last one that landed'() {
+        given:
+        typeHub()
+        run('set_type', [appTypeId: 175], 23)
+        pages['/hub/advanced/setAppType/23/176'] = 'App type 176 not found'
+
+        when:
+        Map refused = run('set_type', [appTypeId: 176], 23)
+        Map again = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        !refused.success
+        again.changed == false && again.previousTypeId == 174
+    }
+
     @Unroll
     def 'a stored type that is not in effect is finished without sending the change again (old name shared=#shared)'() {
         given:
@@ -3059,6 +3088,24 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'on, but settings not kept'  | [:]                        | 20      | true        | false   || false | true  | false    | ['repeat hub_restore_backup', 'A repeat that succeeds disables it again', "operation:'config'"]
     }
 
+    def 'a room restore whose read-back fails in a room that was on does not promise to disable the app'() {
+        given:
+        settingsMap.enableWrite = true
+        Map hub = roomHub(on: true, stores: true)
+        Closure read = pages['/app/roomOccupancyLighting/1/config']
+        int reads = 0
+        pages['/app/roomOccupancyLighting/1/config'] = { -> if (hub.rendered && ++reads > 1) throw new RuntimeException('Read timed out'); read() }
+
+        when:
+        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 20, appType: 'app', appTypeName: 'Room Occupancy Lighting',
+            roomConfig: [roomId: 1, offDelayMinutes: 7], configJson: [app: [id: 20, disabled: true]]], true)
+
+        then:
+        back.partial && back.previousConfig
+        back.note.contains("this restore did not disable the room's app")
+        !back.note.contains('A repeat that succeeds')
+    }
+
     @Unroll
     def 'a repeated room restore disables the app the first try made: #label'() {
         given: 'a first try that fails after the room was turned on, or before the hub answers'
@@ -3078,6 +3125,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         opts.silent = false
         opts.stores = true
         if (late) hub.config = [enabled: true, appId: 25, offDelayMinutes: 5]
+        if (between == 'config') run('config', [roomId: 1, config: [offDelayMinutes: 9]])
         Map back = restore(file)
         List disabled = asked.collect()
         Map after = restore(file)
@@ -3089,11 +3137,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         after.success && after.recreated == false && asked == disabled
 
         where:
-        label                     | first          | refused | late  | file     || ours
-        'settings not kept'       | [:]            | false   | false | 'f.json' || true
-        'disable refused'         | [stores: true] | true    | false | 'f.json' || true
-        'no answer to switch-on'  | [silent: true] | false   | true  | 'f.json' || true
-        'another backup'          | [:]            | false   | false | 'g.json' || false
+        label                     | first          | refused | late  | between  | file     || ours
+        'settings not kept'       | [:]            | false   | false | null     | 'f.json' || true
+        'disable refused'         | [stores: true] | true    | false | null     | 'f.json' || true
+        'no answer to switch-on'  | [silent: true] | false   | true  | null     | 'f.json' || true
+        'finished with config'    | [:]            | false   | false | 'config' | 'f.json' || false
+        'another backup'          | [:]            | false   | false | null     | 'g.json' || false
     }
 
     @Unroll
