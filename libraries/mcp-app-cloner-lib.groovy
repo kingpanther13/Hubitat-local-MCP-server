@@ -203,67 +203,70 @@ private String _appClonerOrigLabel(settings) {
 // The new app's id, found as the parent's one new child (hint: the name asked for), or null when none could be identified.
 private Integer _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl,
                                            Integer parentAppId, Set<String> preIds, String sourceLabel, String hint) {
-    // Step 3: navigate /main → /main/importRule via _action_href_name. The
-    // cloner is in either confirmation (post-clone) or restore-or-import
-    // (post-upload) state — both expose an importRule action_href but at
-    // different session-scoped indices.
-    // The link appears once the cloner has processed the click or parsed the
-    // upload. Fail loudly if it never shows — the import path silently
-    // no-ops when this idx is wrong (the very symptom we're fighting).
-    Integer hrefIdx = null
-    _awaitHubState(16) { (hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")) != null }
-    if (hrefIdx == null) {
-        throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
-    }
-    _appClonerSubmitForm(clonerAppId, "main", "confirmation", referrer, configUrl, [
-        ("_action_href_name|importRule|${hrefIdx}".toString()): "",
-        ("params_for_action_href_name|importRule|${hrefIdx}".toString()): ""
-    ])
-    _awaitHubState(4) { _rmCollectInputSchema(_rmFetchConfigJson(clonerAppId, "importRule").configPage as Map)?.containsKey("importNow") }
-
-    // Step 4 (optional): override the cloner's default new-app label. The
-    // setting name is dynamic per source: settings[newName<sourceId>].
-    def newNameField = "settings[newName${sourceAppId}]".toString()
-    def newNameTypeKey = "newName${sourceAppId}.type".toString()
-    def newNameMultKey = "newName${sourceAppId}.multiple".toString()
-    if (newName) {
-        _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, [
-            (newNameField): newName,
-            (newNameTypeKey): "text",
-            (newNameMultKey): "false"
-        ])
-    }
-
-    // Step 5: click importNow — fires the actual create. The button is
-    // named `importNow` regardless of which path (clone vs import) brought
-    // us here. The hub can drop the first click; the new child shows that one took.
-    def btnBody = [
-        id: clonerAppId.toString(),
-        name: "importNow",
-        ("settings[importNow]".toString()): "clicked",
-        ("importNow.type".toString()): "button"
-    ]
-    def finalExtras = [
-        (newNameField): (newName ?: ""),
-        (newNameTypeKey): "text",
-        (newNameMultKey): "false",
-        ("importNow.type".toString()): "button",
-        ("importNow.multiple".toString()): "false",
-        ("settings[importNow]".toString()): ""
-    ]
-    for (int attempt = 0; attempt < 2; attempt++) {
-        def resp = hubInternalPostForm("/installedapp/btn", btnBody)
-        if (resp?.status != null && resp.status >= 400) {
-            throw new IllegalStateException("appCloner importNow click failed: status=${resp.status}")
+    // A closure, so its literals and calls count against its own class and not the app's.
+    return { wrapped ->
+        // Step 3: navigate /main → /main/importRule via _action_href_name. The
+        // cloner is in either confirmation (post-clone) or restore-or-import
+        // (post-upload) state — both expose an importRule action_href but at
+        // different session-scoped indices.
+        // The link appears once the cloner has processed the click or parsed the
+        // upload. Fail loudly if it never shows — the import path silently
+        // no-ops when this idx is wrong (the very symptom we're fighting).
+        Integer hrefIdx = null
+        _awaitHubState(16) { (hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")) != null }
+        if (hrefIdx == null) {
+            throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
         }
-        // Form refresh on importRule that the UI fires after the click.
-        // Body includes newName and importNow fields.
-        _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
-        Integer newAppId = null
-        _awaitHubState(attempt == 0 ? 3 : 8) { (newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, hint)) != null }
-        if (newAppId != null) return newAppId
-    }
-    return null
+        _appClonerSubmitForm(clonerAppId, "main", "confirmation", referrer, configUrl, [
+            ("_action_href_name|importRule|${hrefIdx}".toString()): "",
+            ("params_for_action_href_name|importRule|${hrefIdx}".toString()): ""
+        ])
+        _awaitHubState(4) { _rmCollectInputSchema(_rmFetchConfigJson(clonerAppId, "importRule").configPage as Map)?.containsKey("importNow") }
+
+        // Step 4 (optional): override the cloner's default new-app label. The
+        // setting name is dynamic per source: settings[newName<sourceId>].
+        def newNameField = "settings[newName${sourceAppId}]".toString()
+        def newNameTypeKey = "newName${sourceAppId}.type".toString()
+        def newNameMultKey = "newName${sourceAppId}.multiple".toString()
+        if (newName) {
+            _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, [
+                (newNameField): newName,
+                (newNameTypeKey): "text",
+                (newNameMultKey): "false"
+            ])
+        }
+
+        // Step 5: click importNow — fires the actual create. The button is
+        // named `importNow` regardless of which path (clone vs import) brought
+        // us here. The hub can drop the first click; the new child shows that one took.
+        def btnBody = [
+            id: clonerAppId.toString(),
+            name: "importNow",
+            ("settings[importNow]".toString()): "clicked",
+            ("importNow.type".toString()): "button"
+        ]
+        def finalExtras = [
+            (newNameField): (newName ?: ""),
+            (newNameTypeKey): "text",
+            (newNameMultKey): "false",
+            ("importNow.type".toString()): "button",
+            ("importNow.multiple".toString()): "false",
+            ("settings[importNow]".toString()): ""
+        ]
+        for (int attempt = 0; attempt < 2; attempt++) {
+            def resp = hubInternalPostForm("/installedapp/btn", btnBody)
+            if (resp?.status != null && resp.status >= 400) {
+                throw new IllegalStateException("appCloner importNow click failed: status=${resp.status}")
+            }
+            // Form refresh on importRule that the UI fires after the click.
+            // Body includes newName and importNow fields.
+            _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
+            Integer newAppId = null
+            _awaitHubState(attempt == 0 ? 3 : 8) { (newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, hint)) != null }
+            if (newAppId != null) return newAppId
+        }
+        return null
+    }.call(null)
 }
 
 private Map _appClonerSnapshotChildren(Integer parentAppId) {
