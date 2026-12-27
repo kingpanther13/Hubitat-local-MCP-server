@@ -20290,12 +20290,8 @@ private Map _appClonerInit(Integer sourceAppId) {
     } catch (Exception followErr) {
         throw new IllegalStateException("appCloner source-context render failed for source ${sourceAppId} (cloner ${clonerId}): ${followErr.message}. Without this step the cloner never learns its source app and subsequent clicks silently produce no rule.")
     }
-    boolean seeded = false
-    for (int n = 0; !seeded && n < 8; n++) {
-        if (n) pauseExecution(250)
-        for (row in _rmFetchStatusJson(clonerId).appState) {
-            if (row?.name?.toString() == "id" && row.value?.toString() == sourceAppId.toString()) seeded = true
-        }
+    def seeded = _awaitHubState(8) {
+        _rmFetchStatusJson(clonerId).appState?.find { it?.name?.toString() == "id" }?.value?.toString() == sourceAppId.toString()
     }
     if (!seeded) {
         throw new IllegalStateException("appCloner ${clonerId} did not open for source ${sourceAppId}: its app status never showed that app. Nothing was cloned, exported or imported; retry.")
@@ -20402,60 +20398,53 @@ private String _appClonerOrigLabel(settings) {
 }
 private Integer _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl,
                                            Integer parentAppId, Set<String> preIds, String sourceLabel, String hint) {
-    Integer hrefIdx = null
-    for (int n = 0; hrefIdx == null && n < 16; n++) {
-        if (n) pauseExecution(250)
-        hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")
-    }
-    if (hrefIdx == null) {
-        throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
-    }
-    _appClonerSubmitForm(clonerAppId, "main", "confirmation", referrer, configUrl, [
-        ("_action_href_name|importRule|${hrefIdx}".toString()): "",
-        ("params_for_action_href_name|importRule|${hrefIdx}".toString()): ""
-    ])
-    for (int n = 0; n < 4; n++) {
-        if (n) pauseExecution(250)
-        if (_rmCollectInputSchema(_rmFetchConfigJson(clonerAppId, "importRule").configPage as Map)?.containsKey("importNow")) break
-    }
-    def newNameField = "settings[newName${sourceAppId}]".toString()
-    def newNameTypeKey = "newName${sourceAppId}.type".toString()
-    def newNameMultKey = "newName${sourceAppId}.multiple".toString()
-    if (newName) {
-        _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, [
-            (newNameField): newName,
-            (newNameTypeKey): "text",
-            (newNameMultKey): "false"
+    return { wrapped ->
+        Integer hrefIdx = null
+        _awaitHubState(16) { (hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")) != null }
+        if (hrefIdx == null) {
+            throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s). The cloner did not transition to the expected confirmation/restore-or-import state — clicking importNow now would silently no-op.")
+        }
+        _appClonerSubmitForm(clonerAppId, "main", "confirmation", referrer, configUrl, [
+            ("_action_href_name|importRule|${hrefIdx}".toString()): "",
+            ("params_for_action_href_name|importRule|${hrefIdx}".toString()): ""
         ])
-    }
-    def btnBody = [
-        id: clonerAppId.toString(),
-        name: "importNow",
-        ("settings[importNow]".toString()): "clicked",
-        ("importNow.type".toString()): "button"
-    ]
-    def finalExtras = [
-        (newNameField): (newName ?: ""),
-        (newNameTypeKey): "text",
-        (newNameMultKey): "false",
-        ("importNow.type".toString()): "button",
-        ("importNow.multiple".toString()): "false",
-        ("settings[importNow]".toString()): ""
-    ]
-    for (int attempt = 0; attempt < 2; attempt++) {
-        def resp = hubInternalPostForm("/installedapp/btn", btnBody)
-        if (resp?.status != null && resp.status >= 400) {
-            throw new IllegalStateException("appCloner importNow click failed: status=${resp.status}")
+        _awaitHubState(4) { _rmCollectInputSchema(_rmFetchConfigJson(clonerAppId, "importRule").configPage as Map)?.containsKey("importNow") }
+        def newNameField = "settings[newName${sourceAppId}]".toString()
+        def newNameTypeKey = "newName${sourceAppId}.type".toString()
+        def newNameMultKey = "newName${sourceAppId}.multiple".toString()
+        if (newName) {
+            _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, [
+                (newNameField): newName,
+                (newNameTypeKey): "text",
+                (newNameMultKey): "false"
+            ])
         }
-        _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
-        Integer newAppId = null
-        for (int n = 0; newAppId == null && n < (attempt == 0 ? 3 : 8); n++) {
-            if (n) pauseExecution(250)
-            newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, hint)
+        def btnBody = [
+            id: clonerAppId.toString(),
+            name: "importNow",
+            ("settings[importNow]".toString()): "clicked",
+            ("importNow.type".toString()): "button"
+        ]
+        def finalExtras = [
+            (newNameField): (newName ?: ""),
+            (newNameTypeKey): "text",
+            (newNameMultKey): "false",
+            ("importNow.type".toString()): "button",
+            ("importNow.multiple".toString()): "false",
+            ("settings[importNow]".toString()): ""
+        ]
+        for (int attempt = 0; attempt < 2; attempt++) {
+            def resp = hubInternalPostForm("/installedapp/btn", btnBody)
+            if (resp?.status != null && resp.status >= 400) {
+                throw new IllegalStateException("appCloner importNow click failed: status=${resp.status}")
+            }
+            _appClonerSubmitForm(clonerAppId, "importRule", "importRule", referrer, configUrl, finalExtras)
+            Integer newAppId = null
+            _awaitHubState(attempt == 0 ? 3 : 8) { (newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, hint)) != null }
+            if (newAppId != null) return newAppId
         }
-        if (newAppId != null) return newAppId
-    }
-    return null
+        return null
+    }.call(null)
 }
 private Map _appClonerSnapshotChildren(Integer parentAppId) {
     try {
@@ -20510,10 +20499,7 @@ private void _appClonerClickClone(Integer clonerAppId, String referrer, String c
     for (int attempt = 0; attempt < 3; attempt++) {
         hubInternalPostForm("/installedapp/btn", btnBody)
         _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
-        for (int n = 0; n < 3; n++) {
-            if (n) pauseExecution(250)
-            if (_appClonerFindActionHrefIdx(clonerAppId, "main", "importRule") != null) return
-        }
+        if (_awaitHubState(3) { _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule") != null }) return
     }
 }
 def toolCloneNativeApp(args) {
@@ -20640,11 +20626,11 @@ Map _appClonerExportJson(Integer sourceAppId) {
         def refreshResp = null
         String jsonContent = null
         Map fileName = null
-        for (int n = 0; !jsonContent && !fileName && n < 4; n++) {
-            if (n) pauseExecution(250)
+        _awaitHubState(4) {
             refreshResp = _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
             jsonContent = _appClonerExtractJsonFromResponse(refreshResp?.data)
             fileName = jsonContent ? null : _appClonerPageInput(refreshResp?.data, "fileName")
+            jsonContent || fileName
         }
         if (fileName) {
             Map answer = ["fileName.type": fileName.type?.toString(), "settings[fileName]": "mcp-export-${sourceAppId}".toString()]
@@ -23250,11 +23236,11 @@ Map _rmMoveAction(Integer appId, Integer actionIdx, String direction) {
         def actualShift = afterPosition - beforePosition
         if (actualShift != expectedShift) {
             try {
-                for (int n = 0; actualShift != expectedShift && n < 8; n++) {
-                    if (n) pauseExecution(250)
+                _awaitHubState(8) {
                     afterOrderRaw = _rmOrderedActionIndices(appId) ?: []
                     afterPosition = afterOrderRaw.indexOf(actionIdx)
                     actualShift = afterPosition - beforePosition
+                    actualShift == expectedShift
                 }
             } catch (Exception recheckExc) {
                 mcpLog("warn", "rm-native", "moveAction: position re-check fetch failed for app ${appId} (${recheckExc.message}) -- treating as unconfirmed (soft asyncCommitLikely return)")
@@ -35628,6 +35614,14 @@ private Map _rmFetchStatusJson(Integer appId) {
         throw new IllegalArgumentException("Unexpected statusJson shape for app ${appId}")
     }
     return parsed
+}
+private _awaitHubState(int reads, Closure read) {
+    def seen = read.call()
+    for (int i = 1; i < reads && !seen; i++) {
+        pauseExecution(250)
+        seen = read.call()
+    }
+    return seen
 }
 Boolean _appStateFlag(Object value) {
     if (value instanceof Boolean) return value
