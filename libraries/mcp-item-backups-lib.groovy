@@ -529,8 +529,8 @@ private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, und
 // A new undo copy takes the key of the one an earlier restore made. That one stays under a second key until the
 // save is answered, because a refused save replaces nothing and leaves it the only useful undo.
 // Its size counts as 0 meanwhile, so holding it cannot evict another backup.
-// An undo copy that already equals the live source came from an unanswered restore that did not land: the copy that
-// restore kept is still the one to hold.
+// An undo copy that already equals the live source is no use as an undo: when an unanswered restore kept an older
+// one, hold that instead.
 private Map _holdEarlierUndo(String undoKey, String backupKey, String liveHash) {
     return { wrapped ->
         def earlier = _itemBackupManifest().get(undoKey)
