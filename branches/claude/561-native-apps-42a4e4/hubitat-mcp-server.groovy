@@ -16668,13 +16668,7 @@ private void _appConfigAttachHubSettings(Map result, String id, String builtInTy
         }
         if (builtInType == 'Room Occupancy Lighting') read('config') { ignored ->
             if (status instanceof Exception) throw status
-            def state = (status ?: _rmFetchStatusJson(id as Integer)).appState
-            def room = state instanceof Map ? state.roomId : state?.find { it?.name == 'roomId' }?.value
-            if (room == null) throw new IllegalStateException("the app's state does not name its room")
-            Map answer = _naJson("/app/roomOccupancyLighting/${room}/config")
-            if (answer.success != true || !(answer.config instanceof Map)) throw new IllegalStateException((answer.message ?: 'the hub returned no config').toString())
-            if (answer.config.appId?.toString() != id) throw new IllegalStateException("room ${room} is held by app ${answer.config.appId}, not this one".toString())
-            result.config = answer.config
+            result.config = _naRoomConfigOfApp(id, status ?: _rmFetchStatusJson(id as Integer))
         }
         if (result.childApps) read('childAppGroups') { ignored -> result.childAppGroups = _naChildGroups(_naJson("/installedapp/grouping/${id}")) }
         Closure over = { ignored -> _toolResultEnvelopeBytes(result) > _responseSizeLimitBytes() - 1024 }
@@ -20988,6 +20982,24 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             return _vrbRestoreFromSnapshot(snapshot, fileName?.toString())
         }
         _requireUnprotectedAppMutation(savedId, "restore settings for")
+        if (snapshot.roomConfig instanceof Map) {
+            String rest = "If the room, a saved device or a saved setting no longer exists, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
+            Map back
+            try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true]) }
+            catch (IllegalArgumentException refused) {
+                throw new IllegalArgumentException("${refused.message} ${rest}".toString())
+            }
+            Map out = [type: "rm-rule", originalRuleId: savedId, backupFile: fileName, restoredVia: "roomConfig"] + back
+            def liveId = back.config?.appId
+            boolean made = liveId != null && !back.containsKey('previousConfig')
+            if (liveId != null) out.putAll([ruleId: liveId, recreated: made])
+            if (back.success != true) out.note = "If the hub did not answer or was busy, wait a minute and repeat hub_restore_backup with the same backupKey; it makes no second app for the room. ${rest}".toString()
+            if (made && back.success) _rmDisableRestored(out, snapshot, "")
+            else if (snapshot.configJson?.app?.disabled == true && liveId?.toString() != savedId.toString() && (back.success || back.partial)) {
+                out.note = "${out.note ? out.note + ' ' : ''}The app was disabled when it was backed up, and this restore did not disable the room's app: use hub_set_app_disabled if it should not run.".toString()
+            }
+            return out
+        }
         def exists = true
         try {
             _rmFetchConfigJson(savedId)
@@ -21014,6 +21026,11 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             return [success: false, type: "rm-rule", originalRuleId: savedId,
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it. Nothing was created.".toString(),
                     note: "Add the app again (a built-in app with Add Built-In App; reinstall a user app from its code), then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
+        }
+        if (!exists && savedTypeName == 'Room Occupancy Lighting') {
+            return [success: false, type: "rm-rule", originalRuleId: savedId,
+                    error: "App ${savedId} no longer exists and this backup does not hold its room settings, so it cannot recreate it. Nothing was created.".toString(),
+                    note: "Turn it on for its room with hub_set_native_app(operation:'config', args:{roomId, config:{enabled:true}}), with the settings hub_get_backup shows."]
         }
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
@@ -21248,18 +21265,21 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').${exists ? '' : ' Do not repeat the restore, which would create another copy.'}".toString()
             }
         }
-        if (!exists && snapshot?.configJson?.app?.disabled == true) {
-            Map off
-            try { off = toolSetAppDisabled([appId: ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
-            if (off?.success == true) out.note = "${out.note} It was disabled when it was backed up, so it is disabled again.".toString()
-            else {
-                out.success = false
-                out.partial = true
-                out.error = [out.error, "App ${ruleId} was restored, but it was disabled when it was backed up and could not be disabled: ${off?.error}"].findAll { it }.join(" ").toString()
-                out.note = "${out.note} App ${ruleId} may be enabled: disable it with hub_set_app_disabled(appId=${ruleId}, disabled=true). Do not repeat the restore, which would create another copy.".toString()
-            }
-        }
+        if (!exists) _rmDisableRestored(out, snapshot, " Do not repeat the restore, which would create another copy.")
         return out
+    }.call(null)
+}
+private void _rmDisableRestored(Map out, Map snapshot, String warning) {
+    { wrapped ->
+        if (snapshot?.configJson?.app?.disabled != true) return
+        Map off
+        try { off = toolSetAppDisabled([appId: out.ruleId, disabled: true]) as Map } catch (Exception failed) { off = [error: failed.message ?: failed.toString()] }
+        if (off?.success == true) out.note = "${out.note ? out.note + ' ' : ''}It was disabled when it was backed up, so it is disabled again.".toString()
+        else {
+            out.putAll([success: false, partial: true])
+            out.error = [out.error, "App ${out.ruleId} was restored, but it was disabled when it was backed up and could not be disabled: ${off?.error}"].findAll { it }.join(" ").toString()
+            out.note = "${out.note ? out.note + ' ' : ''}App ${out.ruleId} may be enabled: disable it with hub_set_app_disabled(appId=${out.ruleId}, disabled=true).${warning}".toString()
+        }
     }.call(null)
 }
 private boolean _rmSnapshotFlag(Map snapshot, String name) {
@@ -23079,9 +23099,17 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         statusJson: status
     ]
     if (detectedAppType == "app") snapshot.appTypeName = configAppName.toString()
+    boolean roomApp = configAppName == 'Room Occupancy Lighting' && config.app.appType.namespace == 'hubitat'
+    if (roomApp) {
+        try { snapshot.roomConfig = _naRoomConfigOfApp(ruleId.toString(), status) }
+        catch (Exception unread) {
+            mcpLog("warn", "rm-native", "Backup for app ${ruleId}: its room settings could not be read (${unread.message})")
+            snapshot.roomConfigSkipped = (unread.message ?: unread.toString()).toString()
+        }
+    }
     if (config?.app?.appType != null) {
         def parent = config.app.parentAppId == null ? null : getAppByAppId(config.app.parentAppId as Long)
-        if (parent?.appType?.namespace == 'hubitat' && config.app.appType.namespace == 'hubitat') snapshot.parentTypeName = parent.appType.name.toString()
+        if (!roomApp && parent?.appType?.namespace == 'hubitat' && config.app.appType.namespace == 'hubitat') snapshot.parentTypeName = parent.appType.name.toString()
     }
     if (detectedAppType == "visual_rule") {
         Map read
@@ -23174,9 +23202,10 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
         scope = "This backup cannot restore rule ${ruleId} as it is: the hub already refuses its document (${snapshot.vrbRefusal.join('; ')}). " +
                 "Correct the document first: read vrbRuleJson in ${fileName} with hub_read_file and send the corrected document with hub_set_visual_rule."
     } else if (snapshot.vrbRefusal) scope += " The hub could not check its document${snapshot.configJson?.app?.disabled == true ? ' (it checks none on a disabled rule)' : ''}, so the restore may still be refused."
-    Map reply = (snapshot.appType == 'app' && !snapshot.parentTypeName ? [settingsOnly: true] : [:]) +
+    Map reply = (snapshot.appType == 'app' && !snapshot.parentTypeName && !snapshot.roomConfig ? [settingsOnly: true] : [:]) +
         (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
         (snapshot.nativeExportSkipped ? [nativeExportSkipped: snapshot.nativeExportSkipped] : [:]) +
+        (snapshot.roomConfigSkipped ? [roomConfigSkipped: snapshot.roomConfigSkipped] : [:]) +
         (exportNote ? [note: exportNote] : [:]) +
         [backupKey: backupKey,
             baselineReused: false,
@@ -23814,7 +23843,8 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: force ? "forcedelete" : "delete",
                 backup: backup,
-                note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+                note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.roomConfigSkipped ? "hub_restore_backup cannot turn its room on again, because its room settings could not be read (${backup.roomConfigSkipped}): use hub_set_native_app(operation:'config', args:{roomId, config:{enabled:true}}), with the settings hub_get_backup shows." :
+                    backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
                     noRestore ?:
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
                         (backup.nativeExportSkipped ? " The backup holds the rule's settings but no full copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + (noRestore ? "" : _rmRetentionSuffix(backup))).toString()
@@ -24622,12 +24652,24 @@ private Map _naClimateConfig(Long id, Map config) {
         previous + [success: true, appId: id, configApplied: landed, revision: answer.revision]
     }.call(null)
 }
-private Map _naRoomConfig(Object roomId, Map config) {
+Map _naRoomConfigOfApp(String id, Object status) {
+    return { wrapped ->
+        def state = status?.appState
+        def room = state instanceof Map ? state.roomId : state?.find { it?.name == 'roomId' }?.value
+        if (room == null) throw new IllegalStateException("the app's state does not name its room")
+        Map answer = _naJson("/app/roomOccupancyLighting/${room}/config")
+        if (answer.success != true || !(answer.config instanceof Map)) throw new IllegalStateException((answer.message ?: 'the hub returned no config').toString())
+        if (answer.config.appId?.toString() != id) throw new IllegalStateException("room ${room} is held by app ${answer.config.appId}, not this one".toString())
+        answer.config
+    }.call(null)
+}
+Map _naRoomSettings(Map config) { config.findAll { key, value -> !(key.toString() in ['appId', 'roomId', 'state']) } }
+Map _naRoomConfig(Object roomId, Map config) {
     return { wrapped ->
         String room = _requireRoom(roomId).room.id.toString()
         List sent = config.keySet().collect { it.toString() }
         if (config.containsKey('enabled') && !(config.enabled instanceof Boolean)) throw new IllegalArgumentException('config.enabled must be true or false. Nothing was changed.')
-        List fixed = sent.findAll { it in ['appId', 'roomId', 'state'] }
+        List fixed = sent - _naRoomSettings(config).keySet()
         if (fixed) throw new IllegalArgumentException("Read-only config key: ${fixed.join(', ')}. Nothing was changed.".toString())
         boolean off = config.enabled == false
         if (off && sent.size() > 1) throw new IllegalArgumentException("config.enabled:false deletes the room's Room Occupancy Lighting with its settings, so send it alone. Nothing was changed.")
@@ -24641,7 +24683,7 @@ private Map _naRoomConfig(Object roomId, Map config) {
         }
         Closure unknownKeys = { Map held ->
             List unknown = sent.findAll { !held.containsKey(it) }
-            unknown ? "Unknown config key: ${unknown.join(', ')}. Valid: ${held.keySet().findAll { !(it in ['appId', 'roomId', 'state']) }.join(', ')}.".toString() : null
+            unknown ? "Unknown config key: ${unknown.join(', ')}. Valid: ${_naRoomSettings(held).keySet().join(', ')}.".toString() : null
         }
         Map before
         List parents = []
@@ -24656,6 +24698,7 @@ private Map _naRoomConfig(Object roomId, Map config) {
             return base + [error: "Room Occupancy Lighting of room ${room} could not be read: ${unread.message}".toString(), note: "Nothing was changed. Retry.${guide}".toString()]
         }
         boolean on = before.enabled == true
+        if (!on && before.appId != null) throw new IllegalArgumentException("Room Occupancy Lighting app ${before.appId} of room ${room} is disabled. Nothing was changed. Enable it with hub_set_app_disabled(appId=${before.appId}, disabled=false) first, or delete it with hub_delete_native_app.".toString())
         if (on) {
             _requireUnprotectedAppMutation(before.appId, off ? 'delete' : 'edit')
             String denied = !off ? null : getEffectiveDisabledTools().contains('hub_delete_native_app') ? 'hub_delete_native_app is disabled in Advanced settings (Per-tool Overrides).' : _clientToolDenial('hub_delete_native_app')
@@ -24675,6 +24718,16 @@ private Map _naRoomConfig(Object roomId, Map config) {
             if (present == null) return base + [error: "The hub's device list could not be read to check the devices.", note: "Nothing was changed. Retry.${guide}".toString()]
             List missing = picked - present
             if (missing) throw new IllegalArgumentException("No device has id ${missing.join(', ')}. Nothing was changed. Call hub_list_devices for device ids.".toString())
+        }
+        if (off) {
+            try {
+                Map saved = _rmBackupRuleSnapshot(before.appId.toString().toInteger(), 'pre-delete')
+                if (saved.settingsOnly) throw new IllegalStateException("its room settings could not be read (${saved.roomConfigSkipped})")
+                base.backup = saved
+            } catch (Exception unsaved) {
+                return base + (_itemBackupIndexUnavailableResult(unsaved) ?: [error: "Room Occupancy Lighting of room ${room} was not turned off, because its settings could not be backed up: ${unsaved.message}".toString(),
+                    note: "Nothing was changed. Retry. If it keeps failing, hub_delete_native_app(appId=${before.appId}) deletes the app; its backup then holds only what the app's page shows.${guide}".toString()])
+            }
         }
         if (on) base.previousConfig = off ? before : before.findAll { key, value -> config.containsKey(key) }
         List replies = []
@@ -24761,7 +24814,7 @@ String _naGuide() {
 
 hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and community apps included; Rule Machine rules use hub_set_rule and Visual Rules hub_set_visual_rule. With write access, call it without operation for help; a write operation without confirm returns its schema. Without write access the tool is hidden and this reference is its full description. Top-level appId names the app, except for create and for config with args.roomId. Writes need confirm=true and a recent hub backup. When mandatory guide acknowledgment is enabled, pass this section's key as top-level bestPracticeKey.
 
-update and form save a recovery point first while pre-edit backups are on; group, set_type and config never do. Their results return what they replaced, to send back: previousGroups (see group below), previousTypeId and previousConfig.
+update and form save a recovery point first while pre-edit backups are on; group, set_type and config never do, except that turning a room's Room Occupancy Lighting off always saves one. Their results return what they replaced, to send back: previousGroups (see group below), previousTypeId and previousConfig.
 
 ### create
 
@@ -24793,7 +24846,7 @@ operation:"config" writes the settings of two built-in apps whose settings are n
 
 Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused (ceilingFans is accepted even when absent), and the hub's own check of the values is relayed. configApplied lists what was saved, and previousConfig holds the values it replaced. Add the scheduler itself with hub_create_app(codeAppId), the Climate scheduler id from hub_list_apps(scope='types').
 
-Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too. For both apps, a reply too long to send leaves previousConfig out and its note says so, so read a long config first if you may want it back.
+Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. Turning it off saves a backup first: hub_restore_backup with backup.backupKey turns it on again in that room with those settings. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. While the room's app is disabled its config reads enabled:false with an appId, and config refuses it: enable it with hub_set_app_disabled first. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too. For both apps, a reply too long to send leaves previousConfig out and its note says so, so read a long config first if you may want it back.
 
 ### Room Lighting
 
