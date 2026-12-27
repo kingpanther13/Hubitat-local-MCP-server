@@ -12770,6 +12770,7 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 ### Rule Backups (Automatic)
 - With `backupBeforeRuleEdits` enabled (default), hub_set_rule takes one fresh snapshot before an update batch and one before a native rule form workflow. Subsequent submissions in that workflow reuse its snapshot. Snapshot failure prevents the edit. Creating a new rule or navigating its parent does not have a previous child rule to restore.
 - hub_set_native_app updates and form workflows on other classic apps take one baseline snapshot first while `backupBeforeRuleEdits` is on, reused for the same app for one hour unless `backupEveryRuleWrite` is on, which takes a fresh snapshot for every update or workflow (its later steps share that one). Its creates take none; a button_rule create takes one of its Button Controller.
+- A deleted Button Rule is restored through its Button Controller, as a new rule for the same button and event. The restore is refused while that controller is gone or already has a rule for them.
 - Password-typed settings and credential-named text or number settings are not stored in pre-write snapshots, whatever Hide passwords and credentials says: the snapshot lists them in `redactedSettings`, and their values read `***redacted (password)***` where the stored configure page's titles, descriptions, paragraphs, text and links print them, and in another app's stored state, event subscriptions and scheduled jobs (a value under four characters only where it stands as a whole word). A Rule Machine rule's or Button Rule's setting names come from the app, so only a password type leaves one out; an older snapshot that lists `valToken.<n>` (a Token action's position) in `redactedSettings` does not hold it, so restoring a deleted rule with that action returns `success: false` and keeps the copy (`importedAppId`), disabled, for the position to be set again with hub_set_rule(operation:'form'). Restore replays settings, so a non-secret setting whose value repeats a password keeps it; a Rule Machine or Button Rule's state and its App Cloner export (whose secret settings are still nulled) are not text-masked. This masking is best effort: it does not cover an app that prints, stores or defaults its own password in other places. A restore leaves a live password unchanged (`passwordsKept`); an app recreated by restore needs them re-entered in the native UI (`passwordsToReenter`); when the restored app's settings cannot be read to confirm them, they are listed in `passwordsUnverified`.
 [[LEGACY]]- hub_delete_custom_rule auto-backs up to File Manager as mcp_rule_backup_<name>_<timestamp>.json
 - Restore via: hub_read_file → hub_import_custom_rule
@@ -13210,6 +13211,8 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
 - Backup before risky edits.
 - Edit-as-text: materialize a rule to JSON, mutate it, then re-import as a new rule via hub_import_native_app.
 - Hub-to-hub transfer.
+
+Hubitat exports and clones no Button Rule on its own: use its Button Controller, which takes its rules along. Nor a parent app such as Rule Machine: use one of its child apps. Both are refused with what the hub's page says.
 
 `saveAs` writes the JSON to File Manager (e.g. for HPM-style distribution). Export instantiates a cloner app and persists it, so it counts as a write.
 

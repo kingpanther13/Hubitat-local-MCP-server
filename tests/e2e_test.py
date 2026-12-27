@@ -7447,6 +7447,7 @@ def updated() {}
             assert str(rule_id) not in {str(r.get("id")) for r in listed_rules.get("rules") or []}, listed_rules
             if ephemeral_lane():
                 self._check_button_controller_copies(controller_id, rule_id)
+                rule_id = self._check_button_rule_comes_back(controller_id, rule_id)
             # The hub deletes an app's children with it, so a plain delete is refused by naming them, and a
             # forced one says what went with it.
             refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(controller_id), "confirm": True})
@@ -7574,8 +7575,12 @@ def updated() {}
         """The App Cloner offers no clone of a Button Rule. A controller imported through a Rule Machine rule lands
         under Button Controllers all the same: the result names it, and staging disables it and its rule."""
         before = {str(row.get("id")) for row in self._installed_app_rows()}
-        self._expect_tool_refusal("hub_clone_native_app", {"appId": rule_id, "confirm": True}, "nothing was created")
-        assert {str(row.get("id")) for row in self._installed_app_rows()} <= before, "a refused clone made an app"
+        hub_text = "cannot be Exported or Cloned. Use parent app to Export or Clone Button Rules"
+        self._expect_tool_refusal("hub_clone_native_app", {"appId": rule_id, "confirm": True}, hub_text)
+        self._expect_tool_refusal("hub_export_native_app", {"appId": rule_id}, hub_text)
+        parent = next(row["id"] for row in self._installed_app_rows() if row.get("type") == "Button Controllers")
+        self._expect_tool_refusal("hub_export_native_app", {"appId": parent}, "Pass one of its child apps")
+        assert {str(row.get("id")) for row in self._installed_app_rows()} <= before, "a refused clone or export made an app"
         exported = self.client.call_tool("hub_export_native_app", {"appId": controller_id})
         hint, _ = self._rm_rule("ImportHint", [native_log("import hint")])
         made: list[str] = []
@@ -7596,6 +7601,19 @@ def updated() {}
             for app in made:
                 self._untrack_native_app(app)
             self._delete_native(hint)
+
+    def _check_button_rule_comes_back(self, controller_id: Any, rule_id: Any) -> str:
+        """A deleted Button Rule is restored under its own controller with its button, event and actions; returns its new id."""
+        before = self._native_rule_document(rule_id)
+        deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
+        restored = self._rm_restore(deleted["backup"]["backupKey"])
+        assert restored.get("success") is True and restored.get("recreated") is True, restored
+        after = self._native_rule_document(restored["ruleId"])
+        assert [after[part] for part in ("actions", "triggers", "conditions", "expressions")] == \
+            [before[part] for part in ("actions", "triggers", "conditions", "expressions")], after
+        row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(restored["ruleId"]))
+        assert str(row.get("parentId")) == str(controller_id), row
+        return str(restored["ruleId"])
 
     @staticmethod
     def _rm_refused(result: dict) -> str:

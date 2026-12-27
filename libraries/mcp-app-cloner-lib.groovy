@@ -84,10 +84,16 @@ private Map _appClonerInit(Integer sourceAppId, String neededButton = null) {
         _appClonerCleanup(clonerId)
         return _appClonerFailed(e)
     }
-    // A Button Rule's page offers no Clone button, yet a click on it still makes a copy, under a new parentless controller.
+    // The hub answers a click on a button its page does not offer: a Button Rule's copy lands under a new parentless
+    // controller, and a parent app's export is empty.
     if (neededButton && !_appClonerPageInput(page as Map, neededButton)) {
         _appClonerCleanup(clonerId)
-        throw new IllegalArgumentException("The App Cloner does not offer this for app ${sourceAppId}, so nothing was created. Its page says: ${_appClonerPageText(page as Map) ?: 'nothing'}".toString())
+        throw new IllegalArgumentException({ wrapped ->
+            List says = page.sections.collect { stripAppConfigHtml(it.title ?: "") } + [_appClonerPageText(page as Map)]
+            // A parent app's page has a picker of its child apps in the button's place.
+            "The App Cloner offers no ${neededButton - 'RuleButton'} button for app ${sourceAppId}, so nothing was done. Its page says: ${says.findAll { it }.join('. ')}." +
+                (_appClonerPageInput(page as Map, neededButton - 'Button') ? " Pass one of its child apps instead." : "")
+        }.call(null).toString())
     }
     return opened
 }
@@ -430,7 +436,8 @@ def toolExportNativeApp(args) {
     def sourceLabel = sourceCfg.app.label?.toString() ?: "app-${sourceAppId}"
 
     Map exported
-    try { exported = _appClonerExportJson(sourceAppId) }
+    try { exported = _appClonerExportJson(sourceAppId, "exportRuleButton") }
+    catch (IllegalArgumentException refused) { throw refused }
     catch (Exception e) { return _appClonerFailed(e) }
     String jsonContent = exported.json
     Integer clonerAppId = exported.clonerAppId
@@ -467,9 +474,10 @@ def toolExportNativeApp(args) {
     return result
 }
 
-// Hubitat's App Cloner export of one app: [json, clonerAppId]. Throws when the cloner renders none.
-Map _appClonerExportJson(Integer sourceAppId) {
-    def initRes = _appClonerInit(sourceAppId)
+// Hubitat's App Cloner export of one app: [json, clonerAppId]. Throws when the cloner renders none. A backup passes no
+// neededButton: its export of a Button Rule is replayed through the controller, not imported.
+Map _appClonerExportJson(Integer sourceAppId, String neededButton = null) {
+    def initRes = _appClonerInit(sourceAppId, neededButton)
     if (initRes.error) throw new IllegalStateException(initRes.error.toString())
     Integer clonerAppId = initRes.clonerAppId
     String referrer = initRes.referrer
@@ -1417,6 +1425,41 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
     adapted
 }
 
+// A deleted Button Rule comes back the way the hub makes one, through its Button Controller; the backup's settings
+// and state then replay onto the new rule.
+private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName) {
+    return { wrapped ->
+        Map source = snapshot.containsKey('captureFormat') ? snapshot : _rmLegacyNativeRecovery(snapshot)
+        if (source == null) throw new IllegalArgumentException("This backup does not hold the complete state of Button Rule ${savedId}, so nothing was created".toString())
+        Map payload = _rmDecodeRuleExport(savedId, source.nativeExport)
+        String oldKey = savedId.toString()
+        String controllerId = payload.appReplacements.get(oldKey).parentAppInstalledAppId.toString()
+        Map settings = payload.appData.get(oldKey).appSettings.collectEntries { [(it.name): it.value] }
+        Map ids = [type: 'rm-rule', originalRuleId: savedId, backupFile: fileName]
+        Map made = _naCreateButtonRule([controllerId: controllerId, buttonNumber: settings.ButtontDev1, event: settings.tstate1])
+        if (made.success != true) return made + ids
+        String newKey = made.appId.toString()
+        ['appReplacements', 'appData'].each { part ->
+            payload.put(part, payload.get(part).collectEntries { key, value -> [(key.toString() == oldKey ? newKey : key): value] })
+        }
+        Map restored
+        try {
+            restored = _rmRestoreNativeEdit(source + [ruleId: made.appId, appId: made.appId, nativeExport: groovy.json.JsonOutput.toJson(payload)], null)
+        } catch (Exception e) {
+            restored = [success: false, error: e.message ?: e.toString()]
+        }
+        // The recovery point holds the new rule while it was empty.
+        restored = restored.findAll { it.key != 'backup' } + ids + [recreated: true]
+        if (restored.success == true) return restored + [note: "Button Rule ${savedId} was deleted; Button Controller ${controllerId} made it again as app ${newKey}, an exact copy of the backup. Update anything that referenced rule ${savedId}.".toString()]
+        try {
+            _rmForceDeleteApp(newKey as Integer)
+            return restored.findAll { !(it.key in ['ruleId', 'recreated']) } + [partial: false, note: "The new rule was removed again, so the hub is as it was before this call."]
+        } catch (Exception e) {
+            return restored + [partial: true, ruleId: made.appId, note: "Button Controller ${controllerId} now holds incomplete rule ${newKey}, which could not be removed (${e.message}). Delete it with hub_delete_native_app before calling again.".toString()]
+        }
+    }.call(null)
+}
+
 private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean preserveRuleId = true, String backupKey = null) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
@@ -1479,6 +1522,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not a built-in app type, so this backup cannot recreate it. Nothing was created.".toString(),
                     note: "Reinstall the app from its app code, then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
         }
+        if (savedAppType == "button_rule" && !exists) return _rmRecreateButtonRule(snapshot, savedId, fileName?.toString())
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
         if (priorCopy && (!exists || !preserveRuleId)) return priorCopy

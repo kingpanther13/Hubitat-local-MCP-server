@@ -778,8 +778,13 @@ pause span to a paused rule of either builder (see "Paused rules" above).
 - App Cloner export is handed out once: the first read of page `main` after the Export click, by any client, has the
   `ruledownload` input with `filecontent`, and the next one has the Export button again. Another click brings the export
   back; a refresh does not. The `fileName` prompt stays until it is answered.
-- App Cloner on a Button Rule: page `main` has no Clone button and says "Use parent app to Export or Clone Button Rules".
-  A posted `cloneRuleButton` click still copies the rule, under a new Button Controller that has no parent.
+- App Cloner on a Button Rule: page `main` has no Export or Clone button. Its section title says "'...' cannot be Exported
+  or Cloned" and a paragraph "Use parent app to Export or Clone Button Rules". A posted `cloneRuleButton` click still
+  copies the rule, under a new Button Controller that has no parent, and so does an import of its export.
+- App Cloner on a parent app (Rule Machine, Button Controllers): page `main` has the enum pickers `exportRule` and
+  `cloneRule` for its child apps in place of the buttons. A posted `exportRuleButton` click answers an empty export.
+- `GET /installedapp/createchild/hubitat/Button Rule-5.1/parent/<Button Controllers id>` answers 404: a Button Rule is made
+  from its Button Controller's own page.
 - `/app/ajax/code` and `/driver/ajax/code` answer `status:"success"` with an empty `source` for built-in code.
   An app ID that does not exist (`99999`, `0`, `abc`) answers the same with `id:null`; a driver ID that does
   not exist answers HTTP 500. No read answers an empty body or `status:"error"`.
