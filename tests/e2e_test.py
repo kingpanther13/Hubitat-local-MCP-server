@@ -3882,6 +3882,12 @@ class TestRunner:
             return self.client.call_tool_failure("hub_manage_destructive_ops", {
                 "tool": "hub_call_destructive_ops", "args": {**args, "confirm": True}})
 
+        # An ephemeral hub can carry simulated radios: with one switched on, the reset is carried out.
+        for radio in ("zwave", "zigbee"):
+            details = self.client.call_tool("hub_get_radio_details", {"radio": radio})
+            if (details.get(f"{radio}Data") or {}).get("enabled") is True:
+                raise SkipTest(f"the {radio} radio is switched on on this hub, so a reset or flash would be carried out")
+
         reset = refused({"target": "zwave", "action": "reset"})
         assert reset.get("response") is False and "zwave reset failed" in str(reset.get("error")), \
             f"a Z-Wave reset the hub answered false to was not reported as failed: {reset}"
@@ -6463,7 +6469,8 @@ def updated() {}
             assert not (rb.get("app") or {}).get("configPageError") and not rb.get("configPageError"), \
                 f"the recreated Basic Rule page does not load: {rb}"
         finally:
-            # A Basic Rule carries no name of ours, so the end-of-run purge cannot find it: deleted inline.
+            # A Basic Rule carries no name of ours, so the BAT_E2E_ purge misses it: deleted inline. The
+            # teardown's Basic Rule sweep only catches one a failed run lost.
             leftover = recreated_id or (app_id if app_live else None)
             if leftover:
                 self._delete_native(int(leftover), gateway="hub_manage_native_rules_and_apps", inline=True)
@@ -13557,8 +13564,8 @@ def updated() {}
             if original_mode and not mode_deleted:
                 try:
                     _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode (finally)")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {exc}")
             for nm in (renamed2, renamed, mode_name) if not mode_deleted else ():
                 try:
                     dl = _mode_call("hub_manage_mode", {"action": "delete", "mode": nm, "confirm": True}, f"cleanup delete {nm}")

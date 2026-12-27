@@ -210,9 +210,8 @@ abstract class HarnessSpec extends Specification {
             // initializer for API_FIELD will throw at class-load time
             // (which surfaces clearly). But if the field exists with a
             // different shape (final modifier, incompatible type, etc.),
-            // .set() fails here — and that happens AFTER the first spec
-            // has run successfully, so a maintainer needs a hint to look
-            // at HarnessSpec rather than their own spec.
+            // .set() fails here, in a spec's setupSpec, so a maintainer
+            // needs a hint to look at HarnessSpec rather than their own spec.
             throw new IllegalStateException(
                 "Failed to rebind AppExecutor on cached SHARED_SCRIPT for " +
                 "${this.class.simpleName}. An eighty20results upgrade may have " +

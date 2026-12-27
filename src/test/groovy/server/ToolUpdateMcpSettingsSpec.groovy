@@ -304,6 +304,16 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         hubGet.calls.isEmpty()
     }
 
+    def "every picker the tool renders without its options is a setting the tool refuses"() {
+        when:
+        Map inputs = script._mcpSettingInputs(script._advancedPage([options: [:]], [gateways: [:], tools: [:]]))
+        Set unfilled = inputs.findAll { name, input -> input.type == 'enum' && !input.options }.keySet()
+
+        then:
+        unfilled == ['protectedAppIds', 'disabled_gateways', 'disabled_tools'] as Set
+        script._mcpSettingsBlocked().containsAll(unfilled)
+    }
+
     def "the watchdog's hub_update_mcp_settings writes only settings this tool writes too"() {
         given: "every input on the two settings pages except the UI-only ones, with the legacy engine's shown"
         settingsMap.enableCustomRuleEngine = true

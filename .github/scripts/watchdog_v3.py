@@ -577,7 +577,8 @@ def stop_test_processes(*, interrupt_s=15, terminate_s=5):
 
 
 def cancelled_teardown():
-    """Best effort, never fails: the next run's prepare step releases anything left. Calls stop 110 s
+    """Best effort, never fails: the next run's prepare step releases anything left, and its teardown
+    sweeps the unlabelled Basic Rules this one skips. Calls stop 110 s
     after this starts. With the sleeps that still fits the step's 3-minute timeout, and leaves the
     lease release its share of the five minutes GitHub gives a cancelled job."""
     transport = Transport(timeout=20)

@@ -1078,7 +1078,8 @@ jobs:
             sleep 5
           done
 
-      # Release the run's hold and purge every BAT_E2E_ fixture in one hub-local watchdog sweep. The PR's
+      # Release the run's hold, purge every BAT_E2E_ fixture in one hub-local watchdog sweep, then any
+      # unlabelled Basic Rule in a second. The PR's
       # package stays installed: the next run installs over it, and install_main restores main on
       # demand. Fails the job when the purge reports leftovers (the gate is already posted above).
       - name: Watchdog - purge fixtures

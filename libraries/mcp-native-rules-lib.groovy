@@ -1741,9 +1741,9 @@ private Map _rmDecodeRuleExport(Integer ruleId, Object raw) {
     payload
 }
 
-Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, activePage = null) {
+Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, pageOrName = null) {
     // Strict edit capture never renders the editor before its recovery point is saved.
-    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage)
+    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, pageOrName)
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 
@@ -1839,14 +1839,14 @@ private Map _rmBuildNativeEditSnapshot(Integer ruleId, String reason, String cap
     [snapshot: snapshot]
 }
 
-// activePage: the page a form workflow is on. Its render is read instead of the app's default page,
-// which resets a stateful wizard (HPM clears its pending install settings there). A Map is the app's
-// default page, already read by the caller.
-private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, activePage = null) {
+// pageOrName, a String: the page a form workflow is on. Its render is read instead of the app's default
+// page, which resets a stateful wizard (HPM clears its pending install settings there). A Map: the app's
+// default page, already read by the caller; its app type credentials are removed in place.
+private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, pageOrName = null) {
     def config
     def status
     try {
-        config = activePage instanceof Map ? activePage : _rmFetchConfigJson(ruleId, activePage as String)
+        config = pageOrName instanceof Map ? pageOrName : _rmFetchConfigJson(ruleId, pageOrName as String)
     } catch (Exception e) {
         // Vue-JSON children (Visual Rules) may not serve configure/json. If the id speaks a
         // VRB serialization, the VRB-flavored snapshot below is still a full backup --
