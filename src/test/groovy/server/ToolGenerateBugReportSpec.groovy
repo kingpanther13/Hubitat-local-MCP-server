@@ -2793,9 +2793,14 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         "{'name':'pin','value':1234,'unit':'keep'} after retry"          | "{'name':'pin','value':<redacted>,'unit':'keep'} after retry"
         "{'name':'wifiKey','value':correct horse,'unit':'keep'}"          | "{'name':'wifiKey','value':<redacted>,'unit':'keep'}"
         "{'name':'pin','value':1234} after retry"                         | "{'name':'pin','value':<redacted>} after retry"
+        '[name:wifiPassword, value:ab}cd9] after'                        | '[name:wifiPassword, value:<redacted>] after'
+        '[value:ab}cd9, name:wifiKey] after'                             | '[value:<redacted>, name:wifiKey] after'
+        '[name:wifiPassword, value:ab]cd9] after'                        | '[name:wifiPassword, value:<redacted>] after'
+        '[name:pin, value:1234]) after'                                  | '[name:pin, value:<redacted>]) after'
         // A value glued to a scheme word does not take the word and leave the token.
         'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'
-        '[name:wifiPassword, value:fakeGlue2]Bearer abcdefghijklmnop123' | '[name:wifiPassword, value:<redacted>]Bearer <redacted>'
+        // A map value takes a ] it cannot tell from its own close (ab]cd), so the scheme word goes with it.
+        '[name:wifiPassword, value:fakeGlue2]Bearer abcdefghijklmnop123' | '[name:wifiPassword, value:<redacted>'
         'Token abc=ABCDEFGHIJKLMNOP0123=Bearer abcdefghijklmnop123'      | 'Token <redacted> <redacted>'
     }
 

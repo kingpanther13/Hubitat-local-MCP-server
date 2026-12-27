@@ -994,7 +994,8 @@ private String _bugReportScrubSecrets(String text) {
         def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
         // A device attribute or setting is a {name, ..., value} row (dataType for an attribute, type for a setting), so the name to
         // judge is a value itself, before or after the one to hide. A JSON row's keys are double-quoted; a single-quoted or
-        // Groovy-map ([name:x, value:y]) row's are not. A Groovy map's value is unquoted and runs to the next entry or the close.
+        // Groovy-map ([name:x, value:y]) row's are not. A Groovy map's value is unquoted and runs to the next entry or the close;
+        // a ] or } inside it (ab}cd) is part of the value.
         String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
         // A loose row ends at its own bracket, so the next row's name is not read; a list inside it ([on, off]) is crossed whole.
         String looseGap = /(?:\\*+')?+(?:[^{}\[\]]|\[[^{}\[\]]{0,64}+\]){0,256}?(?<![\w.-])\\*+'?+/
@@ -1002,7 +1003,7 @@ private String _bugReportScrubSecrets(String text) {
         def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
         def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
         def looseName = src =~ /\G${looseGap}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
-        def mapValue = src =~ /\G(?:[^,\]}\r\n]|,(?![ \t]*+'?+[\w.-]++'?+[ \t]*+:))++/
+        def mapValue = src =~ /\G(?:[^,\]}\r\n]|[\]}](?![\s,\])}]|\z)|,(?![ \t]*+'?+[\w.-]++'?+[ \t]*+:))++/
         // Two words count as one name before code, pin or key: "lock code: 1234".
         def atom = src =~ /\G[^\s,()\[\]{}"'\\]++/
         def key = src =~ /(?<![\w.-])((?:\w++[ \t]++(?=(?:codes?|pins?|keys?)\b))?+[\w.-]++)(\\*+["']?+)(\s*+(?::=|=>(?=[\s"'\\])|[:=])\s*+)/

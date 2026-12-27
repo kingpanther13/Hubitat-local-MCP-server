@@ -176,7 +176,7 @@
   "_bugReportScrubSecrets | /\\G${code}/": "arg",
   "_bugReportScrubSecrets | /\\G${looseGap}name\\\\*+'?+\\s*+:\\s*+\\\\*+'?+([\\w. -]++)/": "arg",
   "_bugReportScrubSecrets | /\\G${rowGap}name\\\\*+\"\\s*+:\\s*+\\\\*+\"([\\w. -]++)\\\\*+\"/": "arg",
-  "_bugReportScrubSecrets | /\\G(?:[^,\\]}\\r\\n]|,(?![ \\t]*+'?+[\\w.-]++'?+[ \\t]*+:))++/": "arg",
+  "_bugReportScrubSecrets | /\\G(?:[^,\\]}\\r\\n]|[\\]}](?![\\s,\\])}]|\\z)|,(?![ \\t]*+'?+[\\w.-]++'?+[ \\t]*+:))++/": "arg",
   "_bugReportScrubSecrets | /\\G(?:[^\\s\"',;]|[,;](?!${nextField}))++/": "arg",
   "_bugReportScrubSecrets | /\\G(?:\\\\*+[\"']${flagWord}\\\\*+[\"']|${flagWord}(?:(?=[\"'\\\\&}\\])\\s])|\\z|[,;](?:\\s|\\z|${nextField})))/": "arg",
   "_bugReportScrubSecrets | /\\G(?i:Bearer|Basic|Digest|Token)(?![^\\s\"'])[ \\t]*+/": "arg",
