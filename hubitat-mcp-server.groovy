@@ -12497,8 +12497,8 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 **UI-only settings** (hub_update_mcp_settings refuses them): enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool), protectedAppIds and additionalAllowedOrigins (protections an agent must not weaken).
 ''',
 
-        hub_admin_settings: _systemSettingsGuideSection(),
         hub_admin_write_devices: _deviceWriteGuideSection(),
+        hub_admin_settings: _systemSettingsGuideSection(),
 
         virtual_devices: '''## Virtual Device Types
 
