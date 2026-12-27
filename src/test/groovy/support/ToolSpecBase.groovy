@@ -57,7 +57,7 @@ abstract class ToolSpecBase extends HarnessSpec {
             if (cloner.state.remove('importNow')) {
                 if (cloner.error) shown << paragraph(cloner.error)
                 else if (cloner.created) {
-                    // The hub lists an existing parent first, and its importedAppId named that parent for a paused rule.
+                    // The hub lists an existing parent too, and its importedAppId named that parent for a paused rule.
                     List ids = cloner.created.values().findAll { it != null && !cloner.created.containsKey(it) }.unique() + (cloner.created.keySet() as List)
                     cloner.state.putAll([imported: true, importedAppIds: ids, importedAppId: cloner.named ?: ids[0]])
                 }

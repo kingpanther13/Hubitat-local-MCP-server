@@ -118,6 +118,37 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
         outcome = sent ? 'as possibly done' : 'as not done'
     }
 
+    @Unroll
+    def "#era staged #operation that lands under another parent disables what the hub made (refused: #refused)"() {
+        given: "a controller and its child under 304 while 40 was expected, listed child first as a hub did"
+        hubGet.register('/installedapp/configure/json/100') {
+            JsonOutput.toJson([app: [id: 100, label: 'Hint Rule', parentAppId: 40], childApps: []])
+        }
+        Map cloner = stubCloner(1214, 100, [created: [1216: 1215, 1215: 304]])
+        List attempted = []
+        script.metaClass.toolSetAppDisabled = { Map a ->
+            attempted << a.appId
+            a.appId == refused ? [success: false, error: 'denied'] : [success: true]
+        }
+
+        when:
+        def result = runCloner(era, operation, [stageDisabled: true])
+
+        then: "the existing parent 304 is never touched"
+        attempted == [1216, 1215]
+        result.success == false
+        result.partial == true
+        result.importedAppIds == [1216, 1215]
+        result.stagedDisabled == [1216, 1215].findAll { it != refused }
+        (result.stageFailures ?: [])*.appId == (refused ? [refused] : [])
+        result.error.contains('none of them under parent 40')
+        result.error.contains(refused ? "app(s) ${refused} are still ENABLED" : 'all of them are disabled')
+        cloner.deleted == ['/installedapp/forcedelete/1214/quiet']
+
+        where:
+        [era, operation, refused] << [['legacy', 'modern'], ['clone', 'import'], [null, 1215]].combinations()
+    }
+
     // The tool's result; the modern era runs every slice, carrying the checkpoint from one to the next.
     private Map runCloner(String era, String operation, Map extra) {
         Map args = [confirm: true] + extra + (operation == 'clone' ? [sourceAppId: 100] : [parentHintAppId: 100,
