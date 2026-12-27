@@ -13098,7 +13098,7 @@ Native CRUD (also requires the Write master):
 - **hub_export_native_app** — the appCloner's export JSON (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
 - **hub_import_native_app** — creates the app from that JSON under the parent of `parentHintAppId`; the import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
 
-- Clone and import read the parent's child apps first: if that read fails nothing is created and the call can be retried, and an ambiguous new child is never guessed at. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
+- A clone or import returns newAppId only for an app under the expected parent. The hub places a copy by its app type, so an import can land elsewhere: the result is then success:false with importedAppIds, and stageDisabled still disables those apps. outcomeUnknown:true means an app may exist: look for it before calling again. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
 - **hub_get_rule** — read-only: one rule's health, document and local variables; see hub_get_rule below.
 
 hub_get_app_config remains available for native configuration diagnostics; with includeStatus=true it also returns any app's appState, eventSubscriptions and scheduledJobs.
