@@ -33,8 +33,8 @@ import support.ToolSpecBase
  *     uploadHubFile       -> stubbed per-test on script.metaClass
  *   - location.hub        -> appExecutor.getLocation() returns sharedLocation;
  *                            individual tests set `sharedLocation.hub = new
- *                            TestHub(zwaveVersion: ..., uptime: ...)` to drive
- *                            location.hub reads. TestLocation's `hub` field
+ *                            TestHub(uptime: ...)` to drive location.hub
+ *                            reads (zwaveVersion now comes from zwaveData). TestLocation's `hub` field
  *                            must be typed Hub (not Object) because
  *                            Location.getHub()'s declared return type is Hub —
  *                            Groovy's override check rejects `def hub`.
@@ -1466,12 +1466,12 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         ex.message.contains('Read tools are disabled')
     }
 
-    def "hub_get_radio_details zwave combines hub-SDK zwaveVersion with parsed /hub/zwaveDetails/json"() {
+    def "hub_get_radio_details zwave reads zwaveVersion from the hub's firmwareVersion, not the SDK's"() {
         given:
         settingsMap.enableRead = true
-        sharedLocation.hub = new TestHub(zwaveVersion: '7.17.1')
+        sharedLocation.hub = new TestHub(zwaveVersion: '6.0.0')
         hubGet.register('/hub/zwaveDetails/json') { params ->
-            JsonOutput.toJson([firmware: '7.17.1', sdkVersion: '6.82', deviceCount: 12])
+            JsonOutput.toJson([firmwareVersion: '7.17.1', sdkVersion: '6.82', deviceCount: 12])
         }
 
         when:
@@ -1481,18 +1481,17 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.zwaveVersion == '7.17.1'
         result.source == 'hub_api'
         result.endpoint == '/hub/zwaveDetails/json'
-        result.zwaveData.firmware == '7.17.1'
+        result.zwaveData.firmwareVersion == '7.17.1'
         result.zwaveData.deviceCount == 12
     }
 
     @spock.lang.Unroll
-    def "hub_get_radio_details zwave via dispatch returns combined zwaveVersion + zwaveData (useGateways=#useGateways)"() {
+    def "hub_get_radio_details zwave via dispatch returns zwaveVersion + zwaveData (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         settingsMap.enableRead = true
-        sharedLocation.hub = new TestHub(zwaveVersion: '7.17.1')
         hubGet.register('/hub/zwaveDetails/json') { params ->
-            JsonOutput.toJson([firmware: '7.17.1', sdkVersion: '6.82', deviceCount: 12])
+            JsonOutput.toJson([firmwareVersion: '7.17.1', sdkVersion: '6.82', deviceCount: 12])
         }
 
         when:
@@ -1504,7 +1503,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         def inner = mcpDriver.parseInner(response)
         inner.zwaveVersion == '7.17.1'
         inner.source == 'hub_api'
-        inner.zwaveData.firmware == '7.17.1'
+        inner.zwaveData.firmwareVersion == '7.17.1'
 
         where:
         useGateways << [true, false]
@@ -1526,7 +1525,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.source == 'sdk_only'
         result.error == 'Z-Wave query failed: Read timed out'
         result.note.contains('not a missing or disabled radio')
-        result.zwaveVersion == '7.0.0'
+        result.zwaveVersion == 'unavailable'
         legacyCalls == 0
     }
 
@@ -2275,7 +2274,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         then:
         result.checkedAt instanceof String
         result.troubleshootingCenter.keySet() == ['error', 'note'] as Set
-        result.troubleshootingCenter.note.contains('2.5.3')
+        result.troubleshootingCenter.note.startsWith('Retry the read.')
         result.identifyHubTriggered == true
         !result.containsKey('success')
 

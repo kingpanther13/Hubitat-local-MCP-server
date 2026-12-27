@@ -77,7 +77,12 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         return h
     }
 
-    private List<Map> jsonPosts() {
+    // The Z-Wave details the node actions read first: the stack and the listed nodes.
+    private void zwaveDetails(boolean js = true) {
+        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([zwaveJS: js, nodes: [[nodeId: 12]]]) }
+    }
+
+        private List<Map> jsonPosts() {
         def posts = []
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
             posts << [path: path, body: new JsonSlurper().parseText(body)]
@@ -544,7 +549,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         where:
         label                 | args                                         | expected
         'no confirm'          | [zwaveJs: false]                             | 'You must set confirm=true'
-        'combined with region'| [zwaveJs: true, region: 'US', confirm: true] | 'send it on its own call'
+        'combined with a channel'| [zwaveJs: true, longRangeChannel: 255, confirm: true] | 'send it on its own call'
         'not a boolean'       | [zwaveJs: 'yes', confirm: true]              | 'zwaveJs must be true'
     }
 
@@ -562,9 +567,10 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.error.contains('not available')
     }
 
-    def "reinterview, link test and cc_command send the 2.5.2 node-state requests"() {
+    def "reinterview, link test and cc_command send the node-state requests"() {
         given:
         enableWrite()
+        zwaveDetails()
         def posts = jsonPosts()
         hubGet.register('/hub/zwave2/reinterview') { p -> 'ok' }
 
@@ -585,6 +591,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def "cc_command takes a 0x hex command class"() {
         given:
         enableWrite()
+        zwaveDetails()
         def posts = jsonPosts()
 
         when:

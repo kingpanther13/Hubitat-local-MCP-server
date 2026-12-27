@@ -3495,6 +3495,9 @@ class TestRunner:
             if isinstance(unlisted.get("zwaveData"), dict):
                 assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
                     f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
+            # A write to a node the hub does not list is refused too: the hub would answer it as a success.
+            self._expect_tool_refusal("hub_call_zwave", {"action": "repair_node", "nodeId": "3999"},
+                                      "Z-Wave node 3999 is not on this hub")
         # Z-Wave JS-only actions are refused on the legacy stack before anything is sent.
         if isinstance(zw_data, dict) and zw_data.get("zwaveJS") is False:
             self._expect_tool_refusal("hub_call_zwave", {"action": "reinterview", "nodeId": "3999"},
@@ -3511,7 +3514,7 @@ class TestRunner:
     def test_radio_details_matter(self) -> None:
         # FOLD 1 (#257): radio='matter' folds Matter fabric/device details into hub_get_radio_details
         # (GET /hub/matterDetails/json). Resilient to a hub without a Matter radio: on such a hub the
-        # helper returns source='sdk_only' with a C-8 note; on a Matter-capable hub it returns
+        # helper returns source='sdk_only' with a note; on a hub that answers the read it returns
         # source='hub_api' with a parsed matterData object. Either way the fold path must have fired
         # (a valid source string), proving radio='matter' dispatched rather than erroring.
         result = self.client.call_tool("hub_get_radio_details", {"radio": "matter"})
@@ -3546,8 +3549,10 @@ class TestRunner:
             # Rich Matter shape from the live endpoint -- assert the documented top-level keys exist.
             assert "fabricId" in matter or "networkState" in matter or "devices" in matter, \
                 f"matterData missing expected Matter keys: {matter}"
+            # The tools read whether the hub offers Matter from this field, not from the hub model.
+            assert isinstance(matter.get("available"), bool), f"matterData lacks a boolean available: {sorted(matter)}"
         else:
-            # No Matter radio on this hub -- the note must steer toward the C-8 / C-8 Pro requirement.
+            # No Matter details from this hub -- the note must say so.
             assert "matter" in str(result.get("note", "")).lower(), \
                 f"sdk_only fallback missing an actionable Matter note: {result}"
         # radio='thread' reads the hub's own Thread page, which answers even on a hub without a
@@ -3817,17 +3822,17 @@ class TestRunner:
         # test_radio_details_include_topology reads the same details.
         assert self._resilient_radio_write(
             "hub_set_zwave", {"enabled": True}, "hub_set_zwave(enabled=true)")
-        # The 2.5.2 Z-Wave writes refuse bad shapes before anything reaches the radio.
+        # The Z-Wave writes refuse bad shapes before anything reaches the radio.
         # No confirm on the stack switch and cc_command: if their shape check regressed, the confirm
         # gate still refuses. local_backup_keys has no confirm gate; its key check alone refuses it.
-        self._expect_tool_refusal("hub_set_zwave", {"zwaveJs": True, "region": "US"}, "send it on its own call")
+        self._expect_tool_refusal("hub_set_zwave", {"zwaveJs": True, "longRangeChannel": 255}, "send it on its own call")
         # Sent without confirm: if the type check regressed, the coerced "true" would read as false and
-        # stop at the confirm gate. enabled=False with region is safe for the same reason: the enabled branch
-        # runs first and returns, so a regression reaches the confirm gate, never the region write.
+        # stop at the confirm gate. enabled=False with longRangeChannel is safe for the same reason: the enabled branch
+        # runs first and returns, so a regression reaches the confirm gate, never the channel write.
         refusal = self._expect_tool_refusal("hub_set_zwave", {"enabled": "true"},
                                             "enabled must be a boolean (true or false), got: 'true'")
         assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
-        self._expect_tool_refusal("hub_set_zwave", {"enabled": False, "region": "US"}, "One operation per call; got [")
+        self._expect_tool_refusal("hub_set_zwave", {"enabled": False, "longRangeChannel": 255}, "One operation per call; got [")
         self._expect_tool_refusal("hub_call_zwave", {"action": "cc_command", "nodeId": "abc",
                                                      "cc": {"commandClass": 37, "methodName": "get"}},
                                   "decimal Z-Wave node number")
@@ -3851,8 +3856,7 @@ class TestRunner:
         # regressed check still stops at the confirm gate.
         self._expect_tool_refusal("hub_get_radio_details", {"radio": "zwave", "nodeId": "abc"},
                                   "nodeId must be a decimal Z-Wave node number, got 'abc'.")
-        self._expect_tool_refusal("hub_set_zwave", {"region": 7},
-                                  "region must be a region code as text, such as 'US' or 'EU', got: 7")
+        self._expect_tool_refusal("hub_set_zwave", {"region": "US"}, "Unknown hub_set_zwave argument: region")
         self._expect_tool_refusal("hub_set_zwave", {"longRangeChannel": 7},
                                   "longRangeChannel must be 255 (Auto), 0 (Channel A) or 1 (Channel B), got: 7")
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_start",

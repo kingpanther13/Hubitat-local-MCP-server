@@ -562,7 +562,7 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 |------|-------------|
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
 | `hub_set_zwave` | Configure Z-Wave radio settings |
-| `hub_call_zwave` | Z-Wave radio operations including network repair (5-30 min) via `action` |
+| `hub_call_zwave` | Z-Wave radio operations including network repair via `action` |
 | `hub_set_zigbee` | Configure Zigbee radio settings |
 | `hub_call_zigbee` | Zigbee radio reboot, network rebuild, or trust center key clear (needs `confirm`) via `action` |
 | `hub_call_matter` | Matter radio operations via `action`, including reinstall and unpair (both need `confirm`) |

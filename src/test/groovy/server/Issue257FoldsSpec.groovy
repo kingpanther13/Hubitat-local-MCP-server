@@ -52,7 +52,7 @@ class Issue257FoldsSpec extends ToolSpecBase {
         result.matterData.devices[0].name == "HW1"
     }
 
-    def "radio='matter' falls back to sdk_only with a C-8 note when the endpoint is empty (benign: no error field)"() {
+    def "radio='matter' falls back to sdk_only with a no-details note when the endpoint is empty (benign: no error field)"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/matterDetails/json') { params -> null }
@@ -62,9 +62,9 @@ class Issue257FoldsSpec extends ToolSpecBase {
 
         then:
         result.source == "sdk_only"
-        result.note?.toLowerCase()?.contains("c-8")
+        result.note == "The hub returned no Matter details."
         !result.containsKey("matterData")
-        // Empty 2xx is the benign "no Matter radio" signal -- NOT a fault, so no error field.
+        // An empty 2xx is not a fault, so no error field.
         !result.containsKey("error")
     }
 

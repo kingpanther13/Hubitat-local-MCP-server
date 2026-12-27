@@ -2494,7 +2494,7 @@ These operations are too destructive for automated testing. Test manually with e
 |-----------|------|---------|--------------|
 | Reboot hub | `hub_reboot` | hub_manage_destructive_ops | 1-3 min downtime, kills automations |
 | Shutdown hub | `hub_shutdown` | hub_manage_destructive_ops | Requires physical restart |
-| Z-Wave repair | `hub_call_zwave` (repair action) | hub_manage_radio | 5-30 min, devices unresponsive |
+| Z-Wave repair | `hub_call_zwave` (repair action) | hub_manage_radio | runs in the background, devices unresponsive |
 | Delete real device | `hub_delete_device` | hub_manage_destructive_ops | Permanent, no undo |
 | Destructive radio op (reset/wipe, firmware) | `hub_call_destructive_ops` (target=zwave\|zigbee\|matter\|thread) | hub_manage_destructive_ops | Orphans paired devices, no undo |
 | Thread radio ops (enable/disable, channel, network create/join/leave, log snapshot, border router discovery) | `hub_call_thread` | hub_manage_radio | Needs a hub with a Thread radio; changing the network strands Thread devices. The e2e suite covers its refusals |

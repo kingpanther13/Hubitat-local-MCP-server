@@ -71,13 +71,14 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 
 #### hub_call_zwave (via hub_manage_radio)
 - Z-Wave radio operations selected by `action`; **network repair** is one such action
-- **Repair effects**: 5-30 minute background process, Z-Wave devices may be unresponsive during
+- **Repair effects**: background process, Z-Wave devices may be unresponsive during it; `status.zwaveRepair` in `hub_get_radio_details(includeStatus=true)` shows the nodes still pending
 - **Best run**: During off-peak hours when automations aren't critical
 - **Only when**: User reports Z-Wave issues and explicitly requests the operation
 
 #### hub_call_destructive_ops (via hub_manage_destructive_ops)
 - **DESTRUCTIVE - NO UNDO / can disconnect**: selected by `target` + `action`
   - `target=zwave|zigbee|matter`: radio reset/wipe (orphans every device paired to it) and radio firmware update (can brick hardware if interrupted)
+  - `target=thread`: `reset` creates a new Thread network; existing Thread devices must be factory reset and added again
   - `target=network`: `disconnect_wifi` / `disconnect_ethernet` drop that link (the hub may become unreachable over it)
   - `target=cloud`: `disable` severs Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features; `enable` restores them
 - **Three-layer gate**: Write master + hub backup within 24h + explicit `confirm=true`

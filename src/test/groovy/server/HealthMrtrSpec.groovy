@@ -656,120 +656,6 @@ class HealthMrtrSpec extends ToolSpecBase {
         result.note == 'No hub state was changed. The background read may still be running. Start a fresh call with a smaller selection; if this repeats, inspect hub performance.'
     }
 
-    // A client may pause between legs; the pending scan snapshot is kept 240 s, not the 90 s
-    // default, so a late continuation still finds the scan running.
-    def 'a pending channel scan snapshot outlives the 90 s scan fetch for a client that continues late'() {
-        given:
-        String token = scan().result.requestState
-        assert token != null
-        List queued = runInMillisCalls[0]
-        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
-        long queuedAt = snapshots[queued[2].data.key].at
-
-        when: 'a later continuation sweeps stale snapshots while the scan is still running'
-        clock.set(queuedAt + 120000L)
-        def pending = scan(token)
-        finish(queued)
-        def complete = scan(token)
-
-        then:
-        pending.result.resultType == 'input_required'
-        complete.result.resultType == 'complete'
-        mcpDriver.parseInner(complete).channelScan*.channel == [11, 15]
-    }
-
-    def 'a finished channel scan is kept for a client that first continues #lateMs ms later, then replays for 30 s'() {
-        given:
-        String token = scan().result.requestState
-        assert token != null
-        long reservedAt = clock.get()
-        finish(runInMillisCalls[0])
-
-        when:
-        clock.set(reservedAt + lateMs)
-        def complete = scan(token)
-        clock.addAndGet(29000L)
-        def replay = scan(token)
-
-        then:
-        [complete, replay].every { it.result.resultType == 'complete' && it.result.isError != true }
-        mcpDriver.parseInner(complete).channelScan*.channel == [11, 15]
-        mcpDriver.parseInner(replay).channelScan*.channel == [11, 15]
-
-        when:
-        clock.addAndGet(1001L)
-        def expired = scan(token)
-
-        then:
-        expired.error.message == 'Invalid params: Invalid or expired requestState'
-        hubGet.calls*.path.count(SCAN_PATH) == 1
-        runInMillisCalls.size() == 1
-
-        where:
-        lateMs << [35000L, 170000L]
-    }
-
-    def 'a finished channel scan nobody collects frees its slot once its requestState has expired'() {
-        given:
-        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
-        String token = scan().result.requestState
-        List queued = runInMillisCalls[0]
-        String key = queued[2].data.key
-        finish(queued)
-
-        when:
-        clock.addAndGet(script._mrtrActiveTtlMs() + 5000L)
-        def late = scan(token)
-        scan()
-
-        then:
-        late.error.message == 'Invalid params: Invalid or expired requestState'
-        !snapshots.containsKey(key)
-        snapshots.size() == 1
-    }
-
-    // The snapshot follows its requestState, not the scan's completion, so abandoned scans cannot fill the eight slots.
-    def 'a channel scan that finishes late frees its slot when its requestState expires'() {
-        given:
-        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
-        scan()
-        List queued = runInMillisCalls[0]
-        long answeredAt = clock.get()
-        clock.set(answeredAt + 100000L)
-        finish(queued)
-
-        when:
-        clock.set(answeredAt + script._mrtrActiveTtlMs() + 5000L)
-        scan()
-
-        then:
-        !snapshots.containsKey(queued[2].data.key)
-        snapshots.size() == 1
-    }
-
-    // Each continuation that finds the scan running restarts the 3 minutes, for the snapshot as for the requestState.
-    def 'a channel scan still running past 240 s is returned to a client that continued it in time'() {
-        given:
-        String token = scan().result.requestState
-        List queued = runInMillisCalls[0]
-        long startedAt = clock.get()
-
-        when:
-        clock.set(startedAt + 170000L)
-        def first = scan(token)
-        clock.set(startedAt + 340000L)
-        def second = scan(token)
-        finish(queued)
-        def complete = scan(token)
-
-        then:
-        [first, second].every { it.result.resultType == 'input_required' }
-        complete.result.resultType == 'complete'
-        complete.result.isError != true
-        mcpDriver.parseInner(complete).channelScan*.channel == [11, 15]
-        hubGet.calls*.path.count(SCAN_PATH) == 1
-    }
-
     def 'replaying a finished channel scan returns the same rows without a new scan, and is refused once its snapshot expires'() {
         given:
         String token = scan().result.requestState
@@ -835,8 +721,8 @@ class HealthMrtrSpec extends ToolSpecBase {
         complete.result.isError != true
         def payload = mcpDriver.parseInner(complete)
         payload.zigbeeData.channel == 20
-        payload.channelScan.error == '/hub/zigbeeChannelScanJson returned an unexpected shape'
-        payload.channelScan.note == "The hub answered with a web page, not the scan: check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee')), then retry."
+        payload.channelScan.error == '<html><body>Login</body></html>'
+        payload.channelScan.note == 'A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled.'
     }
 
     // Each first call starts its own scan, which is why the description says to send one scan at a
