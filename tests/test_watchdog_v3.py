@@ -468,11 +468,12 @@ def cli(module, monkeypatch, tmp_path):
     return module, hub, seen, dist
 
 
-def purging(hub, seen, replies, kept=()):
+def purging(hub, seen, replies, kept=None):
     """Make the purge answer each of `replies` once (an exception is raised), recording the order.
-    A force delete removes the app instance, except the ids in `kept`."""
+    A force delete removes the app instance, except the ids in `kept`, which answer (or raise) as given there."""
     original = hub.call
     queue = list(replies)
+    kept = kept or {}
 
     def call(url, name, args):
         if name == "hub_purge_e2e_artifacts":
@@ -484,8 +485,12 @@ def purging(hub, seen, replies, kept=()):
         if name == "hub_force_delete_app":
             assert args["confirm"] is True
             seen["order"].append(f"delete {args['id']}")
-            hub.instances = [app for app in hub.instances if app["id"] != args["id"] or args["id"] in kept]
-            return {"success": args["id"] not in kept}
+            if args["id"] in kept:
+                if isinstance(kept[args["id"]], Exception):
+                    raise kept[args["id"]]
+                return kept[args["id"]]
+            hub.instances = [app for app in hub.instances if app["id"] != args["id"]]
+            return {"success": True}
         return original(url, name, args)
 
     hub.call = call
@@ -522,11 +527,17 @@ def test_teardown_deletes_only_unlabelled_basic_rules_also_after_a_purge_that_le
     assert [app["id"] for app in hub.instances] == [4, 52, 54]
 
 
-def test_teardown_fails_the_job_when_an_unlabelled_basic_rule_stays(cli):
+@pytest.mark.parametrize("answer, reason", [
+    (lambda module: {"success": False, "error": "Force-delete did not confirm (status=500)"}, "Force-delete did not confirm (status=500)"),
+    (lambda module: {"success": True}, "still listed after its delete"),
+    (lambda module: module.ToolError("Tool error: refused"), "Tool error: refused"),
+    (lambda module: OSError("https://cloud.hubitat.com/api/x/apps/1/mcp?access_token=secret"), "the delete got no answer"),
+])
+def test_teardown_names_the_unlabelled_basic_rule_that_stays_and_why(cli, answer, reason):
     module, hub, seen, _dist = cli
     hub.instances = [dict(app) for app in BASIC_RULES]
-    purging(hub, seen, [{"success": True}], kept=(53,))
-    with pytest.raises(SystemExit, match=r"1 unlabelled Basic Rule\(s\) could not be deleted"):
+    purging(hub, seen, [{"success": True}], kept={53: answer(module)})
+    with pytest.raises(SystemExit, match=re.escape(f"1 unlabelled Basic Rule(s) could not be deleted (53: {reason})")):
         module.main(["teardown"])
 
 

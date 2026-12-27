@@ -534,16 +534,19 @@ def stray_basic_rules(transport, v3, *, attempts=3):
 
 def delete_stray_basic_rules(transport, v3):
     """By id: the purge applies a name prefix to devices, rooms, files and variables too."""
-    strays = stray_basic_rules(transport, v3)
-    for app_id in strays:
+    answers = {}
+    for app_id in stray_basic_rules(transport, v3):
         try:
-            transport.call(v3, "hub_force_delete_app", {"id": app_id, "confirm": True})
+            answers[app_id] = transport.call(v3, "hub_force_delete_app", {"id": app_id, "confirm": True}).get("error")
+        except ToolError as error:
+            answers[app_id] = str(error)
         except OSError:
-            pass  # the list read below decides
-    left = stray_basic_rules(transport, v3) if strays else []
-    log(f"Unlabelled Basic Rules: {len(strays)} found, {len(strays) - len(left)} deleted")
+            answers[app_id] = "the delete got no answer"  # the list read below decides
+    left = stray_basic_rules(transport, v3) if answers else []
+    log(f"Unlabelled Basic Rules: {len(answers)} found, {len(answers) - len(left)} deleted")
     if left:
-        raise HubError(f"{len(left)} unlabelled Basic Rule(s) could not be deleted")
+        reasons = "; ".join(f"{app_id}: {answers.get(app_id) or 'still listed after its delete'}" for app_id in left)
+        raise HubError(f"{len(left)} unlabelled Basic Rule(s) could not be deleted ({reasons})")
 
 
 def purge_fixtures(transport, v3, *, interval=15, attempts=60):

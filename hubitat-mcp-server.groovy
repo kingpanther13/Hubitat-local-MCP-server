@@ -13199,6 +13199,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 
 ### hub_clone_native_app
 
+- A Button Rule on its own and a parent app such as Rule Machine are refused, as hub_export_native_app below says.
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
@@ -13221,7 +13222,7 @@ Hubitat exports and clones no Button Rule on its own: use its Button Controller,
 
 - Pair with hub_export_native_app for backup/restore workflows.
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
-- `parentHintAppId` is an existing app under the parent you expect (e.g. another RM rule for an RM import). The hub places the copy by its app type, not by this hint: one that lands under another parent returns `success: false` with `importedAppIds`, and `stageDisabled` still disables those apps.
+- `parentHintAppId` is an existing app under the parent you expect (e.g. another RM rule for an RM import). The hub places the copy by its app type, not by this hint: one that lands under another parent returns `success: false` with `importedAppIds`, and `stageDisabled` still disables those apps. The import is refused when the parent it would land under is on the Protected apps list.
 - `outcomeUnknown` and a staging limit read as for hub_clone_native_app above.
 - Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 ''',

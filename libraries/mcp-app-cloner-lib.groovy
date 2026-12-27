@@ -568,6 +568,29 @@ private String _appClonerExtractJsonFromResponse(String responseBody) {
     return null
 }
 
+// The parents an export's apps had outside it, by type: [[namespace, name]]. The export escapes the sign in
+// "Hubitat® Dashboard" once more than its JSON does.
+private List _appClonerParentTypes(Map replacements) {
+    return { wrapped ->
+        replacements.values().findAll { it instanceof Map && it.parentAppTypeName && !replacements.containsKey(it.parentAppInstalledAppId?.toString()) }.collect {
+            String name = it.parentAppTypeName.toString()
+            try { name = new groovy.json.JsonSlurper().parseText("\"${name}\"").toString() } catch (Exception ignored) { }
+            [it.parentAppTypeNamespace?.toString(), name]
+        }.unique()
+    }.call(null)
+}
+
+// The hub puts an imported app under its own app of that parent type, whatever ids the export and the hint hold.
+private void _requireUnprotectedImport(hintParentId, List parentTypes) {
+    def landing = { wrapped ->
+        _protectedAppIds().find { id ->
+            def type = getAppByAppId(id.toLong())?.appType
+            parentTypes?.any { it[0] == type?.namespace?.toString() && it[1] == type?.name?.toString() }
+        }
+    }.call(null)
+    [hintParentId, landing].each { _requireUnprotectedAppMutation(it, "clone or import a child app under") }
+}
+
 def toolImportNativeApp(args) {
     requireDestructiveConfirm(args?.confirm)
     if (args?.parentHintAppId == null) {
@@ -626,7 +649,7 @@ def toolImportNativeApp(args) {
         // The new rule is told apart from the other imported apps by its parent.
         throw new IllegalArgumentException("parentHintAppId ${parentHintAppId} has no numeric parentAppId — pass a hint that's a child of the target parent app (e.g. an existing RM rule for an RM import).")
     }
-    _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
+    _requireUnprotectedImport(parentAppId, _appClonerParentTypes(appReplacements as Map))
 
     def initRes = _appClonerInit(parentHintAppId)
     if (initRes.error) return initRes
@@ -1863,7 +1886,7 @@ def _getAllToolDefinitions_partAppCloner() {
     return [
         [
             name: "hub_clone_native_app",
-            description: """Clone any classic native automation app (RM rule, Room Lighting, Button Controller, Basic Rule, Notifier, etc.) using Hubitat's first-party appCloner, then edit RM rules with hub_set_rule and other classic apps with hub_set_native_app.[[FLAT_TRIM]] A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that has the shape you want. Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure). The clone completes in tens of seconds for typical rules.[[/FLAT_TRIM]] Returns newAppId on success. Requires the Write master + confirm=true (+ a recent backup).""",
+            description: """Clone a classic native automation app (RM rule, Room Lighting, Button Controller, Basic Rule, Notifier, etc.; not a Button Rule on its own or a parent app such as Rule Machine) using Hubitat's first-party appCloner, then edit RM rules with hub_set_rule and other classic apps with hub_set_native_app.[[FLAT_TRIM]] A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that has the shape you want. Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure). The clone completes in tens of seconds for typical rules.[[/FLAT_TRIM]] Returns newAppId on success. Requires the Write master + confirm=true (+ a recent backup).""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1881,7 +1904,7 @@ def _getAllToolDefinitions_partAppCloner() {
         ],
         [
             name: "hub_export_native_app",
-            description: """Export any classic native automation app to its canonical JSON shape via Hubitat's first-party appCloner — a self-contained document that round-trips cleanly through hub_import_native_app.[[FLAT_TRIM]] The exported JSON is the same format Hubitat's UI 'Export' button produces. Use for: (1) backup before risky edits, (2) edit-as-text workflows that materialize the rule, mutate the JSON, and re-import as a new rule, (3) hub-to-hub transfer.[[/FLAT_TRIM]] Pass saveAs to also write the JSON to the hub's File Manager[[FLAT_TRIM]] (e.g. for HPM-style distribution)[[/FLAT_TRIM]]. Requires the Write master (no confirm/backup required).[[FLAT_TRIM]] Export instantiates a cloner app and persists, so it counts as a write.[[/FLAT_TRIM]]""",
+            description: """Export a classic native automation app (not a Button Rule on its own or a parent app such as Rule Machine) to its canonical JSON shape via Hubitat's first-party appCloner — a self-contained document that round-trips cleanly through hub_import_native_app.[[FLAT_TRIM]] The exported JSON is the same format Hubitat's UI 'Export' button produces. Use for: (1) backup before risky edits, (2) edit-as-text workflows that materialize the rule, mutate the JSON, and re-import as a new rule, (3) hub-to-hub transfer.[[/FLAT_TRIM]] Pass saveAs to also write the JSON to the hub's File Manager[[FLAT_TRIM]] (e.g. for HPM-style distribution)[[/FLAT_TRIM]]. Requires the Write master (no confirm/backup required).[[FLAT_TRIM]] Export instantiates a cloner app and persists, so it counts as a write.[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -2058,7 +2081,8 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
         if (parentAppId == null) {
             throw new IllegalArgumentException("parentHintAppId ${parentHintAppId} has no numeric parentAppId — pass a child of the target parent app")
         }
-        _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
+        List parentTypes = _appClonerParentTypes(replacements as Map)
+        _requireUnprotectedImport(parentAppId, parentTypes)
         def initRes = _appClonerInit(parentHintAppId)
         if (initRes.error) return initRes
         Integer clonerAppId = initRes.clonerAppId as Integer
@@ -2068,7 +2092,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
                 [("settings[ruleUpload]".toString()): jsonContent])
             cp = [phase: "import_commit", clonerAppId: clonerAppId,
                   referrer: configUrl, configUrl: configUrl,
-                  parentAppId: parentAppId,
+                  parentAppId: parentAppId, parentTypes: parentTypes,
                   originalSourceId: originalSourceId, originalLabel: originalLabel,
                   origLabel: _appClonerOrigLabel(parsed.appData?.get(originalSourceId.toString())?.appSettings),
                   contentLength: jsonContent.length(), newName: newName,
@@ -2082,7 +2106,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
 
     Integer clonerAppId = cp.clonerAppId as Integer
     try {
-        if (cp.phase != "stage_disable") _requireUnprotectedAppMutation(cp.parentAppId, "clone or import a child app under")
+        if (cp.phase != "stage_disable") _requireUnprotectedImport(cp.parentAppId, cp.parentTypes as List)
         if (cp.phase == "import_commit") {
             Map made = _appClonerCommitImportRule(clonerAppId, cp.originalSourceId as Integer,
                 cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString(),
