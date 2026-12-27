@@ -414,6 +414,8 @@ def toolExportNativeApp(args) {
     if (_srcRaw == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
     def sourceAppId = normalizeRuleId(_srcRaw)
     def saveAs = args?.saveAs?.toString()?.trim()
+    // The hub answers an upload under a name it does not take as done, and stores no file.
+    if (saveAs) _filesRequireRootName(saveAs, "hub_export_native_app")
 
     def sourceCfg
     try {

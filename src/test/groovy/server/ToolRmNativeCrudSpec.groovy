@@ -2190,16 +2190,33 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         uploaded[0].len == fakeJson.getBytes("UTF-8").length
 
         when: "File Manager refuses the file"
-        script.metaClass.uploadHubFile = { String fn, byte[] bytes -> throw new IOException("bad file name") }
-        def unsaved = script.toolExportNativeApp([sourceAppId: 100, saveAs: "x/export.json"])
+        script.metaClass.uploadHubFile = { String fn, byte[] bytes -> throw new IOException("disk full") }
+        def unsaved = script.toolExportNativeApp([sourceAppId: 100, saveAs: "y-export.json"])
 
         then: "the call reads as a failure that still hands over the export"
         unsaved.success == false
         unsaved.partial == true
-        unsaved.error.contains("bad file name")
+        unsaved.error.contains("disk full")
         unsaved.note.contains("saveAs")
         unsaved.jsonContent == fakeJson
         !unsaved.containsKey("savedAs")
+    }
+
+    @spock.lang.Unroll
+    def "hub_export_native_app refuses saveAs '#name' before it opens the cloner"() {
+        given: "a hub reports an upload under such a name as done and stores no file"
+        enableWrite()
+
+        when:
+        script.toolExportNativeApp([sourceAppId: 100, saveAs: name])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(name)
+        hubGet.calls.isEmpty()
+
+        where:
+        name << ["my rule.json", "sub/rule.json", ".rule.json"]
     }
 
     def "hub_import_native_app requires parentHintAppId + confirm"() {
