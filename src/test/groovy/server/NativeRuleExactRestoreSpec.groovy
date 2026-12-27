@@ -685,15 +685,20 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         hubGet.register('/installedapp/settings/43') { q -> JsonOutput.toJson([settings: child.typed.collect { name, row -> [name: name] + row }]) }
         hubGet.register('/app/ruleBuilderJson/43') { q -> JsonOutput.toJson([broken: false, stopped: child.backing.stopped == true, paused: child.backing.paused == true]) }
         hubGet.register('/installedapp/statusJson/43') { q -> JsonOutput.toJson([eventSubscriptions: [], scheduledJobs: []]) }
+        byte[] saved = JsonOutput.toJson(snapshot).getBytes('UTF-8')
+        script.metaClass.downloadHubFile = { String name -> saved }
+        script.metaClass._itemBackupManifest = { -> ['rm-rule_42_x': [type: 'rm-rule', id: '42', fileName: 'snapshot.json', timestamp: 1L]] }
         calls
     }
+
+    private Map restoreButtonRule() { script.toolRestoreItemBackup([backupKey: 'rm-rule_42_x', confirm: true]) }
 
     def 'a deleted Button Rule is made again by its controller and takes the backup exactly'() {
         given:
         Map calls = deletedButtonRule()
 
         when:
-        def result = restore()
+        def result = restoreButtonRule()
 
         then:
         calls.created == [[controllerId: '28', buttonNumber: '1', event: 'pushed']]
@@ -713,7 +718,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         rebuildDrifts = true
 
         when:
-        def result = restore()
+        def result = restoreButtonRule()
 
         then:
         result.success == false
@@ -729,7 +734,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         script.metaClass._naCreateButtonRule = { Map args -> [success: false, error: 'the picker does not offer button 1', note: 'left unchanged'] }
 
         when:
-        def result = restore()
+        def result = restoreButtonRule()
 
         then:
         result.success == false
