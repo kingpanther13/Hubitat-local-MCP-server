@@ -988,7 +988,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             script._rmBackupBeforeEdit(504, "pre-native-form")
             clock[0] += 1000L
         }
-        backupIndex["rm-rule_9_source"] = [type: "rm-rule", id: 9, ruleId: 9, fileName: "source.json", timestamp: 1L, sizeBytes: 10L * 1024 * 1024]
+        backupIndex = backupIndex + ["rm-rule_9_source": [type: "rm-rule", id: 9, ruleId: 9, fileName: "source.json", timestamp: 1L, sizeBytes: 10L * 1024 * 1024]]
+        assert backupIndex.containsKey("rm-rule_9_source")
 
         when:
         def backup = script._rmBackupBeforeEdit(504, "pre-native-create", null, key)
