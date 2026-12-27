@@ -12014,6 +12014,7 @@ def _guideSectionForTool(toolName) {
               'hub_call_matter']) return 'hub_admin_write_radios'
     if (t in ['hub_call_device_command', 'hub_call_device_swap', 'hub_call_device_replace',
               'hub_create_device']) return 'hub_admin_write_devices'
+    if (t in ['hub_manage_mode', 'hub_set_mode_manager', 'hub_set_hsm']) return 'hub_admin_write_modes'
     if (t in ['hub_delete_device', 'hub_delete_room', 'hub_delete_item', 'hub_reboot', 'hub_shutdown',
               'hub_update_firmware', 'hub_call_destructive_ops']) return 'hub_admin_write_destructive'
     if (t in ['hub_update_app', 'hub_update_driver', 'hub_update_library', 'hub_create_app', 'hub_create_driver',
@@ -12142,6 +12143,9 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_call_device_replace -> hub_admin_write_devices
 - hub_call_device_swap -> hub_admin_write_devices
 - hub_create_device -> hub_admin_write_devices
+- hub_manage_mode -> hub_admin_write_modes
+- hub_set_hsm -> hub_admin_write_modes
+- hub_set_mode_manager -> hub_admin_write_modes
 - hub_call_matter -> hub_admin_write_radios
 - hub_call_zigbee -> hub_admin_write_radios
 - hub_call_zwave -> hub_admin_write_radios

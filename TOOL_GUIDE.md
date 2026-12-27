@@ -145,6 +145,9 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_call_device_replace -> hub_admin_write_devices
 - hub_call_device_swap -> hub_admin_write_devices
 - hub_create_device -> hub_admin_write_devices
+- hub_manage_mode -> hub_admin_write_modes
+- hub_set_hsm -> hub_admin_write_modes
+- hub_set_mode_manager -> hub_admin_write_modes
 - hub_call_matter -> hub_admin_write_radios
 - hub_call_zigbee -> hub_admin_write_radios
 - hub_call_zwave -> hub_admin_write_radios

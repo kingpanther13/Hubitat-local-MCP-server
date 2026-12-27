@@ -84,10 +84,12 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
             }
         }
 
-        and: 'the device write tools have their own top-level section, held to the same rule'
-        rawBody('hub_admin_write_devices').readLines().findAll { it.startsWith('### ') }.each { heading ->
-            (heading =~ /\bhub_\w+/).collect { it }.findAll { it in writeTools }.each { tool ->
-                if (script._bpsSectionForTool(tool) != 'hub_admin_write_devices') mismatches[tool] = 'hub_admin_write_devices publishes hub_admin_write_devices'
+        and: 'the device and the mode/HSM write tools have their own top-level sections, held to the same rule'
+        ['hub_admin_write_devices', 'hub_admin_write_modes'].each { own ->
+            rawBody(own).readLines().findAll { it.startsWith('### ') }.each { heading ->
+                (heading =~ /\bhub_\w+/).collect { it }.findAll { it in writeTools }.each { tool ->
+                    if (script._bpsSectionForTool(tool) != own) mismatches[tool] = "${own} publishes ${own}".toString()
+                }
             }
         }
 
@@ -108,7 +110,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         content.endsWith(rawBody(section))
 
         where:
-        section << ['best_practice_reference', 'set_rule_reference', 'hub_admin_write_devices',
+        section << ['best_practice_reference', 'set_rule_reference', 'hub_admin_write_devices', 'hub_admin_write_modes',
                     'builtin_app_tools_crud', 'hub_admin_write_radios', 'rooms', 'performance_diagnostics']
     }
 

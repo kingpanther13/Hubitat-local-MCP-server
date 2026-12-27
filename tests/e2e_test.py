@@ -16037,7 +16037,9 @@ def updated() {}
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
             if hsm["lastAlert"] is not None:
                 assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
-                assert "<" not in (hsm["lastAlert"]["description"] or ""), f"lastAlert description still has markup: {hsm}"
+                # A device or rule name can hold a plain "<" ("Heat On <67"), so look for a tag.
+                assert not re.search(r"</?[A-Za-z][^<>]*>", hsm["lastAlert"]["description"] or ""), \
+                    f"lastAlert description still has markup: {hsm}"
             # An arming... status is skipped: its exit delay can end before the command.
             same = {"disarmed": "disarm", "allDisarmed": "disarm", "armedAway": "armAway",
                     "armedHome": "armHome", "armedNight": "armNight"}.get(hsm.get("status"))
@@ -21215,6 +21217,18 @@ def updated() {}
             res = self.client.call_tool("hub_create_backup",
                                         {"confirm": True, "mock": True, "args": {"bestPracticeKey": backup_key}})
             assert res.get("success") is True, f"key inside args did not pass the gate: {res}"
+            # 4. The mode and HSM tools take the key of their own section. The unknown command is
+            # refused by the tool itself, so nothing is sent to HSM on any hub.
+            bogus_hsm = {"armCommand": "bogus"}
+            for offered, expected in (({}, "section='hub_admin_write_modes'"),
+                                      ({"bestPracticeKey": key}, "section='hub_admin_write_modes'"),
+                                      ({"bestPracticeKey": self._read_bps_key("hub_admin_write_modes")}, "disarmAll")):
+                try:
+                    self.client.call_tool("hub_set_hsm", {**bogus_hsm, **offered})
+                except McpError as e:
+                    assert expected in str(e), f"hub_set_hsm: expected {expected!r} in: {e}"
+                else:
+                    raise AssertionError("hub_set_hsm accepted an unknown command")
         finally:
             self._set_bps(enableMandatoryBPS=False)
 

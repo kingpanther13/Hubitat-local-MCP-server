@@ -35,6 +35,7 @@
   "_guideSectionForTool | (t in ['hub_delete_native_app', 'hub_clone_native_app', 'hub_export_native_app', 'hub_import_native_app']": "arg",
   "_guideSectionForTool | (t in ['hub_get_device', 'hub_update_device']": "arg",
   "_guideSectionForTool | (t in ['hub_install_bundle', 'hub_delete_bundle', 'hub_export_bundle']": "arg",
+  "_guideSectionForTool | (t in ['hub_manage_mode', 'hub_set_mode_manager', 'hub_set_hsm']": "arg",
   "_guideSectionForTool | (t in ['hub_report_issue', 'hub_get_logs', 'hub_delete_logs']": "arg",
   "_guideSectionForTool | (t in ['hub_set_app_disabled', 'hub_call_rule', 'hub_set_rule_private_boolean']": "arg",
   "_guideSectionForTool | (t in ['hub_update_app', 'hub_update_driver', 'hub_update_library', 'hub_create_app', 'hub_create_driver', 'hub_create_library', 'hub_update_package']": "arg",

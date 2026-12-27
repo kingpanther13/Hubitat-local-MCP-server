@@ -149,15 +149,15 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
     }
 
     def "a thrown error from a tool that is not in the tool->section map gets no hint"() {
-        given: "hub_set_hsm is not in the tool->section map"
-        script.metaClass.toolSetHsm = { m -> throw new IllegalArgumentException("HSM not configured") }
+        given: "hub_set_system_settings is not in the tool->section map"
+        script.metaClass.toolSetSystemSettings = { m -> throw new IllegalArgumentException("Settings refused") }
 
         when:
-        def response = mcpDriver.callTool('hub_set_hsm', [armCommand: 'armHome'])
+        def response = mcpDriver.callTool('hub_set_system_settings', [hubName: 'Hub'])
 
         then:
         response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('HSM not configured')
+        mcpDriver.parseInner(response).error.contains('Settings refused')
         !mcpDriver.parseInner(response).error.contains('get_tool_guide')
     }
 
@@ -273,6 +273,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         script._guideSectionForTool('hub_call_device_swap') == 'hub_admin_write_devices'
         script._guideSectionForTool('hub_call_device_command') == 'hub_admin_write_devices'
         script._guideSectionForTool('hub_set_zwave') == 'hub_admin_write_radios'
+        ['hub_manage_mode', 'hub_set_mode_manager', 'hub_set_hsm'].every { script._guideSectionForTool(it) == 'hub_admin_write_modes' }
 
         and: "a read with its own section gets the hint too; the gate skips reads, so this adds no key"
         script._guideSectionForTool('hub_get_logs') == 'performance_diagnostics'
@@ -292,7 +293,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         ].every { script._guideSectionForTool(it) in served }
 
         and: "a tool that is not in the map gives null (no generic fallback)"
-        script._guideSectionForTool('hub_set_hsm') == null
+        script._guideSectionForTool('hub_set_system_settings') == null
         script._guideSectionForTool(null) == null
     }
 
@@ -306,7 +307,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
 
     def "_reactiveBpsWarning returns null for a tool with no section"() {
         expect:
-        script._reactiveBpsWarning('hub_set_hsm', [:], 'some failure') == null
+        script._reactiveBpsWarning('hub_set_system_settings', [:], 'some failure') == null
     }
 
     def "_reactiveBpsWarning returns null for permission/config refusals"() {
