@@ -79,6 +79,7 @@
   "_ruleSecretsMasked | /([?&;#])([^=&;\\s\"'<>#?]+)=([^&;\\s\"'<>#?]*)/": "reads-hub",
   "_ruleSecretsMasked | /[&\\s\"'<>#]/": "reads-hub",
   "_ruleSecretsMasked | /\\s/": "arg",
+  "_toolCatalogIndexes | !(name in ['hub_set_rule', 'hub_set_native_app']": "arg",
   "_toolLogDetails | (reactiveToolName in ['hub_set_rule', 'hub_set_visual_rule', 'hub_get_visual_rule']": "arg",
   "_uiNavigationViolations | !(t in [\"textarea\", \"date\", \"time\", \"color\", \"bool\", \"enum\", \"mode\"]": "copies-hub",
   "_uiNavigationViolations | (t in [\"number\", \"decimal\"]": "copies-hub",

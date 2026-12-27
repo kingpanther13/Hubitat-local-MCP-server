@@ -152,6 +152,27 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
         commands << [null, 'unavailable', [error: 'unavailable']]
     }
 
+    @Unroll
+    def 'a disabled device is refused before dispatch in the #form form'() {
+        given: 'the hub answers success for a disabled device and runs nothing'
+        model.device.disabled = true
+
+        when:
+        def response = mcpDriver.callTool('hub_call_device_command', args)
+        def result = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+
+        then:
+        response.result.isError == true
+        result.success == false
+        groovy.json.JsonOutput.toJson(result).contains('is disabled, so the hub would not run the command; nothing was sent')
+        writes.empty
+
+        where:
+        form     | args
+        'single' | [deviceId: '10', command: 'on']
+        'batch'  | [commands: [[deviceId: '10', command: 'on']]]
+    }
+
     def 'genuine empty native collections remain valid and reject an unsupported command'() {
         given:
         model.device.currentStates = [:]
