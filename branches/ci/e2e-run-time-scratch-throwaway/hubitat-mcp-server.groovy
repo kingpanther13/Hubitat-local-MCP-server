@@ -20702,13 +20702,15 @@ private List _appClonerParentTypes(Map replacements) {
     }.call(null)
 }
 private void _requireUnprotectedImport(hintParentId, List parentTypes) {
+    String operation = "clone or import a child app under"
+    _requireUnprotectedAppMutation(hintParentId, operation)
     def landing = { wrapped ->
-        _protectedAppIds().find { id ->
+        parentTypes ? _protectedAppIds().find { id ->
             def type = getAppByAppId(id.toLong())?.appType
-            parentTypes?.any { it[0] == type?.namespace?.toString() && it[1] == type?.name?.toString() }
-        }
+            parentTypes.any { it[0] == type?.namespace?.toString() && it[1] == type?.name?.toString() }
+        } : null
     }.call(null)
-    [hintParentId, landing].each { _requireUnprotectedAppMutation(it, "clone or import a child app under") }
+    _requireUnprotectedAppMutation(landing, operation)
 }
 def toolImportNativeApp(args) {
     requireDestructiveConfirm(args?.confirm)
