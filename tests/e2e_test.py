@@ -17077,6 +17077,21 @@ def updated() {}
         # Net no-op: the authorized set matches what it was before the test.
         assert _authorized_ids() == original, "device-access scope was not restored to its original set"
 
+        # A scope that already reads as empty, as one holding only deleted devices does, is written
+        # empty without allowEmpty: there is nothing left to lose. The original selected set is restored.
+        cleared = _scope("replace", [], allow_empty=True)
+        assert cleared.get("success") is True, f"clearing the scope did not succeed: {cleared}"
+        selected = list((cleared.get("selectedDevices") or {}).get("removed") or [])
+        try:
+            again = _scope("remove", [unauth])
+            assert again.get("success") is True and (again.get("selectedDevices") or {}).get("authorizedDeviceIds") == [], \
+                f"an already-empty scope should be written empty without allowEmpty: {again}"
+        finally:
+            if selected:
+                back = _scope("replace", selected)
+                assert back.get("success") is True, f"restoring the selected set did not succeed: {back}"
+        assert _authorized_ids() == original, "device-access scope was not restored after the empty-scope check"
+
     @test("developer_mode")
     def test_bypass_device_allowlist_reaches_unlisted_device(self) -> None:
         """Deny native access before writes, then exercise bypass on a provisioned owned fixture. The

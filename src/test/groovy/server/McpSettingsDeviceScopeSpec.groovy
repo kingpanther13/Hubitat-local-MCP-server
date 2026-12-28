@@ -236,6 +236,21 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         sharedAppStub.settingsStore.isEmpty()
     }
 
+    def "a scope that already reads as empty can be written empty without allowEmpty"() {
+        given: 'the setting holds only deleted devices, which the hub hides from settings'
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = []
+
+        when:
+        def result = setScopeStructured([mode: 'remove', ids: ['80']])
+
+        then:
+        result.success == true
+        result.selectedDevices.authorizedDeviceIds == []
+        result.selectedDevices.removed == []
+        sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: []]
+    }
+
     def "allowEmpty:true bypasses the lockout guard and writes an empty set"() {
         given:
         enableDevModeAndWrite()

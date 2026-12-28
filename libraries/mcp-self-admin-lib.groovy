@@ -333,8 +333,9 @@ private Map _validateMcpDeviceScope(scopeValue) {
     // Self-lockout guard: an empty resulting set blinds the MCP server to every selected device
     // (only MCP-managed virtual devices would remain reachable). Same footgun class as why
     // enableWrite/enableDeveloperMode are excluded from the scalar allowlist -- require an explicit
-    // allowEmpty:true to proceed.
-    if (resultSet.isEmpty() && !allowEmpty) {
+    // allowEmpty:true to proceed. A scope that is already empty loses nothing: the hub hides deleted
+    // devices, so a setting that holds only those reads as empty and can still be cleared.
+    if (resultSet.isEmpty() && !currentSet.isEmpty() && !allowEmpty) {
         throw new IllegalArgumentException("Refusing to empty the MCP device-access scope: the resulting set is empty, which blinds the MCP server to every selected device. Pass selectedDevices.allowEmpty:true to confirm you intend to clear the scope.")
     }
 
