@@ -4113,78 +4113,80 @@ def updated() {}
             assert not self._app_still_present(app_id), f"app {app_id} outlived turning the room off"
             backup_key = (off.get("backup") or {}).get("backupKey")
             assert backup_key, f"the room's app was deleted without a backup: {off}"
-            # An edited backup: a setting the hub no longer has, then one it does not store, saved while the app was disabled.
-            file_name = off["backup"]["fileName"]
-            original = self._rm_read_file(file_name)
+            if ephemeral_lane():
+                # An edited backup: a setting the hub no longer has, then one it does not store, saved while the app was disabled.
+                file_name = off["backup"]["fileName"]
+                original = self._rm_read_file(file_name)
 
-            def restore_edited(change: dict) -> dict:
-                edited = json.loads(original)
-                edited["roomConfig"].update(change)
-                edited["configJson"]["app"]["disabled"] = True
-                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(edited), "confirm": True}).get("success") is True
-                failed = self._rm_restore(backup_key, refused=True)
-                assert "repeat hub_restore_backup" in failed["note"] and "operation:'config'" in failed["note"], failed
-                return failed
+                def restore_edited(change: dict) -> dict:
+                    edited = json.loads(original)
+                    edited["roomConfig"].update(change)
+                    edited["configJson"]["app"]["disabled"] = True
+                    assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(edited), "confirm": True}).get("success") is True
+                    failed = self._rm_restore(backup_key, refused=True)
+                    assert "repeat hub_restore_backup" in failed["note"] and "operation:'config'" in failed["note"], failed
+                    return failed
 
-            unknown = restore_edited({"bogus": 1})
-            assert "Unknown config key: bogus" in unknown["error"] and "was turned off again in room" in unknown["error"], unknown
-            assert not unknown.get("ruleId"), unknown
-            partly = restore_edited({"offDelayMinutes": "abc"})
-            assert partly.get("partial") is True and partly.get("configNotLanded") == ["offDelayMinutes"], partly
-            assert "A repeat that succeeds disables it again" in partly["note"], partly
-            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(partly["ruleId"]))
-            assert not row.get("disabled"), f"a disabled app would refuse the repeat the note advises: {row}"
-            # The repeat, with the setting corrected, finishes the first try: same app, disabled as it was backed up.
-            whole = json.loads(original)
-            whole["configJson"]["app"]["disabled"] = True
-            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
-            try:
-                repeated = self._rm_restore(backup_key)
-                assert repeated.get("success") is True and repeated.get("ruleId") == partly["ruleId"] and "disabled again" in repeated["note"], repeated
-            finally:
-                # Turning the room off refuses a disabled app.
-                with self._teardown_step(f"enabling app {partly['ruleId']} again"):
-                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": partly["ruleId"], "disabled": False}})
-            assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
+                unknown = restore_edited({"bogus": 1})
+                assert "Unknown config key: bogus" in unknown["error"] and "was turned off again in room" in unknown["error"], unknown
+                assert not unknown.get("ruleId"), unknown
+                partly = restore_edited({"offDelayMinutes": "abc"})
+                assert partly.get("partial") is True and partly.get("configNotLanded") == ["offDelayMinutes"], partly
+                assert "A repeat that succeeds disables it again" in partly["note"], partly
+                row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(partly["ruleId"]))
+                assert not row.get("disabled"), f"a disabled app would refuse the repeat the note advises: {row}"
+                # The repeat, with the setting corrected, finishes the first try: same app, disabled as it was backed up.
+                whole = json.loads(original)
+                whole["configJson"]["app"]["disabled"] = True
+                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
+                try:
+                    repeated = self._rm_restore(backup_key)
+                    assert repeated.get("success") is True and repeated.get("ruleId") == partly["ruleId"] and "disabled again" in repeated["note"], repeated
+                finally:
+                    # Turning the room off refuses a disabled app.
+                    with self._teardown_step(f"enabling app {partly['ruleId']} again"):
+                        self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": partly["ruleId"], "disabled": False}})
+                assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
 
-            # Asked for as it is, the app is no longer the unfinished restore's to disable.
-            kept = restore_edited({"offDelayMinutes": "abc"})
-            same = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
-            assert same.get("success") is True and same.get("changed") is False, same
-            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
-            later = self._rm_restore(backup_key)
-            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(kept["ruleId"]))
-            if row.get("disabled"):
-                self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": kept["ruleId"], "disabled": False}})
-            assert later.get("success") is True and later.get("recreated") is False and not row.get("disabled"), f"{later} / {row}"
-            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True}).get("success") is True
-            assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
+                # Asked for as it is, the app is no longer the unfinished restore's to disable.
+                kept = restore_edited({"offDelayMinutes": "abc"})
+                same = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
+                assert same.get("success") is True and same.get("changed") is False, same
+                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
+                later = self._rm_restore(backup_key)
+                row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(kept["ruleId"]))
+                if row.get("disabled"):
+                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": kept["ruleId"], "disabled": False}})
+                assert later.get("success") is True and later.get("recreated") is False and not row.get("disabled"), f"{later} / {row}"
+                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True}).get("success") is True
+                assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
 
             back = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {"scope": "source", "backupKey": backup_key, "confirm": True}})
             assert back.get("success") is True and back["config"].get("enabled") is True, f"the room did not come back: {back}"
             assert back["config"].get("offDelayMinutes") == wanted and back.get("ruleId") == back["config"].get("appId"), back
 
-            # A disabled room app still holds its settings: config refuses it, and its restore comes back disabled.
-            live = back["ruleId"]
+            if ephemeral_lane():
+                # A disabled room app still holds its settings: config refuses it, and its restore comes back disabled.
+                live = back["ruleId"]
 
-            def disable(value: bool) -> dict:
-                return self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": live, "disabled": value}})
+                def disable(value: bool) -> dict:
+                    return self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": live, "disabled": value}})
 
-            assert disable(True).get("success") is True
-            try:
-                refusal({"enabled": True}, f"Room Occupancy Lighting app {live} of room {room_id} is disabled")
-                gone = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": live, "force": True, "confirm": True}})
-                again = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
-                    "scope": "source", "backupKey": gone["backup"]["backupKey"], "confirm": True}})
-                assert again.get("success") is True and again.get("recreated") is True, again
-                live = again["ruleId"]
-                assert "disabled again" in (again.get("note") or ""), again
-                row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(live))
-                assert row.get("disabled") is True, row
-            finally:
-                # Turning the room off below refuses a disabled app.
-                with self._teardown_step(f"enabling app {live} again"):
-                    disable(False)
+                assert disable(True).get("success") is True
+                try:
+                    refusal({"enabled": True}, f"Room Occupancy Lighting app {live} of room {room_id} is disabled")
+                    gone = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": live, "force": True, "confirm": True}})
+                    again = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
+                        "scope": "source", "backupKey": gone["backup"]["backupKey"], "confirm": True}})
+                    assert again.get("success") is True and again.get("recreated") is True, again
+                    live = again["ruleId"]
+                    assert "disabled again" in (again.get("note") or ""), again
+                    row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(live))
+                    assert row.get("disabled") is True, row
+                finally:
+                    # Turning the room off below refuses a disabled app.
+                    with self._teardown_step(f"enabling app {live} again"):
+                        disable(False)
         finally:
             with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
                 reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
@@ -8583,61 +8585,62 @@ def updated() {}
             finally:
                 self._mcp_settings({"redactAccessTokens": False})
             assert "E2EEXPTK" not in json.dumps(masked) and "cannot be imported" in masked.get("note", ""), masked
-            # Every quote is escaped again at each layer of the response, so this stays a small request.
-            large = json.loads(exported["jsonContent"])
-            row = next(r for r in large["appData"][str(source)]["appSettings"] if r["name"] == "logmsg.1")
-            row["value"] = '"' * 15000
-            for args in ({"jsonContent": json.dumps(large)}, {"fromFile": large_file}):
-                imported = self.client.call_tool("hub_import_native_app", {
-                    **args, "newName": f"{PREFIX}LargeImport_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
-                if imported.get("newAppId"):
-                    copies.append(str(imported["newAppId"]))
-                    self.created_native_app_ids.append(copies[-1])
-                assert imported.get("success") is True, imported
-                if "jsonContent" in args:
-                    saved = self.client.call_tool("hub_export_native_app", {"appId": copies[-1], "saveAs": large_file})
-                    assert saved.get("success") is True and saved.get("savedAs") == large_file, saved
-                    assert "jsonContent" not in saved and "fromFile" in saved.get("note", ""), saved
-                    assert saved.get("contentLength", 0) > 2 * len(row["value"]), saved
+            if ephemeral_lane():
+                # Every quote is escaped again at each layer of the response, so this stays a small request.
+                large = json.loads(exported["jsonContent"])
+                row = next(r for r in large["appData"][str(source)]["appSettings"] if r["name"] == "logmsg.1")
+                row["value"] = '"' * 15000
+                for args in ({"jsonContent": json.dumps(large)}, {"fromFile": large_file}):
+                    imported = self.client.call_tool("hub_import_native_app", {
+                        **args, "newName": f"{PREFIX}LargeImport_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
+                    if imported.get("newAppId"):
+                        copies.append(str(imported["newAppId"]))
+                        self.created_native_app_ids.append(copies[-1])
+                    assert imported.get("success") is True, imported
+                    if "jsonContent" in args:
+                        saved = self.client.call_tool("hub_export_native_app", {"appId": copies[-1], "saveAs": large_file})
+                        assert saved.get("success") is True and saved.get("savedAs") == large_file, saved
+                        assert "jsonContent" not in saved and "fromFile" in saved.get("note", ""), saved
+                        assert saved.get("contentLength", 0) > 2 * len(row["value"]), saved
 
-            def states() -> dict:
-                rows = self.client.call_tool("hub_list_rules", {}).get("rules", [])
-                return {str(row.get("id")): row.get("disabled") for row in rows}
-            self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
-            assert states().get(str(source)) is False, "staging a copy disabled its source"
-            # A Scene's label follows its name setting, so newName must reach the setting: opening the page redraws the label.
-            scene = self._native_app("create", {"appType": "Groups and Scenes", "childType": "Scene-1.2", "name": f"{PREFIX}SceneSrc"}).get("appId")
-            assert scene, "the scene create returned no appId"
-            copies.append(str(scene))
-            self.created_native_app_ids.append(str(scene))
-            named = f"{PREFIX}SceneCopy_{_run_artifact_suffix()}"
-            clone = self.client.call_tool_result("hub_clone_native_app", {"appId": scene, "newName": named, "confirm": True})
-            if clone.get("newAppId"):
-                copies.append(str(clone["newAppId"]))
-                self.created_native_app_ids.append(copies[-1])
-            assert clone.get("success") is True and f"renamed to '{named}'" in clone["note"], clone
-            label(copies[-1])
-            assert label(copies[-1]).startswith(named), f"the scene's copy went back to its old name: {label(copies[-1])}"
-            # The scene's own device goes with it, so a plain delete is refused; the restored scene makes a new one, and says so.
-            refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": scene, "confirm": True})
-            assert "has 1 child device(s): " in str(refused.get("error")), refused
-            deleted = self.client.call_tool("hub_delete_native_app", {"appId": scene, "force": True, "confirm": True})
-            assert deleted.get("success") is True and "1 child device(s): " in deleted["note"], deleted
-            copies.remove(str(scene))
-            self._untrack_native_app(scene)
-            restored = self.client.call_tool_result("hub_restore_backup", {
-                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
-            if restored.get("ruleId"):
-                copies.append(str(restored["ruleId"]))
-                self.created_native_app_ids.append(copies[-1])
-            assert restored.get("success") is True and "A device the app made again has a new id" in restored["note"], restored
-            # A rule from hub_set_native_app has no actions page state yet; its first hub_set_rule edit still lands.
-            bare = self._native_app("create", {"appType": "Rule Machine", "name": f"{PREFIX}BareRule"}).get("appId")
-            assert bare, "the rule create returned no appId"
-            copies.append(str(bare))
-            self.created_native_app_ids.append(str(bare))
-            assert self._rm_update(bare, [native_log("first edit")]).get("success") is True
-            assert len(self._native_rule_document(bare)["actions"]) == 1
+                def states() -> dict:
+                    rows = self.client.call_tool("hub_list_rules", {}).get("rules", [])
+                    return {str(row.get("id")): row.get("disabled") for row in rows}
+                self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
+                assert states().get(str(source)) is False, "staging a copy disabled its source"
+                # A Scene's label follows its name setting, so newName must reach the setting: opening the page redraws the label.
+                scene = self._native_app("create", {"appType": "Groups and Scenes", "childType": "Scene-1.2", "name": f"{PREFIX}SceneSrc"}).get("appId")
+                assert scene, "the scene create returned no appId"
+                copies.append(str(scene))
+                self.created_native_app_ids.append(str(scene))
+                named = f"{PREFIX}SceneCopy_{_run_artifact_suffix()}"
+                clone = self.client.call_tool_result("hub_clone_native_app", {"appId": scene, "newName": named, "confirm": True})
+                if clone.get("newAppId"):
+                    copies.append(str(clone["newAppId"]))
+                    self.created_native_app_ids.append(copies[-1])
+                assert clone.get("success") is True and f"renamed to '{named}'" in clone["note"], clone
+                label(copies[-1])
+                assert label(copies[-1]).startswith(named), f"the scene's copy went back to its old name: {label(copies[-1])}"
+                # The scene's own device goes with it, so a plain delete is refused; the restored scene makes a new one, and says so.
+                refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": scene, "confirm": True})
+                assert "has 1 child device(s): " in str(refused.get("error")), refused
+                deleted = self.client.call_tool("hub_delete_native_app", {"appId": scene, "force": True, "confirm": True})
+                assert deleted.get("success") is True and "1 child device(s): " in deleted["note"], deleted
+                copies.remove(str(scene))
+                self._untrack_native_app(scene)
+                restored = self.client.call_tool_result("hub_restore_backup", {
+                    "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+                if restored.get("ruleId"):
+                    copies.append(str(restored["ruleId"]))
+                    self.created_native_app_ids.append(copies[-1])
+                assert restored.get("success") is True and "A device the app made again has a new id" in restored["note"], restored
+                # A rule from hub_set_native_app has no actions page state yet; its first hub_set_rule edit still lands.
+                bare = self._native_app("create", {"appType": "Rule Machine", "name": f"{PREFIX}BareRule"}).get("appId")
+                assert bare, "the rule create returned no appId"
+                copies.append(str(bare))
+                self.created_native_app_ids.append(str(bare))
+                assert self._rm_update(bare, [native_log("first edit")]).get("success") is True
+                assert len(self._native_rule_document(bare)["actions"]) == 1
             # Each refusal names its cause and creates nothing.
             before = {str(row.get("id")) for row in self._installed_app_rows(includeHidden=True)}
             missing = max(int(row) for row in before) + 100000
@@ -8687,8 +8690,9 @@ def updated() {}
             for app in [source, *copies]:
                 with self._teardown_step(f"deleting app {app}"):
                     self._delete_native(app)
-            with self._teardown_step(f"deleting {large_file}"):
-                self.client.call_tool("hub_delete_file", {"fileName": large_file, "confirm": True})
+            if ephemeral_lane():
+                with self._teardown_step(f"deleting {large_file}"):
+                    self.client.call_tool("hub_delete_file", {"fileName": large_file, "confirm": True})
 
     @test("native_apps")
     def test_call_rule_multi_id_aggregates_per_rule(self) -> None:

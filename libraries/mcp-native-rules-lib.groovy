@@ -2745,7 +2745,7 @@ def toolDeleteNativeApp(args) {
             note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
 
         def backup
-        try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete"), false, null, page) }
+        try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete"), false, args.protectedBackupKey?.toString(), page) }
         catch (Exception backupErr) {
             Map unavailable = _itemBackupIndexUnavailableResult(backupErr)
             if (unavailable != null) return unavailable + [appId: appId]

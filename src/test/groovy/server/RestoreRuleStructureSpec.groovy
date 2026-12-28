@@ -547,9 +547,9 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     private Map nativeStubs(Map opts = [:]) {
-        def rec = [imports: [], deletes: [], enables: [], replays: [], recorded: []]
+        def rec = [imports: [], deletes: [], keptBackups: [], enables: [], replays: [], recorded: []]
         script.metaClass.toolImportNativeApp = { Map a -> rec.imports << a; opts.importResult ?: [success: true, newAppId: 200, stagedDisabled: [200]] }
-        script.metaClass.toolDeleteNativeApp = { Map a -> rec.deletes << a.appId; opts.deleteResult ?: [success: true, backup: [backupKey: "rm-rule_100_pre"]] }
+        script.metaClass.toolDeleteNativeApp = { Map a -> rec.deletes << a.appId; rec.keptBackups << a.protectedBackupKey; opts.deleteResult ?: [success: true, backup: [backupKey: "rm-rule_100_pre"]] }
         script.metaClass.toolSetAppDisabled = { Map a -> rec.enables << a.appId; opts.disableResult ?: [success: true] }
         script.metaClass._rmRejectDisabledAppEdit = { Integer id, String what -> }
         script.metaClass._rmUpdateAppSettings = { Integer id, Map st, Map schema -> rec.replays << st }
@@ -568,7 +568,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = nativeStubs()
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "mcp-rm-backup-100-x.json"], nativeSnapshot(), false)
+        def out = script._rmRestoreFromBackup([fileName: "mcp-rm-backup-100-x.json"], nativeSnapshot(), false, "key")
 
         then:
         out.success == true
@@ -582,6 +582,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports[0].stageDisabled == true
         rec.imports[0].keySet() == ['jsonContent', 'stageDisabled', 'confirm'] as Set
         rec.deletes == [100]
+        rec.keptBackups == ["key"]
         rec.enables == [200]
         rec.replays.isEmpty()
     }
@@ -1161,13 +1162,14 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = nativeStubs(mismatch: "actions [1] vs the backup's [1, 2]")
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false, "key")
 
         then:
         out.success == false
         out.ruleId == 100
         out.error.contains("does not match")
         rec.deletes == [200]
+        rec.keptBackups == ["key"]
         rec.recorded.isEmpty()
         !out.containsKey("importedAppId")
     }

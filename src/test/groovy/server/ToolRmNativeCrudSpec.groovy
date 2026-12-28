@@ -619,6 +619,31 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "a delete's backup in full storage pushes out the oldest one unless a restore is reading it (protected #kept)"() {
+        given: 'the oldest backup fills the 1 MB budget but for a few bytes'
+        enableWrite()
+        settingsMap.backupBudgetMb = 1
+        String oldest = 'rm-rule_100_20260101-000000-000'
+        backupIndex = [(oldest): [type: 'rm-rule', id: 100, ruleId: 100, fileName: 'old.json', timestamp: 1L, sizeBytes: 1024 * 1024 - 5]]
+        hubGet.register('/installedapp/configure/json/200') { params -> ruleConfigJson(200, "copy") }
+        hubGet.register('/installedapp/statusJson/200') { params -> statusJson(200) }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+        script.metaClass.deleteHubFile = { String fn -> }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> gone << 200; [status: 302, location: "/installedapps", data: ""] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true] + (kept ? [protectedBackupKey: oldest] : [:]))
+
+        then:
+        result.success == true
+        backupIndex.containsKey(oldest) == kept
+        backupIndex.containsKey(result.backup.backupKey.toString())
+
+        where:
+        kept << [true, false]
+    }
+
+    @spock.lang.Unroll
     def "a delete's backup of a #typeName names it as #noun"() {
         given:
         enableWrite()

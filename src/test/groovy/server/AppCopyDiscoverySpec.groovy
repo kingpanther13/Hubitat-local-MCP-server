@@ -307,6 +307,28 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         [era, operation, parents] << [['legacy', 'modern'], ['clone', 'import'], ['20', '22']].combinations()
     }
 
+    @Unroll
+    def "a protected app of the parent's type name counts only in the same namespace (#exported)"() {
+        given:
+        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule Machine']] }
+        atomicStateMap.protectedAppsPolicy = [ids: ['21']]
+
+        when:
+        String refused = null
+        try { finish('legacy', 'import', [jsonContent: FakeAppCopies.exportOf(7, 'Source', [parentAppTypeNamespace: exported]), confirm: true]) }
+        catch (IllegalArgumentException e) { refused = e.message }
+
+        then:
+        (refused?.contains('App 21 is protected') ?: false) == refuses
+        hub.imports.isEmpty() == refuses
+
+        where:
+        exported  || refuses
+        'hubitat' || true
+        null      || true
+        'mine'    || false
+    }
+
     def "an import is renamed by its label input, not by an unrelated input called name (#stored)"() {
         given:
         hub.apps[100].settings = [name: stored]

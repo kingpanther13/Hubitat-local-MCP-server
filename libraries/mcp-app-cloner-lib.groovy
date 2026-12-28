@@ -118,7 +118,8 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
             row = data.appReplacements.get(sourceId.toString()) as Map
             // The hub adds the copy to the installed top-level app of the parent's type, and adds that parent when there is none.
             List tops = live.findAll { id, app -> app.parentId == null }*.key
-            List parents = row.parentAppTypeName == null ? [] : tops.findAll { live.get(it).type == row.parentAppTypeName }
+            List parents = row.parentAppTypeName == null ? [] : tops.findAll { live.get(it).type == row.parentAppTypeName && (row.parentAppTypeNamespace == null ||
+                getAppByAppId(it as Long)?.appType?.namespace?.toString() in [null, row.parentAppTypeNamespace.toString()]) }
             if (row.parentAppTypeName != null) parentAppId = parents ? parents[0] : null
             else if (row.singleInstance == true && tops.any { live.get(it).type == row.appTypeName }) {
                 throw new IllegalArgumentException("The hub holds only one '${row.appTypeName}' app and has it already. ${importing ? 'Export and import' : 'Clone'} its child apps instead. Nothing was created.".toString())
@@ -547,7 +548,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         String notDropped = ''
         if (!keep) {
             def removed
-            try { removed = toolDeleteNativeApp([appId: newId, force: true, confirm: true]) } catch (Exception dropExc) { removed = [error: dropExc.message ?: dropExc.toString()] }
+            try { removed = toolDeleteNativeApp([appId: newId, force: true, confirm: true, protectedBackupKey: backupKey]) } catch (Exception dropExc) { removed = [error: dropExc.message ?: dropExc.toString()] }
             dropped = removed?.success == true
             if (!dropped) notDropped = " (it could not be deleted: ${removed?.hubMessage ?: removed?.error})"
             if (removed?.backup?.note) leftNotes << removed.backup.note
@@ -579,7 +580,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
                restoredVia: "nativeImport", backupFile: fileName]
     if (exists) {
         def del
-        try { del = toolDeleteNativeApp([appId: savedId, confirm: true]) } catch (Exception delExc) {
+        try { del = toolDeleteNativeApp([appId: savedId, confirm: true, protectedBackupKey: backupKey]) } catch (Exception delExc) {
             del = [success: false, error: delExc.message ?: delExc.toString()]
         }
         if (del?.backup?.note) leftNotes << del.backup.note
