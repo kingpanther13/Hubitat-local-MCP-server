@@ -20530,7 +20530,11 @@ private void _appClonerClickClone(Integer clonerAppId, String referrer, String c
 }
 private Map _appClonerNamedApp(String what, Integer appId) {
     try { return _rmFetchConfigJson(appId) }
-    catch (Exception e) { throw new IllegalArgumentException("${what} ${appId} could not be read: ${e.message}".toString(), e) }
+    catch (Exception e) {
+        String says = e.message
+        if (_httpStatusOf(e) == 404) try { hubInternalGet("/installedapp/statusJson/${appId}") } catch (Exception gone) { says = _hubErrorMessage(gone) }
+        throw new IllegalArgumentException("${what} ${appId} could not be read: ${says}".toString(), e)
+    }
 }
 def toolCloneNativeApp(args) {
     requireDestructiveConfirm(args?.confirm)
@@ -34027,12 +34031,12 @@ private String _hubErrorMessage(Exception e) {
     try {
         def resp = e.response
         def data = resp?.data
-        if (data instanceof Map) message = data.message
+        if (data instanceof Map) message = data.message ?: data.userMessage
         else if (data != null) {
             String text = _readRespText(resp)
             def parsed = null
             try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
-            message = (parsed instanceof Map) ? parsed.message : text
+            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : text
         }
     } catch (Exception ignored) { }
     return (message ?: e.message ?: e.class.simpleName).toString().take(200)
