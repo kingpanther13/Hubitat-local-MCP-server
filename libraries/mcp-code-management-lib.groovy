@@ -1258,7 +1258,7 @@ private Map _createCodeItem(String type, args) {
         parsed = hubInternalPostJson("/${type}/saveOrUpdateJson".toString(), groovy.json.JsonOutput.toJson([id: null, source: sourceCode, version: 1]))
     } catch (Exception e) {
         mcpLogError("hub-admin", "${label} save request failed", e)
-        return _codeCreateFailure(type, "${label} installation failed: ${e.message}".toString(), _codeCreateUnknownOutcomeNote(type))
+        return _codeCreateFailure(type, "${label} installation failed: ${e.message}".toString(), _codeCreateUnknownOutcomeNote(type)) + [outcomeUnknown: true]
     }
 
     if (parsed instanceof Map && parsed.success == false) {
@@ -1277,7 +1277,7 @@ private Map _createCodeItem(String type, args) {
         else if (parsed instanceof Map && parsed.success == true) detail = "success with no id"
         else if (parsed != null) detail = "an unrecognized response"
         mcpLog("warn", "hub-admin", "${label} create returned ${detail}")
-        return _codeCreateFailure(type, "${label} install unverified: hub returned ${detail}".toString(), _codeCreateUnknownOutcomeNote(type))
+        return _codeCreateFailure(type, "${label} install unverified: hub returned ${detail}".toString(), _codeCreateUnknownOutcomeNote(type)) + [outcomeUnknown: true]
     }
 
     mcpLog("info", "hub-admin", "${label} installed (ID: ${newItemId}, version: ${parsed.version}, mode: ${sourceMode})")
@@ -1340,6 +1340,7 @@ private Map _createDriversBulk(args) {
             } else {
                 entry.error = r.error ?: "Install failed"
                 if (r.note) entry.note = r.note
+                if (r.outcomeUnknown) entry.outcomeUnknown = true
                 if (r.lastBackup) entry.lastBackup = r.lastBackup
                 allSucceeded = false
             }
@@ -1811,6 +1812,8 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 out.note = _concurrentSaveNote(type)
                 out.retryable = true
             }
+            // An empty reply, or a save the hub put at another id, may have changed the code.
+            if (parsed == null || (parsed instanceof Map && parsed.success == true)) out.outcomeUnknown = true
             return out
         }
     } catch (Exception e) {
@@ -1838,6 +1841,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
         return [
             success: false,
             error: "${type.capitalize()} update failed: ${e.message}",
+            outcomeUnknown: true,
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
     }
@@ -2189,6 +2193,7 @@ def toolUpdateDriverCode(args) {
                 } else {
                     entry.error = r.error ?: "Update failed"
                     if (r.note) entry.note = r.note
+                    if (r.outcomeUnknown) entry.outcomeUnknown = true
                     if (r.retryable) entry.retryable = true
                     if (r.lastBackup) entry.lastBackup = r.lastBackup
                     if (r.conflict) {

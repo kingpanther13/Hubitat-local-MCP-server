@@ -108,6 +108,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         inner.note.contains(listCall)
         inner.note.contains('duplicate')
         !inner.note.contains('syntax')
+        inner.outcomeUnknown == true
 
         where:
         tool                 | listCall             | useGateways
@@ -133,6 +134,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('<html>')
         result.note.contains('hub_list_drivers')
         result.note.contains('duplicate')
+        result.outcomeUnknown == true
     }
 
     @spock.lang.Unroll
@@ -150,6 +152,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error == "Driver installation failed: ${expected}".toString()
         result.note == 'Fix the source and retry.'
         !result.containsKey('retryable')
+        !result.containsKey('outcomeUnknown')
         hubGet.calls.isEmpty()
 
         where:
@@ -1709,6 +1712,27 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.installs[1].note != null
         result.installs[1].note == 'Fix the source and retry.'
         result.installs[1].lastBackup != null
+        !result.installs[1].containsKey('outcomeUnknown')
+    }
+
+    def "a bulk driver entry whose save may have landed says so with outcomeUnknown"() {
+        given:
+        enableWrite()
+        def callNum = 0
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
+            if (++callNum == 2) throw new RuntimeException('Read timed out')
+            [success: true, id: 9500 + callNum, version: 1]
+        }
+
+        when:
+        def result = script.toolCreateDriver([installs: [[source: 'metadata { name "a" }'], [source: 'metadata { name "b" }']], confirm: true])
+
+        then:
+        result.installs[0].success == true
+        !result.installs[0].containsKey('outcomeUnknown')
+        result.installs[1].success == false
+        result.installs[1].outcomeUnknown == true
+        result.installs[1].note.contains('hub_list_drivers')
     }
 
     @spock.lang.Unroll
@@ -2620,6 +2644,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Empty response from /app/saveOrUpdateJson')
         result.error.contains('verify')
+        result.outcomeUnknown == true
     }
 
     def "hub_update_app fails closed when the hub echoes success for a DIFFERENT id (duplicate-save signature)"() {
