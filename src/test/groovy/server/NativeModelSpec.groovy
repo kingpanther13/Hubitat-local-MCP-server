@@ -994,7 +994,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actionList == ['1']
     }
 
-    def 'wait completion rendering is bounded and a missing compiled row cannot pass'() {
+    def '#subtype completion rendering is bounded and a missing compiled row cannot pass'() {
         given:
         nativeState.ruleNdx = 5
         nativeState.actions = [:]
@@ -1003,8 +1003,8 @@ class NativeModelSpec extends ToolSpecBase {
         nativeRule.doActPage = { ->
             if (nativeState.actionCancel) nativeState.remove('actionCancel')
             else if (nativeState.actionDone) completionRenders++
-            nativeForm([[name: 'actType.1', type: 'enum', options: ['delayActs']],
-                        [name: 'actSubType.1', type: 'enum', options: ['getWaitRule']]])
+            nativeForm([[name: 'actType.1', type: 'enum', options: [type]],
+                        [name: 'actSubType.1', type: 'enum', options: [subtype]]])
         }
         nativeRule.appButtonHandler = { String name ->
             assert name in ['hasRule', 'actionCancel']
@@ -1012,12 +1012,16 @@ class NativeModelSpec extends ToolSpecBase {
             else nativeState.actionCancel = true
         }
         when:
-        def result = script._nmUpsertAction(42L, [type: 'delayActs', subtype: 'getWaitRule', expression: ['2'], fields: []])
+        def result = script._nmUpsertAction(42L, [type: type, subtype: subtype, expression: ['2'], fields: []])
         then:
         !result.success
         result.partial
         completionRenders == 2
         nativeState.actionList == []
+        where:
+        type         | subtype
+        'delayActs'  | 'getWaitRule'
+        'repeatActs' | 'getUntil'
     }
 
     def 'simple conditional action uses native condition selection and verifies compiled binding'() {
@@ -1944,6 +1948,8 @@ class NativeModelSpec extends ToolSpecBase {
         'a leftover END-REP'        | ['getIfThen', 'getEndRepeat', 'getEndIf']                                | ['action 2 (END-REP)']
         'ELSE moved before its IF'  | ['getElse', 'getIfThen', 'getEndIf']                                     | ['action 1 (ELSE)']
         'an IF and repeat crossed'  | ['getIfThen', 'getRepeat', 'getEndIf', 'getEndRepeat']                    | ['action 3 (END-IF)']
+        'a repeat closed by Until'  | ['getIfThen', 'getRepeat', 'getUntil', 'getElse', 'getEndIf']             | []
+        'an Until with no repeat'   | ['getIfThen', 'getUntil', 'getEndIf']                                    | ['action 2 (Until)']
         'no actions'                | []                                                                       | []
     }
 

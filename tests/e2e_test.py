@@ -8813,6 +8813,15 @@ def updated() {}
                                                    fields=[native_field("repeatSecond.#", "decimal", 20)])])
             page = self._rm_page(app_id)
             assert "looping" in page and "END-REP" in page and "Broken Condition" not in page, page[:600]
+            # Repeat Until closes its repeat itself, so the IF around it ends without a hint.
+            until = self._rm_update(app_id, [
+                native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
+                native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatSecond.#", "decimal", 10)]),
+                native_log("until body"),
+                native_change("action", type="repeatActs", subtype="getUntil", fields=[], expression=[condition]),
+                native_change("terminator", subtype="endIf")])
+            assert [row["value"]["method"] for row in until["document"]["actions"]][-3:] == ["getLogMsg", "getUntil", "getEndIf"], until
+            assert "structuralIssues" not in until and "Hint" not in str(until.get("note")), until
         finally:
             self._delete_native(app_id)
 

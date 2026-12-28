@@ -1,8 +1,8 @@
 library(name: "McpNativeModelLib", namespace: "mcp", author: "kingpanther13", description: "Native rule semantic compiler.")
 
 // The action methods that open a block, and those that continue or close one, each with its name and the block it needs.
-@groovy.transform.Field static final Map NM_BLOCK_OPENS = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat', getUntil: 'repeat']
-@groovy.transform.Field static final Map NM_BLOCK_ROWS = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat']]
+@groovy.transform.Field static final Map NM_BLOCK_OPENS = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat']
+@groovy.transform.Field static final Map NM_BLOCK_ROWS = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat'], getUntil: ['Until', 'repeat']]
 
 private String _nmId(Object value, boolean allowZero = false) {
     if (!_nmCanonicalId(value) || value.toString().toInteger() < (allowZero ? 0 : 1)) throw new IllegalArgumentException("A ${allowZero ? 'native row ID of 0 or more' : 'positive native row ID'} is required, written as a plain number with no sign or leading zero".toString())
@@ -523,6 +523,7 @@ Map _nmUpsertAction(Long ruleId, Map row) {
         if (row == null || row.keySet().any { !(it in ['id', 'type', 'subtype', 'fields', 'expression', 'events', 'condition']) } || !(row.type instanceof String) || !row.type.trim() || !(row.subtype instanceof String) || !row.subtype.trim()) throw new IllegalArgumentException('Action type, subtype and typed fields are required')
         boolean waitEvents = row.subtype == 'getWaitEvents'
         boolean waitRule = row.subtype == 'getWaitRule'
+        boolean ownDone = waitRule || row.subtype == 'getUntil'
         if (row.subtype.toString().toLowerCase().contains('wait') && !waitEvents && !waitRule) throw new IllegalArgumentException('Unsupported native wait action')
         if (waitEvents) {
             if (!(row.events instanceof List) || row.events.empty || row.events.size() > 16) throw new IllegalArgumentException('Wait actions require between one and sixteen events')
@@ -620,14 +621,14 @@ Map _nmUpsertAction(Long ruleId, Map row) {
                 }
                 _nrHandle(ruleId).appButtonHandler('hasRule')
                 drawn = _nrHandle(ruleId).doActPage()
-                if (waitRule) _nrHandle(ruleId).doActPage()
+                if (ownDone) _nrHandle(ruleId).doActPage()
             }
             if (waitRule && fields && !row.containsKey('expression')) {
                 Map durationInputs = _nmWriteExposed(ruleId, fields, [], render.call(), render)
                 if (durationInputs.success != true) return reject.call(durationInputs)
             }
-            // Wait for Expression commits when its expression Done is consumed.
-            if (!(waitRule && row.containsKey('expression'))) {
+            // Wait for Expression and Repeat Until commit when their expression Done is consumed.
+            if (!(ownDone && row.containsKey('expression'))) {
                 _nrHandle(ruleId).appButtonHandler('actionDone')
                 _nrHandle(ruleId).doActPage()
             }
@@ -778,7 +779,7 @@ String _nmBlockHint(Map nativeState) {
         if (!row) return
         if (!open || open.last() != row[1]) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
         // The block it does close, when another one crosses it.
-        if (method.startsWith('getEnd') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
+        if ((method.startsWith('getEnd') || method == 'getUntil') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
     }
     stray ? "Hint: ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
 }

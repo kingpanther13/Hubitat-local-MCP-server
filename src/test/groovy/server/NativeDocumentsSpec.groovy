@@ -3199,6 +3199,16 @@ class NativeDocumentsSpec extends ToolSpecBase {
         'a repeat does not open an IF' | 'endIf'  | [part: 'action', value: [type: 'repeatActs', subtype: 'getWhile', fields: [], expression: ['4']]]
     }
 
+    def 'an Until with no repeat open is refused before the change ahead of it is written'() {
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange(),
+            [part: 'action', value: [type: 'repeatActs', subtype: 'getUntil', fields: [], expression: ['4']]]]])
+        then:
+        !result.success && !result.partial
+        result.error.startsWith('changes[1]') && result.error.contains('does not offer getUntil here: it shows no repeat open')
+        events.empty
+    }
+
     def 'an END-IF the page does not offer once the batch runs stops it there: #label'() {
         given: 'the changes ahead of it can open or close a block, so only the page can tell'
         nativeState.actionList = ['3', '1']
@@ -3303,6 +3313,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         type         | subtype
         'delayActs'  | 'getWaitRule'
         'repeatActs' | 'getWhile'
+        'repeatActs' | 'getUntil'
     }
 
     def 'a condition Rule Machine does not list as in use passes the batch check, whatever an unticked Conditional Trigger still names'() {
