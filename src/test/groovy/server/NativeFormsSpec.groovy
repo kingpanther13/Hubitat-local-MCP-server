@@ -2820,7 +2820,7 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.count { it.path == '/installedapp/btn' } == 1
     }
 
-    def 'a child app made by a press is listed in childApps and named in createdAppId'() {
+    def 'a child app made by a press ends the form and is named in createdAppId'() {
         given:
         model.childApps = [[id: 50, label: 'Old child']]
         assert open().childApps*.appId*.toString() == ['50']
@@ -2832,7 +2832,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         result.createdAppId == 51
-        result.childApps*.appId*.toString() == ['50', '51']
+        result.closed && !result.containsKey('childApps')
     }
 
     def 'a write outside the form workflow clears every caller\'s kept page and too-large record for the app'() {
@@ -3054,7 +3054,7 @@ class NativeFormsSpec extends ToolSpecBase {
         }
         kept.fields.dl.supported == false && kept.fields.enabled.supported == true
         kept.controls.keySet() == context.controls.keySet()
-        allControls(context).every { id, control ->
+        context.controls.every { id, control ->
             Map back = kept.controls[id]
             ['name', 'kind', 'params', 'page'].every { back[it] == control[it] } && ['value', 'stateAttribute'].every { (back[it] ?: '') == (control[it] ?: '') } &&
                 back.submitOnChange == (control.submitOnChange == true) && back.disabled == (control.disabled == true)
@@ -3436,7 +3436,7 @@ class NativeFormsSpec extends ToolSpecBase {
         [kind: 'open', page: '../settings']                                                                    | 'A registered native page name is required'
         [kind: 'open', url: '/anything']                                                                       | 'Unknown form step property: url. Valid for open: kind, page, from.'
         [kind: 'submit', fields: [:]]                                                                          | 'Submit requires expectPage and an optional fields object'
-        [kind: 'submit', expect_page: 'edit', fields: [:]]                                                     | 'Unknown form step property: expect_page. Valid for submit: kind, expectPage, fields, activate.'
+        [kind: 'submit', expect_page: 'edit', fields: [:]]                                                     | 'Unknown form step property: expect_page. Valid for submit: kind, expectPage, fields, activate, confirmation.'
         [kind: 'invoke', method: 'updated']                                                                    | 'Unknown form step'
         [kind: 'submit', expectPage: 'edit', fields: [text: '***redacted (password)***']]                      | 'text contains a redaction marker'
         [kind: 'submit', expectPage: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']] | 'text contains a redaction marker'

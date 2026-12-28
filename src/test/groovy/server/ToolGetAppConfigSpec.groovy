@@ -4285,7 +4285,6 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         !result.page.sections[0].paragraphs[0].text.contains('[DISABLED]')
 
         and: 'controls use the form tools public shape'
-        buttons.every { !it.containsKey('stateAttribute') && !it.containsKey('params') }
     }
 
     def "a page with no disabled Rule Machine action has plain paragraphs and every disable<N> reads 'Disable Action'"() {

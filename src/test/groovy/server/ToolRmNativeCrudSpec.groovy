@@ -3379,7 +3379,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "native authoring reference requires native field contracts without inventing enum values"() {
         expect:
         script.toolGetToolGuide('set_rule_reference').content.contains('exact native names')
-        script.toolGetToolGuide('set_rule_reference').content.contains('Native enum keys')
+        script.toolGetToolGuide('set_rule_reference').content.contains("A value the page's own control cannot hold")
     }
 
     def "_appTypeRegistry keys every type by its child appName and parent type name only"() {
