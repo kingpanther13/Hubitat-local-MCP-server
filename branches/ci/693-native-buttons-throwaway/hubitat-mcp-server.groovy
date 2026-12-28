@@ -27425,7 +27425,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
         if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + _ruleSecretsMasked([label: it.label], mask) : it }
         out
     })
-    pub.controls = pub.controls.collect { scrub(it, ['title', 'confirmation']) }
+    pub.controls = pub.controls.collect { scrub(it, ['title']) }
     if (pub.childApps) pub.childApps = pub.childApps.collect { it + _ruleSecretsMasked([label: it.label], mask) }
     pub.page = scrub(pub.page, ['title'])
     pub.messages = _ruleSecretsMasked(pub.messages, _ruleLockOnPage(mask, [pub.get('fields')*.name, pub.messages]))
@@ -27858,6 +27858,11 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 pageSettings = model.settings instanceof Map ? model.settings : [:]
                 pageLock = context.lock
                 context.backup = backup
+                List asked = context.controls.values().findAll { it.confirmation }
+                if (asked) {
+                    Map shown = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+                    asked.each { it.confirmation = _redactsAccessTokens() ? _redactAccessTokens(_ruleSecretsMasked(it.confirmation, shown)) : _ruleSecretsMasked(it.confirmation, shown) }
+                }
                 notRetained = _nfCache(key, context)
                 completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
