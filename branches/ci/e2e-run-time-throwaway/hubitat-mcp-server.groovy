@@ -20434,7 +20434,9 @@ private Map _appClonerRunImport(Integer clonerAppId, Integer sourceAppId, String
         Integer hrefIdx = null
         _awaitHubState(16) { (hrefIdx = _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule")) != null }
         if (hrefIdx == null) {
-            throw new IllegalStateException("appCloner importRule action_href not found on cloner ${clonerAppId} main page after 16 reads (~4s): the App Cloner offers no copy or import for this app.")
+            String says
+            try { says = _appClonerPageText(_rmFetchConfigJson(clonerAppId, "main").configPage as Map) } catch (Exception e) { says = e.message }
+            throw new IllegalStateException("The App Cloner's page did not offer the import within 4 seconds. ${says ? "It says: ${says}" : 'It gives no reason.'}".toString())
         }
         _appClonerSubmitForm(clonerAppId, "main", "confirmation", referrer, configUrl, [
             ("_action_href_name|importRule|${hrefIdx}".toString()): "",
@@ -20526,22 +20528,17 @@ private void _appClonerClickClone(Integer clonerAppId, String referrer, String c
         if (_awaitHubState(3) { _appClonerFindActionHrefIdx(clonerAppId, "main", "importRule") != null }) return
     }
 }
+private Map _appClonerNamedApp(String what, Integer appId) {
+    try { return _rmFetchConfigJson(appId) }
+    catch (Exception e) { throw new IllegalArgumentException("${what} ${appId} could not be read: ${e.message}".toString(), e) }
+}
 def toolCloneNativeApp(args) {
     requireDestructiveConfirm(args?.confirm)
     def _srcRaw = (args?.sourceAppId != null) ? args.sourceAppId : args?.appId
     if (_srcRaw == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
     def sourceAppId = normalizeRuleId(_srcRaw)
     def newName = args?.newName?.toString()?.trim()
-    def sourceCfg
-    try {
-        sourceCfg = _rmFetchConfigJson(sourceAppId)
-    } catch (Exception sourceErr) {
-        mcpLog("warn", "rm-native", "hub_clone_native_app: source ${sourceAppId} config fetch failed: ${sourceErr.message}")
-        sourceCfg = null
-    }
-    if (!sourceCfg?.app) {
-        throw new IllegalArgumentException("Source app ${sourceAppId} not found or unreadable")
-    }
+    Map sourceCfg = _appClonerNamedApp("Source app", sourceAppId)
     Integer parentAppId = null
     try {
         parentAppId = (sourceCfg.app.parentAppId != null) ? (sourceCfg.app.parentAppId.toString() as Integer) : null
@@ -20577,16 +20574,7 @@ def toolExportNativeApp(args) {
     def sourceAppId = normalizeRuleId(_srcRaw)
     def saveAs = args?.saveAs?.toString()?.trim()
     if (saveAs) _filesRequireRootName(saveAs, "hub_export_native_app")
-    def sourceCfg
-    try {
-        sourceCfg = _rmFetchConfigJson(sourceAppId)
-    } catch (Exception sourceErr) {
-        mcpLog("warn", "rm-native", "hub_export_native_app: source ${sourceAppId} config fetch failed: ${sourceErr.message}")
-        sourceCfg = null
-    }
-    if (!sourceCfg?.app) {
-        throw new IllegalArgumentException("Source app ${sourceAppId} not found or unreadable")
-    }
+    Map sourceCfg = _appClonerNamedApp("Source app", sourceAppId)
     def sourceLabel = sourceCfg.app.label?.toString() ?: "app-${sourceAppId}"
     Map exported
     try { exported = _appClonerExportJson(sourceAppId, "exportRuleButton") }
@@ -20748,16 +20736,7 @@ def toolImportNativeApp(args) {
         throw new IllegalArgumentException("Could not extract original source id from appReplacements: ${e.message}")
     }
     def originalLabel = appReplacements.get(originalSourceId.toString())?.appLabel?.toString()
-    def parentHintCfg
-    try {
-        parentHintCfg = _rmFetchConfigJson(parentHintAppId)
-    } catch (Exception hintErr) {
-        mcpLog("warn", "rm-native", "hub_import_native_app: parentHintAppId ${parentHintAppId} fetch failed: ${hintErr.message}")
-        parentHintCfg = null
-    }
-    if (!parentHintCfg?.app) {
-        throw new IllegalArgumentException("parentHintAppId ${parentHintAppId} not found or unreadable")
-    }
+    Map parentHintCfg = _appClonerNamedApp("parentHintAppId", parentHintAppId)
     Integer parentAppId = null
     try {
         parentAppId = (parentHintCfg.app.parentAppId != null) ? (parentHintCfg.app.parentAppId.toString() as Integer) : null
@@ -20957,7 +20936,7 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         try { _rmUnfinishedNoted(out, _rmUnfinishedModel(priorCopy.toLong(), [state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false)) }
         catch (Exception unread) {
             mcpLog("warn", "rm-native", "App ${priorCopy}: whether the restored rule is finished could not be read (${unread.message})")
-            out.note = "${out.note} Whether it is finished could not be read: check its health with hub_get_rule.".toString()
+            out.note = "${out.note} Whether it is finished could not be read (${unread.message}): check its health with hub_get_rule.".toString()
         }
     }
     return out
@@ -20972,7 +20951,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     def parsed
     try { parsed = new groovy.json.JsonSlurper().parseText(snapshot.nativeExport.toString()) } catch (Exception e) {
         mcpLog("warn", "rm-native", "Restore of app ${savedId}: the backup's App Cloner export does not parse (${e.message}); restoring by settings replay")
-        return [fallback: "the backup's App Cloner export could not be parsed"]
+        return [fallback: "the backup's App Cloner export could not be parsed: ${e.message}".toString()]
     }
     Map models = parsed instanceof Map && parsed.appData instanceof Map ? parsed.appData : [:]
     List unfinished = _rmUnfinishedModel(savedId.toLong(), models.get(savedId.toString()), exists)
@@ -20996,9 +20975,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             }
         } catch (Exception e) {
             mcpLog("warn", "rm-native", "Restore of app ${savedId}: finding or creating a Rule Machine rule to seed the import failed (${e.message})")
-            hint = null
+            return [fallback: "no Rule Machine rule was found or could be created to seed the App Cloner import: ${e.message}".toString()]
         }
-        if (hint == null) return [fallback: "no Rule Machine rule was found or could be created to seed the App Cloner import"]
     }
     if (exists) {
         try { _requireUnprotectedAppDeletion(savedId) } catch (IllegalArgumentException protExc) {
@@ -21009,11 +20987,6 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     def imp
     try {
         imp = toolImportNativeApp([jsonContent: snapshot.nativeExport, parentHintAppId: hint, stageDisabled: true, confirm: true])
-    } catch (IllegalArgumentException refused) {
-        throw refused
-    } catch (Exception impExc) {
-        mcpLog("error", "rm-native", "Restore of app ${savedId}: the App Cloner import threw (${impExc.message})")
-        imp = [success: false, clonerAppId: -1, error: impExc.message ?: impExc.toString()]
     } finally {
         if (seed != null) {
             try { _rmForceDeleteApp(seed) }
@@ -21023,7 +20996,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     Integer newId = imp?.newAppId as Integer
     if (newId == null) {
         def out = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName]
-        if (imp?.clonerAppId != -1 && !imp?.importedAppIds && !imp?.outcomeUnknown) {
+        if (!imp?.importedAppIds && !imp?.outcomeUnknown) {
             out.error = "The App Cloner import of the backup did not complete: ${imp?.error ?: imp?.note}".toString()
             out.note = (exists ? "Nothing was created or deleted. Retry, or pass preserveRuleId:true to restore rule ${savedId} in place by settings replay." :
                 "Nothing was created. Retry the restore.").toString()
@@ -21052,12 +21025,16 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         String leftOut = _rmRedactedSettings(snapshot).join(', ')
         boolean keep = leftOut && !exists && mismatch.endsWith('broken')
         def dropped = false
-        if (!keep) try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
-            mcpLog("warn", "rm-native", "Restore of app ${savedId}: deleting the mismatched copy ${newId} threw (${dropExc.message})")
+        String notDropped = ''
+        if (!keep) {
+            def del
+            try { del = toolDeleteNativeApp([appId: newId, force: true, confirm: true]) } catch (Exception dropExc) { del = [error: dropExc.message ?: dropExc.toString()] }
+            dropped = del?.success == true
+            if (!dropped) notDropped = " (it could not be deleted: ${del?.hubMessage ?: del?.error})"
         }
         def failed = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName,
                       error: "The App Cloner copy of the backup does not match it: ${mismatch}.${leftOut ? " The backup does not hold the value of ${leftOut}, which can be why." : ''}".toString(),
-                      note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut} (a setting's number is its action's id) with hub_set_rule(operation:'form') from page selectActions or in the Hubitat UI (operation:'update' refuses a broken rule), then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
+                      note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut} (a setting's number is its action's id) with hub_set_rule(operation:'form') from page selectActions or in the Hubitat UI (operation:'update' refuses a broken rule), then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled${notDropped}; delete it with hub_delete_native_app") +
                           (exists ? ", and rule ${savedId} was not changed. Pass preserveRuleId:true to restore by settings replay instead." : ".")).toString()]
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return _rmUnfinishedNoted(failed, dropped ? [] : unfinished)
@@ -21084,17 +21061,18 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     def reenableFailed = []
     if (liveDisabled) out.leftDisabled = true
     if (!stayDisabled) {
+        List reasons = []
         def failed = (imp.stagedDisabled ?: [newId]).findAll { id ->
-            try { toolSetAppDisabled([appId: id, disabled: false])?.success != true } catch (Exception enableExc) {
-                mcpLog("warn", "rm-native", "Restore of app ${savedId}: re-enabling app ${id} threw (${enableExc.message})")
-                true
-            }
+            def enabled
+            try { enabled = toolSetAppDisabled([appId: id, disabled: false]) } catch (Exception enableExc) { enabled = [error: enableExc.message ?: enableExc.toString()] }
+            if (enabled?.success != true) reasons << "${id}: ${enabled?.error}"
+            enabled?.success != true
         }
         if (failed) {
             reenableFailed = failed
             out.success = false
             out.partial = true
-            out.error = "The backup was restored as app ${newId}, but app(s) ${failed} could not be re-enabled.".toString()
+            out.error = "The backup was restored as app ${newId}, but app(s) ${failed} could not be re-enabled (${reasons.join('; ')}).".toString()
         }
     }
     boolean stopFailed = false
@@ -21177,16 +21155,15 @@ private void _rmReportPasswords(Map out, Map snapshot, Integer appId, Closure re
     List names = _rmRedactedSettings(snapshot)
     if (!names) return
     List rows = null
+    String why = "the read returned no settings list"
     try {
         def read = readRows != null ? readRows.call() : _rmFetchStatusJson(appId)?.appSettings
         if (read instanceof List) rows = read
-        else mcpLog("warn", "rm-native", "Restore of app ${appId}: its settings read returned no settings list, so the kept passwords could not be confirmed")
-    } catch (Exception unreadable) {
-        mcpLog("warn", "rm-native", "Restore of app ${appId}: its settings could not be read to confirm the kept passwords (${unreadable.message})")
-    }
+    } catch (Exception unreadable) { why = unreadable.message ?: unreadable.toString() }
     if (rows == null) {
+        mcpLog("warn", "rm-native", "Restore of app ${appId}: its settings could not be read to confirm the kept passwords (${why})")
         out.passwordsUnverified = names
-        out.note = "${out.note ?: ''} Password settings ${names.join(', ')} are not stored in backups, and the app's settings could not be read to confirm them; check them in the app's native page.".toString().trim()
+        out.note = "${out.note ?: ''} Password settings ${names.join(', ')} are not stored in backups, and the app's settings could not be read to confirm them (${why}); check them in the app's native page.".toString().trim()
         return
     }
     List kept = names.findAll { name -> rows.any { it instanceof Map && it.name?.toString() == name && it.value != null && it.value.toString() != '' } }
@@ -21529,7 +21506,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 String detail = liveApps == null ? "the app inventory could not confirm its absence" : "it is still present in the app inventory"
                 mcpLog("warn", "rm-native", "Restore target ${savedId} could not be inspected (${e.message}); ${detail}")
                 return [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId,
-                        error: "Cannot restore rule ${savedId}: its configuration could not be read and ${detail}.",
+                        error: "Cannot restore rule ${savedId}: its configuration could not be read (${e.message}) and ${detail}.".toString(),
                         note: "No replacement was created and no settings were changed. Inspect hub_list_apps and hub_get_app_config(appId=${savedId}), then retry when the rule is readable or its deletion is confirmed."]
             }
             exists = false
@@ -21866,13 +21843,7 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
         if (rawSource == null) throw new IllegalArgumentException("sourceAppId (or appId) is required")
         Integer sourceAppId = normalizeRuleId(rawSource)
         String newName = args?.newName?.toString()?.trim()
-        def sourceCfg
-        try { sourceCfg = _rmFetchConfigJson(sourceAppId) }
-        catch (Exception sourceErr) {
-            mcpLog("warn", "rm-native", "hub_clone_native_app: source ${sourceAppId} config fetch failed: ${sourceErr.message}")
-            sourceCfg = null
-        }
-        if (!sourceCfg?.app) throw new IllegalArgumentException("Source app ${sourceAppId} not found or unreadable")
+        Map sourceCfg = _appClonerNamedApp("Source app", sourceAppId)
         Integer parentAppId = null
         try {
             parentAppId = sourceCfg.app.parentAppId != null ? sourceCfg.app.parentAppId.toString() as Integer : null
@@ -21955,13 +21926,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
         try { originalSourceId = ((replacements.keySet() as List)[0]).toString() as Integer }
         catch (Exception e) { throw new IllegalArgumentException("Could not extract original source id from appReplacements: ${e.message}") }
         String originalLabel = replacements.get(originalSourceId.toString())?.appLabel?.toString()
-        def hintCfg
-        try { hintCfg = _rmFetchConfigJson(parentHintAppId) }
-        catch (Exception hintErr) {
-            mcpLog("warn", "rm-native", "hub_import_native_app: parentHintAppId ${parentHintAppId} config fetch failed: ${hintErr.message}")
-            hintCfg = null
-        }
-        if (!hintCfg?.app) throw new IllegalArgumentException("parentHintAppId ${parentHintAppId} not found or unreadable")
+        Map hintCfg = _appClonerNamedApp("parentHintAppId", parentHintAppId)
         Integer parentAppId = null
         try { parentAppId = hintCfg.app.parentAppId?.toString() as Integer }
         catch (NumberFormatException ignored) {
