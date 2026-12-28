@@ -2797,6 +2797,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '[value:ab}cd9, name:wifiKey] after'                             | '[value:<redacted>, name:wifiKey] after'
         '[name:wifiPassword, value:ab]cd9] after'                        | '[name:wifiPassword, value:<redacted>] after'
         '[name:pin, value:1234]) after'                                  | '[name:pin, value:<redacted>]) after'
+        // Only the row's own bracket closes it, so a } in a [ ] row (or a ] in a { } row) is part of the value.
+        '[name:wifiPassword, value:correct} horse] after'                | '[name:wifiPassword, value:<redacted>] after'
+        '[value:correct} horse, name:wifiPassword] after'                | '[value:<redacted>, name:wifiPassword] after'
+        "{'name':'wifiKey','value':ab] cd} after"                        | "{'name':'wifiKey','value':<redacted>} after"
+        '{name:pin, value:1234} after [ok]'                              | '{name:pin, value:<redacted>} after [ok]'
+        "{'value':correct horse battery, 'name':'wifiPassword'} after"   | "{'value':<redacted>, 'name':'wifiPassword'} after"
         // A value glued to a scheme word does not take the word and leave the token.
         'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'
         // A map value takes a ] it cannot tell from its own close (ab]cd), so the scheme word goes with it.
@@ -3108,6 +3114,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'compound Pin heads'          | 'aP'                              | ''
         'code keys'                   | 'userCode='                       | ''
         'passcode fragments'          | 'passcode=#'                      | ''
+        'unquoted map values'         | 'value:x '                        | ''
+        'nested names with a colon'   | 'pw:'                             | ''
         'form passwords'              | 'user=b&password='                | ''
         'setCode lists'               | 'setCode [1,'                     | ''
         'quoted setCode calls'        | 'setCode(1,"4,'                   | '\n'

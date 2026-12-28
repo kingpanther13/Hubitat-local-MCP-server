@@ -1037,6 +1037,14 @@ jobs:
               if ! printf '%s' "$SHA" | grep -qE '^[0-9a-f]{40}$'; then
                 echo "::error::the install resolved no head of PR $PR; gate status not posted."; exit 1
               fi
+              # A dispatch skips the Fast CI prerequisites job, so it speaks for the PR only once that head's fast CI passed.
+              EVENT_FILE="$(mktemp)"; FAST_OUT="$(mktemp)"
+              if ! { gh api "repos/${{ github.repository }}/pulls/$PR" --jq "{pull_request: (.head.sha = \"$SHA\")}" > "$EVENT_FILE" \
+                     && GITHUB_EVENT_PATH="$EVENT_FILE" GITHUB_OUTPUT="$FAST_OUT" ruby .github/scripts/ephemeral_fast_ci.rb \
+                     && grep -qx 'result=ready' "$FAST_OUT"; }; then
+                echo "::notice::fast CI has not passed on the head of PR $PR (or could not be read); this dispatch's status goes on the dispatched commit."
+                PR=""; SHA=""
+              fi
             else
               echo "::notice::this dispatch did not run the full suite on a same-repo head of PR $PR_INPUT; its status goes on the dispatched commit."
             fi

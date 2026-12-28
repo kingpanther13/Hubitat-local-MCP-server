@@ -12,7 +12,8 @@
     "tests/fixtures/",
     "tests/sdk_conformance_test.py",
     "tests/sdk_conformance_helpers.py",
-    "tests/sdk-conformance-requirements.txt"
+    "tests/sdk-conformance-requirements.txt",
+    ".github/scripts/ephemeral_fast_ci.rb"
   ],
   "physical": [
     "e2e-deadman-watchdog-v3.groovy",
@@ -38,7 +39,6 @@
     ".github/scripts/publish_fork_bundle.sh",
     ".github/scripts/lane_gate.js",
     ".github/scripts/hub_relevant_paths.json",
-    ".github/scripts/ephemeral_fast_ci.rb",
     ".github/scripts/resume_ephemeral_ci.rb",
     ".github/workflows/ephemeral-fast-ci-completed.yml"
   ]
