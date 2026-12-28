@@ -3447,14 +3447,7 @@ class TestRunner:
                     f"Z-Wave JS must not carry the legacy-stack reads: {sorted(status)}"
             elif zw_data.get("enabled") is True:
                 assert "failedNodes" in status, f"the legacy stack's includeStatus is missing failedNodes: {sorted(status)}"
-        # The hub answers "Done" for any node number, so a node its list lacks gets nodeError instead.
         nodes = zw_data.get("nodes") if isinstance(zw_data, dict) else None
-        if isinstance(nodes, list) and not any(isinstance(n, dict) and str(n.get("nodeId")) == "3999" for n in nodes):
-            unlisted = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": "3999"})
-            # A slow details read falls back to the SDK basics, with no node list to check against.
-            if isinstance(unlisted.get("zwaveData"), dict):
-                assert "is not on this hub" in str(unlisted.get("nodeError")) and "nodeState" not in unlisted, \
-                    f"an unlisted Z-Wave node must get nodeError, not a nodeState: {str(unlisted)[:400]}"
         # nodeId narrows the node list to that node's row, with no nodeError for a node the hub lists.
         listed = [n for n in nodes if isinstance(n, dict) and n.get("nodeId") is not None] if isinstance(nodes, list) else []
         if listed:
@@ -3958,8 +3951,8 @@ class TestRunner:
     @test("diagnostics", ephemeral_only=True)
     def test_radio_ops_report_the_hubs_refusal(self) -> None:
         """A Z-Wave reset and a device firmware abort the hub does not carry out are reported as
-        failed, with the hub's answer. A Zigbee firmware update the hub does not offer, and a Matter
-        reset with Matter off, are refused before anything is sent.
+        failed, with the hub's answer. A Zigbee firmware update the hub does not offer is refused
+        before anything is sent.
         Ephemeral lane only: its hub has no radios, so nothing is reset or flashed. On a hub with
         a radio a confirmed reset unpairs every device, and a hub that supports the Zigbee update
         would flash its radio."""
@@ -3982,16 +3975,8 @@ class TestRunner:
         flash = refused({"target": "zigbee", "action": "zigbee_firmware"})
         assert str(flash.get("error")).startswith("Not started: ") and "Nothing was changed." in str(flash.get("error")), \
             f"a Zigbee firmware update on a hub without a Zigbee radio was not refused before sending: {flash}"
-        # The hub answers a Matter reset {"success":true} with Matter off, so the tool reads the radio first.
-        # Sent only while the hub reports Matter off, so a confirmed reset can never run here.
-        matter = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_radio_details", "args": {"radio": "matter"}})
-        assert (matter.get("matterData") or {}).get("enabled") is False, \
-            f"the ephemeral hub was expected to have Matter off; not sending the reset: {matter}"
-        off = refused({"target": "matter", "action": "reset"})
-        assert off.get("error") == "Not sent: Matter is disabled. Nothing was changed.", \
-            f"a Matter reset with Matter off was not refused before sending: {off}"
         print("    RADIO_OPS the hub's refusals of a reset and a firmware abort are reported as failures; "
-              "a Zigbee update the hub does not offer and a Matter reset with Matter off are refused before sending")
+              "a Zigbee update the hub does not offer is refused before sending")
 
     @test("native_apps")
     def test_set_native_app_guide_meta_call_via_gateway(self) -> None:

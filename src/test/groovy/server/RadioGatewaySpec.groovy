@@ -3509,6 +3509,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "dispatch: hub_call_zigbee pairing_start STRICT_Z3 without confirm is refused through the gateway"() {
         given:
         settingsMap.enableWrite = true
+        settingsMap.useGateways = true
 
         when:
         def response = mcpDriver.callTool('hub_manage_radio', [tool: 'hub_call_zigbee', args: [action: 'pairing_start', pairingMode: 'STRICT_Z3']])
@@ -3784,6 +3785,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "dispatch: hub_get_radio_details refuses includeDevices as an unknown argument"() {
         given:
         settingsMap.enableRead = true
+        settingsMap.useGateways = true
 
         when:
         def response = mcpDriver.callTool('hub_read_diagnostics', [tool: 'hub_get_radio_details', args: [radio: 'zigbee', includeDevices: true]])
@@ -3846,6 +3848,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "dispatch: hub_set_zwave refuses region as an unknown argument before any hub call"() {
         given:
         settingsMap.enableWrite = true
+        settingsMap.useGateways = true
 
         when:
         def response = mcpDriver.callTool('hub_manage_radio', [tool: 'hub_set_zwave', args: [region: 'EU', longRangeChannel: 0]])

@@ -4272,7 +4272,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                 properties: [
                     action: [type: "string", enum: ["radio_reboot", "rebuild_network", "clear_trust_center_keys", "pairing_start", "pairing_status", "pairing_stop"], description: "[[FLAT_TRIM]]The Zigbee operation. radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh), clear_trust_center_keys (changes radio security), or pairing_start / pairing_status / pairing_stop (add devices).[[/FLAT_TRIM]]"],
                     pairingMode: [type: "string", enum: ["REGULAR", "STRICT_Z3", "KEYS_IN_CLEAR", "IRIS_V1"], description: "Default REGULAR; STRICT_Z3 and KEYS_IN_CLEAR need confirm.[[FLAT_TRIM]] pairing_start/pairing_status: the hub pairing page's mode.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "Required true for clear_trust_center_keys (backup <24h) and for pairing_start or pairing_status in STRICT_Z3 or KEYS_IN_CLEAR.[[FLAT_TRIM]] Clearing the keys changes the radio's security state.[[/FLAT_TRIM]]"]
+                    confirm: [type: "boolean", description: "Required true for clear_trust_center_keys (changes radio security; backup <24h) and for pairing_start/pairing_status in STRICT_Z3 or KEYS_IN_CLEAR."]
                 ],
                 required: ["action"]
             ]
@@ -4293,7 +4293,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     deviceId: [type: "string", description: "unpair only: the Hubitat device id (not the Matter node id). First check it is in hub_get_radio_details(radio='matter') matterData.devices."],
                     channel: [type: "integer", description: "11 to 26 (thread_set_channel, thread_network_create)."],
                     ipAddress: [type: "string", description: "thread_network_join: a border router's IP address.[[FLAT_TRIM]] Take it from action='thread_discover_border_routers'.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "Required true for disable, reinstall, unpair, thread_disable and thread_network_detach; backup <24h also enforced.[[FLAT_TRIM]] reinstall replaces the hub's Matter software; unpair removes the device from the hub's Matter network.[[/FLAT_TRIM]]"]
+                    confirm: [type: "boolean", description: "Required true (backup <24h) for disable, reinstall (replaces the hub's Matter software), unpair (removes the device from Matter), thread_disable and thread_network_detach."]
                 ],
                 required: ["action"]
             ]
