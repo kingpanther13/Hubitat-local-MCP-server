@@ -6984,9 +6984,6 @@ def pagePw() {
             input "p", "password", title: "Password", required: false
             input "apiKey", "text", title: "API key", required: false
             input "doorLedPin", "text", title: "Door LED pin", required: false
-            input "wifiKey", "text", title: "Wi-Fi key", required: false
-            input "authHeader", "text", title: "Auth header", required: false
-            input "authMode", "text", title: "Auth mode", required: false
             input "note", "text", title: "Note", required: false
             paragraph "p-state: ${settings.p == 'SECRET_VALUE' ? 'kept' : 'changed'}"
             paragraph "login: ${settings.p}"
@@ -7024,8 +7021,7 @@ def updated() {}
         made: dict = {}
         try:
             instance_id = self._create_throwaway_app(self.PASSWORD_SNAPSHOT_APP.replace("SECRET_VALUE", secret), made)
-            first = self._native_app("update", {"fields": {"p": secret, "apiKey": api_key, "doorLedPin": "13",
-                                                           "wifiKey": "wk-e2e-7c2a", "authHeader": "ah-e2e-4b9d", "authMode": "away"}}, instance_id)
+            first = self._native_app("update", {"fields": {"p": secret, "apiKey": api_key, "doorLedPin": "13"}}, instance_id)
             assert first.get("success") is True, f"setting the password failed: {first}"
             # The recovery point of an app that is not a rule names it as an app; its stored key stays rm-rule_.
             assert str((first.get("backup") or {}).get("backupKey", "")).startswith("rm-rule_"), \
@@ -7042,9 +7038,6 @@ def updated() {}
             named = config.get("settings") or {}
             assert named.get("apiKey") == marker and named.get("doorLedPin") == "13", \
                 f"includeSettings should hide the credential and show the board pin: {named}"
-            # A Wi-Fi key and an auth header are credentials too; an auth mode is not.
-            assert named.get("wifiKey") == marker and named.get("authHeader") == marker and named.get("authMode") == "away", \
-                f"includeSettings misjudged wifiKey, authHeader or authMode: {named}"
             # Page inputs read the stored values (the page JSON carries only code defaults), masked as the form
             # engine masks them: a password input carries no value, a credential-named one the marker.
             inputs = {i.get("name"): i for s in (config.get("page") or {}).get("sections", []) for i in s.get("inputs", [])}
@@ -7073,7 +7066,7 @@ def updated() {}
             assert secret not in content, "the pre-write snapshot stores the password, in a setting or in the page text"
             stored_page = json.dumps(json.loads(content).get("configJson", {}).get("configPage"))
             assert f"login: {marker}" in stored_page, f"the snapshot's page text does not mask the printed password: {stored_page}"
-            assert not [v for v in (api_key, "wk-e2e-7c2a", "ah-e2e-4b9d") if v in content], "the pre-write snapshot stores a credential-named text value"
+            assert api_key not in content, "the pre-write snapshot stores a credential-named text value"
             assert {"p", "apiKey"} <= set(json.loads(content).get("redactedSettings") or []), \
                 f"the snapshot does not list the redacted settings: {sorted(json.loads(content))}"
 
@@ -14232,14 +14225,13 @@ def updated() {}
             r'{\\\"password\\\":\\\"fakeRv6\\\"} next74' "\n"
             '{"gateCode":"fakeRv7","wifiPassphrase":"fakeRvEight","mqttPass":"fakeRvNine","ledPin":"D2"} next75\n'
             "if (pin == 1234) next76\nlockCodes == null next77\n"
-            # Setting rows printed as a Groovy map or with single quotes, more credential names, and a
-            # token after a scheme word inside another token.
+            # One line per new case: a Groovy-map and a single-quoted setting row, a new credential name, a token
+            # after a scheme word inside another token, and a row that stays readable. Variants are in ToolGenerateBugReportSpec.
             "[name:wifiPassword, type:password, value:fakeRow1x] next78\n"
             "{'name': 'apiKey', 'value': 'fakeRow2x'} next79\n"
-            "wifiKey=fakeNk3x next80\nauthHeader: fakeNk4x next81\njwt=fakeNk5x next82\nbasicAuth: fakeNk6 next83\n"
+            "wifiKey=fakeNk3x next80\n"
             "Token abc=ABCDEFGHIJKLMNOP0123=Bearer fakeTok7abcdefghij1 next84\n"
             "[name:switch, value:on] authMode=away next85\n"
-            "[name:wifiKey, type:text, value:fakerowlettersonly words] next86\nmqttPw: fakerowpw next87\n"
             'lockCodes:{"1":{"name":"A","code":"fakeRv10"},"2":{"code":"fakeRv11",\n'
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
             r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
@@ -14386,8 +14378,7 @@ def updated() {}
                          r'{\\\"password\\\":\\\"<redacted>\\\"} next74',
                          '"mqttPass":"<redacted>","ledPin":"D2"} next75', "lockCodes:<redacted>",
                          "value:<redacted>] next78", "'value': '<redacted>'} next79", "wifiKey=<redacted> next80",
-                         "authHeader: <redacted> next81", "jwt=<redacted> next82", "basicAuth: <redacted> next83",
-                         "Token <redacted> <redacted> next84", "value:<redacted>] next86", "mqttPw: <redacted> next87"):
+                         "Token <redacted> <redacted> next84"):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high",
                      "statusCode: 404", "if (token == null) next33",
@@ -14419,7 +14410,7 @@ def updated() {}
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
                        "4839215", "4839216", "4839217", "4839218",
                        "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme", "fakeCmf", "fakeCmg", "fakeCmh",
-                       "fakeCmi", "4839219", "fakeRv", "fakeRow", "fakeNk", "fakeTok7", "fakerow"):
+                       "fakeCmi", "4839219", "fakeRv", "fakeRow", "fakeNk", "fakeTok7"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

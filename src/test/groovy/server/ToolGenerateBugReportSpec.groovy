@@ -2838,7 +2838,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
         where:
         text << ['[[name:color, value:blue], [name:level, value:50]]', '[name:switch, value:on, unit:null]', "{'name':'battery','value':'90'}",
-                 '{"name":"lock","dataType":"ENUM","values":["locked","unlocked"],"currentValue":"locked"}', 'the name: battery has value: 90']
+                 '{"name":"lock","dataType":"ENUM","values":["locked","unlocked"],"currentValue":"locked"}', 'the name: battery has value: 90',
+                 '[name:switch, value:on] authMode=away']
     }
 
     @Unroll
