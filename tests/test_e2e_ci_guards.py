@@ -220,7 +220,7 @@ def test_run_gate_status_reads_only_a_decided_gate(available, lane, expected_sta
 ])
 @pytest.mark.parametrize("head_repo", ["owner/repo", "someone/fork"])
 @pytest.mark.parametrize("fast", ["ready", "deferred", "unread"])
-@pytest.mark.parametrize("ref", ["feature", "main"])
+@pytest.mark.parametrize("ref", ["feature/$USER", "main"])  # a branch name is compared literally
 @pytest.mark.parametrize("head_now", ["d", "c", "unread"])
 def test_dispatch_gate_status_lands_on_the_tested_pr_head(pr_input, resolved, labels, lane, skip_install, expected,
                                                           head_repo, fast, ref, head_now, tmp_path):
@@ -231,9 +231,9 @@ def test_dispatch_gate_status_lands_on_the_tested_pr_head(pr_input, resolved, la
               "steps.run_e2e.outcome": "success", "github.sha": "c" * 40, "github.repository": "owner/repo"}
     command = re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: values.get(m.group(1), ""), command)
     posted, event = tmp_path / "posted", tmp_path / "event"
-    # The PR's branch is "feature". "unread" fails the whole-PR read (fast) or the head read (head_now);
+    # The PR's branch is "feature/$USER", whose $ the shell must not expand. "unread" fails the whole-PR read (fast) or the head read (head_now);
     # the fast-CI check sees the PR with its head set to the resolved one.
-    pr_json = json.dumps({"head": {"ref": "feature", "sha": "d" * 40}})
+    pr_json = json.dumps({"head": {"ref": "feature/$USER", "sha": "d" * 40}})
     head_sha = {"d": "d" * 40, "c": "c" * 40}.get(head_now)
     script = f'''gh() {{
   case "$*" in
@@ -247,14 +247,15 @@ ruby() {{ cp "$GITHUB_EVENT_PATH" '{event}'; echo "result={fast}" >> "$GITHUB_OU
 ''' + command
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True,
                             env={**os.environ, "PR_INPUT": pr_input, "PR_HEAD_SHA_RESOLVED": resolved,
-                                 "PR_HEAD_REPO_RESOLVED": head_repo, "SKIP_INSTALL": skip_install})
+                                 "PR_HEAD_REPO_RESOLVED": head_repo, "SKIP_INSTALL": skip_install,
+                                 "DISPATCH_REF": ref})
     # Only a full, installed run of a same-repo head, dispatched from the PR's branch once its fast CI passed,
     # speaks for the PR. Any other dispatch with pr_number posts on its own commit, or nowhere when that commit
     # is (or may be) the PR's head.
     candidate = pr_input == "7" and lane == "full" and not skip_install and head_repo == "owner/repo"
-    if candidate and resolved and fast != "unread" and ref == "feature":
+    if candidate and resolved and fast != "unread" and ref == "feature/$USER":
         assert json.loads(event.read_text())["pull_request"]["head"]["sha"] == resolved
-    if pr_input == "7" and not (candidate and (not resolved or (ref == "feature" and fast == "ready"))):
+    if pr_input == "7" and not (candidate and (not resolved or (ref == "feature/$USER" and fast == "ready"))):
         if head_now != "d":
             assert result.returncode == 0, result.stderr
             assert not posted.exists()

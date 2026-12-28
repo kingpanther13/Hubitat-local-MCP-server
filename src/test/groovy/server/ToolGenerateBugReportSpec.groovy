@@ -2804,6 +2804,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '[label:Kitchen } sensor, value:correct} horse, name:wifiPassword]' | '[label:Kitchen } sensor, value:<redacted>, name:wifiPassword]'
         '[label:Kitchen ] sensor, value:correct} horse, name:wifiPassword]' | '[label:Kitchen ] sensor, value:<redacted>, name:wifiPassword]'
         '{name:pin, value:1234} after [ok]'                              | '{name:pin, value:<redacted>} after [ok]'
+        // A next key in the other quote style still ends the value.
+        '{\'value\':1234,"name":"pin"} after'                              | '{\'value\':<redacted>,"name":"pin"} after'
+        '{\'value\':correct horse,"name":"wifiPassword"} after'             | '{\'value\':<redacted>,"name":"wifiPassword"} after'
         "{'value':correct horse battery, 'name':'wifiPassword'} after"   | "{'value':<redacted>, 'name':'wifiPassword'} after"
         // A value glued to a scheme word does not take the word and leave the token.
         'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'

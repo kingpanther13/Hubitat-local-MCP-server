@@ -1022,6 +1022,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_INPUT: ${{ inputs.pr_number }}
           SKIP_INSTALL: ${{ inputs.skip_install }}
+          # A branch name may hold shell characters ($USER), so it is compared from the environment, never expanded.
+          DISPATCH_REF: ${{ github.ref_name }}
         run: |
           SHA="${{ github.event.pull_request.head.sha }}"
           PR="${{ github.event.pull_request.number }}"
@@ -1045,7 +1047,7 @@ jobs:
               PR_JSON="$(mktemp)"; EVENT_FILE="$(mktemp)"; FAST_OUT="$(mktemp)"; WHY=""
               if ! gh api "repos/${{ github.repository }}/pulls/$PR" > "$PR_JSON"; then
                 WHY="PR $PR could not be read"
-              elif [ "$(jq -r '.head.ref' "$PR_JSON")" != "${{ github.ref_name }}" ]; then
+              elif [ "$(jq -r '.head.ref' "$PR_JSON")" != "$DISPATCH_REF" ]; then
                 WHY="this dispatch did not run from the branch of PR $PR"
               elif ! { jq "{pull_request: (.head.sha = \"$SHA\")}" "$PR_JSON" > "$EVENT_FILE" \
                        && GITHUB_EVENT_PATH="$EVENT_FILE" GITHUB_OUTPUT="$FAST_OUT" ruby .github/scripts/ephemeral_fast_ci.rb \
