@@ -1888,6 +1888,8 @@ class TestRunner:
         "test_rule_edit_backups_capture_once_per_edit",
         "test_set_rule_replace_required_expression",
         "test_set_rule_empty_required_expression",
+        # It restores the Button Rule from the backup its delete took.
+        "test_button_rule_create_via_controller",
         # Its in-place restore uses the backup a refused edit leaves.
         "test_visual_rule_backup_restore",
     })
