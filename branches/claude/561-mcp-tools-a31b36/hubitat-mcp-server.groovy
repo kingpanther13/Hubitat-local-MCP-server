@@ -17559,7 +17559,7 @@ private Map _createCodeItem(String type, args) {
         parsed = hubInternalPostJson("/${type}/saveOrUpdateJson".toString(), groovy.json.JsonOutput.toJson([id: null, source: sourceCode, version: 1]))
     } catch (Exception e) {
         mcpLogError("hub-admin", "${label} save request failed", e)
-        return _codeCreateFailure(type, "${label} installation failed: ${e.message}".toString(), _codeCreateUnknownOutcomeNote(type))
+        return _codeCreateFailure(type, "${label} installation failed: ${e.message}".toString(), _codeCreateUnknownOutcomeNote(type)) + [outcomeUnknown: true]
     }
     if (parsed instanceof Map && parsed.success == false) {
         String hubMsg = _hubMessageText(parsed.message ?: parsed.errorMessage) ?: "the hub refused the source"
@@ -17576,7 +17576,7 @@ private Map _createCodeItem(String type, args) {
         else if (parsed instanceof Map && parsed.success == true) detail = "success with no id"
         else if (parsed != null) detail = "an unrecognized response"
         mcpLog("warn", "hub-admin", "${label} create returned ${detail}")
-        return _codeCreateFailure(type, "${label} install unverified: hub returned ${detail}".toString(), _codeCreateUnknownOutcomeNote(type))
+        return _codeCreateFailure(type, "${label} install unverified: hub returned ${detail}".toString(), _codeCreateUnknownOutcomeNote(type)) + [outcomeUnknown: true]
     }
     mcpLog("info", "hub-admin", "${label} installed (ID: ${newItemId}, version: ${parsed.version}, mode: ${sourceMode})")
     def out = [
@@ -17634,6 +17634,7 @@ private Map _createDriversBulk(args) {
             } else {
                 entry.error = r.error ?: "Install failed"
                 if (r.note) entry.note = r.note
+                if (r.outcomeUnknown) entry.outcomeUnknown = true
                 if (r.lastBackup) entry.lastBackup = r.lastBackup
                 allSucceeded = false
             }
@@ -17994,6 +17995,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 out.note = _concurrentSaveNote(type)
                 out.retryable = true
             }
+            if (parsed == null || (parsed instanceof Map && parsed.success == true)) out.outcomeUnknown = true
             return out
         }
     } catch (Exception e) {
@@ -18021,6 +18023,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
         return [
             success: false,
             error: "${type.capitalize()} update failed: ${e.message}",
+            outcomeUnknown: true,
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
     }
@@ -18284,6 +18287,7 @@ def toolUpdateDriverCode(args) {
                 } else {
                     entry.error = r.error ?: "Update failed"
                     if (r.note) entry.note = r.note
+                    if (r.outcomeUnknown) entry.outcomeUnknown = true
                     if (r.retryable) entry.retryable = true
                     if (r.lastBackup) entry.lastBackup = r.lastBackup
                     if (r.conflict) {
@@ -30296,7 +30300,9 @@ private boolean _mrtrAppliedSome(rec) {
     Map agg = rec.aggregate instanceof Map ? rec.aggregate as Map : [:]
     String k = agg.kind?.toString()
     String field = (k == "call_rule" || k == "device_commands") ? "results" : k == "driver_installs" ? "installs" : k == "driver_updates" ? "updates" : null
-    return field == null ? true : (agg[field] instanceof List && (agg[field] as List).any { it instanceof Map && it.success == true })
+    if (field == null) return true
+    return agg[field] instanceof List && (agg[field] as List).any { it instanceof Map &&
+        (it.success == true || it.outcomeUnknown == true || (k == "call_rule" && it.dispatched != false)) }
 }
 private void _mrtrAttachLedger(Map failure, Map rec, boolean refused = false) {
     if (_mrtrAppliedSome(rec)) failure.partial = true
@@ -36788,7 +36794,7 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 - `success:true` carries the new `appId`, `driverId` or `libraryId` and `version`.
 - `success:false` with the hub's error (for example a compile error) means nothing was saved. Fix the source and retry.
 - hub_create_driver: send driver creates one at a time, waiting for one to finish before sending the next. To create several, use `installs[]`, which runs its entries in order.
-- `success:false` saying the install is unverified, or that the request failed: the outcome is unknown. Check hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries before retrying, because saving the same definition again creates a duplicate at a new id.
+- `success:false` with `outcomeUnknown: true` (the install is unverified, or the request failed): the outcome is unknown. Check hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries before retrying, because saving the same definition again creates a duplicate at a new id. A failed update, or an `installs[]`/`updates[]` entry, with the same flag may also have saved: read the code back before sending it again.
 - hub_create_driver bulk mode: `installs=[{source|sourceFile|importUrl}, ...]`, which cannot be combined with the single-item fields. Items run in order and continue past failures. Each item reports its own `driverId`, `success`, `version` and `error`, and the top-level `success` is true only when every item succeeded, with `partial: true` when some did and some did not. An entry with an unknown key is refused alone, before anything is saved for it. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `installsRemaining`; send only those again.
 - Slow writes: a 2026-07-28 client continues every call automatically and can replay its retained terminal response. A 2025-11-25 client can lose the response on a transport drop while the hub still commits the write, so check the list tool before retrying. See the slow_ops section.
 
