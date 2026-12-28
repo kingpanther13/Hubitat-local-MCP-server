@@ -425,6 +425,19 @@ class ToolHubMeshSpec extends ToolSpecBase {
         bad << ['true', 'yes', 1, null]
     }
 
+    def "a non-boolean alwaysFetchOnFullRefresh is rejected before any hub call"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolUpdateHubMesh([alwaysFetchOnFullRefresh: 'true'])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('alwaysFetchOnFullRefresh must be a boolean')
+        hubGet.calls.isEmpty()
+    }
+
     @Unroll
     def "peer token pair: #label is rejected"() {
         given:

@@ -367,6 +367,20 @@ class ToolSetRmRuleBooleanSpec extends ToolSpecBase {
         ex.message == "ruleId array must not be empty: name one rule id or more. Find rule ids with hub_list_rules (Rule Machine) or hub_list_apps(nameFilter:'Button Rule') (Button Rules)."
     }
 
+    @spock.lang.Unroll
+    def "ruleId #ruleId, past the int range, is refused instead of setting the rule it wraps to"() {
+        when: '2**32 + 900 would narrow to rule 900'
+        script.toolSetRmRuleBoolean([ruleId: ruleId, value: false])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('is not a valid rule id')
+        rmUtils.calls.isEmpty()
+
+        where:
+        ruleId << [4294968196L, [4294968196L], [901, '4294968196']]
+    }
+
     def "array ruleId sets the private boolean for the whole set in ONE sendAction dispatch"() {
         when:
         def result = script.toolSetRmRuleBoolean([ruleId: [900, 901], value: false])

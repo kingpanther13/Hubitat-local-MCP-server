@@ -294,10 +294,47 @@ class ToolDeviceAllowlistBypassSpec extends ToolSpecBase {
         when:
         def result = script.toolGetDeviceEvents(UNLISTED_ID, 1)
 
-        then: 'only the newest row is returned'
+        then: 'only the newest row is returned, and the result says one was left out'
         result.count == 1
         result.events.size() == 1
         result.events[0].value == 'on'
+        result.truncated == true
+        result.matchedCount == 2
+    }
+
+    @spock.lang.Unroll
+    def "bypass ON: a limit past the int range (#limit) still reads 500 events, recent and windowed"() {
+        given:
+        settingsMap.bypassDeviceAllowlist = true
+        registerFullJson()
+        registerEventsJson((1..600).collect { [name: 'switch', value: 'on', descriptionText: 'x', date: '2026-06-27T10:30:00.000-0600', isStateChange: true] })
+
+        expect:
+        script.toolGetDeviceEvents(UNLISTED_ID, limit).count == 500
+        script.toolGetDeviceHistory([deviceId: UNLISTED_ID, since: '2026-06-27T09:00:00.000-0600', limit: limit]).count == 500
+
+        where:
+        limit << [2147483648L, 4294967297L, 1e30]
+    }
+
+    def "bypass ON: toolGetDeviceEvents caps the limit at 500 and leaves truncated off when every row fits"() {
+        given:
+        settingsMap.bypassDeviceAllowlist = true
+        registerFullJson()
+        registerEventsJson((1..600).collect { [name: 'switch', value: it % 2 ? 'on' : 'off', descriptionText: 'x', date: '2026-06-27T10:30:00.000-0600', isStateChange: true] })
+
+        when:
+        def capped = script.toolGetDeviceEvents(UNLISTED_ID, 1000)
+        registerEventsJson()
+        def whole = script.toolGetDeviceEvents(UNLISTED_ID, 10)
+
+        then:
+        capped.count == 500
+        capped.truncated == true
+        capped.matchedCount == 600
+        whole.count == 2
+        !whole.containsKey('truncated')
+        !whole.containsKey('matchedCount')
     }
 
     def "bypass ON: toolGetDeviceHistory device branch windows /device/eventsJson rows"() {
@@ -316,6 +353,23 @@ class ToolDeviceAllowlistBypassSpec extends ToolSpecBase {
         result.sinceMode == 'relative'
         result.count == 2
         result.events*.name == ['switch', 'switch']
+        !result.containsKey('truncated')
+    }
+
+    def "bypass ON: toolGetDeviceHistory device branch reports a window cut at the limit"() {
+        given:
+        settingsMap.bypassDeviceAllowlist = true
+        registerFullJson()
+        registerEventsJson()
+
+        when:
+        def result = script.toolGetDeviceHistory([deviceId: UNLISTED_ID, hoursBack: 168, limit: 1])
+
+        then: 'the newest row comes back, with the count of matches in the window'
+        result.count == 1
+        result.events[0].value == 'on'
+        result.truncated == true
+        result.matchedCount == 2
     }
 
     def "bypass ON: toolGetDeviceHistory device branch surfaces a structured error when /device/eventsJson FETCH FAILS (no empty-success lie)"() {

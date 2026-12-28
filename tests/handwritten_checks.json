@@ -85,6 +85,7 @@
   "_ruleSecretsMasked | /([?&;#])([^=&;\\s\"'<>#?]+)=([^&;\\s\"'<>#?]*)/": "reads-hub",
   "_ruleSecretsMasked | /[&\\s\"'<>#]/": "reads-hub",
   "_ruleSecretsMasked | /\\s/": "arg",
+  "_toolCatalogIndexes | !(name in ['hub_set_rule', 'hub_set_native_app']": "arg",
   "_toolLogDetails | (reactiveToolName in ['hub_set_rule', 'hub_set_visual_rule', 'hub_get_visual_rule']": "arg",
   "_uiNavigationViolations | !(t in [\"textarea\", \"date\", \"time\", \"color\", \"bool\", \"enum\", \"mode\"]": "copies-hub",
   "_uiNavigationViolations | (t in [\"number\", \"decimal\"]": "copies-hub",
@@ -100,7 +101,7 @@
  "libraries/mcp-app-cloner-lib.groovy": {
   "_appClonerExtractJsonFromResponse | (key in [\"input\", \"inputs\", \"body\"]": "reads-hub",
   "_appClonerFindActionHrefIdx | /_action_href_name\\|${java.util.regex.Pattern.quote(targetActionName)}\\|(\\d+)/": "reads-hub",
-  "_appClonerInit | /\\/(?:apps\\/api|installedapp\\/configure)\\/(\\d+)/": "reads-hub",
+  "_appClonerInit | /\\/apps\\/api\\/(\\d+)/": "reads-hub",
   "_appClonerSubmitForm | /^settings\\[(.+)\\]$/": "reads-hub",
   "_rmDeviceGone | /(?s).*status code:? 404\\b.*/": "reads-hub",
   "_rmRestoreFromBackup | /Rule-[0-9.]+/": "copies-hub",
@@ -194,6 +195,7 @@
  },
  "libraries/mcp-devices-lib.groovy": {
   "_checkDeviceEditValue | (field in ['name', 'deviceNetworkId']": "arg",
+  "_createDeviceMqtt | (type in ['zigbee', 'tasmota']": "arg",
   "_deviceAttributeHidden | /(?i)access_?token/": "arg",
   "_deviceConfigurationDriverSource | d.deviceTypeType) in ['sys', 'system']": "copies-hub",
   "_deviceConfigurationSecretKey | normalized in ['psk', 'psw']": "arg",
@@ -234,15 +236,11 @@
   "_waitForSpec | (comparator in [\"gt\", \"gte\", \"lt\", \"lte\"]": "arg",
   "_zwaveManufacturerName | /(?i)[0-9a-f]*[a-f][0-9a-f]*/": "arg",
   "_zwaveManufacturerName | /\\d+/": "arg",
-  "convertParamElements | (declaredType in ['STRING', 'ENUM']": "copies-hub",
-  "normalizeCommandParams | (declaredTypes[0]?.toString()?.toUpperCase() in ['STRING', 'ENUM']": "copies-hub",
-  "toolCreateDevice | !(matches[0].type in ['sys', 'usr']": "copies-hub",
-  "toolCreateDevice | (ctype in [\"ZWV\", \"ZGB\"]": "copies-hub",
-  "toolDeleteDevice | /^[0-9A-Fa-f]{2}$/": "arg",
+  "toolDeleteDevice | deleteStatus in [\"success\", \"unknown\"]": "reads-hub",
   "toolGetDevice | (!(selectedMode in ['summary', 'configuration', 'details']": "arg",
   "toolGetDevice | /\\d*/": "arg",
   "toolGetDeviceHistory | Date.parse(\"yyyy-MM-dd'T'HH:mm:ss.SSSZ\"": "reads-hub",
-  "toolListDevices | (echoKey in [\"labelFilter\", \"capabilityFilter\", \"roomFilter\", \"disabled\", \"staleHours\", \"stateFilter\", \"changedSince\"]": "arg"
+  "toolListDevices | (echoKey in [\"labelFilter\", \"capabilityFilter\", \"roomFilter\", \"tagFilter\", \"disabled\", \"staleHours\", \"stateFilter\", \"changedSince\"]": "arg"
  },
  "libraries/mcp-diagnostics-lib.groovy": {
   "_deleteOwnerJobs | /[1-9]\\d{0,8}/": "arg",

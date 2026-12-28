@@ -221,12 +221,14 @@ log. Uploaded logs bypass log masking, so the job replaces the same values in th
 
 `E2E_LANE=ephemeral` changes what the scripts print and registers the tests marked `ephemeral_only`.
 A test carries that mark when it holds a live token that only this lane scrubs from its logs, when
-the shared test hub answers too slowly for it, or when it is safe only on a hub with no radios (a
-confirmed radio reset). The suite labels the hub "ephemeral test
+the shared test hub answers too slowly for it, when it is safe only on a hub whose radios are off (a
+confirmed radio reset, which skips when a radio reads as switched on), or when it is one more variant
+of something the physical lane already covers once. A shared test can hold such a variant as a step
+under `ephemeral_lane()`. The suite labels the hub "ephemeral test
 hub", prints health alerts as counts, and drops `localIP`, `hubData`, `hubUID`, `zigbeeId` and the
 network block from failure messages. A stream filter also removes MAC addresses, tunnel hostnames
-and the identity values read at startup from every line. Apart from the `ephemeral_only` tests,
-test selection and assertions are the same as in the physical lane.
+and the identity values read at startup from every line. Apart from the `ephemeral_only` tests and
+the steps under `ephemeral_lane()`, test selection and assertions are the same as in the physical lane.
 
 ## Coverage
 
@@ -239,7 +241,8 @@ The lane sets `E2E_MRTR_ACTION_COUNT` (72 next to a `jvm` hub, 36 when `e2e` dri
 itself) and `E2E_WRITE_CAP_VARIABLE_COUNT=120` so the MRTR
 continuation and write-cap proofs outlast one HTTP leg on a fast hub, and the watchdog-dependent
 tests, `test_endpoint_access_toggles_block_their_own_transport` and
-`test_bps_refusal_is_error_logged_at_error_and_debug_thresholds`, skip.
+`test_bps_refusal_is_error_logged_at_error_and_debug_thresholds`, skip. So does
+`test_get_compatible_devices_lookup`, because the catalog needs cloud access.
 
 ## Manual beta lane
 
