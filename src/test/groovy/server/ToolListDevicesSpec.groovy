@@ -171,6 +171,41 @@ class ToolListDevicesSpec extends ToolSpecBase {
         !fullJsonReads()
     }
 
+    private void registerTaggedPage() {
+        settingsMap.selectedDevices = (1..4).collect { makeDevice(id: it) }
+        hubGet.register('/hub2/devicesList') {
+            JsonOutput.toJson([devices: [[1, 'batterySize:AA:,power:backup_only:'], [2, 'BatterySize:AAA:'], [3, 'spare battery'], [4, '']].collect { id, tags ->
+                [key: "DEV-${id}".toString(), data: [id: id, name: "Dev ${id}".toString(), type: 'T', tags: tags, currentStates: []], children: []]
+            }])
+        }
+    }
+
+    @Unroll
+    def "tagFilter #filter keeps #ids: start of a tag, any case, every entry of a list"() {
+        given:
+        registerTaggedPage()
+
+        when:
+        def result = script.toolListDevices([tagFilter: filter])
+
+        then: 'one page read and nothing else'
+        result.devices*.id == ids
+        result.total == ids.size()
+        result.unfilteredTotal == (echo == null ? null : 4)
+        result.tagFilter == echo
+        hubGet.calls*.path == ['/hub2/devicesList']
+
+        where:
+        filter                     || ids                  | echo
+        'battery'                  || ['1', '2']           | ['battery']
+        'batterysize:aa:'          || ['1']                | ['batterysize:aa:']
+        ' batterySize:AA '         || ['1', '2']           | [' batterySize:AA ']
+        ['batterySize:', 'POWER:'] || ['1']                | ['batterySize:', 'POWER:']
+        ['batterySize:', 'spare']  || []                   | ['batterySize:', 'spare']
+        ''                         || ['1', '2', '3', '4'] | null
+        []                         || ['1', '2', '3', '4'] | null
+    }
+
     @Unroll
     def "#label"() {
         given:
@@ -536,7 +571,7 @@ class ToolListDevicesSpec extends ToolSpecBase {
         given: 'the bypass authorizes a hand-built page: one entry never active, one with garbage activity'
         settingsMap.bypassDeviceAllowlist = true
         hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
-            [data: [id: 1, name: 'Full', disabled: false, roomName: 'Den', lastActivity: null, currentStates: [[key: 'switch', value: 'on']]]],
+            [data: [id: 1, name: 'Full', tags: 'Battery', disabled: false, roomName: 'Den', lastActivity: null, currentStates: [[key: 'switch', value: 'on']]]],
             [data: [id: 3, name: 'Odd', disabled: false, roomName: '', lastActivity: 'yesterday-ish', currentStates: []]]
         ]]) }
 
@@ -547,8 +582,10 @@ class ToolListDevicesSpec extends ToolSpecBase {
         script.toolListDevices([changedSince: 0]).partial == true
         script.toolListDevices([disabled: false]).with { devices*.id == ['1', '3'] && !containsKey('metadataUnavailableIds') && !containsKey('partial') }
 
-        and: 'the label filter runs first, so a device it excludes is not reported'
-        script.toolListDevices([labelFilter: 'Full', staleHours: 1]).with { devices*.id == ['1'] && !containsKey('metadataUnavailableIds') && !containsKey('partial') }
+        and: 'the label and tag filters run first, so a device they exclude is not reported'
+        [[labelFilter: 'Full'], [tagFilter: 'battery']].every { narrow ->
+            script.toolListDevices(narrow + [staleHours: 1]).with { devices*.id == ['1'] && !containsKey('metadataUnavailableIds') && !containsKey('partial') }
+        }
 
         and: 'an empty room reads as No room, and no record is marked'
         script.toolListDevices([format: 'context']).summary.contains('- Odd (3, No room)')
@@ -856,6 +893,12 @@ class ToolListDevicesSpec extends ToolSpecBase {
         'a non-string labelFilter'         | [labelFilter: ['a']]                       || 'labelFilter must be a string'
         'a non-string capabilityFilter'    | [capabilityFilter: 7]                      || 'capabilityFilter must be a string'
         'a non-string roomFilter'          | [roomFilter: 42]                           || 'roomFilter must be a string'
+        'a numeric tagFilter'              | [tagFilter: 7]                             || 'tagFilter must be a tag or an array of tags'
+        'a false tagFilter'                | [tagFilter: false]                         || 'tagFilter must be a tag or an array of tags'
+        'an object tagFilter'              | [tagFilter: [tag: 'a']]                    || 'tagFilter must be a tag or an array of tags'
+        'a non-string tag in a list'       | [tagFilter: ['a', 7]]                      || 'tagFilter must be a tag or an array of tags'
+        'a blank tagFilter'                | [tagFilter: ' ']                           || 'tagFilter must be a tag or an array of tags'
+        'a blank tag in a list'            | [tagFilter: ['a', ' ']]                    || 'tagFilter must be a tag or an array of tags'
         'a non-boolean disabled'           | [disabled: 'yes']                          || 'disabled must be a boolean'
         'a zero staleHours'                | [staleHours: 0]                            || 'staleHours'
         'a string staleHours'              | [staleHours: '24']                         || 'staleHours'
@@ -872,6 +915,7 @@ class ToolListDevicesSpec extends ToolSpecBase {
         'fields on ids'                    | [format: 'ids', fields: ['id']]            || 'fields applies'
         'scope all with context'           | [scope: 'all', format: 'context']          || "scope='all' supports"
         'scope all with stateFilter'       | [scope: 'all', stateFilter: [switch: 'on']]|| "scope='all' lists identity only"
+        'scope all with tagFilter'         | [scope: 'all', tagFilter: 'a']             || "states and tags need scope='authorized'"
         'scope all with staleHours'        | [scope: 'all', staleHours: 1]              || "scope='all' lists identity only"
         'scope all with changedSince'      | [scope: 'all', changedSince: 0]            || "scope='all' lists identity only"
         'scope all with attributeNames'    | [scope: 'all', attributeNames: ['switch']] || "scope='all' lists identity only"
@@ -999,7 +1043,6 @@ class ToolListDevicesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.startsWith("The hub's device list (/hub2/devicesList) could not be read: ")
         result.note.contains("Devices page")
 
@@ -1124,6 +1167,24 @@ class ToolListDevicesSpec extends ToolSpecBase {
         false       | 'summary' | { Map r -> r.devices*.label == ['Kitchen Light'] }
         false       | 'ids'     | { Map r -> r.deviceIds == [1] }
         false       | 'context' | { Map r -> r.summary.contains('- Kitchen Light (1, No room) - Switch; switch=on') }
+    }
+
+    @Unroll
+    def "via dispatch (useGateways=#useGateways): tagFilter filters the listing and a bad one is an isError result"() {
+        given:
+        settingsMap.useGateways = useGateways
+        registerTaggedPage()
+
+        when:
+        def refused = mcpDriver.callTool('hub_list_devices', [tagFilter: 7])
+
+        then:
+        refused.result.isError == true
+        mcpDriver.parseInner(refused).error.contains('tagFilter must be a tag or an array of tags')
+        mcpDriver.parseInner(mcpDriver.callTool('hub_list_devices', [tagFilter: ['battery', 'power'], format: 'ids'])).deviceIds == [1]
+
+        where:
+        useGateways << [true, false]
     }
 
     def "via dispatch: a validation refusal is an isError result naming the argument"() {

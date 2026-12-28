@@ -152,6 +152,42 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
         commands << [null, 'unavailable', [error: 'unavailable']]
     }
 
+    @Unroll
+    def 'a disabled device is refused before dispatch in the #form form'() {
+        given: 'the hub answers success for a disabled device and runs nothing'
+        model.device.disabled = true
+
+        when:
+        def response = mcpDriver.callTool('hub_call_device_command', args)
+        def result = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+
+        then:
+        response.result.isError == true
+        result.success == false
+        groovy.json.JsonOutput.toJson(result).contains('is disabled, so the hub would not run the command; nothing was sent')
+        writes.empty
+
+        where:
+        form     | args
+        'single' | [deviceId: '10', command: 'on']
+        'batch'  | [commands: [[deviceId: '10', command: 'on']]]
+    }
+
+    def 'a batch refuses its disabled device and still sends the others'() {
+        given:
+        model.device.disabled = true
+        hubGet.register('/device/fullJson/11') { groovy.json.JsonOutput.toJson(model + [device: model.device + [id: 11, disabled: false]]) }
+        settingsMap.bypassDeviceAllowlist = true
+
+        when:
+        def result = script.executeTool('hub_call_device_command', [commands: [[deviceId: '10', command: 'on'], [deviceId: '11', command: 'on']]])
+
+        then:
+        result.failedDeviceIds == ['10']
+        result.sentCount == 1
+        writes.collect { new groovy.json.JsonSlurper().parseText(it.body).id } == [11]
+    }
+
     def 'genuine empty native collections remain valid and reject an unsupported command'() {
         given:
         model.device.currentStates = [:]
@@ -174,8 +210,7 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
 
     def 'created native device keeps its ID without accepting another devices readback'() {
         given:
-        hubGet.register('/device/drivers') { '{"drivers":[{"id":500,"type":"sys","name":"Fixture Driver"}]}' }
-        hubGet.register('/device/sysDriverByIdJson/500') { '{"success":true,"deviceId":10}' }
+        hubGet.register('/device/createVirtual') { '{"success":true,"deviceId":10}' }
         model.device.id = 11
 
         when:
@@ -240,7 +275,7 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
         then:
         result.success == false
         result.outcomeUnknown == true
-        result.isError == true
+        !result.containsKey("isError")
         result.note.toString().contains('Inspect')
         result.note.toString().contains('state')
         result.note.toString().contains('event')
@@ -273,7 +308,6 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.errors.any { it.property == 'room' && it.error }
         !result.changes.any { it.property == 'room' }
         writes.size() == 1
@@ -308,7 +342,6 @@ class ToolNativeMetadataBoundarySpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.toString().contains('10')
         !result.containsKey('waitFor')
         pauses.empty

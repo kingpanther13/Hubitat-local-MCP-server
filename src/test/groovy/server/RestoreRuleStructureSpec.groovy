@@ -93,6 +93,50 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.structureError.contains("not the backup's")
     }
 
+    // Drives the real _rmMoveAction: action 2 of [1, 2, 3] moves up, and each order read runs the next step.
+    private Map moveSecondActionUp(Closure readOrder) {
+        int reads = 0
+        script.metaClass._rmOrderedActionIndices = { Integer appId -> readOrder(++reads) }
+        hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[],"appState":[]}' }
+        def out = script._rmMoveAction(100, 2, "up")
+        return [out: out, reads: reads]
+    }
+
+    def "a move whose order changes on a later read is confirmed without a second click"() {
+        when: "the read right after the click and the first re-check still show the old order"
+        def move = moveSecondActionUp { int read -> read <= 3 ? [1, 2, 3] : [2, 1, 3] }
+
+        then:
+        move.out.success == true
+        move.out.beforePosition == 1
+        move.out.afterPosition == 0
+        move.reads == 4
+        calls == ["2"]
+    }
+
+    @spock.lang.Unroll
+    def "a move that cannot be confirmed returns a soft result after one click: #why"() {
+        when:
+        def move = moveSecondActionUp { int read ->
+            if (throwsOnRecheck && read == 3) throw new IOException("relay 504")
+            [1, 2, 3]
+        }
+
+        then: "at most 8 re-check reads after the ones before and right after the click"
+        noExceptionThrown()
+        move.out.success == false
+        move.out.asyncCommitLikely == true
+        move.out.partial == true
+        move.out.verifyHint.contains("VERIFY before retrying")
+        move.reads == reads
+        calls == ["2"]
+
+        where:
+        why                        | throwsOnRecheck || reads
+        "the order never changes"  | false           || 10
+        "a re-check read throws"   | true            || 3
+    }
+
     def "a failed closing updateRule is reported even when nothing extra remains"() {
         given:
         script.metaClass._rmClickAppButton = { Integer appId, String btn, String attr = null, String page = null, Map cache = null ->
@@ -709,12 +753,12 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.passwordsUnverified == ['apiKey']
         !out.containsKey('passwordsToReenter')
         !out.containsKey('passwordsKept')
-        out.note == "Restored. Password settings apiKey are not stored in backups, and the app's settings could not be read to confirm them; check them in the app's native page."
+        out.note == "Restored. Password settings apiKey are not stored in backups, and the app's settings could not be read to confirm them (${why}); check them in the app's native page."
 
         where:
-        label                     | responder
-        'the status read throws'  | { params -> throw new RuntimeException('statusJson timed out') }
-        'it has no settings list' | { params -> '{"appState":[]}' }
+        label                     | responder                                                            | why
+        'the status read throws'  | { params -> throw new RuntimeException('statusJson timed out') }      | 'statusJson timed out'
+        'it has no settings list' | { params -> '{"appState":[]}' }                                       | 'the read returned no settings list'
     }
 
     def "clearing settings the backup lacks leaves a redacted password alone"() {
@@ -944,7 +988,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     private Map buttonStubs(Map opts = [:]) {
         def rec = nativeStubs(opts) + [created: [], replayed: []]
         appGone()
-        script.metaClass.getAppByAppId = { Long id -> id == 90L && !opts.noController ? [id: 90L] : null }
+        script.metaClass.getAppByAppId = { Long id -> id == 90L && !opts.noController || id == 200L && opts.stays ? [id: id] : null }
+        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 -> rec.deletes << (path =~ /forcedelete\/(\d+)\/quiet/)[0][1].toInteger(); [status: 302] }
         script.metaClass._naCreateButtonRule = { Map a -> rec.created << a; opts.make ?: [success: true, appId: 200L] }
         script.metaClass._rmRestoreNativeEdit = { Map snap, String key ->
             rec.replayed << snap
@@ -954,12 +999,19 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec
     }
 
+    // As hub_restore_backup runs it: the creation and the replay are called from its own method.
+    private Map restoreButton(Map snapshot) {
+        Map asked = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true, "key")
+        assert asked == [recreateButtonRule: 100]
+        script._rmRecreateButtonRule(snapshot, 100, "f.json", "key")
+    }
+
     def "a deleted Button Rule is created again by its controller and gets its saved state back"() {
         given:
         def rec = buttonStubs()
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], buttonRuleSnapshot(), true, "key")
+        def out = restoreButton(buttonRuleSnapshot())
 
         then:
         out.success == true
@@ -968,7 +1020,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.originalRuleId == 100
         out.controllerId == 90L
         !out.containsKey("backup")
-        rec.created == [[controllerId: 90L, buttonNumber: 1, event: "pushed"]]
+        rec.created == [[controllerId: 90L, buttonNumber: 1, event: "pushed", protectedBackupKey: "key"]]
         rec.recorded == [["key", 200, false]]
         rec.imports.isEmpty()
 
@@ -986,7 +1038,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = buttonStubs(opts)
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], buttonRuleSnapshot(), true, "key")
+        def out = restoreButton(buttonRuleSnapshot())
 
         then:
         out.success == false
@@ -1011,7 +1063,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         snapshot.configJson.app.disabled = true
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true, "key")
+        def out = restoreButton(snapshot)
 
         then:
         out.success == false
@@ -1023,7 +1075,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         where:
         scenario                 | opts                                                                                   | error                   | note                                              | ruleId | recorded
-        'unfinished rule stays'  | [refuse: "unfinished native rule model", deleteResult: [success: false]]               | "unfinished native"     | "200, is still there: delete it"                  | 200    | 0
+        'unfinished rule stays'  | [refuse: "unfinished native rule model", stays: true]                                  | "unfinished native"     | "200, is still there (the hub accepted the delete, but the rule still exists): delete it"                | 200    | 0
         'cannot be disabled'     | [disableResult: [success: false, error: "still enabled"]]                              | "could not be disabled: still enabled" | "hub_set_app_disabled(appId=200, disabled=true)" | 200 | 1
         'controller half done'   | [make: [success: false, partial: true, error: "event not set", note: "Rule 201 was opened"]] | "event not set"   | "Rule 201 was opened"                             | null   | 0
     }
@@ -1035,7 +1087,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         snapshot.configJson.app.disabled = true
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true, "key")
+        def out = restoreButton(snapshot)
 
         then:
         out.success == true
@@ -1118,6 +1170,19 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.deletes == [200]
         rec.recorded.isEmpty()
         !out.containsKey("importedAppId")
+    }
+
+    def "a copy that does not match and cannot be deleted says why"() {
+        given:
+        nativeStubs(mismatch: "actions [1] vs the backup's [1, 2]", deleteResult: [success: false, hubMessage: "has children"])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+
+        then:
+        out.success == false
+        out.importedAppId == 200
+        out.note.contains("left disabled (it could not be deleted: has children); delete it with hub_delete_native_app")
     }
 
     // Live: a deleted rule's backup from before the Token position was kept restored as a broken copy, deleted with no cause given.
@@ -1356,7 +1421,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
         out.structuralIssues?.size() == issues
         out.note.contains("repair what structuralIssues lists") == (issues == 1)
-        out.note.contains("Whether it is finished could not be read: check its health with hub_get_rule.") == unread
+        out.note.contains("Whether it is finished could not be read (HTTP 500): check its health with hub_get_rule.") == unread
 
         where:
         tokens       | unread | issues
@@ -1758,7 +1823,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     def "a restored copy that will not re-enable says how to re-enable it"() {
         given:
         def rec = nativeStubs()
-        script.metaClass.toolSetAppDisabled = { Map a -> [success: false] }
+        script.metaClass.toolSetAppDisabled = { Map a -> [success: false, error: "the hub said no"] }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
@@ -1766,12 +1831,14 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         then:
         out.success == false
         out.partial == true
+        out.error.endsWith("could not be re-enabled (200: the hub said no).")
         out.note.contains("hub_set_app_disabled(disabled=false)")
     }
 
-    def "an import that never started deletes and creates nothing"() {
+    @spock.lang.Unroll
+    def "an import that #how deletes and creates nothing"() {
         given:
-        def rec = nativeStubs(importResult: [success: false, isError: true, error: "Cannot read the child-app snapshot"])
+        def rec = nativeStubs(importResult: result)
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
@@ -1780,8 +1847,14 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.success == false
         out.error.contains("created nothing")
         out.note.contains("Nothing was created or deleted")
+        !out.partial
         rec.deletes.isEmpty()
         rec.replays.isEmpty()
+
+        where:
+        how                | result
+        "never started"    | [success: false, error: "The installed apps could not be read"]
+        "the hub rejected" | [success: false, newAppId: null, error: "The hub created no app from this file: App type not found"]
     }
 
     def "an import that ran but whose copy was not found never advises a retry"() {

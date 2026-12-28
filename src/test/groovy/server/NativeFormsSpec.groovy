@@ -2033,7 +2033,9 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'cpVal2.3', type: 'text', title: 'Code']
         model.configPage.sections[0].input << [element: 'input', name: 'editAct3', type: 'button', title: 'Lock: setCode(1, 482913, Guest)']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Action 3 sets code 482913 on the lock']
-        model.configPage.sections[0].input << [element: 'input', name: 'editParam', type: 'enum', title: 'Edit parameter', options: [['1': '1'], ['2': '482913']]]
+        ['editParam': 'Edit parameter', 'delParam': 'Delete parameter'].each { name, title ->
+            model.configPage.sections[0].input << [element: 'input', name: name, type: 'enum', title: title, options: [['1': '1'], ['2': '482913']]]
+        }
         // While the code is edited the page still prints the one it replaces, which no setting holds any more.
         model.configPage.sections[0].input << [element: 'paragraph', description: "setCode(1, '735102', 'Guest') on Front door"]
         model.configPage.sections[0].input << [element: 'paragraph', description: "Parameters: 1, '735102', 'Guest'"]
@@ -2046,7 +2048,9 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'cpVal2.3' }.redacted == true
         result.controls.find { it.name == 'editAct3' }.title == 'Lock: setCode(1, ***redacted (password)***, Guest)'
         result.messages.contains('Action 3 sets code ***redacted (password)*** on the lock')
-        result.fields.find { it.name == 'editParam' }.options == [[value: '1', label: '1'], [value: '2', label: '***redacted (password)***']]
+        ['editParam', 'delParam'].every { name ->
+            result.fields.find { it.name == name }.options == [[value: '1', label: '1'], [value: '2', label: '***redacted (password)***']]
+        }
         result.messages.contains("setCode(1, '***redacted (password)***', 'Guest') on Front door")
         result.messages.contains("Parameters: 1, '***redacted (password)***', 'Guest'")
     }

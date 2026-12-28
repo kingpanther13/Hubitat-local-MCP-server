@@ -598,6 +598,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.backup?.backupKey?.startsWith("rm-rule_200_")
         result.backup?.type == "rm-rule"
 
+        and: "the children check and the snapshot share one read of the page"
+        hubGet.calls.count { it.path == '/installedapp/configure/json/200' } == 1
+
         and: "the snapshot is registered in the unified item-backup manifest so hub_list_backups picks it up"
         backupIndex?.values()?.any { it.type == "rm-rule" && it.ruleId == 200 }
 
@@ -650,7 +653,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "delete_rm_rule reports a structured refusal when the pre-delete snapshot cannot be taken"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String key = null, String page = null ->
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String key = null, activePage = null ->
             throw new IllegalStateException("the app's settings could not be read, so no snapshot was taken; nothing was changed")
         }
         def rawCalls = []
@@ -964,6 +967,28 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         second.rollbackScope == "Restoring this baseline reverts every edit to app 504 since ${script.formatTimestamp(first.timestamp as Long)}.".toString()
         first.backupKey.startsWith('rm-rule_504_')
         backupIndex[first.backupKey].type == 'rm-rule' && backupIndex[first.backupKey].ruleId == 504
+    }
+
+    @spock.lang.Unroll
+    def "a baseline taken during a restore keeps the backup being restored in full storage (baseline reused: #reused, named: #key)"() {
+        given:
+        def (clock, files, deleted) = editBackupRule504("keep", false)
+        backupIndex = ["rm-rule_9_source": [type: "rm-rule", id: 9, ruleId: 9, fileName: "source.json", timestamp: 1L, sizeBytes: 10L * 1024 * 1024]]
+        if (reused) {
+            script._rmBackupBeforeEdit(504, "pre-native-form", null, "rm-rule_9_source")
+            clock[0] += 1000L
+            assert backupIndex.containsKey("rm-rule_9_source")
+        }
+
+        when:
+        def backup = script._rmBackupBeforeEdit(504, "pre-native-create", null, key)
+
+        then:
+        backup.baselineReused == reused
+        backupIndex.containsKey("rm-rule_9_source") == (key != null)
+
+        where:
+        [reused, key] << [[false, true], ["rm-rule_9_source", null]].combinations()
     }
 
     def "a reused baseline refuses a rule that no longer exists, without rendering its page"() {
@@ -2236,7 +2261,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         given:
         enableWrite()
         def reasons = []
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> reasons << reason; [backupKey: 'rm-rule_100_x'] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> reasons << reason; [backupKey: 'rm-rule_100_x'] }
         script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1']] }
         hubGet.register('/installedapp/deleteState/100') { if (answer == 'throws') throw new IOException('Read timed out'); answer }
         def field = script.class.getDeclaredField('NATIVE_FORM_CONTEXTS')
@@ -2274,7 +2299,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "stateOnly promises the state back only where a restore replays it: #namespace #type"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k'] }
         script.metaClass.getAppByAppId = { id -> [id: id, disabled: disabled, appType: [namespace: namespace, name: type]] }
         hubGet.register('/installedapp/deleteState/100') { 'state deleted' }
 
@@ -2299,7 +2324,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "stateOnly clears nothing when the backup says it cannot restore the Visual Rule"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k', rollbackScope: 'This backup cannot restore rule 100: the rule had no document.'] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k', rollbackScope: 'This backup cannot restore rule 100: the rule had no document.'] }
         script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Visual Rule Builder 2.0']] }
 
         when:
@@ -2316,7 +2341,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "stateOnly clears an unfinished rule only when its backup holds an exact copy (#flags, #state)"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + flags }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k'] + flags }
         script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Button Rule-5.1']] }
         script.metaClass._nrState = { Long id -> state }
         script.metaClass._nrHandle = { Long id -> [getSetting: { String name -> null }] }
@@ -2343,7 +2368,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         given:
         enableWrite()
         hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, 'plain') }
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + flags }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k'] + flags }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> gone << 100; [status: 302, location: '/installedapps', data: ''] }
         hubGet.register('/installedapp/delete/100') { params -> gone << 100; '{"success":true}' }
 
@@ -2370,7 +2395,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "stateOnly says nothing was cleared when its check of the rule fails"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k', inPlaceOnly: true] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k', inPlaceOnly: true] }
         script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Button Rule-5.1']] }
         script.metaClass._nrState = { Long id -> throw new java.net.SocketTimeoutException('Read timed out') }
 
@@ -2388,7 +2413,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     def "stateOnly clears nothing when its backup fails"() {
         given:
         enableWrite()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> throw new IllegalStateException('settings unreadable') }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> throw new IllegalStateException('settings unreadable') }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 100, stateOnly: true, confirm: true])
@@ -2405,7 +2430,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         given:
         def hub = fakeCopies()
         def backups = []
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> backups << id; [:] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> backups << id; [:] }
 
         when:
         script."$tool"([appId: 100, jsonContent: FakeAppCopies.exportOf(100, 'X'), confirm: true] + args)
@@ -2431,7 +2456,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         enableWrite()
         if (isProtected) atomicStateMap.protectedAppsPolicy = [ids: ['100']]
         def backups = []
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> backups << id; [:] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> backups << id; [:] }
 
         when:
         script.toolDeleteNativeApp([appId: 100, stateOnly: true] + args)
@@ -2927,7 +2952,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         fakeCopies()
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k'] }
         hubGet.register('/installedapp/deleteState/100') { 'state deleted' }
 
         when:

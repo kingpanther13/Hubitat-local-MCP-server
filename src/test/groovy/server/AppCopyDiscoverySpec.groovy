@@ -101,8 +101,9 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
 
         then: 'a restore reads a missing partial as: nothing was created'
         result.success == false
+        !result.containsKey('outcomeUnknown')
         result.error.contains('created no app')
-        result.error.contains('app type may not be installed')
+        result.error.contains("Its app type 'Rule-5.1' may not be installed")
         result.note.startsWith('Nothing was created')
         !result.containsKey('partial')
         !result.containsKey('stagedDisabled')
@@ -143,6 +144,7 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         result.success == false
         result.partial == true
         result.newAppId == null
+        result.outcomeUnknown == true
         result.stagedDisabled == []
         result.error.contains("app list could not be read to find the new app")
         result.error.contains('ENABLED and live')
@@ -285,6 +287,24 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         'clone'   | 'a protected parent'          | false   || 'App 21 is protected'
         'import'  | 'a protected parent'          | false   || 'App 21 is protected'
         'export'  | "a user app's parent"         | true    || 'no enabled child app to run its own export and import calls from: enable or create one first'
+    }
+
+    @Unroll
+    def "#era #operation is refused when any app the copy may land under is protected (#parents)"() {
+        given: 'which app of the type the hub takes is not known'
+        hub.apps.putAll([20: [name: 'Rule Machine', type: 'Rule Machine', parentId: null], 22: [name: 'Rule Machine', type: 'Rule Machine', parentId: null]])
+        atomicStateMap.protectedAppsPolicy = [ids: [parents]]
+
+        when:
+        finish(era, operation, argsFor(operation))
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains("App ${parents} is protected")
+        hub.imports.isEmpty()
+
+        where:
+        [era, operation, parents] << [['legacy', 'modern'], ['clone', 'import'], ['20', '22']].combinations()
     }
 
     def "an import is renamed by its label input, not by an unrelated input called name (#stored)"() {

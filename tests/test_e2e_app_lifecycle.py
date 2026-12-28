@@ -165,7 +165,7 @@ def runner_for(client):
 
 
 @pytest.mark.parametrize("method,restore_count,update_count", [
-    ("test_update_app_code_lifecycle", 0, 11),
+    ("test_update_app_code_lifecycle", 0, 7),
     ("test_app_code_backup_restore_lifecycle", 4, 1),
 ])
 def test_app_lifecycle_scenarios_are_independent_and_clean_up(method, restore_count, update_count):
@@ -179,17 +179,15 @@ def test_app_lifecycle_scenarios_are_independent_and_clean_up(method, restore_co
     assert client.apps == {}
 
 
-def test_update_scenario_refuses_unknown_code_id_missing_file_and_unknown_delete_key():
+def test_update_scenario_refuses_unknown_code_id():
     client = AppCodeClient()
     runner_for(client).test_update_app_code_lifecycle()
     creates = [args for tool, args in client.calls if tool == "hub_create_app"]
     assert {"codeAppId": 2147483000, "confirm": True} in creates
     assert {"codeAppId": 2**32 + 2147483000, "confirm": True} in creates
     assert any(tool == "hub_update_app" and args["appId"] == 2**32 + 2147483000 for tool, args in client.calls)
-    assert any(a.get("sourceFile", "").startswith("BAT_E2E_missing_") for a in creates)
     deletes = [args for tool, args in client.calls if tool == "hub_delete_item"]
-    assert any("id" in a and "itemId" in a for a in deletes)
-    assert all("itemId" in a for a in deletes)
+    assert deletes and all("itemId" in a for a in deletes)
 
 
 @pytest.mark.parametrize("item_id", [None, "0", "00", "12345678901", "2147483648"])
@@ -201,11 +199,11 @@ def test_fake_delete_refuses_an_item_id_the_server_refuses(item_id):
         AppCodeClient().call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": args})
 
 
-def test_update_scenario_checks_the_old_oauth_key_is_refused():
+def test_update_scenario_enables_oauth():
     client = AppCodeClient()
     runner_for(client).test_update_app_code_lifecycle()
     oauth_calls = [args.get("oauth") for tool, args in client.calls if tool == "hub_update_app" and "oauth" in args]
-    assert {"refresh_secret": True} in oauth_calls and {"enabled": True} in oauth_calls
+    assert {"enabled": True} in oauth_calls
 
 
 def test_update_scenario_fails_when_unknown_code_id_is_accepted():

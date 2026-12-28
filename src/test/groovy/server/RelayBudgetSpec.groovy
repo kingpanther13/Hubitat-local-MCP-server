@@ -158,6 +158,26 @@ class RelayBudgetSpec extends ToolSpecBase {
         ran == 1
     }
 
+    def "hub_create_device(mqttRead) answers the READ master, not the write gates"() {
+        given:
+        settingsMap.enableWrite = false
+        settingsMap.enableMandatoryBPS = true
+        settingsMap.useGateways = false
+        script.initDebugLogs().entries.clear()
+        def ran = 0
+        script.metaClass.toolCreateDevice = { Map a -> ran++; [success: true] }
+
+        when:
+        def response = mcpDriver.callTool('hub_create_device', [mqttRead: [:]])
+
+        then:
+        ran == 1
+        !response.result.isError
+        !script._isActualWriteCall('hub_create_device', 'hub_create_device', [mqttRead: [:]])
+        script._isActualWriteCall('hub_create_device', 'hub_create_device', [mqttImport: [type: 'ha'], confirm: true])
+        !(script.toolGetHubLogs([mode: 'mcp', component: 'write', limit: 100]).entries as List).any { it.component == 'write' }
+    }
+
     @Unroll
     def "with the Read master OFF and Write ON, #tool(#mode) is refused as a read and never runs"() {
         given:
@@ -180,6 +200,7 @@ class RelayBudgetSpec extends ToolSpecBase {
         tool                      | mode          | impl                   | args
         'hub_call_device_swap'    | 'review'      | 'toolCallDeviceSwap'    | [fromDeviceId: '12', toDeviceId: '13', review: true]
         'hub_call_device_replace' | 'listOptions' | 'toolCallDeviceReplace' | [oldDeviceId: '12', listOptions: true]
+        'hub_create_device'       | 'mqttRead'    | 'toolCreateDevice'      | [mqttRead: [:]]
     }
 
     def "a client token with Read only may review a swap but not apply one"() {

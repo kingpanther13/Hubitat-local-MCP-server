@@ -822,12 +822,12 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
 // every other classic app uses the generic configuration snapshot of the page being worked on (page
 // is null for the default page), since rendering another page can reset a stateful wizard. Skipped
 // when pre-edit backups are off. reason names the operation the backup is taken for.
-private Map _nfBackup(Long id, def nativeApp, String page, String reason) {
+private Map _nfBackup(Long id, def nativeApp, String page, String reason, String protectedKey = null) {
     boolean builtIn = nativeApp?.appType?.namespace == 'hubitat'
     if (builtIn && nativeApp.appType.name == 'Rule Machine') return [skipped: true, reason: 'Parent creation/navigation has no existing child state to restore; opening a child starts its own protected workflow']
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) return _ndEditBackup(id, reason)
     if (_effectiveBackupSetting('backupBeforeRuleEdits') == 'false') return [skipped: true, reason: 'Automatic pre-edit backups are disabled']
-    _rmBackupBeforeEdit(id.toInteger(), reason, page)
+    protectedKey == null ? _rmBackupBeforeEdit(id.toInteger(), reason, page) : _rmBackupBeforeEdit(id.toInteger(), reason, page, protectedKey)
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {

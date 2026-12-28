@@ -1271,25 +1271,26 @@ Map _rmMoveAction(Integer appId, Integer actionIdx, String direction) {
         def actualShift = afterPosition - beforePosition
         // The move-arrow click can commit slightly AFTER the immediate re-read
         // (observed live on a slow hub: the position flips a couple seconds
-        // post-click, so the first check still sees the pre-move order). Do ONE
-        // short re-check to catch a fast-late commit, kept well under the cloud
-        // relay's ~10s window so the call itself does not 504 (a long in-handler
-        // poll would). If it STILL has not shifted, return a SOFT
+        // post-click, so the first check still sees the pre-move order). Re-read it
+        // for a short while to catch a fast-late commit, kept well under the cloud
+        // relay's ~10s window so the call itself does not 504. If it STILL has not
+        // shifted, return a SOFT
         // asyncCommitLikely result rather than a hard throw: a late commit reported as a hard failure is
         // a false-negative that tempts a caller into a second move that
         // double-shifts the action.
         if (actualShift != expectedShift) {
-            pauseExecution(1500)
-            // The re-check read is the one fetch in this otherwise verify-tolerant
-            // path; if it throws (transient relay flake), treat the move as
+            // If a re-check read throws (transient relay flake), treat the move as
             // unconfirmed -- fall through to the soft asyncCommitLikely return
             // rather than hard-throwing out of the function.
             try {
-                afterOrderRaw = _rmOrderedActionIndices(appId) ?: []
-                afterPosition = afterOrderRaw.indexOf(actionIdx)
-                actualShift = afterPosition - beforePosition
+                _awaitHubState(8) {
+                    afterOrderRaw = _rmOrderedActionIndices(appId) ?: []
+                    afterPosition = afterOrderRaw.indexOf(actionIdx)
+                    actualShift = afterPosition - beforePosition
+                    actualShift == expectedShift
+                }
             } catch (Exception recheckExc) {
-                mcpLog("warn", "rm-native", "moveAction: post-pause re-check fetch failed for app ${appId} (${recheckExc.message}) -- treating as unconfirmed (soft asyncCommitLikely return)")
+                mcpLog("warn", "rm-native", "moveAction: position re-check fetch failed for app ${appId} (${recheckExc.message}) -- treating as unconfirmed (soft asyncCommitLikely return)")
             }
         }
         if (actualShift != expectedShift) {
@@ -1761,11 +1762,10 @@ private Map _rmDecodeRuleExport(Integer ruleId, Object raw) {
     payload
 }
 
-Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, String activePage = null) {
+Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeExport = false, String protectedKey = null, pageOrName = null) {
     // Strict edit capture never renders the editor before its recovery point is saved.
-    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, activePage)
-    Map saved = _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
-    return saved
+    def built = requireNativeExport ? _rmBuildNativeEditSnapshot(ruleId, reason, _rmCaptureRuleExport(ruleId)) : _rmBuildRuleSnapshot(ruleId, reason, pageOrName)
+    return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 
 // Secret settings (_appConfigIsSecretSetting) never reach a File Manager snapshot: their values are dropped and their
@@ -1869,13 +1869,14 @@ private String _rmSavedKind(namespace, String typeName) {
     _rmIsVisualRuleType(owner, typeName) ? 'visual_rule' : 'app'
 }
 
-// activePage: the page a form workflow is on. Its render is read instead of the app's default page,
-// which resets a stateful wizard (HPM clears its pending install settings there).
-private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePage = null) {
+// pageOrName, a String: the page a form workflow is on. Its render is read instead of the app's default
+// page, which resets a stateful wizard (HPM clears its pending install settings there). A Map: the app's
+// default page, already read by the caller; its app type credentials are removed in place.
+private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, pageOrName = null) {
     def config
     def status
     try {
-        config = activePage ? _rmFetchConfigJson(ruleId, activePage) : _rmFetchConfigJson(ruleId)
+        config = pageOrName instanceof Map ? pageOrName : _rmFetchConfigJson(ruleId, pageOrName as String)
     } catch (Exception e) {
         // Vue-JSON children (Visual Rules) may not serve configure/json. If the id speaks a
         // VRB serialization, the VRB-flavored snapshot below is still a full backup --
@@ -2700,11 +2701,10 @@ Map _rmRestoreRequiredExpression(Integer appId, Map snapshot) {
     }
 }
 
-// The child apps and child devices of an app, for a message; null when it has none. Throws when its page cannot be read.
-private String _naChildren(Integer appId) {
+// The child apps and child devices of an app's page read, for a message; null when it has none.
+private String _naChildren(Map read) {
     // A closure, so its literals count against its own class and not the app's.
     return { wrapped ->
-        Map read = _rmFetchConfigJson(appId) as Map
         [childApps: 'child app(s)', childDevices: 'child device(s)'].collect { key, kind ->
             List rows = read.get(key) instanceof List ? read.get(key) : []
             rows ? "${rows.size()} ${kind}: ".toString() + _naRowNames(rows) : null
@@ -2735,13 +2735,17 @@ def toolDeleteNativeApp(args) {
         // The hub deletes an app's child apps and devices with it, on either endpoint and without a word.
         String children = null
         String unread = null
-        try { if (!stateOnly) children = _naChildren(appId) } catch (Exception failed) { unread = failed.message ?: failed.toString() }
+        Map page = null
+        if (!stateOnly) try {
+            page = _rmFetchConfigJson(appId)
+            children = _naChildren(page)
+        } catch (Exception failed) { unread = failed.message ?: failed.toString() }
         if (children && !force) return [success: false, appId: appId, mode: "delete",
             error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
             note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
 
         def backup
-        try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete")) }
+        try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete"), false, null, page) }
         catch (Exception backupErr) {
             Map unavailable = _itemBackupIndexUnavailableResult(backupErr)
             if (unavailable != null) return unavailable + [appId: appId]
@@ -2956,13 +2960,13 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
 
 
 // An app's File Manager baseline. A reused one keeps the reason it was first taken under.
-Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) {
-    Map reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) }
-    _rmAppBackup(reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage), appId)
+Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null, String protectedKey = null) {
+    Map reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason, protectedKey) }
+    _rmAppBackup(reused ?: _rmBackupRuleSnapshot(appId, reason, false, protectedKey, activePage), appId)
 }
 
 
-private Map _rmBackupBeforeEditLocked(Integer appId, String reason) {
+private Map _rmBackupBeforeEditLocked(Integer appId, String reason, String protectedKey) {
     if (_effectiveBackupSetting('backupEveryRuleWrite') == 'true') return null
 
     def mfst = _itemBackupManifest()
@@ -2984,7 +2988,7 @@ private Map _rmBackupBeforeEditLocked(Integer appId, String reason) {
     if (recent != null) {
         // Repair only a validated handle: trimming to protect a handle that is then
         // discarded would evict one live rollback point for nothing.
-        _repairItemBackupRetention(mfst, recent.key.toString(), recent.value as Map, null)
+        _repairItemBackupRetention(mfst, recent.key.toString(), recent.value as Map, [protectedKey])
         mcpLog("info", "rm-native", "Reusing recent backup ${recent.key} for app ${appId} (${reason}); restoring it reverts every edit since ${formatTimestamp(recent.value.timestamp as Long)}")
         return [backupKey: recent.key, baselineReused: true] + new LinkedHashMap(recent.value as Map)
     }
@@ -3402,7 +3406,7 @@ private Map _naDeadButtonRule(Object controller, String event) {
 }
 
 // The Button Controller's own flow: Add Button, choose the number, then its "Create Button Rule"
-// control for that event, which opens the new rule.
+// control for that event, which opens the new rule. Non-private so specs can stand it in.
 Map _naCreateButtonRule(Map args) {
     Long controllerId = args.controllerId.toString().toLong()
     Integer number = args.buttonNumber as Integer
@@ -3423,7 +3427,7 @@ Map _naCreateButtonRule(Map args) {
     List posted = [], rejected = []
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
-        backup = _nfBackup(controllerId, controller, null, 'pre-native-create')
+        backup = _nfBackup(controllerId, controller, null, 'pre-native-create', args.protectedBackupKey?.toString())
         Map context = _nfContext(controllerId, _nfPage(controllerId))
         Map setBut = _naSetBut(context, wanted)
         Map dead = setBut ? null : _naDeadButtonRule(controller, "${number}.${event}".toString())

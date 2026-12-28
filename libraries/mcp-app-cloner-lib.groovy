@@ -118,7 +118,8 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
             row = data.appReplacements.get(sourceId.toString()) as Map
             // The hub adds the copy to the installed top-level app of the parent's type, and adds that parent when there is none.
             List tops = live.findAll { id, app -> app.parentId == null }*.key
-            if (row.parentAppTypeName != null) parentAppId = tops.find { live.get(it).type == row.parentAppTypeName }
+            List parents = row.parentAppTypeName == null ? [] : tops.findAll { live.get(it).type == row.parentAppTypeName }
+            if (row.parentAppTypeName != null) parentAppId = parents ? parents[0] : null
             else if (row.singleInstance == true && tops.any { live.get(it).type == row.appTypeName }) {
                 throw new IllegalArgumentException("The hub holds only one '${row.appTypeName}' app and has it already. ${importing ? 'Export and import' : 'Clone'} its child apps instead. Nothing was created.".toString())
             }
@@ -126,7 +127,8 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
             if (importing && parentAppId == null && row.parentAppTypeNamespace == 'hubitat' && !_parentAppCatalog().types.any { it.name == row.parentAppTypeName }) {
                 _appClonerRefuseNested(row.parentAppTypeName, 'export that app and import its file instead. Nothing was created.')
             }
-            _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
+            // Which of several parents the hub takes is not known, so each must allow it.
+            parents.each { _requireUnprotectedAppMutation(it, "clone or import a child app under") }
             differ = _appClonerKeepDevices(data)
         } catch (Exception failed) { return _appClonerRefused(op, failed) }
         String label = row.appLabel?.toString()
@@ -154,7 +156,8 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
         if (newAppId == null) {
             boolean nothing = after != null && !made
             if (!nothing) result.partial = true
-            result.error = (nothing ? "The hub created no app from this ${importing ? 'file' : 'export'}${broken ? ": ${broken}" : '. Its app type may not be installed here'}" :
+            if (after == null) result.outcomeUnknown = true
+            result.error = (nothing ? "The hub created no app from this ${importing ? 'file' : 'export'}${broken ? ": ${broken}" : ". Its app type${row.appTypeName ? " '" + row.appTypeName + "'" : ''} may not be installed here"}" :
                 (broken ? "The hub did not confirm the ${op} (${broken}), and" : "The ${op} ran, but") +
                 (after == null ? " the hub's app list could not be read to find the new app." : " the new app could not be identified.")).toString()
             result.note = (nothing ? "Nothing was created." : (made ? "Apps created since it started: ${made.keySet().join(', ')}. " : "") +
@@ -447,7 +450,7 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         try { _rmUnfinishedNoted(out, _rmUnfinishedModel(priorCopy.toLong(), [state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false)) }
         catch (Exception unread) {
             mcpLog("warn", "rm-native", "App ${priorCopy}: whether the restored rule is finished could not be read (${unread.message})")
-            out.note = "${out.note} Whether it is finished could not be read: check its health with hub_get_rule.".toString()
+            out.note = "${out.note} Whether it is finished could not be read (${unread.message}): check its health with hub_get_rule.".toString()
         }
     }
     return out
@@ -470,7 +473,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     def parsed
     try { parsed = new groovy.json.JsonSlurper().parseText(snapshot.nativeExport.toString()) } catch (Exception e) {
         mcpLog("warn", "rm-native", "Restore of app ${savedId}: the export in the backup does not parse (${e.message}); restoring by settings replay")
-        return [fallback: "the export in the backup could not be parsed"]
+        return [fallback: "the export in the backup could not be parsed: ${e.message}".toString()]
     }
     // A rule that is still there is not replaced by an unfinished one, the settings replay included; a deleted rule
     // comes back as it was, and the result says so.
@@ -541,16 +544,17 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         String leftOut = _rmRedactedSettings(snapshot).join(', ')
         boolean keep = leftOut && !exists && mismatch.endsWith('broken')
         def dropped = false
-        if (!keep) try {
-            Map removed = toolDeleteNativeApp([appId: newId, force: true, confirm: true]) as Map
+        String notDropped = ''
+        if (!keep) {
+            def removed
+            try { removed = toolDeleteNativeApp([appId: newId, force: true, confirm: true]) } catch (Exception dropExc) { removed = [error: dropExc.message ?: dropExc.toString()] }
             dropped = removed?.success == true
+            if (!dropped) notDropped = " (it could not be deleted: ${removed?.hubMessage ?: removed?.error})"
             if (removed?.backup?.note) leftNotes << removed.backup.note
-        } catch (Exception dropExc) {
-            mcpLog("warn", "rm-native", "Restore of app ${savedId}: deleting the mismatched copy ${newId} threw (${dropExc.message})")
         }
         def failed = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName,
                       error: "The copy made from the backup does not match it: ${mismatch}.${leftOut ? " The backup does not hold the value of ${leftOut}, which can be why." : ''}".toString(),
-                      note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut} (a setting's number is its action's id) with hub_set_rule(operation:'form') from page selectActions or in the Hubitat UI (operation:'update' refuses a broken rule), then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
+                      note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut} (a setting's number is its action's id) with hub_set_rule(operation:'form') from page selectActions or in the Hubitat UI (operation:'update' refuses a broken rule), then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled${notDropped}; delete it with hub_delete_native_app") +
                           (exists ? ", and rule ${savedId} was not changed. Pass preserveRuleId:true to restore by settings replay instead." : ".")).toString()]
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return _rmUnfinishedNoted(failed, dropped ? [] : unfinished)
@@ -592,17 +596,18 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     def reenableFailed = []
     if (liveDisabled) out.leftDisabled = true
     if (!stayDisabled) {
+        List reasons = []
         def failed = (imp.stagedDisabled ?: [newId]).findAll { id ->
-            try { toolSetAppDisabled([appId: id, disabled: false])?.success != true } catch (Exception enableExc) {
-                mcpLog("warn", "rm-native", "Restore of app ${savedId}: re-enabling app ${id} threw (${enableExc.message})")
-                true
-            }
+            def enabled
+            try { enabled = toolSetAppDisabled([appId: id, disabled: false]) } catch (Exception enableExc) { enabled = [error: enableExc.message ?: enableExc.toString()] }
+            if (enabled?.success != true) reasons << "${id}: ${enabled?.error}"
+            enabled?.success != true
         }
         if (failed) {
             reenableFailed = failed
             out.success = false
             out.partial = true
-            out.error = "The backup was restored as app ${newId}, but app(s) ${failed} could not be re-enabled.".toString()
+            out.error = "The backup was restored as app ${newId}, but app(s) ${failed} could not be re-enabled (${reasons.join('; ')}).".toString()
         }
     }
     // A disabled rule cannot be stopped, so the note says to do it later.
@@ -693,11 +698,25 @@ private String _rmSavedParentType(Map snapshot, String kind, String typeName, Li
 
 // A deleted Button Rule comes back through its own Button Controller, the only app that can create one: the controller
 // makes the rule for the same button and event, and the saved state then goes into it as in an in-place restore.
+// Both steps are called from here, not from a closure: they run the app's own code in this thread, and a deeper start
+// overflows its stack on the first call after an update.
+// backupKey: the backup being restored, which the backups taken on the way must not push out of storage.
 private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName, String backupKey) {
+    Map plan = _rmButtonRulePlan(snapshot, savedId)
+    Map made = plan.create ? _naCreateButtonRule(plan.create + [protectedBackupKey: backupKey]) : null
+    Map restored = null
+    if (made?.success == true) {
+        try { restored = _rmRestoreNativeEdit(plan.replayOnto.call(made.appId as Integer), backupKey) }
+        catch (Exception refused) { restored = [error: refused.message ?: refused.toString()] }
+    }
+    return [type: "rm-rule", originalRuleId: savedId, backupFile: fileName] + (made == null ? plan : _rmButtonRuleResult(plan, snapshot, made, restored, savedId, backupKey))
+}
+
+// create: the button rule to make. replayOnto(id): the backup, addressed to that new rule. A refusal has neither.
+private Map _rmButtonRulePlan(Map snapshot, Integer savedId) {
     return { wrapped ->
-        Map out = [success: false, type: "rm-rule", originalRuleId: savedId, backupFile: fileName]
         Map complete = snapshot.containsKey('captureFormat') ? snapshot : _rmLegacyNativeRecovery(snapshot)
-        if (complete == null) return out + [error: "Button Rule ${savedId} no longer exists and this backup does not hold its complete state. Nothing was created.".toString()]
+        if (complete == null) return [success: false, error: "Button Rule ${savedId} no longer exists and this backup does not hold its complete state. Nothing was created.".toString()]
         Map payload = _rmDecodeRuleExport(savedId, complete.nativeExport)
         String oldKey = savedId.toString()
         Map identity = payload.appReplacements.get(oldKey) as Map
@@ -706,39 +725,48 @@ private Map _rmRecreateButtonRule(Map snapshot, Integer savedId, String fileName
         def setting = { String name -> data.appSettings.find { it.name == name }?.value?.toString() }
         String button = setting('ButtontDev1')
         String event = setting('tstate1')
-        if (getAppByAppId(controllerId) == null) return out + [error: "Button Rule ${savedId} belonged to Button Controller ${controllerId}, which no longer exists. Nothing was created.".toString(),
+        if (getAppByAppId(controllerId) == null) return [success: false, error: "Button Rule ${savedId} belonged to Button Controller ${controllerId}, which no longer exists. Nothing was created.".toString(),
             note: "Create a Button Controller and a Button Rule for button ${button} ${event} with hub_set_native_app(operation:'create'), then set its actions with hub_set_rule; hub_get_backup shows them.".toString()]
-        if (!button?.isInteger() || !event) return out + [error: "The backup of Button Rule ${savedId} does not say which button and event it was for. Nothing was created.".toString()]
-        Map made = _naCreateButtonRule([controllerId: controllerId, buttonNumber: button as Integer, event: event])
-        if (made.success != true) return out + [partial: made.partial == true, error: "Button Controller ${controllerId} did not create the rule again: ${made.error}".toString(), note: made.note]
+        if (!button?.isInteger() || !event) return [success: false, error: "The backup of Button Rule ${savedId} does not say which button and event it was for. Nothing was created.".toString()]
+        [create: [controllerId: controllerId, buttonNumber: button as Integer, event: event],
+         ownReferences: _rmOwnIdSettings(data.appSettings, savedId, savedId).keySet().toList(),
+         stopped: data.state.stopped == true,
+         replayOnto: { Integer newId ->
+             Map own = _rmOwnIdSettings(data.appSettings, savedId, newId)
+             data.appSettings.each { row -> if (own.containsKey(row.name)) row.value = own.get(row.name) instanceof List ? groovy.json.JsonOutput.toJson(own.get(row.name)) : own.get(row.name) }
+             payload.appReplacements = [(newId.toString()): identity]
+             payload.appData = [(newId.toString()): data]
+             [:] + complete + [ruleId: newId, appId: newId, nativeExport: groovy.json.JsonOutput.toJson(payload)]
+         }]
+    }.call(null)
+}
+
+private Map _rmButtonRuleResult(Map plan, Map snapshot, Map made, Map restored, Integer savedId, String backupKey) {
+    return { wrapped ->
+        def controllerId = plan.create.controllerId
+        if (restored == null) return [success: false, partial: made.partial == true, error: "Button Controller ${controllerId} did not create the rule again: ${made.error}".toString(), note: made.note]
         Integer newId = made.appId as Integer
-        String newKey = newId.toString()
-        Map own = [:], restored
-        try {
-            own = _rmOwnIdSettings(data.appSettings, savedId, newId)
-            data.appSettings.each { row -> if (own.containsKey(row.name)) row.value = own.get(row.name) instanceof List ? groovy.json.JsonOutput.toJson(own.get(row.name)) : own.get(row.name) }
-            payload.appReplacements = [(newKey): identity]
-            payload.appData = [(newKey): data]
-            restored = _rmRestoreNativeEdit([:] + complete + [ruleId: newId, appId: newId, nativeExport: groovy.json.JsonOutput.toJson(payload)], backupKey)
-        } catch (Exception refused) { restored = [error: refused.message ?: refused.toString()] }
         if (restored.success != true) {
             mcpLog("error", "rm-native", "Restore of Button Rule ${savedId}: its state could not be put into the new rule ${newId} (${restored.error})")
-            boolean dropped = false
-            try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
-                mcpLog("warn", "rm-native", "Restore of Button Rule ${savedId}: deleting the unfinished rule ${newId} failed (${dropExc.message})")
-            }
-            Map failed = out + [error: "Button Rule ${savedId} could not be restored: ${restored.error}".toString(),
-                note: (dropped ? "The rule created for it was deleted again, so nothing was left behind." : "The rule created for it, ${newId}, is still there: delete it with hub_delete_native_app before retrying.").toString()]
+            String left = null
+            // No backup of the unfinished rule: in full storage it would push out an older one.
+            try {
+                _rmForceDeleteApp(newId)
+                if (getAppByAppId(newId as Long) != null) left = "the hub accepted the delete, but the rule still exists"
+            } catch (Exception dropExc) { left = dropExc.message ?: dropExc.toString() }
+            Map failed = [success: false, error: "Button Rule ${savedId} could not be restored: ${restored.error}".toString(),
+                note: (left ? "The rule created for it, ${newId}, is still there (${left}): delete it with hub_delete_native_app before retrying." : "The rule created for it was deleted again, so nothing was left behind.").toString()]
             if (restored.missingDeviceIds) failed.missingDeviceIds = restored.missingDeviceIds
-            if (!dropped) failed.putAll([partial: true, ruleId: newId])
+            if (left) failed.putAll([partial: true, ruleId: newId])
             return failed
         }
         boolean stayDisabled = snapshot.configJson?.app?.disabled == true
-        _rmRecordNativeRestore(backupKey, newId, stayDisabled, data.state.stopped == true)
-        out.putAll(restored.findAll { key, value -> !(key in ['backup', 'originalRuleId']) })
+        _rmRecordNativeRestore(backupKey, newId, stayDisabled, plan.stopped)
+        // The recovery point holds the new rule while it was empty.
+        Map out = restored.findAll { key, value -> !(key in ['backup', 'originalRuleId']) }
         out.putAll([recreated: true, controllerId: controllerId,
             note: "Rule was deleted; Button Controller ${controllerId} created it again as ${newId}, and its saved state was put back. Update anything that referenced rule ${savedId}.${restored.note ? ' ' + restored.note : ''}".toString()])
-        _rmReportOwnId(out, [settings: own.keySet().toList()], savedId)
+        _rmReportOwnId(out, [settings: plan.ownReferences], savedId)
         if (stayDisabled) {
             def disabled
             try { disabled = toolSetAppDisabled([appId: newId, disabled: true]) } catch (Exception failure) { disabled = [error: failure.message] }
@@ -873,16 +901,15 @@ private void _rmReportPasswords(Map out, Map snapshot, Integer appId, Closure re
     List names = _rmRedactedSettings(snapshot)
     if (!names) return
     List rows = null
+    String why = "the read returned no settings list"
     try {
         def read = readRows != null ? readRows.call() : _rmFetchStatusJson(appId)?.appSettings
         if (read instanceof List) rows = read
-        else mcpLog("warn", "rm-native", "Restore of app ${appId}: its settings read returned no settings list, so the kept passwords could not be confirmed")
-    } catch (Exception unreadable) {
-        mcpLog("warn", "rm-native", "Restore of app ${appId}: its settings could not be read to confirm the kept passwords (${unreadable.message})")
-    }
+    } catch (Exception unreadable) { why = unreadable.message ?: unreadable.toString() }
     if (rows == null) {
+        mcpLog("warn", "rm-native", "Restore of app ${appId}: its settings could not be read to confirm the kept passwords (${why})")
         out.passwordsUnverified = names
-        out.note = "${out.note ?: ''} Password settings ${names.join(', ')} are not stored in backups, and the app's settings could not be read to confirm them; check them in the app's native page.".toString().trim()
+        out.note = "${out.note ?: ''} Password settings ${names.join(', ')} are not stored in backups, and the app's settings could not be read to confirm them (${why}); check them in the app's native page.".toString().trim()
         return
     }
     List kept = names.findAll { name -> rows.any { it instanceof Map && it.name?.toString() == name && it.value != null && it.value.toString() != '' } }
@@ -1165,6 +1192,11 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
     return { wrapped ->
         def fileName = entry.fileName
         Map snapshot = preparedSnapshot != null ? preparedSnapshot : _rmReadBackupSnapshot(entry)
+        // The hub's own type name decides; appType alone, or neither, comes from older backups.
+        String savedTypeName = snapshot?.appTypeName?.toString() ?: snapshot?.configJson?.app?.appType?.name?.toString()
+        String savedAppType = savedTypeName ? _rmSavedKind(snapshot.configJson?.app?.appType?.namespace, savedTypeName) : (snapshot?.appType ?: "rule_machine").toString()
+        // The hub copies no Button Rule on its own, so one that still exists keeps its id.
+        if (savedAppType == 'button_rule') preserveRuleId = true
         // Without an exact copy there is no new id to restore under, and a settings replay would report success without the state.
         if (!snapshot.containsKey('captureFormat') && (preserveRuleId || !snapshot.nativeExport)) {
             Map adapted = _rmLegacyNativeRecovery(snapshot)
@@ -1183,9 +1215,6 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         def savedSettings = (snapshot?.configJson?.settings ?: [:]) as Map
         def savedLabel = snapshot?.appLabel
 
-        // The hub's own type name decides; appType alone, or neither, comes from older backups.
-        String savedTypeName = snapshot?.appTypeName?.toString() ?: snapshot?.configJson?.app?.appType?.name?.toString()
-        String savedAppType = savedTypeName ? _rmSavedKind(snapshot.configJson?.app?.appType?.namespace, savedTypeName) : (snapshot?.appType ?: "rule_machine").toString()
         if (savedAppType == "visual_rule") {
             // Visual Rules don't speak the classic createchild + settings-replay protocol below
             // (incl. the configure/json exists-probe, which Vue children may not serve); their
@@ -1234,12 +1263,12 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 String detail = liveApps == null ? "the app inventory could not confirm its absence" : "it is still present in the app inventory"
                 mcpLog("warn", "rm-native", "Restore target ${savedId} could not be inspected (${e.message}); ${detail}")
                 return [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId,
-                        error: "Cannot restore rule ${savedId}: its configuration could not be read and ${detail}.",
+                        error: "Cannot restore rule ${savedId}: its configuration could not be read (${e.message}) and ${detail}.".toString(),
                         note: "No replacement was created and no settings were changed. Inspect hub_list_apps and hub_get_app_config(appId=${savedId}), then retry when the rule is readable or its deletion is confirmed."]
             }
             exists = false
         }
-        if (!exists && !savedTypeName && savedAppType != "rule_machine") throw new IllegalArgumentException("This backup of app ${savedId} does not say what type of app it was, so it cannot be restored".toString())
+        if (!exists && !savedTypeName && !(savedAppType in ["rule_machine", "button_rule"])) throw new IllegalArgumentException("This backup of app ${savedId} does not say what type of app it was, so it cannot be restored".toString())
         List unreadable = []
         String parentType = exists || savedAppType == 'button_rule' ? null : _rmSavedParentType(snapshot, savedAppType, savedTypeName, unreadable)
         if (parentType == null && unreadable) {
@@ -1260,7 +1289,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
         if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
-        if (!exists && savedAppType == 'button_rule') return _rmRecreateButtonRule(snapshot, savedId, fileName?.toString(), backupKey)
+        // The caller recreates it (_rmRecreateButtonRule).
+        if (!exists && savedAppType == 'button_rule') return [recreateButtonRule: savedId]
         // A deleted rule gets a new id either way, so it comes back through the exact copy when the backup has one.
         if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
             if (savedAppType != "rule_machine") {

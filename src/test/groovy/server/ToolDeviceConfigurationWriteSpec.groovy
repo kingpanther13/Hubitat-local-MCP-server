@@ -208,7 +208,6 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         then: 'both fields already read back as requested, yet neither is reported as changed'
         posts.size() == 1
         result.success == false
-        result.isError == true
         result.changes.empty
         result.errors*.property == ['label', 'notes']
         result.errors.every { it.error.contains(message) }
@@ -771,7 +770,6 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.changes.empty
         result.errors*.property == [property]
         result.errors[0].error.contains("${property} reads back as")
@@ -1432,6 +1430,44 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         posts.find { it.path == '/device/update' }.body.notes == 'http://u:NEWPW7@h.invalid/'
         model.device.notes == 'http://u:NEWPW7@h.invalid/'
         !JsonOutput.toJson(result).contains('PW7')
+    }
+
+    def 'a note whose URL parameters are no credentials (led_pin, key) saves and echoes as stored'() {
+        given:
+        def model = fixture()
+        model.device.notes = 'plain'
+        registerFixture(model, true)
+        stubPosts { path, body -> if (path == '/device/update') model.device.notes = body.notes; null }
+        String notes = 'ESP relay: http://esp.local/set?led_pin=13&key=brightness&sort=asc'
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: notes]])
+
+        then:
+        result.success == true
+        result.changes == [[property: 'notes', oldValue: 'plain', newValue: notes]]
+    }
+
+    def 'a credential-named toggle preference echoes as stored beside a masked text PIN'() {
+        given:
+        def model = fixture()
+        model.settings.addAll([[name: 'usePassword', type: 'bool', value: 'false', required: false],
+                               [name: 'lockPin', type: 'text', value: '1111', required: false]])
+        registerFixture(model, true)
+        stubPosts { path, body ->
+            body.preferences.each { pref -> model.settings.find { it.name == pref.name }.value = pref.value.toString() }
+            null
+        }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', preferences: [
+            usePassword: [type: 'bool', value: true], lockPin: [type: 'text', value: '4321']]])
+
+        then:
+        result.success == true
+        result.changes.collectEntries { [(it.property.toString()): it.newValue.value.toString()] } ==
+            ['preference.usePassword': 'true', 'preference.lockPin': '***redacted (password)***']
+        !JsonOutput.toJson(result).contains('4321')
     }
 
     def 'a change whose access token is masked by Hide access tokens says so (#hide)'() {

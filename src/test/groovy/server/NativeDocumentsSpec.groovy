@@ -361,6 +361,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         pages.size() > 1
         pages.every { it.health != null && script._toolResultEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 1024 }
         pages.collectMany { it.localVariables*.name } == (1..12).collect { n -> String.format('big%02d', n) }
+        pages.every { page -> page.health.ruleFormat == 'rm' && page.localVariables.every { it.value == pad * 10000 } }
         and: 'escaped once more, as the cloud relay carries it, every page stays under the relay limit too'
         pages.every { page ->
             String sent = groovy.json.JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(page)]]]))
@@ -1094,6 +1095,20 @@ class NativeDocumentsSpec extends ToolSpecBase {
 
         where:
         brokenEditor << [false, true]
+    }
+
+    def 'an update of a disabled rule is refused before its health read, its backup and any write'() {
+        given:
+        def backups = backupsOn()
+        script.metaClass.getAppByAppId = { Long id -> [id: 42L, parentAppId: 28L, disabled: true, installed: true, appType: [namespace: 'hubitat', name: 'Rule-5.1']] }
+        when:
+        script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange()]])
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'Enable the native rule before editing its document'
+        labelCalls.isEmpty()
+        backups.isEmpty()
+        events.empty
     }
 
     def 'a rule that is already broken is refused before its backup and any change, naming each broken row by kind and native id'() {

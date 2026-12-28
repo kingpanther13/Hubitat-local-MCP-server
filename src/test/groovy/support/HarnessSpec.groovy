@@ -194,9 +194,9 @@ abstract class HarnessSpec extends Specification {
         synchronized (COMPILE_LOCK) {
             if (SHARED_SCRIPT == null) {
                 compileSharedScript()
-            } else {
-                rebindApi(appExecutor)
             }
+            // The first spec too: sandbox.run() leaves HubitatCI's readers in front of the mock.
+            rebindApi(appExecutor)
         }
         script = SHARED_SCRIPT
     }
@@ -210,9 +210,8 @@ abstract class HarnessSpec extends Specification {
             // initializer for API_FIELD will throw at class-load time
             // (which surfaces clearly). But if the field exists with a
             // different shape (final modifier, incompatible type, etc.),
-            // .set() fails here — and that happens AFTER the first spec
-            // has run successfully, so a maintainer needs a hint to look
-            // at HarnessSpec rather than their own spec.
+            // .set() fails here, in a spec's setupSpec, so a maintainer
+            // needs a hint to look at HarnessSpec rather than their own spec.
             throw new IllegalStateException(
                 "Failed to rebind AppExecutor on cached SHARED_SCRIPT for " +
                 "${this.class.simpleName}. An eighty20results upgrade may have " +
@@ -268,6 +267,11 @@ abstract class HarnessSpec extends Specification {
             def ov = PAUSE_EXECUTION_OVERRIDE.get()
             if (ov != null) ov.call(args[0] as Long)
         }
+        // HubitatCI's own dynamicPage returns null, so the app's page methods run against these.
+        def pages = new PageDsl()
+        mock.dynamicPage(_, _) >> { args -> pages.dynamicPage(args[0] as Map, args[1] as Closure) }
+        mock.section(*_) >> { args -> pages.section(args as List) }
+        mock.input(*_) >> { args -> pages.input(args as List) }
         // Attached HERE with the other permanent stubs: one added from a later setupSpec does
         // not reliably take, and runIn is an AppExecutor method, so a script.metaClass override
         // never intercepts it.
