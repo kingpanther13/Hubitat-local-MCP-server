@@ -3458,6 +3458,12 @@ class TestRunner:
                 rows = one["zwaveData"].get("nodes")
                 assert isinstance(rows, list) and len(rows) == 1 and str(rows[0].get("nodeId")) == first_id, \
                     f"nodeId={first_id} should leave exactly that node's row: {str(rows)[:300]}"
+        # A node the hub does not list gets nodeError, which names an off radio or a Z-Wave JS still starting.
+        if isinstance(zw_data, dict) and isinstance(zw_data.get("nodes"), list) and "232" not in {str(n.get("nodeId")) for n in listed}:
+            why = "turned off" if zw_data.get("enabled") is False else \
+                "still starting" if zw_data.get("zwaveJS") is True and zw_data.get("zwaveJSReady") is False else "is not on this hub"
+            absent = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": "232"})
+            assert why in str(absent.get("nodeError")), f"an unlisted node's nodeError should say {why!r}: {absent.get('nodeError')}"
         # cursor "" starts the paged read: pageTotals carries the full node count, nextCursor only past one page.
         if isinstance(nodes, list):
             paged = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "cursor": ""})
@@ -3517,6 +3523,16 @@ class TestRunner:
         stopped = self.client.call_tool("hub_call_matter", {"action": "thread_stop_discovery"})
         assert isinstance(stopped, dict) and stopped.get("success") is True and stopped.get("running") is False, \
             f"stop_discovery did not report a stopped discovery: {str(stopped)[:300]}"
+        assert "response" not in stopped, f"the hub's answer should come once, not again under response: {sorted(stopped)}"
+        # includeLogs keeps the Matter details; a log too large to fit keeps its newest lines, flagged as cut.
+        logged = self.client.call_tool("hub_get_radio_details", {"radio": "matter", "includeLogs": True})
+        assert isinstance(logged, dict) and "matterLogs" in logged, f"includeLogs returned no matterLogs: {sorted(logged)}"
+        if source == "hub_api":
+            assert isinstance(logged.get("matterData"), dict), f"includeLogs dropped matterData: {sorted(logged)}"
+        logs = logged["matterLogs"]
+        if isinstance(logs, dict) and logs.get("truncated"):
+            assert isinstance(logs.get("text"), str) and logs.get("totalChars", 0) > len(logs["text"]), \
+                f"a cut log should be shorter than totalChars: {str(logs)[:300]}"
 
     def _client_source(self) -> str | None:
         """The transport the hub saw this suite's requests arrive over: 'cloud' or 'local'."""
@@ -3749,7 +3765,7 @@ class TestRunner:
         # The Z-Wave writes refuse bad shapes before anything reaches the radio.
         # No confirm on the stack switch and cc_command: if their shape check regressed, the confirm
         # gate still refuses. local_backup_keys has no confirm gate; its key check alone refuses it.
-        self._expect_tool_refusal("hub_set_zwave", {"zwaveJs": True, "longRangeChannel": 255}, "send it on its own call")
+        self._expect_tool_refusal("hub_set_zwave", {"zwaveJs": True, "enabled": True}, "send it on its own call")
         self._expect_tool_refusal("hub_call_zwave", {"action": "cc_command", "nodeId": "abc",
                                                      "cc": {"commandClass": 37, "methodName": "get"}},
                                   "decimal Z-Wave node number")
@@ -3786,6 +3802,17 @@ class TestRunner:
             expected_channels = ("unavailable",) if zb_channel == 0 else (zb_channel, "unavailable")
             assert info.get("zigbeeChannel") in expected_channels, \
                 f"hub_get_info must report the same Zigbee channel as the radio details ({zb_channel}): {info.get('zigbeeChannel')}"
+        # pairing_status only reads the join state; pairing_start counts only a hub that then reads joining.
+        status = self.client.call_tool("hub_call_zigbee", {"action": "pairing_status"})
+        assert status.get("success") is True and isinstance(status.get("joining"), bool) and "response" not in status, \
+            f"pairing_status should return the hub's join state once: {str(status)[:300]}"
+        try:
+            started = self.client.call_tool("hub_call_zigbee", {"action": "pairing_start"})
+            assert started.get("joining") is True and "response" not in started, f"pairing_start succeeded without joining: {str(started)[:300]}"
+        except McpToolError as exc:
+            assert "Zigbee is disabled" in str(exc) or "did not start pairing" in str(exc), f"pairing_start failed: {exc}"
+        finally:
+            self.client.call_tool("hub_call_zigbee", {"action": "pairing_stop"})
 
     @test("diagnostics")
     def test_call_zwave_repair_start_then_cancel(self) -> None:

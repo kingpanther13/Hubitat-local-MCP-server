@@ -2571,7 +2571,7 @@ These operations are too destructive for automated testing. Test manually with e
 | Flat core tools on `tools/list` | 13 |
 | Gateways on `tools/list` | 23 |
 | Total visible on `tools/list` | 36 |
-| Total distinct tools in codebase | 109 |
+| Total distinct tools in codebase | 108 |
 
 These counts include the legacy custom rule engine's ten tools and `hub_manage_custom_rules`, which are hidden by default. With Developer Mode on, `hub_update_package` joins the flat core tools, so a Developer Mode hub lists one more.
 

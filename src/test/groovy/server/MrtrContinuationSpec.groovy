@@ -3982,9 +3982,9 @@ class MrtrContinuationSpec extends ToolSpecBase {
             !script._mrtrBackgroundWrite(it, [confirm: true])
         }
 
-        and: 'Zigbee pairing, which holds its request until the hub answers'
+        and: 'Zigbee pairing_start, which holds its request until the hub answers; the status read and the stop answer at once'
         script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_start'])
-        script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_status'])
+        !script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_status'])
         !script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_stop'])
     }
 

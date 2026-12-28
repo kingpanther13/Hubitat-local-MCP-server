@@ -891,19 +891,6 @@ class RadioGatewaySpec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub/zwaveDetails/json' }
     }
 
-    def "a Z-Wave long-range channel change whose current settings are not an object is refused without an update"() {
-        given:
-        hubGet.register('/hub/zwaveDetails/json') { p -> 'Z-Wave is starting' }
-
-        when:
-        def r = script.toolSetZwave([longRangeChannel: 0])
-
-        then:
-        r.success == false
-        r.error == 'Could not read the current Z-Wave settings to keep them; nothing was sent.'
-        hubGet.calls*.path == ['/hub/zwaveDetails/json']
-    }
-
     def "a hub fault on a destructive reset returns success:false (no fabricated 'unpaired')"() {
         given:
         enableWrite()
@@ -951,6 +938,8 @@ class RadioGatewaySpec extends ToolSpecBase {
         posted.path == '/hub/zwave/securityKeys'
         new JsonSlurper().parseText(posted.body) == [accept: true, S2Authenticated: true]
         res.success == true
+        // The granted keys show on the node itself, not in the join discovery.
+        res.note == "Check the keys the device was granted in the node's `security` in hub_get_radio_details(radio='zwave') zwaveData.nodes."
     }
 
     def "hub_call_zwave node_replace POSTs JSON to /hub2/zwave/nodeReplace"() {
@@ -969,30 +958,6 @@ class RadioGatewaySpec extends ToolSpecBase {
         posted.body.contains('zwaveNodeId')
         posted.body.contains('9')
         res.success == true
-    }
-
-    // The SmartStart page counts only status "success" as saved.
-    def "hub_call_zwave smartstart_delete POSTs nodeDSK and succeeds only on status success: #label"() {
-        given:
-        def posted = [:]
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean retry = false ->
-            posted.path = path; posted.body = new JsonSlurper().parseText(body); reply
-        }
-
-        when:
-        def res = script.toolCallZwave([action: 'smartstart_delete', nodeDsk: 'ABCD-1234'])
-
-        then:
-        posted == [path: '/mobileapi/zwave/smartstart/delete', body: [nodeDSK: 'ABCD-1234']]
-        res.success == ok
-        ok ? res.message == 'SmartStart entry deleted.' : res.error.startsWith('The hub did not save the SmartStart change')
-
-        where:
-        label         | reply                                   | ok
-        'success'     | [status: 'success']                     | true
-        'failed'      | [status: 'failed', message: 'unknown']  | false
-        'success:true'| [success: true]                         | false
-        'no answer'   | null                                    | false
     }
 
     def "hub_call_destructive_ops device_firmware_start POSTs fileName to the firmware endpoint"() {
@@ -1208,6 +1173,39 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         r instanceof Map          // the base read came back, did not throw
         r.matterLogs?.error       // the failed include is visible, not thrown
+    }
+
+    // The log is the optional extra: a log too large for one response keeps its newest lines, measured as the guard measures.
+    @spock.lang.Unroll
+    def "includeLogs with radio matter keeps the details and #label"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3', name: 'Plug']]]) }
+        // ANSI colour codes, as the chip-tool log carries them, escape to six bytes each.
+        String log = (1..lines).collect { "\u001b[0;32m[${it}] CHIP:DMG: line ${it} of the chip-tool log\u001b[0m" }.join('\n')
+        hubGet.register('/hub/matterLogs/json') { p -> JsonOutput.toJson([text: log]) }
+
+        when:
+        def r = script.toolGetRadioDetails([radio: 'matter', includeLogs: true])
+
+        then:
+        r.matterData.devices*.nodeId == ['3']
+        script._toolResultEnvelopeBytes(r) <= script._responseSizeLimitBytes()
+        (r.matterLogs.truncated == true) == cut
+        if (cut) {
+            assert r.matterLogs.totalChars == log.length()
+            assert log.endsWith(r.matterLogs.text)
+            assert r.matterLogs.text.length() > 10000
+            assert r.matterLogs.text.startsWith('\u001b[0;32m[')   // a whole line
+            assert r.matterLogs.note.contains('newest lines')
+        } else {
+            assert r.matterLogs.text == log
+        }
+
+        where:
+        label                             | lines | cut
+        'returns a small log whole'       | 10    | false
+        'cuts a large log to its newest lines' | 4000  | true
     }
 
 
@@ -1429,7 +1427,6 @@ class RadioGatewaySpec extends ToolSpecBase {
         given:
         settingsMap.selectedDevices = [new TestDevice(id: 42)]
         hubGet.register('/device/fullJson/42') { JsonOutput.toJson([device: [id: 42]]) }
-        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, region: 'US', secureJoin: 1, longRangeChannel: 2]) }
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channels: [20], powerLevels: [8]]) }
         hubGet.register(path) { p -> reply }
 
@@ -1446,7 +1443,6 @@ class RadioGatewaySpec extends ToolSpecBase {
         where:
         label                       | method          | args                                          | path                                   | reply                                      | action          | radio    | reason
         'hub_set_zwave enable'      | 'toolSetZwave'  | [enabled: true]                               | '/hub/zwave/enable/true'               | '{"success":false,"message":"radio busy"}' | 'enable'        | 'zwave'  | 'radio busy'
-        'hub_set_zwave config'      | 'toolSetZwave'  | [longRangeChannel: 0]                         | '/hub/zwaveDetails/update'             | '{"success":false}'                        | 'config update' | 'zwave'  | 'no reason given'
         'hub_set_zigbee enable'     | 'toolSetZigbee' | [enabled: true]                               | '/hub/zigbee/enable/true'              | '{"success":false,"message":"radio busy"}' | 'enable'        | 'zigbee' | 'radio busy'
         'hub_set_zigbee pingDevice' | 'toolSetZigbee' | [pingDevice: [deviceId: '42', enabled: true]] | '/hub/zigbee/updatePingDevice/42/true' | '{"success":false,"message":"radio busy"}' | 'pingDevice'    | 'zigbee' | 'radio busy'
         'hub_set_zigbee settings'   | 'toolSetZigbee' | [rebuildOnReboot: true, pingInactive: true]   | '/hub/zigbee/updateSettings'           | '{"success":false}'                        | 'settings'      | 'zigbee' | 'no reason given'
@@ -1458,7 +1454,6 @@ class RadioGatewaySpec extends ToolSpecBase {
         settingsMap.selectedDevices = [new TestDevice(id: 42)]
         hubGet.register('/device/fullJson/42') { JsonOutput.toJson([device: [id: 42]]) }
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channels: [20], powerLevels: [8], rebuildNetworkOnReboot: false, inactiveDevicePingEnabled: true]) }
-        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, region: 'US', secureJoin: 1, longRangeChannel: 2]) }
         hubGet.register(path) { p -> throw new RuntimeException('Read timed out') }
 
         when:
@@ -1472,25 +1467,10 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         where:
         label                    | method          | args                         | path                                | what                          | radio
-        'hub_set_zwave config'   | 'toolSetZwave'  | [longRangeChannel: 0]        | '/hub/zwaveDetails/update'          | 'Z-Wave config update'        | 'zwave'
         'hub_set_zigbee channel' | 'toolSetZigbee' | [channel: 20, powerLevel: 8] | '/hub/zigbee/updateChannelAndPower' | 'Zigbee channel/power update' | 'zigbee'
         'hub_set_zigbee enable'  | 'toolSetZigbee' | [enabled: true]              | '/hub/zigbee/enable/true'           | 'Zigbee enable'               | 'zigbee'
         'hub_set_zigbee pingDevice' | 'toolSetZigbee' | [pingDevice: [deviceId: '42', enabled: true]] | '/hub/zigbee/updatePingDevice/42/true' | 'Zigbee ping-device update' | 'zigbee'
         'hub_set_zigbee settings' | 'toolSetZigbee' | [rebuildOnReboot: true]     | '/hub/zigbee/updateSettings'        | 'Zigbee settings update'      | 'zigbee'
-    }
-
-    def "hub_set_zwave config sends nothing when the current settings cannot be read"() {
-        given:
-        hubGet.register('/hub/zwaveDetails/json') { p -> throw new FakeHttpException(500) }
-
-        when:
-        def r = script.toolSetZwave([longRangeChannel: 0])
-
-        then:
-        r.success == false
-        r.error == 'Could not read the current Z-Wave settings to keep them; nothing was sent.'
-        r.note == "Read hub_get_radio_details(radio='zwave'), then retry."
-        hubGet.calls*.path == ['/hub/zwaveDetails/json']
     }
 
     def "_radioTimedOut finds a timeout cause whose message is null"() {
@@ -1724,13 +1704,13 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.inactiveDevicePingEnabled == true   // preserved from current state
     }
 
-    def "hub_set_zigbee settings 404 (no Zigbee radio) names an absent radio, not a credential problem"() {
+    // The hub's own status is returned as it is, a 404 too: the tool does not guess what it means.
+    @spock.lang.Unroll
+    def "hub_set_zigbee settings fault returns the hub's HTTP #status"() {
         given:
-        // Current state reads fine; the updateSettings write 404s -- on the e2e hub that means
-        // the Zigbee radio is absent/disabled, NOT a Hub Security credential failure.
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([rebuildNetworkOnReboot: false, inactiveDevicePingEnabled: false]) }
         hubGet.register('/hub/zigbee/updateSettings?rebuildNetworkOnReboot=true&inactiveDevicePingEnabled=false') { p ->
-            throw new FakeHttpException(404)
+            throw new FakeHttpException(status)
         }
 
         when:
@@ -1738,29 +1718,11 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         then:
         r.success == false
-        // (a) the mock's composed path?query key pins EXACTLY the zigbee updateSettings
-        // request with both query flags (production sends the bare path + a query map)
-        hubGet.calls*.key.contains('/hub/zigbee/updateSettings?rebuildNetworkOnReboot=true&inactiveDevicePingEnabled=false')
-        // (b) the note names an absent Zigbee radio and does NOT mislead toward credentials
-        r.note?.contains('Zigbee radio')
-        r.note?.toLowerCase()?.contains('absent')
-        !r.note?.toLowerCase()?.contains('credential')
-    }
-
-    def "hub_set_zigbee settings non-404 fault names the radio state and the HTTP status"() {
-        given:
-        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([rebuildNetworkOnReboot: false, inactiveDevicePingEnabled: false]) }
-        hubGet.register('/hub/zigbee/updateSettings?rebuildNetworkOnReboot=true&inactiveDevicePingEnabled=false') { p ->
-            throw new FakeHttpException(403)
-        }
-
-        when:
-        def r = script.toolSetZigbee([rebuildOnReboot: true])
-
-        then: 'firmware 2.5.0+ sends no Hub Security credentials, so the note no longer points at them'
-        r.success == false
-        r.error == 'Zigbee settings update failed: HTTP 403'
+        r.error == "Zigbee settings update failed: HTTP ${status}".toString()
         r.note == "Check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee'))."
+
+        where:
+        status << [403, 404]
     }
 
     def "hub_set_zigbee pingDevice toggles per-device keep-alive ping"() {
@@ -1776,19 +1738,6 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.success == true
         r.pingDevice.deviceId == '42'
         r.pingDevice.enabled == true
-    }
-
-    def "hub_set_zwave long-range-only config does not NPE when region is absent"() {
-        given:
-        Map details = [enabled: true, secureJoin: 0]   // no region key
-        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson(details) }
-        hubGet.register('/hub/zwaveDetails/update?enabled=true&secureJoin=0&longRangeChannel=1') { p -> details.longRangeChannel = 1; 'ok' }
-
-        when:
-        def r = script.toolSetZwave([longRangeChannel: 1])
-
-        then:
-        r.success == true   // null region param filtered out, no NullPointerException
     }
 
     def "hub_set_zigbee with no operation specified is rejected"() {
@@ -2134,7 +2083,8 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.borderRouters == []
         r.discovery.running == true
         r.note.contains("action='thread_network_join'")
-        r.response.running == false
+        r.running == false
+        !r.containsKey('response')   // the hub's answer comes once
     }
 
     def "hub_call_matter thread_stop_discovery GETs the stop route and returns running"() {
@@ -2149,6 +2099,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         hubGet.calls*.key == ['/hub/thread/borderRouters/stop']
         r.success == true
         r.running == false
+        !r.containsKey('response')
     }
 
     def "hub_call_matter thread_ reports a thrown hub fault as success:false: #label"() {
@@ -2287,22 +2238,52 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.response == [success: false]
     }
 
-    def "hub_call_matter unpair GETs /hub/matter/unpair with deviceId and asks the caller to verify"() {
+    // The route's deviceId takes the Matter node id; the hub answers an empty 200, so the list read after decides.
+    def "hub_call_matter unpair sends the device's Matter nodeId and succeeds once the hub no longer lists it"() {
         given:
         enableWrite()
         settingsMap.selectedDevices = [new TestDevice(id: 42)]
-        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3', name: 'Plug']]]) }
-        hubGet.register('/hub/matter/unpair?deviceId=42') { p -> '' }
+        List devices = [[id: 42, nodeId: '3', name: 'Plug']]
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: devices]) }
+        hubGet.register('/hub/matter/unpair?deviceId=3') { p -> devices.clear(); '' }
 
         when:
         def r = script.toolCallMatter([action: 'unpair', deviceId: 42, confirm: true])
 
         then:
-        hubGet.calls*.key == ['/hub/matterDetails/json', '/hub/matter/unpair?deviceId=42']
+        hubGet.calls*.key == ['/hub/matterDetails/json', '/hub/matter/unpair?deviceId=3', '/hub/matterDetails/json']
         r.success == true
         r.deviceId == '42'
-        r.message == 'Matter unpair requested.'
-        r.note.contains('matterData.devices')
+        r.nodeId == '3'
+        r.message == 'Matter node 3 unpaired: the hub no longer lists it.'
+        r.note == 'The Hubitat device 42 stays behind; remove it with hub_delete_device.'
+    }
+
+    @spock.lang.Unroll
+    def "hub_call_matter unpair is success:false when the list read after the unpair #label"() {
+        given:
+        enableWrite()
+        settingsMap.selectedDevices = [new TestDevice(id: 42)]
+        int reads = 0
+        hubGet.register('/hub/matterDetails/json') { p ->
+            ++reads == 1 ? JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3', name: 'Plug']]]) : after
+        }
+        hubGet.register('/hub/matter/unpair?deviceId=3') { p -> '' }
+
+        when:
+        def r = script.toolCallMatter([action: 'unpair', deviceId: '42', confirm: true])
+
+        then:
+        r.success == false
+        r.nodeId == '3'
+        r.error.startsWith(err)
+        (r.outcome == 'unknown') == unknown
+        r.note.contains("hub_get_radio_details(radio='matter')")
+
+        where:
+        label                 | after                                                                   | unknown | err
+        'still lists the node' | JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3']]])  | false   | 'The hub answered, but node 3 is still listed in its Matter devices.'
+        'cannot be read'      | '<html>Login</html>'                                                    | true    | "The hub answered, but its Matter device list could not be read back"
     }
 
     def "hub_call_matter unpair refuses before the unpair when the hub's Matter list rules it out: #label"() {
@@ -2322,6 +2303,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         where:
         label                 | details                                                              | fragment
         'node id, not id'     | JsonOutput.toJson([enabled: true, devices: [[id: 9, nodeId: '42']]]) | 'Device 42 is not a Matter device on this hub; nothing was unpaired.'
+        'listed with no node' | JsonOutput.toJson([enabled: true, devices: [[id: 42]]])              | 'Device 42 is not a Matter device on this hub; nothing was unpaired.'
         'no Matter devices'   | JsonOutput.toJson([enabled: true, devices: []])                      | 'Device 42 is not a Matter device on this hub; nothing was unpaired.'
         'list unreadable'     | '<html>Login</html>'                                                 | "The hub's Matter device list could not be read; nothing was unpaired."
         'list read HTTP 500'  | new FakeHttpException(500)                                           | "The hub's Matter device list could not be read; nothing was unpaired."
@@ -2330,18 +2312,19 @@ class RadioGatewaySpec extends ToolSpecBase {
     }
 
     // The hub answers an unpair with an empty 200; a JSON refusal or a page is not that answer.
+    @spock.lang.Unroll
     def "hub_call_matter unpair the hub refuses after the list check is success:false: #label"() {
         given:
         enableWrite()
         settingsMap.selectedDevices = [new TestDevice(id: 42)]
         hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3', name: 'Plug']]]) }
-        hubGet.register('/hub/matter/unpair?deviceId=42') { p -> reply }
+        hubGet.register('/hub/matter/unpair?deviceId=3') { p -> reply }
 
         when:
         def r = script.toolCallMatter([action: 'unpair', deviceId: '42', confirm: true])
 
         then:
-        hubGet.calls*.key == ['/hub/matterDetails/json', '/hub/matter/unpair?deviceId=42']
+        hubGet.calls*.key == ['/hub/matterDetails/json', '/hub/matter/unpair?deviceId=3']
         r.success == false
         r.deviceId == '42'
         r.error == error
@@ -2659,6 +2642,39 @@ class RadioGatewaySpec extends ToolSpecBase {
         return posts
     }
 
+    // node_remove removes only a failed node, so the node list read right after it (as the hub's page does) decides.
+    @spock.lang.Unroll
+    def "hub_call_zwave node_remove reads the node list back: #label"() {
+        given:
+        enableWrite()
+        int reads = 0
+        hubGet.register('/hub/zwaveDetails/json') { p ->
+            if (++reads == 1) return JsonOutput.toJson([zwaveJS: false, nodes: [[nodeId: 5], [nodeId: 7]]])
+            after
+        }
+        script.metaClass.hubInternalPostForm = { String path, Map body, int t = 420, boolean retry = false -> [data: reply] }
+
+        when:
+        def r = script.toolCallZwave([action: 'node_remove', nodeId: '5', confirm: true])
+
+        then:
+        r.success == ok
+        err == null ? r.error == null : r.error.startsWith(err)
+        (r.outcome == 'unknown') == unknown
+        reads == (label == 'a refusal' ? 1 : 2)
+        if (label == 'still listed') {
+            assert r.note.startsWith("Either the node answered the hub's ping, so it is not failed and the hub kept it, or the removal is still running.")
+            assert r.note.contains("hub_get_radio_details(radio='zwave', nodeId=5)")
+        }
+
+        where:
+        label          | reply                              | after                                                             | ok    | unknown | err
+        'removed'      | 'OK'                               | JsonOutput.toJson([zwaveJS: false, nodes: [[nodeId: 7]]])         | true  | false   | null
+        'still listed' | 'OK'                               | JsonOutput.toJson([zwaveJS: false, nodes: [[nodeId: 5], [nodeId: 7]]]) | false | false | 'The hub answered, but node 5 is still listed.'
+        'unreadable'   | 'OK'                               | '<html>'                                                          | false | true    | "The hub answered, but its Z-Wave node list could not be read back"
+        'a refusal'    | '{"success":false,"message":"x"}'  | null                                                              | false | false   | 'The hub refused node_remove: x'
+    }
+
     @spock.lang.Unroll
     def "#method #action reads the hub's reply: #label"() {
         given:
@@ -2702,7 +2718,6 @@ class RadioGatewaySpec extends ToolSpecBase {
             ['toolCallZwave', 'refresh_stats', [:]],
             ['toolCallZwave', 'node_replace', [nodeId: '5']],
             ['toolCallZwave', 'node_replace_stop', [:]],
-            ['toolCallZwave', 'node_remove', [nodeId: '5', confirm: true]],
             ['toolCallZwave', 'antenna_test_start', [nodeId: '5']],
             ['toolCallZwave', 'antenna_test_continue', [:]],
             ['toolCallMatter', 'enable', [:]],
@@ -2815,6 +2830,32 @@ class RadioGatewaySpec extends ToolSpecBase {
         null    | '9'    | false
     }
 
+    // With Z-Wave off, or Z-Wave JS still starting, the hub lists no nodes at all, and the error says which.
+    @spock.lang.Unroll
+    def "an unlisted Z-Wave node's error names #label, for the read and for a node action"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson(details) }
+        boolean posted = false
+        script.metaClass.hubInternalPostForm = { String path, Map body, int t = 420, boolean retry = false -> posted = true; [data: 'ok'] }
+
+        when:
+        def read = script.toolGetRadioDetails([radio: 'zwave', nodeId: '5'])
+        def act = script.toolCallZwave([action: 'node_refresh', nodeId: '5'])
+
+        then:
+        read.nodeError == expected
+        act.success == false
+        act.error == expected
+        !posted
+
+        where:
+        label                     | details                                                      | expected
+        'Z-Wave turned off'       | [enabled: false, zwaveJS: true, zwaveJSReady: false, nodes: []] | 'Z-Wave node 5 is not listed: Z-Wave is turned off on this hub (enabled is false), so zwaveData.nodes is empty.'
+        'Z-Wave JS still starting' | [enabled: true, zwaveJS: true, zwaveJSReady: false, nodes: []] | 'Z-Wave node 5 is not listed: Z-Wave JS is still starting (zwaveJSReady is false), so zwaveData.nodes is empty until it is ready.'
+        'a node the hub lacks'    | [enabled: true, zwaveJS: true, zwaveJSReady: true, nodes: [[nodeId: 7]]] | 'Z-Wave node 5 is not on this hub: zwaveData.nodes does not list it.'
+    }
+
     def "hub_set_zigbee checks channel and powerLevel against the hub's own lists"() {
         given:
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([channel: 20, channels: (11..26).toList(), powerLevel: 8, powerLevels: [4, 8, 12, 16, 20]]) }
@@ -2895,9 +2936,9 @@ class RadioGatewaySpec extends ToolSpecBase {
         hubGet.calls.isEmpty()
 
         where:
-        label                   | args                       | expected
-        'channel 2'             | [longRangeChannel: 2]      | 'longRangeChannel must be 255 (Auto), 0 (Channel A) or 1 (Channel B), got: 2'
-        'channel as text'       | [longRangeChannel: '1']    | 'longRangeChannel must be 255 (Auto), 0 (Channel A) or 1 (Channel B), got: \'1\''
+        label                    | args                          | expected
+        'a long-range channel'   | [longRangeChannel: 0]         | 'Specify enabled (true/false) or zwaveJs (true/false).'
+        'zwaveJs with enabled'   | [zwaveJs: true, enabled: true] | 'zwaveJs switches the Z-Wave stack and reboots the hub; send it on its own call, without enabled.'
     }
 
     @spock.lang.Unroll
@@ -3200,51 +3241,6 @@ class RadioGatewaySpec extends ToolSpecBase {
         'grant_code' | [securityCode: [accept: true, securityCode: '12345']] | 'status failed'    | [status: 'failed']     | false | 'security code'          | "status 'failed'"
     }
 
-    def "hub_set_zwave longRangeChannel resends the hub's current region"() {
-        given:
-        Map details = [enabled: true, region: 'EU', secureJoin: 1, longRangeChannel: 255]
-        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson(details) }
-        hubGet.register('/hub/zwaveDetails/update?enabled=true&region=EU&secureJoin=1&longRangeChannel=0') { p -> details.longRangeChannel = 0; 'ok' }
-
-        when:
-        def r = script.toolSetZwave([longRangeChannel: 0])
-
-        then:
-        r.success == true
-        r.region == 'EU'
-        r.longRangeChannel == 0
-        hubGet.calls*.path == ['/hub/zwaveDetails/json', '/hub/zwaveDetails/update', '/hub/zwaveDetails/json']
-    }
-
-    // A live hub answered success to longRangeChannel 255 and then read longRangeChannel null.
-    @spock.lang.Unroll
-    def "hub_set_zwave longRangeChannel reads the channel back: #label"() {
-        given:
-        int reads = 0
-        hubGet.register('/hub/zwaveDetails/json') { p ->
-            if (++reads == 1) return JsonOutput.toJson([enabled: true, region: 'US', secureJoin: 1, longRangeChannel: null])
-            if (after == 'fail') throw new FakeHttpException(500)
-            JsonOutput.toJson([enabled: true, region: 'US', secureJoin: 1, longRangeChannel: after])
-        }
-        hubGet.register('/hub/zwaveDetails/update?enabled=true&region=US&secureJoin=1&longRangeChannel=255') { p -> 'ok' }
-
-        when:
-        def r = script.toolSetZwave([longRangeChannel: 255])
-
-        then:
-        r.success == ok
-        r.longRangeChannel == read
-        (r.error == "The hub answered success, but longRangeChannel reads null instead of 255.") == (label == 'not stored')
-        (r.note?.contains('could not be read back') ?: false) == (label == 'unreadable')
-        reads == 2
-
-        where:
-        label        | after  | ok    | read
-        'stored'     | 255    | true  | 255
-        'not stored' | null   | false | null
-        'unreadable' | 'fail' | true  | 255
-    }
-
     @spock.lang.Unroll
     def "hub_call_matter #action returns the hub's rebootRequired: #reboot"() {
         given:
@@ -3379,34 +3375,94 @@ class RadioGatewaySpec extends ToolSpecBase {
 
     // GET /hub/searchZigbeeDevices/<mode>, as the hub's Add Device page reads it; a live hub sent reconfiguredDevices as {}.
     static final String ZB_SEARCH = '{"deviceMap":{"0x1A2B":{"id":"77","name":"Motion"}},"initMap":{"0x3C4D":"Initializing"},"reconfiguredDevices":{}}'
+    // GET /hub/getZigbeeJoinModeStatus, the read-only join state, idle as a live hub answered it.
+    static final String ZB_JOIN_IDLE = '{"rebooting":false,"deviceMap":{},"initMap":{},"reconfiguredDevices":{},"joining":false,"elapsed":0}'
+    static final String ZB_JOINING = '{"rebooting":false,"deviceMap":{"0x1A2B":{"id":"77","name":"Motion"}},"initMap":{"0x3C4D":"Initializing"},"reconfiguredDevices":{},"joining":true,"elapsed":4}'
 
     @spock.lang.Unroll
-    def "hub_call_zigbee #action GETs searchZigbeeDevices in #mode and returns what has joined"() {
+    def "hub_call_zigbee pairing_start GETs searchZigbeeDevices in #mode, then succeeds on the hub's joining state"() {
         given:
         zigbeeDetails()
         hubGet.register("/hub/searchZigbeeDevices/${mode}".toString()) { p -> ZB_SEARCH }
+        hubGet.register('/hub/getZigbeeJoinModeStatus') { p -> ZB_JOINING }
 
         when:
-        def r = script.toolCallZigbee([action: action, confirm: confirm] + (sent ? [pairingMode: sent] : [:]))
+        def r = script.toolCallZigbee([action: 'pairing_start', confirm: confirm] + (sent ? [pairingMode: sent] : [:]))
 
         then:
-        hubGet.calls*.key == ['/hub/zigbeeDetails/json', "/hub/searchZigbeeDevices/${mode}".toString()]
+        hubGet.calls*.key == ['/hub/zigbeeDetails/json', "/hub/searchZigbeeDevices/${mode}".toString(), '/hub/getZigbeeJoinModeStatus']
         r.success == true
         r.pairingMode == mode
-        r.devices == ['0x1A2B': [id: '77', name: 'Motion']]
-        r.joining == ['0x3C4D': 'Initializing']
-        r.reconfiguredDevices == [:]
+        r.joining == true
+        r.deviceMap == ['0x1A2B': [id: '77', name: 'Motion']]
+        r.initMap == ['0x3C4D': 'Initializing']
+        !r.containsKey('response')
         r.note.contains("action='pairing_stop'")
 
         where:
-        action           | sent            | confirm | mode
-        'pairing_start'  | null            | null    | 'REGULAR'
-        'pairing_start'  | 'IRIS_V1'       | null    | 'IRIS_V1'
-        'pairing_start'  | 'STRICT_Z3'     | true    | 'STRICT_Z3'
-        'pairing_start'  | 'KEYS_IN_CLEAR' | true    | 'KEYS_IN_CLEAR'
-        'pairing_status' | null            | null    | 'REGULAR'
-        'pairing_status' | 'STRICT_Z3'     | true    | 'STRICT_Z3'
-        'pairing_status' | 'KEYS_IN_CLEAR' | true    | 'KEYS_IN_CLEAR'
+        sent            | confirm | mode
+        null            | null    | 'REGULAR'
+        'IRIS_V1'       | null    | 'IRIS_V1'
+        'STRICT_Z3'     | true    | 'STRICT_Z3'
+        'KEYS_IN_CLEAR' | true    | 'KEYS_IN_CLEAR'
+    }
+
+    // The hub takes a mode it does not have without starting pairing, so only its join state says pairing opened.
+    @spock.lang.Unroll
+    def "hub_call_zigbee pairing_start is success:false when the join state #label"() {
+        given:
+        zigbeeDetails()
+        hubGet.register('/hub/searchZigbeeDevices/IRIS_V1') { p -> ZB_SEARCH }
+        hubGet.register('/hub/getZigbeeJoinModeStatus') { p -> join }
+
+        when:
+        def r = script.toolCallZigbee([action: 'pairing_start', pairingMode: 'IRIS_V1'])
+
+        then:
+        r.success == false
+        r.error.startsWith(err)
+        r.note.contains(note)
+        (r.outcome == 'unknown') == unknown
+
+        where:
+        label                | join          | unknown | err                                                                  | note
+        'reads not joining'  | ZB_JOIN_IDLE  | false   | 'The hub did not start pairing: it reads joining false after the request.' | 'pairingMode IRIS_V1 may not be a mode this hub has'
+        'cannot be read'     | '<html>'      | true    | 'The hub took the pairing request, but its join state could not be read' | "action='pairing_stop'"
+    }
+
+    // A read: no pre-read, no pairingMode, nothing sent to the radio.
+    @spock.lang.Unroll
+    def "hub_call_zigbee pairing_status reads getZigbeeJoinModeStatus alone: #label"() {
+        given:
+        hubGet.register('/hub/getZigbeeJoinModeStatus') { p -> join }
+
+        when:
+        def r = script.toolCallZigbee([action: 'pairing_status'])
+
+        then:
+        hubGet.calls*.key == ['/hub/getZigbeeJoinModeStatus']
+        r.success == true
+        r.joining == joining
+        r.elapsed == elapsed
+        r.deviceMap instanceof Map
+        !r.containsKey('response')
+
+        where:
+        label     | join         | joining | elapsed
+        'idle'    | ZB_JOIN_IDLE | false   | 0
+        'joining' | ZB_JOINING   | true    | 4
+    }
+
+    def "hub_call_zigbee pairing_status is success:false when the hub answers no join state"() {
+        given:
+        hubGet.register('/hub/getZigbeeJoinModeStatus') { p -> '{"success":false,"message":"radio busy"}' }
+
+        when:
+        def r = script.toolCallZigbee([action: 'pairing_status'])
+
+        then:
+        r.success == false
+        r.error == 'The hub did not answer with the pairing state: radio busy'
     }
 
     @spock.lang.Unroll
@@ -3423,12 +3479,11 @@ class RadioGatewaySpec extends ToolSpecBase {
         label                        | args                                                              | msg
         'STRICT_Z3 without confirm'  | [action: 'pairing_start', pairingMode: 'STRICT_Z3']               | 'pairingMode STRICT_Z3 needs confirm=true'
         'KEYS_IN_CLEAR, confirm off' | [action: 'pairing_start', pairingMode: 'KEYS_IN_CLEAR', confirm: false] | 'pairingMode KEYS_IN_CLEAR needs confirm=true'
-        'status in STRICT_Z3'        | [action: 'pairing_status', pairingMode: 'STRICT_Z3']              | 'pairingMode STRICT_Z3 needs confirm=true'
-        'status in KEYS_IN_CLEAR'    | [action: 'pairing_status', pairingMode: 'KEYS_IN_CLEAR', confirm: false] | 'pairingMode KEYS_IN_CLEAR needs confirm=true'
+        'a mode on pairing_status'   | [action: 'pairing_status', pairingMode: 'STRICT_Z3', confirm: true] | 'pairingMode applies only to pairing_start.'
         'a mode with a slash'        | [action: 'pairing_start', pairingMode: 'REGULAR/../x']            | 'pairingMode must be REGULAR, STRICT_Z3, KEYS_IN_CLEAR or IRIS_V1'
-        'a lower-case mode'          | [action: 'pairing_status', pairingMode: 'regular']                | 'pairingMode must be REGULAR'
-        'a mode on another action'   | [action: 'pairing_stop', pairingMode: 'REGULAR']                  | 'pairingMode applies only to pairing_start and pairing_status.'
-        'a mode on radio_reboot'     | [action: 'radio_reboot', pairingMode: 'REGULAR']                  | 'pairingMode applies only to pairing_start and pairing_status.'
+        'a lower-case mode'          | [action: 'pairing_start', pairingMode: 'regular']                 | 'pairingMode must be REGULAR'
+        'a mode on another action'   | [action: 'pairing_stop', pairingMode: 'REGULAR']                  | 'pairingMode applies only to pairing_start.'
+        'a mode on radio_reboot'     | [action: 'radio_reboot', pairingMode: 'REGULAR']                  | 'pairingMode applies only to pairing_start.'
         'confirm as text'            | [action: 'pairing_start', pairingMode: 'STRICT_Z3', confirm: 'true'] | 'confirm must be true or false'
     }
 
@@ -3498,7 +3553,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         where:
         method          | action            | args                        | path                                  | what     | radio
         'toolCallZigbee' | 'pairing_start'  | [:]                         | '/hub/searchZigbeeDevices/REGULAR'    | 'Zigbee' | 'zigbee'
-        'toolCallZigbee' | 'pairing_status' | [:]                         | '/hub/searchZigbeeDevices/REGULAR'    | 'Zigbee' | 'zigbee'
+        'toolCallZigbee' | 'pairing_status' | [:]                         | '/hub/getZigbeeJoinModeStatus'        | 'Zigbee' | 'zigbee'
         'toolCallZigbee' | 'radio_reboot'   | [:]                         | '/hub/rebootZigbeeRadio'              | 'Zigbee' | 'zigbee'
         'toolCallZigbee' | 'rebuild_network' | [:]                        | '/hub/rebuildZigbeeNetwork'           | 'Zigbee' | 'zigbee'
         'toolCallZwave'  | 'radio_reboot'   | [:]                         | '/hub/zwave/rebootRadio'              | 'Z-Wave' | 'zwave'
@@ -3532,9 +3587,29 @@ class RadioGatewaySpec extends ToolSpecBase {
 
     static final String SS_LIST = '{"items":[{"dsk":"11111-22222","nodeName":"Porch","nodeLocation":"Front","grantKeys":2,"bootMode":2}]}'
 
-    def "hub_call_zwave smartstart_add with a QR code POSTs it to /add, as the SmartStart page does"() {
+    // The SmartStart list as the hub keeps it: each write changes it as the hub would, unless lands is false.
+    private Map smartStartHub(List items, boolean lands = true, def reply = [status: 'success']) {
+        Map posted = [:]
+        hubGet.register('/mobileapi/zwave/smartstart/list') { p -> JsonOutput.toJson([items: items]) }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            Map b = new JsonSlurper().parseText(body)
+            posted[path] = b
+            if (lands && path.endsWith('/delete')) items.removeAll { it.dsk == b.nodeDSK }
+            if (lands && path.endsWith('/edit')) {
+                items.removeAll { it.dsk == b.nodeDSK }
+                items << [dsk: b.nodeDSK, nodeName: b.nodeName, nodeLocation: b.nodeLocation, grantKeys: b.grantKeys, bootMode: b.bootMode]
+            }
+            if (lands && path.endsWith('/add')) items << [dsk: '55555-66666', nodeName: b.nodeName, nodeLocation: b.nodeLocation, grantKeys: 2, bootMode: 1]
+            reply
+        }
+        return posted
+    }
+
+    private List ssItems() { new JsonSlurper().parseText(SS_LIST).items as List }
+
+    def "hub_call_zwave smartstart_add with a QR code POSTs it to /add and returns the new entry the list shows"() {
         given:
-        def posted = captureJsonPosts()
+        def posted = smartStartHub(ssItems())
 
         when:
         def r = script.toolCallZwave([action: 'smartstart_add', smartStart: [qrCode: ' 900132782003515253545541424C4E ', nodeName: 'Lock']])
@@ -3542,14 +3617,14 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         posted == ['/mobileapi/zwave/smartstart/add': [nodeQRcode: '900132782003515253545541424C4E', nodeName: 'Lock', nodeLocation: '']]
         r.success == true
-        r.message == 'SmartStart entry added from the QR code.'
-        hubGet.calls.isEmpty()
+        r.message == 'SmartStart entry added.'
+        r.entry.dsk == '55555-66666'
+        hubGet.calls*.path == ['/mobileapi/zwave/smartstart/list', '/mobileapi/zwave/smartstart/list']
     }
 
     def "hub_call_zwave smartstart_add with a DSK POSTs to /edit with the page's defaults"() {
         given:
-        hubGet.register('/mobileapi/zwave/smartstart/list') { p -> SS_LIST }
-        def posted = captureJsonPosts()
+        def posted = smartStartHub(ssItems())
 
         when:
         def r = script.toolCallZwave([action: 'smartstart_add', nodeDsk: '33333-44444', smartStart: [grantKeys: 3]])
@@ -3557,19 +3632,19 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         posted == ['/mobileapi/zwave/smartstart/edit': [nodeDSK: '33333-44444', nodeName: '', nodeLocation: '', grantKeys: 3, bootMode: 1]]
         r.success == true
-        r.message == 'SmartStart entry added from the DSK.'
+        r.message == 'SmartStart entry added.'
         r.sent.bootMode == 1
-        hubGet.calls*.path == ['/mobileapi/zwave/smartstart/list']
+        r.entry.dsk == '33333-44444'
+        hubGet.calls*.path == ['/mobileapi/zwave/smartstart/list', '/mobileapi/zwave/smartstart/list']
     }
 
-    // The add goes to /edit, so a DSK already on the list would overwrite that entry.
+    // The add goes to /edit, so a DSK already on the list would overwrite that entry. DSKs match by their digits, as on the page.
     def "hub_call_zwave smartstart_add by DSK sends nothing when the DSK is already listed"() {
         given:
-        hubGet.register('/mobileapi/zwave/smartstart/list') { p -> SS_LIST }
-        def posted = captureJsonPosts()
+        def posted = smartStartHub(ssItems())
 
         when:
-        def r = script.toolCallZwave([action: 'smartstart_add', nodeDsk: ' 11111-22222 ', smartStart: [nodeName: 'X']])
+        def r = script.toolCallZwave([action: 'smartstart_add', nodeDsk: ' 1111122222 ', smartStart: [nodeName: 'X']])
 
         then:
         r.success == false
@@ -3578,30 +3653,83 @@ class RadioGatewaySpec extends ToolSpecBase {
         posted.isEmpty()
     }
 
-    def "hub_call_zwave smartstart_edit reads the list and changes only the fields given"() {
+    def "hub_call_zwave smartstart_edit changes only the fields given and returns the entry as listed"() {
         given:
-        hubGet.register('/mobileapi/zwave/smartstart/list') { p -> SS_LIST }
-        def posted = captureJsonPosts()
+        def posted = smartStartHub(ssItems())
 
         when:
         def r = script.toolCallZwave([action: 'smartstart_edit', nodeDsk: '11111-22222', smartStart: [nodeName: 'Back porch']])
 
         then:
-        hubGet.calls*.path == ['/mobileapi/zwave/smartstart/list']
+        hubGet.calls*.path == ['/mobileapi/zwave/smartstart/list', '/mobileapi/zwave/smartstart/list']
         posted == ['/mobileapi/zwave/smartstart/edit': [nodeDSK: '11111-22222', nodeName: 'Back porch', nodeLocation: 'Front', grantKeys: 2, bootMode: 2]]
         r.success == true
         r.message == 'SmartStart entry saved.'
+        r.entry.nodeName == 'Back porch'
+    }
+
+    def "hub_call_zwave smartstart_delete sends the listed entry's own DSK and succeeds once the list drops it"() {
+        given:
+        List items = ssItems()
+        def posted = smartStartHub(items)
+
+        when:
+        def r = script.toolCallZwave([action: 'smartstart_delete', nodeDsk: '1111122222'])
+
+        then:
+        posted == ['/mobileapi/zwave/smartstart/delete': [nodeDSK: '11111-22222']]
+        r.success == true
+        r.message == 'SmartStart entry deleted.'
+        items.isEmpty()
+    }
+
+    // The hub's status "success" is not the proof: the list read after the write must show the change.
+    @spock.lang.Unroll
+    def "hub_call_zwave #action is success:false when the list does not show the change"() {
+        given:
+        def posted = smartStartHub(ssItems(), false)
+
+        when:
+        def r = script.toolCallZwave([action: action] + args)
+
+        then:
+        !posted.isEmpty()
+        r.success == false
+        r.error == "The hub answered success, but the SmartStart list does not show the change: ${why}.".toString()
+        r.note == "Read hub_get_radio_details(radio='zwave', includeSmartStart=true) before repeating it."
+
+        where:
+        action              | args                                                    | why
+        'smartstart_add'    | [smartStart: [qrCode: '90']]                            | 'no new entry appeared'
+        'smartstart_add'    | [nodeDsk: '33333-44444']                                | 'the DSK is not listed'
+        'smartstart_edit'   | [nodeDsk: '11111-22222', smartStart: [nodeName: 'New']] | 'the entry does not carry the values sent'
+        'smartstart_delete' | [nodeDsk: '11111-22222']                                | 'the DSK is still listed'
+    }
+
+    def "hub_call_zwave smartstart write whose list cannot be read back leaves the outcome unknown"() {
+        given:
+        int reads = 0
+        hubGet.register('/mobileapi/zwave/smartstart/list') { p -> ++reads == 1 ? SS_LIST : '<html>' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [status: 'success'] }
+
+        when:
+        def r = script.toolCallZwave([action: 'smartstart_delete', nodeDsk: '11111-22222'])
+
+        then:
+        r.success == false
+        r.outcome == 'unknown'
+        r.error == 'The hub answered success, but the SmartStart list could not be read back.'
     }
 
     @spock.lang.Unroll
-    def "hub_call_zwave smartstart_edit sends nothing when #label"() {
+    def "hub_call_zwave #action sends nothing when #label"() {
         given:
         hubGet.register('/mobileapi/zwave/smartstart/list') { p -> list }
         boolean posted = false
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> posted = true; [status: 'success'] }
 
         when:
-        def r = script.toolCallZwave([action: 'smartstart_edit', nodeDsk: '99999-00000', smartStart: [nodeName: 'X']])
+        def r = script.toolCallZwave([action: action, nodeDsk: '99999-00000'] + (action == 'smartstart_edit' ? [smartStart: [nodeName: 'X']] : [:]))
 
         then:
         r.success == false
@@ -3609,10 +3737,12 @@ class RadioGatewaySpec extends ToolSpecBase {
         !posted
 
         where:
-        label                     | list          | err
-        'no entry has the DSK'    | SS_LIST       | 'No SmartStart entry has this DSK; nothing was sent.'
-        'the list is not JSON'    | '<html>'      | 'Could not read the SmartStart list, so nothing was sent'
-        'the list has no items'   | '{"x":1}'     | 'Could not read the SmartStart list, so nothing was sent'
+        action              | label                     | list          | err
+        'smartstart_edit'   | 'no entry has the DSK'    | SS_LIST       | 'No SmartStart entry has this DSK; nothing was sent.'
+        'smartstart_edit'   | 'the list is not JSON'    | '<html>'      | 'Could not read the SmartStart list, so nothing was sent'
+        'smartstart_edit'   | 'the list has no items'   | '{"x":1}'     | 'Could not read the SmartStart list, so nothing was sent'
+        'smartstart_delete' | 'no entry has the DSK'    | SS_LIST       | 'No SmartStart entry has this DSK; nothing was sent.'
+        'smartstart_delete' | 'the list is not JSON'    | '<html>'      | 'Could not read the SmartStart list, so nothing was sent'
     }
 
     @spock.lang.Unroll
@@ -3640,18 +3770,29 @@ class RadioGatewaySpec extends ToolSpecBase {
         'smartstart_edit'| 'no DSK'                | [smartStart: [nodeName: 'X']]                                     | 'smartstart_edit requires nodeDsk'
         'smartstart_edit'| 'a QR code'             | [nodeDsk: '1-2', smartStart: [qrCode: '90']]                      | 'smartstart_edit takes nodeDsk, not smartStart.qrCode.'
         'smartstart_edit'| 'smartStart not a map'  | [nodeDsk: '1-2', smartStart: 'Porch']                             | 'smartStart must be'
+        'smartstart_delete'| 'no DSK'              | [:]                                                               | 'smartstart_delete requires nodeDsk'
+        'smartstart_delete'| 'smartStart fields'   | [nodeDsk: '1-2', smartStart: [nodeName: 'X']]                     | 'smartstart_delete takes only nodeDsk.'
+        'smartstart_add' | 'a DSK with no digits'  | [nodeDsk: 'abc']                                                  | 'nodeDsk must be a DSK'
     }
 
-    def "hub_call_zwave smartstart_add passes the hub's failed status on as success:false"() {
+    // The SmartStart page counts only status "success" as saved.
+    @spock.lang.Unroll
+    def "hub_call_zwave smartstart write passes the hub's answer on as success:false: #label"() {
         given:
-        captureJsonPosts([status: 'failed', message: 'Invalid QR code'])
+        smartStartHub(ssItems(), true, reply)
 
         when:
         def r = script.toolCallZwave([action: 'smartstart_add', smartStart: [qrCode: '90']])
 
         then:
         r.success == false
-        r.error == 'The hub did not save the SmartStart change: Invalid QR code'
+        r.error == "The hub did not save the SmartStart change: ${reason}".toString()
+
+        where:
+        label          | reply                                         | reason
+        'failed'       | [status: 'failed', message: 'Invalid QR code'] | 'Invalid QR code'
+        'success:true' | [success: true]                               | 'no reason given'
+        'no answer'    | null                                          | 'the hub returned nothing'
     }
 
     @spock.lang.Unroll
@@ -3845,18 +3986,25 @@ class RadioGatewaySpec extends ToolSpecBase {
         cursor << ['', '25']
     }
 
-    def "dispatch: hub_set_zwave refuses region as an unknown argument before any hub call"() {
+    // The region and the long-range channel are set on the hub's Z-Wave page.
+    @spock.lang.Unroll
+    def "dispatch: hub_set_zwave refuses #arg as an unknown argument before any hub call"() {
         given:
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
 
         when:
-        def response = mcpDriver.callTool('hub_manage_radio', [tool: 'hub_set_zwave', args: [region: 'EU', longRangeChannel: 0]])
+        def response = mcpDriver.callTool('hub_manage_radio', [tool: 'hub_set_zwave', args: [enabled: true] + [(arg): value]])
 
         then:
         response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('region')
+        mcpDriver.parseInner(response).error.contains(arg)
         hubGet.calls.isEmpty()
+
+        where:
+        arg                | value
+        'region'           | 'EU'
+        'longRangeChannel' | 0
     }
 
     // Every destructive radio action refuses the same way without confirm or with a stale backup, before any hub call.

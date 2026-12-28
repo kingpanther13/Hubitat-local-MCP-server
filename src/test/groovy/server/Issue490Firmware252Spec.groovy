@@ -542,7 +542,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         where:
         label                 | args                                         | expected
         'no confirm'          | [zwaveJs: false]                             | 'You must set confirm=true'
-        'combined with a channel'| [zwaveJs: true, longRangeChannel: 255, confirm: true] | 'send it on its own call'
+        'combined with enabled' | [zwaveJs: true, enabled: true, confirm: true] | 'send it on its own call'
         'not a boolean'       | [zwaveJs: 'yes', confirm: true]              | 'zwaveJs must be true'
     }
 
@@ -558,6 +558,34 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.error.contains('not available')
+    }
+
+    // The enable call is also what makes the hub download Z-Wave JS, so a refusal carries the hub's own state after it.
+    def "hub_set_zwave zwaveJs refusal returns the hub's message, its stack state and the interview progress"() {
+        given:
+        enableWrite()
+        int reads = 0
+        hubGet.register('/hub/zwaveDetails/json') { p ->
+            ++reads == 1 ? '{"zwaveJS":false}' :
+                '{"zwaveJS":false,"zwaveJSInstallationValid":false,"stackSelectionInProgress":true,"updateInProgress":true}'
+        }
+        hubGet.register('/hub/zwave2/enable') { p -> '{"success":false,"message":"Z-Wave JS is downloading"}' }
+        hubGet.register('/hub/zwave2/updateStatus') { p ->
+            '{"updateInProgress":true,"zwaveJSReady":false,"zwaveJSVersion":null,"interviewStatus":{"totalNodes":3,"completedNodes":1,"pendingNodes":2,"nodes":[{"nodeId":2,"interviewComplete":true}]}}'
+        }
+
+        when:
+        def r = script.toolSetZwave([zwaveJs: true, confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'The hub refused the Z-Wave stack switch: Z-Wave JS is downloading'
+        r.zwaveJSInstallationValid == false
+        r.stackSelectionInProgress == true
+        r.updateInProgress == true
+        r.interviewStatus == [totalNodes: 3, completedNodes: 1, pendingNodes: 2]
+        !(r.note ?: '').contains('downloaded on the hub')
+        hubGet.calls*.path == ['/hub/zwaveDetails/json', '/hub/zwave2/enable', '/hub/zwaveDetails/json', '/hub/zwave2/updateStatus']
     }
 
     def "reinterview, link test and cc_command send the node-state requests"() {
