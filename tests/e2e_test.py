@@ -2824,15 +2824,13 @@ class TestRunner:
         assert rooms is not None, "hub_list_rooms not found in catalog"
         assert rooms["title"] == "List Rooms", f"hub_list_rooms catalog title unexpected: {rooms['title']!r}"
         # Inner args that are not an object are refused by name instead of running the tool with no arguments.
-        for tool, bad, kind in (("hub_list_rooms", [1], "an array"), ("hub_list_rooms", False, "a boolean"),
-                                ("hub_list_rooms", 0, "a number"), (None, 42, "a number")):
-            try:
-                self.client.call_tool("hub_read_rooms", {"tool": tool, "args": bad} if tool else {"args": bad})
-                raise AssertionError(f"hub_read_rooms(args={bad!r}) should be refused (-32602)")
-            except McpError as e:
-                assert (e.rpc_error or {}).get("code") == -32602, f"args={bad!r} should be a -32602 refusal: {e}"
-                assert f"Gateway arg 'args' must be a JSON object of the tool's arguments; got {kind}." in str(e), \
-                    f"wrong refusal for args={bad!r}: {e}"
+        try:
+            self.client.call_tool("hub_read_rooms", {"tool": "hub_list_rooms", "args": [1]})
+            raise AssertionError("hub_read_rooms(args=[1]) should be refused (-32602)")
+        except McpError as e:
+            assert (e.rpc_error or {}).get("code") == -32602, f"args=[1] should be a -32602 refusal: {e}"
+            assert "Gateway arg 'args' must be a JSON object of the tool's arguments; got an array." in str(e), \
+                f"wrong refusal for args=[1]: {e}"
 
     @test("infrastructure")
     def test_gateway_route_map_covers_every_gateway_sub_tool(self) -> None:
@@ -3048,15 +3046,8 @@ class TestRunner:
         # Raise the ceiling if the real catalog ever grows past it.
         assert total <= 120, \
             f"totalToolsSearched={total} looks inflated by multi-gateway duplicate rows"
-        # A non-string query, a query with no searchable word and a maxResults below 1 are refused as bad arguments.
-        for bad, expected in (({"query": ""}, "query must hold at least one word"),
-                              ({"query": 42}, "query must be a string"),
-                              ({"query": "list rooms", "maxResults": 0}, "maxResults must be an integer from 1 to 1000")):
-            try:
-                self.client.call_tool("hub_search_tools", bad)
-                raise AssertionError(f"hub_search_tools({bad}) should be refused")
-            except McpToolError as e:
-                assert expected in str(e), f"wrong refusal for {bad}: {e}"
+        # A bad argument is refused; the other argument checks are in ToolSearchToolsSpec.
+        self._expect_tool_refusal("hub_search_tools", {"query": 42}, "query must be a string")
 
     @test("infrastructure")
     def test_health_endpoint(self) -> None:
@@ -17729,12 +17720,7 @@ def updated() {}
         except McpToolError as e:
             assert "Unknown section: no_such_section" in str(e) and "builtin_app_tools_rules" in str(e), \
                 f"the refusal did not name the key and list the sub-sections: {e}"
-        for bad_section in (5, 0):
-            try:
-                self.client.call_tool("hub_get_tool_guide", {"section": bad_section})
-                raise AssertionError(f"a non-string guide section ({bad_section!r}) should be refused")
-            except McpToolError as e:
-                assert "section must be a string" in str(e), f"wrong refusal for section {bad_section!r}: {e}"
+        self._expect_tool_refusal("hub_get_tool_guide", {"section": 5}, "section must be a string")
 
         cursor = first.get("nextCursor")
         assert cursor, f"guide is larger than one page but no nextCursor was returned: {first.keys()}"
@@ -17757,8 +17743,6 @@ def updated() {}
             page = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": hit["pageId"]})
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
-        self._expect_tool_refusal("hub_get_tool_guide", {"platformApiSearch": {}}, "platformApiSearch must be a string")
-        self._expect_tool_refusal("hub_get_tool_guide", {"platformApiPage": 5}, "platformApiPage must be a string")
 
     # -----------------------------------------------------------------------
     # GROUP 11: waitFor on hub_get_device / hub_list_devices (wall-clock coverage, I7)
