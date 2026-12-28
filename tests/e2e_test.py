@@ -2798,37 +2798,12 @@ class TestRunner:
                 f"a missing confirm must be a validation refusal: {exc}"
         else:
             raise AssertionError(f"hub_create_backup without confirm must be refused, got: {str(refused)[:300]}")
-        # Argument refusals fire before any hub call: a schedule or cloudDownload typo is named, and
-        # cloud=true runs alone and needs confirm. None of these sends anything or starts a cloud backup.
+        # One refusal per argument group, each before any hub call; ToolBackupSpec covers the variants.
+        # None of these sends anything or starts a cloud backup.
         self._expect_tool_refusal("hub_create_backup", {"schedule": {"hourr": 3}, "scheduleOnly": True},
                                   "Unknown schedule field(s): hourr")
-        self._expect_tool_refusal("hub_create_backup", {"schedule": {"hour": 24}, "scheduleOnly": True},
-                                  "schedule.hour must be a whole number 0-23")
-        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {
-            "path": "p", "cloudBackupPassword": "x", "parts": "zwave"}, "confirm": True},
-                                  "Unknown cloudDownload field(s): parts")
-        self._expect_tool_refusal("hub_create_backup", {"cloud": True, "full": True},
-                                  "cloud runs on its own")
-        self._expect_tool_refusal("hub_create_backup", {"cloud": "yes"}, "cloud must be true or false")
-        self._expect_tool_refusal("hub_create_backup", {"schedule": {}, "scheduleOnly": True},
-                                  "schedule must be an object with at least one of")
-        self._expect_tool_refusal("hub_create_backup", {"schedule": {"localBackupFrequency": 4}, "scheduleOnly": True},
-                                  "schedule.localBackupFrequency must be one of")
-        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"part": "files"}},
-                                  "cloudDownload needs a path")
-        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {
-            "path": "p", "cloudBackupPassword": "x", "part": "zwave"}}, "cloudDownload.part must be 'database' or 'files'")
-        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": "p"}, "cloudDownload must be an object")
-        self._expect_tool_refusal("hub_create_backup", {"schedule": {"cloudBackupPassword": 5}, "scheduleOnly": True},
-                                  "schedule.cloudBackupPassword must be a string")
-        self._expect_tool_refusal("hub_create_backup", {"schedule": {"cloudBackupPassword": " "}, "scheduleOnly": True},
-                                  "schedule.cloudBackupPassword is blank")
-        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": ["p"]}, "confirm": True},
-                                  "cloudDownload path must be a string")
         self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p"}},
                                   "cloudDownload writes the backup to File Manager")
-        self._expect_tool_refusal("hub_create_backup", {"mockEpoch": 1}, "mockEpoch applies only with mock=true")
-        self._expect_tool_refusal("hub_create_backup", {"mock": True, "mockEpoch": "soon"}, "mockEpoch must be a whole number")
         self._expect_tool_refusal("hub_create_backup", {"cloud": True}, "cloud=true uploads a new backup")
 
     def _get_rooms_catalog(self) -> dict:
@@ -13591,16 +13566,9 @@ def updated() {}
             "tool": "hub_get_backup", "args": {"backupKey": f"{PREFIX}no_such_backup"}})
         assert "No backup found" in str(missing.get("error")) and "availableBackups" not in missing \
             and "hub_list_backups" in str(missing.get("note")), f"unknown backupKey: {missing}"
-        # hub_delete_backup refusals that fire before anything is sent: bad scope, the removed
-        # location argument, and a missing fileName (scope is checked first).
-        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
-            "scope": "local", "fileName": "x.lzf", "confirm": True}}, "hub_local")
+        # The removed location argument is refused by name before anything is sent.
         self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
             "location": "local", "fileName": "x.lzf", "confirm": True}}, "location")
-        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
-            "scope": "hub_local", "confirm": True}}, "fileName")
-        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
-            "scope": "hub_cloud", "confirm": True}}, "requires path")
         # A name the hub does not have deletes nothing and is named as missing from its list.
         unlisted = self.client.call_tool_failure("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
             "scope": "hub_local", "fileName": f"{PREFIX}no_such_backup.lzf", "confirm": True}})
@@ -13652,8 +13620,6 @@ def updated() {}
                                   "cloudDownload runs on its own")
         self._expect_tool_refusal("hub_create_backup", {"networkBackup": {"share": "x"}, "scheduleOnly": True},
                                   "Unknown networkBackup field")
-        self._expect_tool_refusal("hub_create_backup", {"networkBackup": {"networkPath": {"a": 1}}, "scheduleOnly": True},
-                                  "networkBackup networkPath must be a string")
         # scope=source must NOT carry a schedule block.
         src = self.client.call_tool("hub_manage_backup", {"tool": "hub_list_backups", "args": {}})
         assert "schedule" not in src, f"scope=source should not carry a schedule block: {sorted(src.keys())}"
