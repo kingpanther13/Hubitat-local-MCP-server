@@ -4283,8 +4283,6 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         and: 'the paragraph lists the disabled row, not the legend shown while an action is disabled'
         result.page.sections[0].paragraphs[0].disabled == ["Log: 'three'"]
         !result.page.sections[0].paragraphs[0].text.contains('[DISABLED]')
-
-        and: 'controls use the form tools public shape'
     }
 
     def "a page with no disabled Rule Machine action has plain paragraphs and every disable<N> reads 'Disable Action'"() {
