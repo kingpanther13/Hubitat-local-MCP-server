@@ -6,9 +6,8 @@ import support.ToolSpecBase
 /**
  * #114 Advanced sub-page. The page's two deny-only multi-selects source their options
  * from the live tool surface, and a reset button (handled in appButtonHandler) clears
- * them. These tests cover the option-source logic and the reset handler. (The page's
- * dynamicPage render is not directly unit-testable -- like mainPage/confirmDeletePage,
- * it must run inside the harness's preferences() context.)
+ * them. These tests cover the option-source logic, the reset handler and what the
+ * rendered page declares.
  */
 class AdvancedOverridesPageSpec extends ToolSpecBase {
 
@@ -55,18 +54,18 @@ class AdvancedOverridesPageSpec extends ToolSpecBase {
         logs.any { it.msg?.toLowerCase()?.contains('override') }
     }
 
-    def "the Protected apps picker lives on the Advanced page, not the main page"() {
-        given: 'page methods are not renderable here, so pin where the input is declared'
-        def source = new File('hubitat-mcp-server.groovy').getText('UTF-8')
-        def body = { String name ->
-            int start = source.indexOf("def ${name}() {")
-            source.substring(start, source.indexOf('\n}\n', start))
-        }
+    def "the Protected apps picker lives on the Advanced page, not the main page, and lists the hub's apps"() {
+        given:
+        atomicStateMap.protectedAppsPolicy = [ids: ['1']]
+        hubGet.register('/hub2/appsList') { '{"apps":[{"data":{"id":82,"name":"Rule Machine"}}]}' }
 
-        expect:
-        body('advancedOverridesPage').contains('input "protectedAppIds"')
-        !body('mainPage').contains('input "protectedAppIds"')
-        body('mainPage').contains('Protected apps')   // the Advanced link names it
+        when:
+        def advanced = script._mcpSettingInputs(script.advancedOverridesPage())
+
+        then:
+        advanced.protectedAppIds.options['82'] == 'Rule Machine (ID 82)'
+        advanced.disabled_gateways.options.keySet() == script.getGatewayConfig().keySet()
+        !script._mcpSettingInputs(script.mainPage()).containsKey('protectedAppIds')
     }
 
     def "appButtonHandler ignores an unknown button without error"() {
