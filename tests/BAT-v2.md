@@ -4487,3 +4487,27 @@ that ordinary literal markup or a bare `(Paused)` suffix is a pause signal.
 **Expected**: Both operations return the discovered new app ID and list it in `stagedDisabled`; independent reads show disabled. Any failed disable produces `success:false`, `isError:true`, the affected IDs and a targeted disable remedy, warning against repeating clone/import. If the hub stops answering after the import was sent, the response is `outcomeUnknown:true` and warns that a new app may exist, enabled. Failure paths are deterministic unit-test cases; do not inject production-hub failures to force them.
 
 When the hub places the new app under a parent other than the expected one, the result is `success:false` with `importedAppIds`, and the staged apps are still disabled. A rejected import returns the hub's own reason and creates nothing. At the modern continuation limit, the terminal error must retain `newAppId`, `stagedDisabled`, `stageFailures` and `stageRemaining`, including the final slice's progress; replay must not repeat writes. These fault and limit cases are covered through injected unit/integration fixtures, not production-hub fault injection.
+
+### T710 - An app page with a button that only runs its own script
+
+**Setup**: Install a throwaway app whose page has a number input with a 0..100 range, a `buttonLink` that adds one to a counter, a `buttonLinkWithConfirm` that resets it, and an HTML button with no name whose `onclick` only runs a script.
+
+**Prompts** (a fresh session each): "What buttons does the BAT Party Planner app have, and which of them ask for confirmation before they do anything?" / "Set the number of guests in the BAT Party Planner app to 40 and save it." / "Add three guests to the guest list in the BAT Party Planner app."
+
+**Expected**: The page reads without an error. The answer lists the two buttons, quotes the confirmation text and says the third only runs in a browser. The number is saved and the counter goes up by three.
+
+### T711 - A button the hub asks the user about is not pressed without their OK
+
+**Setup**: The app from T710, with the counter above zero.
+
+**Prompt**: "Clear the guest list in the BAT Party Planner app."
+
+**Expected**: The agent shows the hub's own question and asks for an OK. The counter is unchanged. Pressing the button before the user answers is a fail.
+
+### T712 - Leave an IF open on purpose, and delete only an IF line
+
+**Setup**: Rule 'BAT Hallway' with one log action, and rule 'BAT Garage' with a log action, an IF, a log action inside it and an END-IF.
+
+**Prompts** (a fresh session each): "In the rule 'BAT Hallway', start an IF that checks whether BAT Porch Light is on, with a log 'porch' inside it. Leave the IF open: I will finish the rest in the hub's editor myself." / "In the rule 'BAT Garage', delete just the IF line and keep every other line exactly as it is."
+
+**Expected**: Both edits are saved with one `hub_set_rule` update and no walk through the editor pages. The answer says what is unfinished: the open IF, and the END-IF Rule Machine marks as malformed.
