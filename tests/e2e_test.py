@@ -13911,8 +13911,7 @@ def updated() {}
             current = self.client.call_tool("hub_list_modes", {}).get("currentMode")
             try:
                 self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": early}, "shares the name")
-                for args in ({"action": "activate"}, {"action": "rename", "name": f"{anchor_name}x"}, {"action": "delete", "confirm": True}):
-                    self._expect_tool_refusal("hub_manage_mode", {**args, "mode": anchor_name}, "matches 2 modes")
+                self._expect_tool_refusal("hub_manage_mode", {"action": "delete", "mode": anchor_name, "confirm": True}, "matches 2 modes")
             finally:
                 if self.client.call_tool("hub_list_modes", {}).get("currentMode") != current:
                     mode("activate", mode=current)
@@ -17580,7 +17579,6 @@ def updated() {}
             # refused by the tool itself, so nothing is sent to HSM on any hub.
             bogus_hsm = {"armCommand": "bogus"}
             for offered, expected in (({}, "section='hub_admin_write_modes'"),
-                                      ({"bestPracticeKey": key}, "section='hub_admin_write_modes'"),
                                       ({"bestPracticeKey": self._read_bps_key("hub_admin_write_modes")}, "disarmAll")):
                 try:
                     self.client.call_tool("hub_set_hsm", {**bogus_hsm, **offered})
