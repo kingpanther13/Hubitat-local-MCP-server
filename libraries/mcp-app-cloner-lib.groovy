@@ -361,10 +361,15 @@ private void _appClonerClickClone(Integer clonerAppId, String referrer, String c
     }
 }
 
-// The page data of the app a caller named; when it cannot be read, the hub's own reason.
+// The page data of the app a caller named; when it cannot be read, the hub's own reason. For an app that is gone the
+// page read answers with an HTML page, and the status read with the sentence in it as JSON.
 private Map _appClonerNamedApp(String what, Integer appId) {
     try { return _rmFetchConfigJson(appId) }
-    catch (Exception e) { throw new IllegalArgumentException("${what} ${appId} could not be read: ${e.message}".toString(), e) }
+    catch (Exception e) {
+        String says = e.message
+        if (_httpStatusOf(e) == 404) try { hubInternalGet("/installedapp/statusJson/${appId}") } catch (Exception gone) { says = _hubErrorMessage(gone) }
+        throw new IllegalArgumentException("${what} ${appId} could not be read: ${says}".toString(), e)
+    }
 }
 
 def toolCloneNativeApp(args) {

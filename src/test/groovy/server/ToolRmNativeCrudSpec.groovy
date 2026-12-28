@@ -1964,6 +1964,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         given:
         enableWrite()
         hubGet.register('/installedapp/configure/json/999', responder)
+        hubGet.register('/installedapp/statusJson/999') { params ->
+            throw new support.HubHttpException(404, 'Not Found', '{"userMessage":"This app could not be found. Refresh the Apps list and try again."}')
+        }
 
         when: script."$method"(args + [confirm: true])
 
@@ -1978,7 +1981,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             ['export', 'toolExportNativeApp', [sourceAppId: 999], 'Source app'],
             ['import', 'toolImportNativeApp', [parentHintAppId: 999, jsonContent: '{"appReplacements":{"7":{}}}'], 'parentHintAppId']
         ].collectMany { row -> [
-            row + [{ params -> throw new RuntimeException('status code: 404, reason phrase: Not Found') }, 'status code: 404, reason phrase: Not Found'],
+            row + [{ params -> throw new support.HubHttpException(404) }, 'This app could not be found. Refresh the Apps list and try again.'],
+            row + [{ params -> throw new support.HubHttpException(500) }, 'status code: 500, reason phrase: Error'],
             row + [{ params -> '' }, 'Empty response']
         ] }
     }

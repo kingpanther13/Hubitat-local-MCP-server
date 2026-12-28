@@ -8314,18 +8314,18 @@ private boolean _hubRefused(Exception e) {
     return status != null && status >= 400 && status < 500
 }
 
-// A refused hub request answers with {"message": ...}; that reason is what the caller can act on.
+// A refused hub request answers with {"message": ...} or {"userMessage": ...}; that reason is what the caller can act on.
 private String _hubErrorMessage(Exception e) {
     def message = null
     try {
         def resp = e.response
         def data = resp?.data
-        if (data instanceof Map) message = data.message
+        if (data instanceof Map) message = data.message ?: data.userMessage
         else if (data != null) {
             String text = _readRespText(resp)
             def parsed = null
             try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
-            message = (parsed instanceof Map) ? parsed.message : text
+            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : text
         }
     } catch (Exception ignored) { }
     return (message ?: e.message ?: e.class.simpleName).toString().take(200)
