@@ -10605,18 +10605,14 @@ def updated() {}
             return any(TestRunner._setting_holds_exact(item, wanted_text) for item in value)
         return str(value) == wanted_text
 
-    def _server_is_protected(self, settings: dict | None = None) -> bool:
-        """Whether this server is on Protected apps, as it is by default. settings: its own, when already read."""
-        if settings is None:
-            settings = self.client.call_tool("hub_get_app_config", {
-                "appId": int(self.client.app_id), "includeSettings": True})["settings"]
-        protected = settings.get("protectedAppIds")
-        if isinstance(protected, str):
-            try:
-                protected = json.loads(protected)
-            except ValueError:
-                pass
-        return self._setting_holds_exact(protected, self.client.app_id)
+    def _server_is_protected(self) -> bool:
+        """Whether this server is on Protected apps, as it is by default, from the list it enforces. The setting
+        cannot tell: it reads null when the user cleared the list and when it was never saved."""
+        status = self.client.call_tool("hub_get_app_config", {
+            "appId": int(self.client.app_id), "includeStatus": True, "summary": True})
+        policy = next((row.get("value") for row in status.get("appState") or [] if row.get("name") == "protectedAppsPolicy"), None)
+        assert isinstance(policy, dict) and isinstance(policy.get("ids"), list), f"the server's Protected apps list was not readable: {policy}"
+        return str(self.client.app_id) in map(str, policy["ids"])
 
     def _assert_switch_required_expression(self, app_id: Any, switch_id: Any,
                                            state: str = "on") -> None:
@@ -16286,7 +16282,7 @@ def updated() {}
             return result["settings"]
 
         before = read_settings()
-        if not self._server_is_protected(before):
+        if not self._server_is_protected():
             raise SkipTest("MCP instance is not selected in Protected apps; preserving the user's choice")
         original_level = before.get("mcpLogLevel")
         assert original_level in ("debug", "info", "warn", "error"), \

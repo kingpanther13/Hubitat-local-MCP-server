@@ -904,8 +904,8 @@ private boolean _rmIsStopped(Integer ruleId) {
 // export cannot be used: unparseable, no Rule Machine rule left to seed the import, or a device that
 // no longer exists (an import would not reuse it). Throws IllegalArgumentException, before a copy is
 // created, when the rule is still there and the backup is unfinished, when the old rule cannot be
-// deleted because of app protection, or when the import itself refuses: a protected parent or an
-// unreadable hint.
+// deleted because of app protection, or when the import itself refuses, for example a protected
+// parent, an unreadable hint or an export with no app data.
 private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null) {
     def parsed
     try { parsed = new groovy.json.JsonSlurper().parseText(snapshot.nativeExport.toString()) } catch (Exception e) {
