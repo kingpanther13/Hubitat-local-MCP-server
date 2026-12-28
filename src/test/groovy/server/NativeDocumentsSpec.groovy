@@ -2902,7 +2902,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script._ndChanges([[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: [tokens: ['1']]]]])
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message.contains('Invalid action expression: it is a list of condition IDs and operators, such as ["2","AND","3"]')
+        refused.message.contains('Invalid action expression: send the token list itself, such as expression:["2","AND","3"]')
     }
 
     def 'an unknown id outside the ids the appends will take is refused before any write, even after an append'() {

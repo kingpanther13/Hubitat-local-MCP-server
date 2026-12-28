@@ -99,7 +99,7 @@ private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object pag
             Map validation = _nmValidateInputs(page, batch ?: pending)
             if (!batch || validation.success != true) return [success: false, partial: true, error: validation.error ?: 'Native inputs are not exposed; no authoring progress is possible', fieldErrors: validation.fieldErrors]
             Map written = _nrWriteSettings(ruleId, batch)
-            if (written.success != true) return [success: false, partial: true, error: 'Native input persistence failed', settings: written]
+            if (written.success != true) return [success: false, partial: true, error: "Rule Machine did not keep ${written.rejected?.join(', ') ?: 'the values'} as sent".toString(), settings: written]
             pending.removeAll(batch)
             page = render.call()
         }

@@ -2094,6 +2094,20 @@ class NativeModelSpec extends ToolSpecBase {
         'Done is offered and fails' | [[name: 'actionDone', type: 'button']]   | 'Native action compilation or input verification failed'
     }
 
+    def 'an action input Rule Machine does not keep is named in the refusal'() {
+        given:
+        nativeRule.doActPage = { -> authorForm([[name: 'logmsg.1', type: 'text', multiple: false]]) }
+        nativeRule.appButtonHandler = { String button -> }
+        script.metaClass._nrWriteSettings = { Long ruleId, List rows ->
+            rows.any { it.name == 'logmsg.1' } ? [success: false, rejected: ['logmsg.1']] : [success: true, rejected: []]
+        }
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'messageActs', subtype: 'getLogMsg', fields: [[name: 'logmsg.#', type: 'text', value: 'x']]])
+        then:
+        !result.success
+        result.error == 'Rule Machine did not keep logmsg.1 as sent'
+    }
+
     def 'invalid or unrevealed action input stops before actionDone with explicit native field error'() {
         given:
         List buttons = []
