@@ -8191,10 +8191,13 @@ def updated() {}
                 and not rejected.get("outcomeUnknown"), rejected
             # The hub places an import under its app of the parent type the export names. This server is on
             # Protected apps by default, so the export imported above is refused once it names the server.
-            document = json.loads(exported["jsonContent"])
-            document["appReplacements"][str(source)].update(parentAppTypeName="MCP Rule Server", parentAppTypeNamespace="mcp")
-            self._expect_tool_refusal("hub_import_native_app", {
-                "parentHintAppId": source, "jsonContent": json.dumps(document), "confirm": True}, f"App {self.client.app_id} is protected")
+            if self._server_is_protected():
+                document = json.loads(exported["jsonContent"])
+                document["appReplacements"][str(source)].update(parentAppTypeName="MCP Rule Server", parentAppTypeNamespace="mcp")
+                self._expect_tool_refusal("hub_import_native_app", {
+                    "parentHintAppId": source, "jsonContent": json.dumps(document), "confirm": True}, f"App {self.client.app_id} is protected")
+            else:
+                print("    protected import not checked: the server is not on Protected apps, which is the user's choice")
             assert states() == before, "a rejected or refused import changed the rules"
             if ephemeral_lane():
                 # The hub answers an upload under such a name as done and keeps no file.
@@ -10601,6 +10604,15 @@ def updated() {}
         if isinstance(value, (list, tuple, set)):
             return any(TestRunner._setting_holds_exact(item, wanted_text) for item in value)
         return str(value) == wanted_text
+
+    def _server_is_protected(self) -> bool:
+        """Whether this server is on Protected apps, as it is by default, from the list it enforces. The setting
+        cannot tell: it reads null when the user cleared the list and when it was never saved."""
+        status = self.client.call_tool("hub_get_app_config", {
+            "appId": int(self.client.app_id), "includeStatus": True, "summary": True})
+        policy = next((row.get("value") for row in status.get("appState") or [] if row.get("name") == "protectedAppsPolicy"), None)
+        assert isinstance(policy, dict) and isinstance(policy.get("ids"), list), f"the server's Protected apps list was not readable: {policy}"
+        return str(self.client.app_id) in map(str, policy["ids"])
 
     def _assert_switch_required_expression(self, app_id: Any, switch_id: Any,
                                            state: str = "on") -> None:
@@ -16270,13 +16282,7 @@ def updated() {}
             return result["settings"]
 
         before = read_settings()
-        protected = before.get("protectedAppIds")
-        if isinstance(protected, str):
-            try:
-                protected = json.loads(protected)
-            except ValueError:
-                pass
-        if not self._setting_holds_exact(protected, app_id):
+        if not self._server_is_protected():
             raise SkipTest("MCP instance is not selected in Protected apps; preserving the user's choice")
         original_level = before.get("mcpLogLevel")
         assert original_level in ("debug", "info", "warn", "error"), \
