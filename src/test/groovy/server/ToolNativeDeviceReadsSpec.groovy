@@ -295,6 +295,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
         hubGet.register('/hub/eventsJson') { JsonOutput.toJson([]) }
         hubGet.register('/installedapp/eventsJson/974') { JsonOutput.toJson(rows) }
+        script.metaClass.getAppByAppId = { Long id -> id == 974L ? [id: id] : null }
         String marker = script._appConfigRedactedMarker()
         String shownUrl = hide ? 'http://u:***redacted (password)***@h.invalid/?apikey=***redacted (password)***' : url
 

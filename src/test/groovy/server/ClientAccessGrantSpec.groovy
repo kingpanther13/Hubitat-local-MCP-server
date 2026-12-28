@@ -378,6 +378,20 @@ class ClientAccessGrantSpec extends ToolSpecBase {
         script._clientToolDenial('hub_set_rule', [operation: 'form', ruleId: 12, confirm: true, args: [steps: [[kind: 'open']]]]) != null
     }
 
+    def "a write-off client may list MQTT connections, but not import, delete or review a delete"() {
+        given:
+        settingsMap['clientTools_1'] = ['hub_create_device', 'hub_delete_device']
+        settingsMap['clientWrite_1'] = false
+        asClient('1')
+
+        expect:
+        script._clientToolDenial('hub_create_device', [mqttRead: [:]]) == null
+        script._clientToolDenial('hub_create_device', [mqttRead: [:], confirm: true]) != null
+        script._clientToolDenial('hub_create_device', [mqttImport: [type: 'ha'], confirm: true]) != null
+        script._clientToolDenial('hub_delete_device', [deviceId: '42', review: true]) != null
+        script._clientToolDenial('hub_delete_device', [deviceId: '42', confirm: true]) != null
+    }
+
     def "a write-off client loses hub_set_native_app like every write tool, and keeps hub_set_rule for its read operation"() {
         given:
         settingsMap['clientTools_1'] = ['hub_set_rule', 'hub_set_native_app', 'hub_list_modes']
