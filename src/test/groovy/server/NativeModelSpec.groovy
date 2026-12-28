@@ -1934,7 +1934,7 @@ class NativeModelSpec extends ToolSpecBase {
         then:
         (hint == null) == named.empty
         named.every { hint.contains(it) }
-        hint == null || hint.startsWith('Hint from this server')
+        hint == null || hint.startsWith('Hint: action')
         hint == null || hint.count('has no open') == named.size()
         where:
         label                       | methods                                                                  | named

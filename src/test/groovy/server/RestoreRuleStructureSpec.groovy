@@ -649,7 +649,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         given:
         nativeStubs()
         script.metaClass._rmReconcileRuleStructure = { Integer id, Map snap ->
-            [structureRestored: false, structureError: 'x', structuralIssues: ['Rule Machine shows a repeat still open: it needs END-REP'], blockHint: 'Hint from this server: action 3']
+            [structureRestored: false, structureError: 'x', structuralIssues: ['Rule Machine shows a repeat still open: it needs END-REP'], blockHint: 'Hint: action 3']
         }
 
         when:
@@ -658,7 +658,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         out.structuralIssues == ['Rule Machine shows a repeat still open: it needs END-REP', 'Rule Machine shows an IF block still open: it needs END-IF']
-        out.note.contains('Hint from this server: action 3')
+        out.note.contains('Hint: action 3')
         !out.containsKey('blockHint')
     }
 

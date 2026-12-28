@@ -779,7 +779,7 @@ String _nmBlockHint(Map nativeState) {
         // The block it does close, when another one crosses it.
         if (method.startsWith('getEnd') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
     }
-    stray ? "Hint from this server (Rule Machine does not mark such rows): ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
+    stray ? "Hint: ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
 }
 
 // Logs a failed row change and returns its text, both masked: Rule Machine's own exceptions can quote a stored or sent value.
