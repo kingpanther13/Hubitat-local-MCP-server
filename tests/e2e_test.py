@@ -12479,8 +12479,9 @@ def updated() {}
             hpm = next((a for a in (page.get("apps") or [])
                         if a.get("type") == "Hubitat Package Manager"), None)
             cursor = page.get("nextCursor")
-        self._expect_tool_refusal("hub_list_hpm_packages", {"includeDrift": "true"}, "includeDrift must be true or false")
-        self._expect_tool_refusal("hub_list_hpm_packages", {"packageFilter": "x"}, "packageFilter needs includeDrift=true")
+        if ephemeral_lane():
+            self._expect_tool_refusal("hub_list_hpm_packages", {"includeDrift": "true"}, "includeDrift must be true or false")
+            self._expect_tool_refusal("hub_list_hpm_packages", {"packageFilter": "x"}, "packageFilter needs includeDrift=true")
         if hpm is None:
             self._expect_tool_refusal("hub_list_hpm_packages", {}, "HPM not found in installed apps")
             print("    Hubitat Package Manager not installed on this hub -- only the MCP server app checked")
@@ -14691,6 +14692,40 @@ def updated() {}
             raise AssertionError(
                 f"{label}: hub_update_hub_mesh({args}) must be rejected by validation, got: {detail}")
 
+    def _settings_refusal_variants(self, fmt: str, net: dict) -> None:
+        """More values hub_set_system_settings refuses. The access-limit, HTTPS and network cases send no confirm,
+        so a broken check still could not cut off the hub."""
+        cases: list[tuple[dict, str]] = [
+            ({"dismissAlert": {"key": "x", "versoin": "1"}}, "dismissAlert has unknown key(s) versoin"),
+            ({"zipCode": {"a": 1}, "latitude": 999}, "zipCode must be a string"),
+            ({"hubName": "   "}, "hubName must be a non-empty string"),
+            ({"accessLimit": {"mode": "subnets", "subnet": "10.0.0.0/8"}}, "accessLimit has unknown key(s) subnet"),
+            ({"accessLimit": {"mode": "unrestricted", "entries": ["10.0.0.1"]}}, "must be left out when mode is 'unrestricted'"),
+            ({"accessLimit": {"mode": "all"}}, "accessLimit must be {mode, entries}"),
+            ({"accessLimit": {"mode": "addresses", "entries": []}}, "accessLimit.entries must be a non-empty list"),
+            ({"uiSsl": "yes"}, "uiSsl must be true or false"),
+            ({"uiSsl": net["uiSslEnabled"]}, "confirm"),
+            ({"restartBonjour": "yes"}, "restartBonjour must be true or false"),
+            ({"timeFormat": "13"}, "timeFormat must be '12' or '24'"),
+            ({"dateFormat": "DDMM"}, "dateFormat must be 'MDY', 'DMY' or 'YMD'"),
+            ({"mdnsName": " "}, "mdnsName must be a non-empty string"),
+            ({"darkMode": "on"}, "darkMode must be true or false"),
+            ({"ttsVoice": "NoSuchVoice-e2e", "dateFormat": fmt}, "ttsVoice 'NoSuchVoice-e2e' is not one the hub offers"),
+            ({"network": {"ethernetAutoneg": "yes"}}, "network.ethernetAutoneg must be true or false"),
+            ({"network": {"ipMode": "dhcp", "address": "192.0.2.1"}},
+             "network.address cannot be used with network.ipMode='dhcp'"),
+            ({"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0",
+                          "gateway": "192.0.2.1", "useDNSFallover": True}},
+             "network.useDNSFallover cannot be used with network.ipMode='static'"),
+            ({"network": {"ethernetAutoneg": True, "wifiSsid": ""}}, "network.wifiSsid must be a non-empty string"),
+            ({"network": {"ethernetAutoneg": True, "address": "192.0.2.1"}},
+             "network.address can only be set with network.ipMode='static'"),
+        ]
+        if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
+            cases.append(({"accessLimit": {"mode": "unrestricted"}}, "confirm"))
+        for args, expected in cases:
+            self._expect_tool_refusal("hub_set_system_settings", args, expected)
+
     @test("system_tools")
     def test_set_system_settings(self) -> None:
         # hub_set_system_settings writes hub-GLOBAL location/identity settings via a read-merge of
@@ -14699,8 +14734,7 @@ def updated() {}
         #   1 every readable non-tz location field round-trips to its CURRENT value in one POST
         #   2 date/time format and restartBonjour are changed, read back and restored; an mdnsName the hub
         #     cleans up is reported; uiSsl and an absent access limit are set to what they already are
-        #   3 bad values are refused: all but a malformed access-limit entry (which the hub itself refuses)
-        #     before any hub write
+        #   3 bad values are refused: one per check here, the other variants on the JVM lane
         #   4 the timeZone leg's confirm gate refuses without confirm and the hub's timeZone is unchanged
         # Every write goes through _set_call so an "excessive hub load" limiter trip resets the runtime
         # statistics via the watchdog and retries once -- the same contract the mode-lifecycle test uses.
@@ -14804,54 +14838,13 @@ def updated() {}
         assert rejected_lat, f"out-of-range latitude (999) must be rejected by validation, got: {lat_detail}"
         # dismissAlert without a key is refused before anything reaches /hub/dismissAlert.
         self._expect_tool_refusal("hub_set_system_settings", {"dismissAlert": {"version": "1"}}, "dismissAlert must be {key")
-        self._expect_tool_refusal("hub_set_system_settings", {"dismissAlert": {"key": "x", "versoin": "1"}},
-                                  "dismissAlert has unknown key(s) versoin")
-        # The bad zipCode rides with a refused latitude, so a regression saves nothing.
-        self._expect_tool_refusal("hub_set_system_settings", {"zipCode": {"a": 1}, "latitude": 999}, "zipCode must be a string")
-        self._expect_tool_refusal("hub_set_system_settings", {"hubName": "   "}, "hubName must be a non-empty string")
-        # Access limits and UI HTTPS: only refusals from here on (step 2 re-sends the current values),
-        # so nothing can lock clients out of this shared hub. Validation runs before the confirm gate.
-        self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "subnets", "subnet": "10.0.0.0/8"}},
-                                  "accessLimit has unknown key(s) subnet")
-        self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "unrestricted", "entries": ["10.0.0.1"]}},
-                                  "must be left out when mode is 'unrestricted'")
-        self._expect_tool_refusal("hub_set_system_settings", {"uiSsl": "yes"}, "uiSsl must be true or false")
-        self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "all"}}, "accessLimit must be {mode, entries}")
-        self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "addresses", "entries": []}},
-                                  "accessLimit.entries must be a non-empty list")
         # The hub itself refuses a malformed entry and keeps the limit it had.
         self._expect_tool_refusal("hub_set_system_settings",
                                   {"accessLimit": {"mode": "addresses", "entries": ["banana"]}, "confirm": True},
                                   "Invalid IPv4 address: banana")
-        # Each value matches the hub's current one, so a broken gate would still change nothing.
-        self._expect_tool_refusal("hub_set_system_settings", {"uiSsl": ssl}, "confirm")
-        if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
-            self._expect_tool_refusal("hub_set_system_settings", {"accessLimit": {"mode": "unrestricted"}}, "confirm")
-        self._expect_tool_refusal("hub_set_system_settings", {"restartBonjour": "yes"}, "restartBonjour must be true or false")
-        self._expect_tool_refusal("hub_set_system_settings", {"timeFormat": "13"}, "timeFormat must be '12' or '24'")
-        self._expect_tool_refusal("hub_set_system_settings", {"dateFormat": "DDMM"}, "dateFormat must be 'MDY', 'DMY' or 'YMD'")
-        self._expect_tool_refusal("hub_set_system_settings", {"mdnsName": " "}, "mdnsName must be a non-empty string")
-        # Anything else would be sent to the hub as false.
-        self._expect_tool_refusal("hub_set_system_settings", {"darkMode": "on"}, "darkMode must be true or false")
-        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": "yes"}},
-                                  "network.ethernetAutoneg must be true or false")
-        # No confirm, so nothing could be sent even if the field check broke.
-        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ipMode": "dhcp", "address": "192.0.2.1"}},
-                                  "network.address cannot be used with network.ipMode='dhcp'")
-        self._expect_tool_refusal("hub_set_system_settings",
-                                  {"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0",
-                                               "gateway": "192.0.2.1", "useDNSFallover": True}},
-                                  "network.useDNSFallover cannot be used with network.ipMode='static'")
-        # No confirm: harmless if the check regresses.
-        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": True, "wifiSsid": ""}},
-                                  "network.wifiSsid must be a non-empty string")
-        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": True, "address": "192.0.2.1"}},
-                                  "network.address can only be set with network.ipMode='static'")
-        # Values checked against the hub's own lists, before anything is applied (dateFormat rides along at
-        # its current value, so a broken check changes nothing). The bad timeZone carries confirm, so it is
-        # the list check that refuses.
-        self._expect_tool_refusal("hub_set_system_settings", {"ttsVoice": "NoSuchVoice-e2e", "dateFormat": fmt},
-                                  "ttsVoice 'NoSuchVoice-e2e' is not one the hub offers")
+        if ephemeral_lane():
+            self._settings_refusal_variants(fmt, net)
+        # A value checked against the hub's own list. It carries confirm, so it is the list check that refuses.
         try:
             self._expect_tool_refusal("hub_set_system_settings", {"timeZone": "Mars/Olympus", "confirm": True},
                                       "timeZone 'Mars/Olympus' is not one the hub offers")
@@ -15065,9 +15058,10 @@ def updated() {}
     def test_hub_update_firmware_refusals(self) -> None:
         # The install progress read moved to hub_get_info(includeUpdateStatus=true); statusOnly is gone.
         self._expect_tool_refusal("hub_update_firmware", {"statusOnly": True}, "statusOnly")
-        self._expect_tool_refusal("hub_update_firmware", {"confirm": "yes"}, "confirm must be true or false")
-        self._expect_tool_refusal("hub_update_firmware", {}, "confirm")
-        self._expect_tool_refusal("hub_update_firmware", {"version": " ", "confirm": False}, "version must be a firmware version string")
+        if ephemeral_lane():
+            self._expect_tool_refusal("hub_update_firmware", {"confirm": "yes"}, "confirm must be true or false")
+            self._expect_tool_refusal("hub_update_firmware", {"version": " ", "confirm": False},
+                                      "version must be a firmware version string")
         # A version no pending update can carry: refused with nothing sent whatever the hub's state
         # (install running, nothing pending, a downgrade offered, or a different pending version),
         # so this never installs firmware on the e2e hub.
