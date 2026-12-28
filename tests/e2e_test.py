@@ -3458,7 +3458,7 @@ class TestRunner:
                 rows = one["zwaveData"].get("nodes")
                 assert isinstance(rows, list) and len(rows) == 1 and str(rows[0].get("nodeId")) == first_id, \
                     f"nodeId={first_id} should leave exactly that node's row: {str(rows)[:300]}"
-        # A node the hub does not list gets nodeError, which names an off radio or a Z-Wave JS still starting.
+        # A node the hub does not list gets nodeError, which says why: Z-Wave off, Z-Wave JS still starting, or the node is not on this hub.
         if isinstance(zw_data, dict) and isinstance(zw_data.get("nodes"), list) and "232" not in {str(n.get("nodeId")) for n in listed}:
             why = "turned off" if zw_data.get("enabled") is False else \
                 "still starting" if zw_data.get("zwaveJS") is True and zw_data.get("zwaveJSReady") is False else "is not on this hub"
@@ -3802,17 +3802,23 @@ class TestRunner:
             expected_channels = ("unavailable",) if zb_channel == 0 else (zb_channel, "unavailable")
             assert info.get("zigbeeChannel") in expected_channels, \
                 f"hub_get_info must report the same Zigbee channel as the radio details ({zb_channel}): {info.get('zigbeeChannel')}"
-        # pairing_status only reads the join state; pairing_start counts only a hub that then reads joining.
-        status = self.client.call_tool("hub_call_zigbee", {"action": "pairing_status"})
-        assert status.get("success") is True and isinstance(status.get("joining"), bool) and "response" not in status, \
-            f"pairing_status should return the hub's join state once: {str(status)[:300]}"
+        # pairing_start counts only a hub that then reads joining. ZIGBEE3 is no mode the hub has, so it opens
+        # nothing a nearby device could join; pairing_status then only reads the join state.
+        zb_data = details.get("zigbeeData")
+        if not isinstance(zb_data, dict) or zb_data.get("enabled") is not True:
+            print("    SKIP pairing checks: Zigbee is not enabled on this hub")
+            return
         try:
-            started = self.client.call_tool("hub_call_zigbee", {"action": "pairing_start"})
-            assert started.get("joining") is True and "response" not in started, f"pairing_start succeeded without joining: {str(started)[:300]}"
-        except McpToolError as exc:
-            assert "Zigbee is disabled" in str(exc) or "did not start pairing" in str(exc), f"pairing_start failed: {exc}"
+            refused = self.client.call_tool_failure("hub_call_zigbee", {"action": "pairing_start", "pairingMode": "ZIGBEE3", "confirm": True})
+            assert "did not start pairing" in str(refused.get("error")), f"pairing_start ZIGBEE3 should not start pairing: {str(refused)[:300]}"
+            status = self.client.call_tool("hub_call_zigbee", {"action": "pairing_status"})
+            assert status.get("success") is True and status.get("joining") is False and "response" not in status, \
+                f"pairing_status should read joining false once: {str(status)[:300]}"
         finally:
-            self.client.call_tool("hub_call_zigbee", {"action": "pairing_stop"})
+            try:
+                self.client.call_tool("hub_call_zigbee", {"action": "pairing_stop"})
+            except Exception as exc:  # cleanup must not mask the assertion above
+                print(f"    pairing_stop cleanup failed: {exc}")
 
     @test("diagnostics")
     def test_call_zwave_repair_start_then_cancel(self) -> None:

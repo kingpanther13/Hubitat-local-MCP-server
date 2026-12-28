@@ -1208,6 +1208,26 @@ class RadioGatewaySpec extends ToolSpecBase {
         'cuts a large log to its newest lines' | 4000  | true
     }
 
+    // Through the gateway and the response guard, as a client receives it.
+    def "dispatch: hub_get_radio_details radio matter with a 300 KB log keeps the details and cuts the log"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.useGateways = true
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3', name: 'Plug']]]) }
+        String log = (1..6000).collect { "\u001b[0;32m[${it}] CHIP:DMG: line ${it} of the chip-tool log\u001b[0m" }.join('\n')
+        assert log.length() > 300000
+        hubGet.register('/hub/matterLogs/json') { p -> JsonOutput.toJson([text: log]) }
+
+        when:
+        def response = mcpDriver.callTool('hub_read_diagnostics', [tool: 'hub_get_radio_details', args: [radio: 'matter', includeLogs: true]])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        !inner.containsKey('responseTooLarge')
+        inner.matterData.devices*.nodeId == ['3']
+        inner.matterLogs.truncated == true
+    }
+
 
     // ---- remaining GET smokes + confirm-gate + unknown-action default ----
 
@@ -1719,7 +1739,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         r.success == false
         r.error == "Zigbee settings update failed: HTTP ${status}".toString()
-        r.note == "Check that the Zigbee radio is enabled (hub_get_radio_details(radio='zigbee'))."
+        r.note == "hub_get_radio_details(radio='zigbee') shows the radio's state."
 
         where:
         status << [403, 404]
@@ -2303,7 +2323,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         where:
         label                 | details                                                              | fragment
         'node id, not id'     | JsonOutput.toJson([enabled: true, devices: [[id: 9, nodeId: '42']]]) | 'Device 42 is not a Matter device on this hub; nothing was unpaired.'
-        'listed with no node' | JsonOutput.toJson([enabled: true, devices: [[id: 42]]])              | 'Device 42 is not a Matter device on this hub; nothing was unpaired.'
+        'listed with no node' | JsonOutput.toJson([enabled: true, devices: [[id: 42]]])              | 'The hub lists no Matter node for device 42; nothing was unpaired.'
         'no Matter devices'   | JsonOutput.toJson([enabled: true, devices: []])                      | 'Device 42 is not a Matter device on this hub; nothing was unpaired.'
         'list unreadable'     | '<html>Login</html>'                                                 | "The hub's Matter device list could not be read; nothing was unpaired."
         'list read HTTP 500'  | new FakeHttpException(500)                                           | "The hub's Matter device list could not be read; nothing was unpaired."
@@ -3409,25 +3429,26 @@ class RadioGatewaySpec extends ToolSpecBase {
 
     // The hub takes a mode it does not have without starting pairing, so only its join state says pairing opened.
     @spock.lang.Unroll
-    def "hub_call_zigbee pairing_start is success:false when the join state #label"() {
+    def "hub_call_zigbee pairing_start #mode is success:false when the join state #label"() {
         given:
         zigbeeDetails()
-        hubGet.register('/hub/searchZigbeeDevices/IRIS_V1') { p -> ZB_SEARCH }
+        hubGet.register("/hub/searchZigbeeDevices/${mode}".toString()) { p -> ZB_SEARCH }
         hubGet.register('/hub/getZigbeeJoinModeStatus') { p -> join }
 
         when:
-        def r = script.toolCallZigbee([action: 'pairing_start', pairingMode: 'IRIS_V1'])
+        def r = script.toolCallZigbee([action: 'pairing_start', pairingMode: mode])
 
         then:
         r.success == false
         r.error.startsWith(err)
-        r.note.contains(note)
+        r.note == note || r.note.contains(note)
         (r.outcome == 'unknown') == unknown
 
         where:
-        label                | join          | unknown | err                                                                  | note
-        'reads not joining'  | ZB_JOIN_IDLE  | false   | 'The hub did not start pairing: it reads joining false after the request.' | 'pairingMode IRIS_V1 may not be a mode this hub has'
-        'cannot be read'     | '<html>'      | true    | 'The hub took the pairing request, but its join state could not be read' | "action='pairing_stop'"
+        mode      | label                | join          | unknown | err                                                                  | note
+        'IRIS_V1' | 'reads not joining'  | ZB_JOIN_IDLE  | false   | 'The hub did not start pairing: it reads joining false after the request.' | 'pairingMode IRIS_V1 may not be a mode this hub has'
+        'REGULAR' | 'reads not joining'  | ZB_JOIN_IDLE  | false   | 'The hub did not start pairing: it reads joining false after the request.' | "Nothing is joining. Check that Zigbee is enabled and ready in hub_get_radio_details(radio='zigbee')."
+        'IRIS_V1' | 'cannot be read'     | '<html>'      | true    | 'The hub took the pairing request, but its join state could not be read' | "action='pairing_stop'"
     }
 
     // A read: no pre-read, no pairingMode, nothing sent to the radio.
@@ -3535,9 +3556,13 @@ class RadioGatewaySpec extends ToolSpecBase {
         given:
         enableWrite()
         zigbeeDetails()
+        settingsMap.selectedDevices = [new TestDevice(id: 42)]
         hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, zwaveJS: false, supportsRadioReboot: true, nodes: [[nodeId: 7]]]) }
+        hubGet.register('/mobileapi/zwave/smartstart/list') { p -> SS_LIST }
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3']]]) }
         hubGet.register(path) { p -> throw new RuntimeException('Read timed out') }
         script.metaClass.hubInternalPostForm = { String pth, Map body, int t = 420, boolean retry = false -> throw new java.net.SocketTimeoutException('Read timed out') }
+        script.metaClass.hubInternalPostJson = { String pth, String body, int t = 420, boolean r = false, Map q = null -> throw new java.net.SocketTimeoutException('Read timed out') }
 
         when:
         def r = script."${method}"([action: action] + args)
@@ -3548,17 +3573,33 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.action == action
         r.error == "The ${what} ${action} got no answer in time.".toString()
         r.note.startsWith("The outcome is unknown. Read hub_get_radio_details(radio='${radio}') before repeating it.".toString())
-        r.note.contains("action='pairing_stop'") == action.startsWith('pairing_')
+        r.note.contains("action='pairing_stop'") == (action == 'pairing_start')
 
         where:
         method          | action            | args                        | path                                  | what     | radio
         'toolCallZigbee' | 'pairing_start'  | [:]                         | '/hub/searchZigbeeDevices/REGULAR'    | 'Zigbee' | 'zigbee'
-        'toolCallZigbee' | 'pairing_status' | [:]                         | '/hub/getZigbeeJoinModeStatus'        | 'Zigbee' | 'zigbee'
         'toolCallZigbee' | 'radio_reboot'   | [:]                         | '/hub/rebootZigbeeRadio'              | 'Zigbee' | 'zigbee'
         'toolCallZigbee' | 'rebuild_network' | [:]                        | '/hub/rebuildZigbeeNetwork'           | 'Zigbee' | 'zigbee'
         'toolCallZwave'  | 'radio_reboot'   | [:]                         | '/hub/zwave/rebootRadio'              | 'Z-Wave' | 'zwave'
         'toolCallZwave'  | 'exclusion_start' | [confirm: true]            | '/hub/zwaveExclude?ensureStarted=true' | 'Z-Wave' | 'zwave'
         'toolCallZwave'  | 'node_remove'    | [nodeId: '7', confirm: true] | '/unused'                            | 'Z-Wave' | 'zwave'
+        'toolCallZwave'  | 'smartstart_add' | [nodeDsk: '33333-44444']    | '/unused'                             | 'Z-Wave' | 'zwave'
+        'toolCallZwave'  | 'smartstart_edit' | [nodeDsk: '11111-22222', smartStart: [nodeName: 'X']] | '/unused' | 'Z-Wave' | 'zwave'
+        'toolCallZwave'  | 'smartstart_delete' | [nodeDsk: '11111-22222'] | '/unused'                             | 'Z-Wave' | 'zwave'
+        'toolCallMatter' | 'reinstall'      | [confirm: true]             | '/hub/matter/reinstall'               | 'Matter' | 'matter'
+        'toolCallMatter' | 'unpair'         | [deviceId: '42', confirm: true] | '/hub/matter/unpair?deviceId=3'   | 'Matter' | 'matter'
+    }
+
+    // pairing_status only reads, so no answer is a read failure, not a write of unknown outcome.
+    def "hub_call_zigbee pairing_status that gets no answer in time is a plain read failure"() {
+        given:
+        hubGet.register('/hub/getZigbeeJoinModeStatus') { p -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def r = script.toolCallZigbee([action: 'pairing_status'])
+
+        then:
+        r == [success: false, action: 'pairing_status', error: "The hub's join state could not be read in time.", note: 'Call pairing_status again.']
     }
 
     def "dispatch: hub_call_zigbee pairing_start STRICT_Z3 without confirm is refused through the gateway"() {
@@ -3778,22 +3819,79 @@ class RadioGatewaySpec extends ToolSpecBase {
 
     // The SmartStart page counts only status "success" as saved.
     @spock.lang.Unroll
-    def "hub_call_zwave smartstart write passes the hub's answer on as success:false: #label"() {
+    def "hub_call_zwave #action passes the hub's answer on as success:false: #label"() {
         given:
         smartStartHub(ssItems(), true, reply)
 
         when:
-        def r = script.toolCallZwave([action: 'smartstart_add', smartStart: [qrCode: '90']])
+        def r = script.toolCallZwave([action: action] + args)
 
         then:
         r.success == false
         r.error == "The hub did not save the SmartStart change: ${reason}".toString()
 
         where:
-        label          | reply                                         | reason
-        'failed'       | [status: 'failed', message: 'Invalid QR code'] | 'Invalid QR code'
-        'success:true' | [success: true]                               | 'no reason given'
-        'no answer'    | null                                          | 'the hub returned nothing'
+        action              | args                         | label          | reply                                          | reason
+        'smartstart_add'    | [smartStart: [qrCode: '90']] | 'failed'       | [status: 'failed', message: 'Invalid QR code'] | 'Invalid QR code'
+        'smartstart_add'    | [smartStart: [qrCode: '90']] | 'success:true' | [success: true]                                | 'no reason given'
+        'smartstart_add'    | [smartStart: [qrCode: '90']] | 'no answer'    | null                                           | 'the hub returned nothing'
+        'smartstart_delete' | [nodeDsk: '11111-22222']     | 'failed'       | [status: 'failed', message: 'Not found']       | 'Not found'
+    }
+
+    // A SmartStart QR code: 9001, eight more digits, then the DSK's 40 digits (12-51), as the hub's page reads it.
+    static final String SS_QR = '9001000000001111122222333334444455555666667777788888000011'
+    static final String SS_QR_DSK = '11111-22222-33333-44444-55555-66666-77777-88888'
+
+    def "hub_call_zwave smartstart_add by QR code sends nothing when the QR code's DSK is already listed"() {
+        given:
+        def posted = smartStartHub([[dsk: SS_QR_DSK, nodeName: 'Lock']])
+
+        when:
+        def r = script.toolCallZwave([action: 'smartstart_add', smartStart: [qrCode: SS_QR]])
+
+        then:
+        r.success == false
+        r.nodeDsk == SS_QR_DSK
+        r.error == 'A SmartStart entry already has this DSK; nothing was sent.'
+        posted.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "hub_call_zwave smartstart_add by QR code matches the list by the QR code's DSK: #label"() {
+        given:
+        List items = ssItems()
+        hubGet.register('/mobileapi/zwave/smartstart/list') { p -> JsonOutput.toJson([items: items]) }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            items << [dsk: added, nodeName: 'Lock']; [status: 'success']
+        }
+
+        when:
+        def r = script.toolCallZwave([action: 'smartstart_add', smartStart: [qrCode: SS_QR, nodeName: 'Lock']])
+
+        then:
+        r.success == ok
+        r.nodeDsk == SS_QR_DSK
+        ok ? r.entry.dsk == SS_QR_DSK : r.error == 'The hub answered success, but the SmartStart list does not show the change: the DSK is not listed.'
+
+        where:
+        label                      | added         | ok
+        'its DSK appears'          | SS_QR_DSK     | true
+        'another entry appears'    | '55555-66666' | false
+    }
+
+    def "hub_call_zwave smartstart_add by QR code sends nothing when the list cannot be read first"() {
+        given:
+        hubGet.register('/mobileapi/zwave/smartstart/list') { p -> '<html>' }
+        boolean posted = false
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> posted = true; [status: 'success'] }
+
+        when:
+        def r = script.toolCallZwave([action: 'smartstart_add', smartStart: [qrCode: SS_QR]])
+
+        then:
+        r.success == false
+        r.error == 'Could not read the SmartStart list, so nothing was sent.'
+        !posted
     }
 
     @spock.lang.Unroll

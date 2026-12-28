@@ -283,7 +283,6 @@
   "toolCallZwave | action in [\"antenna_test_start\", \"reinterview\", \"link_test_start\", \"link_test_stop\", \"cc_command\"]": "arg",
   "toolCallZwave | action in [\"failed_node_check\", \"node_ping\"]": "arg",
   "toolCallZwave | action in [\"repair_node\", \"node_refresh\", \"node_rediscover\", \"node_reinitialize\", \"node_remove\", \"node_replace\", \"node_ping\"]": "arg",
-  "toolCallZwave | (action in [\"radio_reboot\", \"exclusion_start\", \"node_remove\"]": "arg",
   "toolDeleteLogs | (!(mode in [\"mcp\", \"past\", \"scheduledJobs\", \"appRuntimeStats\", \"deviceRuntimeStats\"]": "arg",
   "toolDeleteLogs | /^([^.]+)\\.(.+)$/": "reads-hub",
   "toolDeleteLogs | /^(app|dev)(\\d+)(Recur|Once)$/": "reads-hub",
@@ -298,7 +297,10 @@
   "toolGetRadioDetails | radio in [\"zwave\", \"matter\", \"thread\"]": "arg",
   "toolGetRadioDetails | radio in [\"matter\", \"thread\"]": "arg",
   "toolSetZigbee | name in [\"channel\", \"powerLevel\"]": "arg",
-  "toolSetZigbee | name in [\"enabled\", \"rebuildOnReboot\", \"pingInactive\"]": "arg"
+  "toolSetZigbee | name in [\"enabled\", \"rebuildOnReboot\", \"pingInactive\"]": "arg",
+  "toolCallZwave | (action in [\"radio_reboot\", \"exclusion_start\", \"node_remove\", \"smartstart_add\", \"smartstart_edit\", \"smartstart_delete\"]": "arg",
+  "toolCallMatter | (action in [\"unpair\", \"reinstall\"]": "arg",
+  "_zwSmartStartSave | /900[01]\\d{48,}/": "arg"
  },
  "libraries/mcp-discovery-lib.groovy": {
   "_platformApiPage | /[a-z0-9][a-z0-9-]*/": "arg"
