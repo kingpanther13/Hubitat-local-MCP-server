@@ -1144,11 +1144,11 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 if (labelOutcome.labelLost && plan.named?.supplied) plan.relabel = plan.named
                 Map answer = _nfRun(id, plan + [locals: _rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name), labelSeen: stepLabel], defaultsPosted, defaultsNotPosted)
                 model = answer.model
-                createdId = answer.createdId ?: _nfNewChild(context, model)
+                createdId = answer.createdId ?: _nfNewChild(context, model) ?: createdId
                 if (answer.createdMismatch) throw new IllegalStateException(answer.createdMismatch)
                 labelOutcome = _nfLabelSettled(labelOutcome, stepLabel)
             }
-            if (model.location || createdId != null) {
+            if (model.location) {
                 NATIVE_FORM_CONTEXTS.remove(key); NATIVE_FORM_OVERSIZED.remove(key); context = null; notRetained = null
                 completed << [kind: step.kind, navigationEnded: true]
                 if (index + 1 < args.steps.size()) throw new IllegalStateException('Native navigation ended the form; remaining steps were not executed')
@@ -1201,7 +1201,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         String note = ([unread ? _nfUncheckedNote(unread) : null, labelled.note, stepLabel.pageError ?: pageError] - null).join(' ')
         if (labelled.error) labelled.error = ([error, labelled.error] - null).join(' ')
         _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
-         reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + labelled + (note ? [note: note] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (createdId == null ? [:] : [createdAppId: createdId, closed: true]), idKey)
+         reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + labelled + (note ? [note: note] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
     } finally { _nfRelease(id) }
     }.call(null)
 }

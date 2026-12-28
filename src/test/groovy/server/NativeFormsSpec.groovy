@@ -2820,19 +2820,24 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.count { it.path == '/installedapp/btn' } == 1
     }
 
-    def 'a child app made by a press ends the form and is named in createdAppId'() {
+    def 'a child app made by a press is named in createdAppId, and the page stays open for the next step'() {
         given:
         model.childApps = [[id: 50, label: 'Old child']]
         assert open().childApps*.appId*.toString() == ['50']
-        Map after = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(model)) as Map
-        after.childApps = [[id: 50, label: 'Old child'], [id: 51, label: 'New child']]
-        replies << [status: 200, data: '{"status":"success"}'] << [status: 200, data: JsonOutput.toJson(after)]
+        calls.clear()
+        replies << [status: 200, data: '{"status":"success"}'] << { ->
+            model.childApps << [id: 51, label: 'New child']
+            [status: 200, data: JsonOutput.toJson(model)]
+        }
         when:
-        def result = submit([:], 'apply||clicked')
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'submit', expectPage: 'edit', activate: 'apply||clicked'], [kind: 'submit', expectPage: 'edit', fields: [count: 3]]]])
         then:
         result.success
+        result.completed == [[kind: 'submit', page: 'edit'], [kind: 'submit', page: 'edit']]
         result.createdAppId == 51
-        result.closed && !result.containsKey('childApps')
+        result.childApps*.appId*.toString() == ['50', '51']
+        calls.last().body['settings[count]'] == '3'
     }
 
     def 'a write outside the form workflow clears every caller\'s kept page and too-large record for the app'() {
