@@ -5326,7 +5326,7 @@ private String _bugReportScrubSecrets(String text) {
         def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
         def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
         def looseName = src =~ /\G${looseGap}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
-        String entryEnd = /,(?![ \t]*+'?+[\w.-]++'?+[ \t]*+:)/
+        String entryEnd = /,(?![ \t]*+["']?+[\w.-]++["']?+[ \t]*+:)/
         def mapValue = src =~ /\G(?:[^,\]}\r\n]|[\]}](?![\s,\])}]|\z)|${entryEnd})++/
         Map mapValues = ["[": src =~ /\G(?:[^,\]\r\n]|\](?![\s,\])}]|\z)|${entryEnd})++/, "{": src =~ /\G(?:[^,}\r\n]|\}(?![\s,\])}]|\z)|${entryEnd})++/]
         def opener = { int at ->
