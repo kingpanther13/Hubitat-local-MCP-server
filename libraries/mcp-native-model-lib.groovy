@@ -49,8 +49,6 @@ Map _nmValidateInputs(Object page, List fields) {
             else if (descriptor.containsKey('multiple') && !(descriptor.multiple instanceof Boolean)) reason = 'native input cardinality metadata is unsupported'
             else if (!descriptor.containsKey('multiple') && row.value instanceof List) reason = 'native list cardinality is not exposed'
             else if (descriptor.containsKey('multiple') && descriptor.multiple != (row.value instanceof List)) reason = descriptor.multiple ? 'native input requires a list' : 'native input requires a scalar'
-            else if (descriptor.required == true && (row.value == null || (row.value instanceof List && row.value.isEmpty()) || (row.value instanceof String && !row.value.trim()))) reason = 'required native input is empty'
-            else if (!(descriptor.type in ['bool', 'number', 'decimal', 'enum', 'mode', 'menu']) && !_nrIsDeviceType(descriptor.type) && !(row.value instanceof String)) reason = 'native text input requires a string value'
             else {
                 try { _nrValidateInput([:] + descriptor + [multiple: descriptor.multiple == true], row.value) }
                 catch (Exception failure) { reason = failure.message ?: 'native descriptor validation failed' }
@@ -547,14 +545,15 @@ Map _nmUpsertAction(Long ruleId, Map row) {
         String conditionId = row.containsKey('condition') ? _nmId(row.condition) : (editing && prior.cond ? prior.cond.toString() : null)
         if (row.containsKey('condition')) {
             _nmTokens([conditionId], before.capabsfalse instanceof Map ? before.capabsfalse : [:])
-            if (row.containsKey('expression') || row.type in ['condActs', 'repeatActs', 'delayActs']) throw new IllegalArgumentException('A simple condition requires an ordinary native action')
+            if (row.containsKey('expression')) throw new IllegalArgumentException('An action takes a simple condition or an expression, not both')
         }
         List fields = _nmFields(row.get('fields') as List, id)
         if (fields.any { it.name in ["actType.${id}".toString(), "actSubType.${id}".toString()] }) throw new IllegalArgumentException('Action selectors must not be repeated')
         List settings = [[name: "actType.${id}".toString(), type: 'enum', value: row.type], [name: "actSubType.${id}".toString(), type: 'enum', value: row.subtype]] + fields
         String editToken = 'N'
         if (editing) {
-            boolean expressionAction = prior.method in ['getIfThen', 'getWhile', 'getUntil', 'getWaitRule']
+            // As the row's own button sends it: true for IF and Repeat While, false for ELSE-IF and Wait for Expression.
+            boolean expressionAction = prior.method in ['getIfThen', 'getWhile']
             editToken = "${id}.${conditionId ?: 0}.${expressionAction}".toString()
         }
         Map savedSettings = _nmSettingsInventory(ruleId)
@@ -721,7 +720,11 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
 
 Map _nmAddTerminator(Long ruleId, String subtype) {
     if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
+    // The Actions page offers these only while its own flags show the block open.
+    _nrPage(ruleId, _nrRulePages(ruleId).actions)
     Map before = _nrState(ruleId)
+    String block = subtype == 'endRep' ? 'inRepeat' : 'inIf'
+    if (before.get(block) != true) throw new IllegalArgumentException("Rule Machine does not offer ${subtype} here: it shows no ${block == 'inIf' ? 'IF' : 'repeat'} open at the end of the actions".toString())
     String id = _nmId(before.actNdx)
     List priorOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
     _nrHandle(ruleId).addAction(subtype)
@@ -731,13 +734,23 @@ Map _nmAddTerminator(Long ruleId, String subtype) {
     [success: verified, id: id, action: action, partial: !verified, verificationNeeded: !verified]
 }
 
-Map _nmValidateStructure(Long ruleId, Map renderedState = null) {
-    if (renderedState == null) _nrPage(ruleId, _nrRulePages(ruleId).actions)
-    Map fresh = renderedState == null ? _nrState(ruleId) : renderedState
-    List issues = []
-    if (fresh.inIf == true) issues << 'An IF block remains open'
-    if (fresh.inRepeat == true) issues << 'A repeat block remains open'
-    [success: issues.isEmpty(), structuralIssues: issues, nativeFlags: [inIf: fresh.inIf, inRepeat: fresh.inRepeat]]
+// What Rule Machine itself says about the rule's blocks: the flags it keeps for an IF or a repeat left open, and the
+// *** warning *** it prints, in its own words, on the Actions page it draws as it deletes a row. page: that page.
+List _nmBlockNotices(Map nativeState, Object page = null) {
+    List notices = []
+    if (nativeState.inIf == true) notices << 'Rule Machine shows an IF block still open: it needs END-IF'
+    if (nativeState.inRepeat == true) notices << 'Rule Machine shows a repeat still open: it needs END-REP'
+    Closure walk
+    walk = { node ->
+        if (node instanceof Map) walk(node.values() as List)
+        else if (node instanceof List) node.each { walk(it) }
+        else if (node instanceof String && node.contains('***')) {
+            String text = stripAppConfigHtml(node)
+            if (text?.startsWith('***') && text.endsWith('***')) notices << text
+        }
+    }
+    walk(page)
+    notices.unique()
 }
 
 // Logs a failed row change and returns its text, both masked: Rule Machine's own exceptions can quote a stored or sent value.
@@ -837,9 +850,10 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
         List binding = part == 'action' ? _nmTriggerBinding(before.capabstrue, settingsBefore, id) : []
         List requiredRemoved = part == 'action' ? settingsBefore.keySet().findAll { it.endsWith(".${id}".toString()) && !(it in binding) }.toList() :
             [part == 'trigger' ? "tCapab${id}".toString() : "rCapab_${id}".toString()]
+        List warnings = []
         if (part == 'action') {
             _nrStatePatch(ruleId, [delAct: id])
-            _nrPage(ruleId, _nrRulePages(ruleId).actions)
+            warnings = _nmBlockNotices([:], _nrPage(ruleId, _nrRulePages(ruleId).actions).result)
         } else {
             _nrStatePatch(ruleId, [deleteCon: id.toInteger()])
             if (part == 'trigger') _nrHandle(ruleId).selectTriggers()
@@ -885,7 +899,7 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
         boolean verified = deleted && preserved && ordered && cleaned && settingsPreserved && callbackConsumed && referencesPreserved && !unbound
         [success: verified, partial: !verified, deleted: deleted, part: part, id: id,
          settingsVerified: cleaned && settingsPreserved && !unbound, rowsPreserved: preserved, referencesPreserved: referencesPreserved, callbackConsumed: callbackConsumed, removedSettings: removedNames, remainingSettingCount: settingsAfter.size(), verificationNeeded: !verified] +
-            (!unbound ? [:] : [error: "Deleting action ${id} also removed the condition of trigger ${id}, which has the same number, and it could not be put back: ${unbound}. Trigger ${id} may now fire whether or not its condition is true: edit it with its isCondTrig.# and condTrig.# fields to set the condition again.".toString()])
+            (warnings ? [warnings: warnings] : [:]) + (!unbound ? [:] : [error: "Deleting action ${id} also removed the condition of trigger ${id}, which has the same number, and it could not be put back: ${unbound}. Trigger ${id} may now fire whether or not its condition is true: edit it with its isCondTrig.# and condTrig.# fields to set the condition again.".toString()])
     }.call(null)
 }
 
@@ -915,15 +929,14 @@ Map _nmOrderActions(Long ruleId, List ids) {
     Map after = _nrState(ruleId)
     boolean orderVerified = after.actionList instanceof List && after.actionList.collect { it.toString() } == requested
     boolean retained = actionsHold.call(after)
-    Map structure = _nmValidateStructure(ruleId, after)
-    Map checks = [orderVerified: orderVerified, actionsPreserved: retained, ids: requested, structuralIssues: structure.structuralIssues]
-    if (orderVerified && retained && structure.success) return [success: true, partial: false] + checks + [verificationNeeded: false]
+    Map checks = [orderVerified: orderVerified, actionsPreserved: retained, ids: requested]
+    if (orderVerified && retained) return [success: true, partial: false] + checks + [verificationNeeded: false]
     _nmWriteActionOrder(ruleId, originalActionList)
     Map restored = _nrState(ruleId)
     boolean rolledBack = restored.actionList instanceof List && restored.actionList.collect { it.toString() } == original
     String outcome = rolledBack ? 'the original order was restored' : 'the original order could NOT be restored'
     [success: false, partial: !rolledBack, rolledBack: rolledBack,
-     error: "Action order did not verify (order:${orderVerified}, actions preserved:${retained}, structure:${structure.structuralIssues}); ${outcome}".toString()] + checks + [verificationNeeded: true]
+     error: "Action order did not verify (order:${orderVerified}, actions preserved:${retained}); ${outcome}".toString()] + checks + [verificationNeeded: true]
 }
 
 private void _nmWriteActionOrder(Long ruleId, List actionList) {

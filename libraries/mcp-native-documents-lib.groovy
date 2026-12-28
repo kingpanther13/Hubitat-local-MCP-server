@@ -47,32 +47,8 @@ private List _ndSettings(Long id, Map out = null, boolean ruleMachine = false) {
     }
 }
 
-private List _ndBlockIssues(List order, Map actions) {
-    def issues = []
-    def blocks = []
-    order.each { id ->
-        def action = _nmEntry(actions, id.toString())
-        if (!(action instanceof Map)) issues << 'Native action order references a missing action'
-        else {
-            if (action.method == 'getIfThen') blocks << 'if'
-            else if (action.method in ['getRepeat', 'getWhile', 'getUntil', 'getRepeatWhile']) blocks << 'repeat'
-            else if (action.method in ['getElse', 'getElseIf']) {
-                if (!blocks || blocks.last() != 'if') issues << 'Native ELSE has no matching IF'
-            } else if (action.method == 'getEndIf') {
-                if (!blocks || blocks.last() != 'if') issues << 'Native END-IF has no matching IF'
-                else blocks.remove(blocks.size() - 1)
-            } else if (action.method == 'getEndRepeat') {
-                if (!blocks || blocks.last() != 'repeat') issues << 'Native END-REP has no matching REPEAT'
-                else blocks.remove(blocks.size() - 1)
-            }
-        }
-    }
-    if (blocks.contains('if')) issues << 'Native IF block has no END-IF'
-    if (blocks.contains('repeat')) issues << 'Native REPEAT block has no END-REP'
-    issues
-}
-
-private List _ndStructuralIssues(Map nativeState, boolean requiredEnabled) {
+// The expressions the rule uses that are missing or left half built.
+private List _ndExpressionIssues(Map nativeState, boolean requiredEnabled) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     Closure check = {
         def actions = nativeState.actions instanceof Map ? nativeState.actions : [:]
@@ -80,8 +56,7 @@ private List _ndStructuralIssues(Map nativeState, boolean requiredEnabled) {
         def conditions = nativeState.capabsfalse instanceof Map ? nativeState.capabsfalse : [:]
         def expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
         def expressionIds = []
-        def issues = _ndBlockIssues(order, actions)
-        if (nativeState.inIf == true) issues << 'Native editor has an unfinished IF block'
+        def issues = []
         order.each { id ->
             def action = _nmEntry(actions, id.toString())
             if (action instanceof Map && action.rule != null) expressionIds << action.rule.toString()
@@ -301,7 +276,6 @@ private void _ndValidateFields(Object fields, List selectors, String selectorMes
     fields.each { row ->
         if (!(row instanceof Map) || !(row.name instanceof String) || !row.name.contains('#')) throw new IllegalArgumentException('Invalid native typed field: its name must contain #')
         _nrCheckSettingRow(row)
-        _nrValidateScalar(row, row.value)
     }
     List names = fields.collect { it.name.replace('#', '1') }
     if (names.unique(false).size() != names.size()) throw new IllegalArgumentException('Native inputs must not be repeated')
@@ -328,7 +302,7 @@ private void _ndValidateChange(Object change) {
             if (!value.containsKey('id') && value.subtype in ND_EXPRESSION_SUBTYPES && !value.containsKey('expression')) throw new IllegalArgumentException('New expression actions require expression tokens')
             if (value.containsKey('condition')) {
                 _nmId(value.condition)
-                if (value.containsKey('expression') || value.type in ['condActs', 'repeatActs', 'delayActs']) throw new IllegalArgumentException('A simple condition requires an ordinary native action')
+                if (value.containsKey('expression')) throw new IllegalArgumentException('An action takes a simple condition or an expression, not both')
             }
             if (value.subtype == 'getWaitEvents') {
                 if (!(value.events instanceof List) || !value.events || value.events.size() > 16) throw new IllegalArgumentException('Wait events require between 1 and 16 events')
@@ -604,11 +578,9 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
             throw new IllegalArgumentException("changes[${index}]: ${failure.message}".toString())
         }
     }
-    List blockIssues = _ndBlockIssues(projectedOrder, projectedActions)
-    if (blockIssues) throw new IllegalArgumentException(blockIssues.join('; '))
     // An expression left half built in the editor would fail the check after the write, so one the batch leaves as it is
     // refuses here. (A Required Expression in that state also keeps the rule from running; an empty one does not.) A
-    // closure for the reason _ndStructuralIssues gives.
+    // closure for the reason _ndExpressionIssues gives.
     Closure checkExpressions = {
         Map stored = before.eval instanceof Map ? before.eval : [:]
         List ids = projectedOrder.collect { projectedActions.get(it) }.findAll { it instanceof Map && it.rule != null && !it.containsKey('tokens') }*.rule*.toString()
@@ -693,8 +665,10 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         ['selectTriggers', pages.actions, pages.primary].unique().each { page -> _ndRender(id, page) }
         def health = _ndRuleHealth(id)
         Map renderedState = _nrState(id) + (health instanceof Map ? health : [:])
-        def structuralIssues = _ndStructuralIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
-        structuralIssues.addAll(_nmValidateStructure(id, renderedState).structuralIssues ?: [])
+        def structuralIssues = _ndExpressionIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
+        // An open block is saved, as in the rule editor, and reported.
+        // Of several deletes the last one speaks for the rule: deleting an IF and then its END-IF warns only in between.
+        List blockNotices = _nmBlockNotices(renderedState) + (outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] })
         // A row marked now but not before the write fails it (broken() can stay false for one); one already marked may stay or be
         // repaired. A restore rebuild (no baseline, not created) is verified against its recovery state instead.
         List marked = before != null ? before.rows : (created ? [] : null)
@@ -776,6 +750,8 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         // The same masking as hub_get_app_config's App Status lists: an app may pass credentials as subscription or job data.
         Map lists = _appStatusLists(subscriptions, jobs)
         Map written = [success: true, ruleId: id, created: created, results: outcomes, broken: false, stopped: stopped, paused: paused, eventSubscriptions: lists.eventSubscriptions, scheduledJobs: lists.scheduledJobs, verification: 'Native persistence, compilation and activation checks passed; verify intended device behavior independently.']
+        if (blockNotices) written.putAll([structuralIssues: blockNotices, structureNote: "The rule was saved with its blocks unfinished, as the rule editor allows. Add what is missing with a {part:'terminator'} change, or delete the row left over, before relying on the rule."])
+        written.putAll(_uiUncheckedNote())
         if (suppressed) written.subscriptionSettle = 'SUPPRESSED: Required Expression is false'
         // The size guard keeps only an oversized result's outcome, which would drop this receipt and its backup key
         // (added after this returns, so room is kept for it): long lists are cut to counts first.

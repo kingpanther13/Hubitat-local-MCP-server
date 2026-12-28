@@ -1272,14 +1272,15 @@ private Map _rmUnfinishedNoted(Map out, List unfinished) {
 }
 
 // What is left unfinished in a rule's model (data: its state and settings, as App Cloner exports them). Empty too when
-// data holds no state. refuse: throw on any.
+// data holds no state. refuse: throw on an unfinished expression.
 private List _rmUnfinishedModel(Long id, Object data, boolean refuse) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
         if (!(data?.state instanceof Map)) return []
-        List unfinished = _ndStructuralIssues(data.state, data.appSettings.any { it.name == 'useST' && it.value?.toString() == 'true' }) + (_nmValidateStructure(id, data.state).structuralIssues - 'An IF block remains open') // the first call names an open IF
+        List unfinished = _ndExpressionIssues(data.state, data.appSettings.any { it.name == 'useST' && it.value?.toString() == 'true' })
         if (unfinished && refuse) throw new IllegalArgumentException("Recovery contains an unfinished native rule model (${unfinished.join('; ')}), so nothing was restored. Use an older backup, or repair the rule itself with hub_set_rule(operation='update').")
-        unfinished
+        // Rule Machine saves a rule with an open block, so a backup of one is restored, and the block reported.
+        unfinished + _nmBlockNotices(data.state)
     }.call(null)
 }
 

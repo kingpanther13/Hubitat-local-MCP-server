@@ -9132,19 +9132,7 @@ def _latestLocalHubBackupEpoch(String kind = "any") {
             def ts = (entry instanceof Map) ? entry.createTimeOrig?.toString() : null
             if (!ts) return
             Long epoch = null
-            // createTimeOrig carries an explicit numeric offset ("2026-04-23T07:01:24+0000");
-            // the offset-less shape is tolerated as UTC in case a firmware drops the suffix.
-            // (If such a firmware emitted LOCAL time instead, a non-UTC hub would mis-age the
-            // backup by its offset -- accepted for a defensive path no real hub exercises.)
-            try { epoch = Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", ts).time }
-            catch (Exception ignored) {
-                try {
-                    def sdf = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss")
-                    sdf.setTimeZone(TimeZone.getTimeZone("UTC"))
-                    sdf.setLenient(false)
-                    epoch = sdf.parse(ts).time
-                } catch (Exception ignored2) { }
-            }
+            try { epoch = toDateTime(ts).time } catch (Exception ignored) { }
             if (epoch != null && (newest == null || epoch > newest)) newest = epoch
         }
         if (newest == null && !parsed.isEmpty()) {
@@ -11062,143 +11050,16 @@ private Map _ruleCompiledState(Integer appId) {
     return readError != null ? [ruleFormat: null, readError: readError] : null
 }
 
-/**
- * Walk a sequence of [idx, actType, actSubType] entries (in numerical
- * order) tracking IF / Repeat block depth via a stack. Returns the list
- * of structural issue strings (empty list = balanced).
- *
- * A deletion pre-flight builds a projected sequence
- * (current minus the removal) and compares projected against current with
- * a `projected - current` set diff. Any
- * NEW issue not present in current means the mutation introduces damage
- * and is refused. (Size-only comparison would allow damage-shuffling on
- * already-broken rules — e.g. adding an END-IF to a rule with an open
- * Repeat keeps the issue count flat but swaps "Repeat never closed" for
- * "END-IF closes a Repeat block — mismatched closer".)
- *
- * getEndRepeat (END-REP) closes a Repeat / Repeat-While block. getStopRepeat
- * ("Stop Repeating Actions") is a leaf that may sit anywhere, so the walk
- * must not treat it as a closer.
- *
- * Partial-commit handling: an entry with `actType` set but `actSubType`
- * null -- or one carrying an explicit `partial: true` -- is REPORTED as a
- * partial-commit issue and then skipped as an opaque block boundary. It is
- * not walked into and not silently treated as a leaf: the actType-only
- * halfway state the add-action false-fail race leaves behind is exactly
- * what a caller needs told, since walking past it would mask a real
- * imbalance and treating it as a leaf would invent one.
- *
- * Groovy's List.pop() removes from the FRONT of a List; the walker uses
- * `<<` for append and `removeAt(size-1)` for tail-pop to preserve the
- * conventional stack semantics.
- */
-private List _rmStructuralIssuesFromSequence(List<Map> sequence) {
-    def issues = []
-    def stack = []
-    sequence.each { entry ->
-        def idx = entry?.idx
-        def aType = entry?.actType?.toString()
-        def sType = entry?.actSubType?.toString()
-        if (entry?.partial == true || (aType in ["condActs", "repeatActs"] && (sType == null || sType == ""))) {
-            issues << ("action ${idx} is in a partial-commit state (actType set, actSubType missing) — likely from an interrupted wizard write where the actType landed but the actSubType did not. The walker treats this as an opaque block boundary; restore from a recent backup or inspect and finish the native editor via hub_set_rule(operation='form').".toString())
-            return
-        }
-        if (aType == "condActs") {
-            if (sType == "getIfThen") {
-                stack << [kind: "if", openIdx: idx]
-            } else if (sType == "getElseIf" || sType == "getElse") {
-                if (stack.isEmpty() || stack[-1].kind != "if") {
-                    issues << ("action ${idx} (${sType == 'getElse' ? 'ELSE' : 'ELSE-IF'}) is outside any IF block — orphaned branch keyword".toString())
-                }
-            } else if (sType == "getEndIf") {
-                if (stack.isEmpty()) {
-                    issues << ("action ${idx} (END-IF) has no matching IF — orphaned closer (too many END-IFs)".toString())
-                } else if (stack[-1].kind != "if") {
-                    def open = stack[-1]
-                    issues << ("action ${idx} (END-IF) closes a Repeat block opened at action ${open.openIdx} — mismatched block closer".toString())
-                    stack.removeAt(stack.size() - 1)
-                } else {
-                    stack.removeAt(stack.size() - 1)
-                }
-            }
-        } else if (aType == "repeatActs") {
-            if (sType in ["getRepeat", "getWhile", "getUntil", "getRepeatWhile"]) {
-                stack << [kind: "repeat", openIdx: idx]
-            } else if (sType == "getEndRepeat") {
-                if (stack.isEmpty()) {
-                    issues << ("action ${idx} (END-REP) has no matching Repeat — orphaned closer".toString())
-                } else if (stack[-1].kind != "repeat") {
-                    def open = stack[-1]
-                    issues << ("action ${idx} (END-REP) closes an IF block opened at action ${open.openIdx} — mismatched block closer".toString())
-                    stack.removeAt(stack.size() - 1)
-                } else {
-                    stack.removeAt(stack.size() - 1)
-                }
-            }
-        }
-    }
-    stack.each { open ->
-        def label = open.kind == "if" ? "IF" : "Repeat"
-        def closer = open.kind == "if" ? "END-IF" : "END-REP"
-        issues << ("action ${open.openIdx} (${label}) opened a block that was never closed — rule is missing an ${closer}".toString())
-    }
-    issues
-}
-
-/**
- * Map a structural actSubType to the actType RM stores alongside it, or null for a leaf subtype.
- * RM 5.1's UI persists actType.<N> only on rows whose editor asked for a capability, so a
- * UI-built ELSE / ELSE-IF / END-IF / END-REP row carries actSubType.<N> ALONE (our own wizard
- * writer always writes both).
- */
-private String _rmActTypeForStructuralSubType(String subType) {
-    switch (subType) {
-        case "getIfThen":
-        case "getElseIf":
-        case "getElse":
-        case "getEndIf":
-            return "condActs"
-        case "getRepeat":
-        case "getWhile":
-        case "getUntil":
-        case "getRepeatWhile":
-        case "getEndRepeat":
-            return "repeatActs"
-        default: return null
-    }
-}
-
-/**
- * Read one action setting, mapping an empty string to null. RM leaves
- * emptied rows behind as blank values, and every caller here means
- * "absent" by both.
- */
-private String _rmActionSettingText(Map settingsByName, String prefix, Integer idx) {
-    def v = settingsByName["${prefix}.${idx}".toString()]?.value?.toString()
-    (v == null || v == "") ? null : v
-}
-
-/**
- * Coerce a compiled actionList (an array of index strings) to Integers, preserving its order.
- * null means UNREADABLE (callers fall back to the settings scan); an EMPTY list means the rule
- * genuinely has no actions and must be honoured as such. Conflating the two sent a rule whose
- * actions were all removed -- but whose actType/actSubType rows survived -- back down the settings
- * scan, where the leftovers read as an unclosed block: the UI-built false positive in its zero-action form.
- */
+// A compiled actionList as Integers in its order. Null means unreadable, an empty list means the rule has no actions.
 private List _rmCoerceActionIndices(List raw) {
     if (raw == null) return null
     def out = []
     boolean uncoercible = false
     raw.each { entry ->
-        // A null entry is as unreadable as a non-numeric one, and MUST NOT be skipped: skipping
-        // turns actionList:[null] into [], which every caller reads as "this rule genuinely has no
-        // actions" -- the structural pre-flight would then walk an empty list, see no imbalance,
-        // and allow deleting the closer of an IF block that is still in settings.
         if (entry == null) { uncoercible = true; return }
         try { out << (entry.toString() as Integer) } catch (NumberFormatException ignored) { uncoercible = true }
     }
-    // A list this code cannot read is "unreadable", never "no actions": dropping the entries that
-    // failed would pass the structural check vacuously and report every real action as an orphan.
+    // Dropping the entries that failed would report every real action as an orphan.
     return uncoercible ? null : out
 }
 
@@ -11208,40 +11069,6 @@ private List _rmCoerceActionIndices(List raw) {
  */
 List _rmOrderedActionIndices(Integer appId) {
     _rmCoerceActionIndices(_ruleCompiledState(appId)?.actionList)
-}
-
-/**
- * Build the structural-balance sequence for a rule. MEMBERSHIP is orderedIndices (the compiled
- * actionList) when the caller has it: appSettings retains rows the rule no longer contains, and
- * walking those makes a balanced rule read as damaged (a stale IF reports "never closed" forever).
- * Without it, every index either key mentions is walked in numeric order; a stale row can still
- * fool that, but it is the best available when the rule itself cannot be read.
- * VALUES always come from settings. excludeIndices (_rmDeleteAction's pre-flight) skips listed
- * indices so the walker sees the post-deletion state.
- */
-private List _rmStructuralSequenceFromSettings(Map settingsByName, Set excludeIndices = ([] as Set), List orderedIndices = null) {
-    def indices = orderedIndices
-    if (indices == null) {
-        def scanned = [] as TreeSet
-        settingsByName?.keySet()?.each { name ->
-            def m = name?.toString() =~ /^act(?:Type|SubType)\.(\d+)$/
-            if (m.matches()) scanned << ((m[0] as List)[1] as Integer)
-        }
-        indices = scanned as List
-    }
-    def sequence = []
-    indices.each { idx ->
-        if (excludeIndices.contains(idx)) return
-        def aType = _rmActionSettingText(settingsByName, "actType", idx)
-        def sType = _rmActionSettingText(settingsByName, "actSubType", idx)
-        // RM's UI writes no actType on ELSE / ELSE-IF / END-IF / END-REP -- infer it or the walker sees a leaf.
-        if (aType == null && sType != null) aType = _rmActTypeForStructuralSubType(sType)
-        def entry = [idx: idx, actType: aType, actSubType: sType]
-        // The reverse half-pair is an add-action half-commit, not a leaf; mark it for the walker.
-        if (aType in ["condActs", "repeatActs"] && sType == null) entry.partial = true
-        sequence << entry
-    }
-    sequence
 }
 
 // The rule's appSettings keyed by setting name.
@@ -11486,7 +11313,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
         boolean useST = status?.appSettings?.any { it.name == "useST" && it.value?.toString() == "true" } == true
         // Unread settings are not a Required Expression switched off: expression 0 then goes unchecked, so say so.
         if (status == null || status.appSettingsMalformed) checkErrors << "the rule's settings went unread, so whether its Required Expression is on is unknown and expression 0 was not checked".toString()
-        result.structuralIssues = _ndStructuralIssues(compiled, useST)
+        result.structuralIssues = _ndExpressionIssues(compiled, useST) + _nmBlockNotices(compiled)
         if (useST && !compiled.eval?.get('0')) result.requiredExpressionNote = 'Required Expression is on but empty, so Rule Machine runs the rule as if it had none.'
         if (result.structuralIssues) {
             issues << ("structural imbalance in the rule's actions or expressions: ${result.structuralIssues.join('; ')} — if you are still building this rule (adding an IF/ELSE or Repeat block across separate calls), this is EXPECTED until you add the closer with a hub_set_rule(operation='update') terminator change (subtype endIf or endRep). An unfinished expression needs no closer: rewrite it whole, expression 0 (the Required Expression) with a {part:'required'} change and any other with {part:'expression'} and its id. Otherwise compare against hub_get_rule(sections:['actions']) before considering a restore.").toString()
@@ -11549,76 +11376,133 @@ private Map _rmCollectInputSchema(Map configPage) {
     return schema
 }
 
-// Mirrors the check Hubitat's classic app UI runs before every page-navigation submit
-// (appUI.js jsonSubmit(validate=true): Done, Next, Back, and following an href into a sub-page).
-// The UI posts nothing until the page passes, so a raw navigation POST that skips it bypasses
-// Hubitat. Every constraint comes from the configure/json input fields, exactly as the page
-// templates in main.js render them:
-//   required=true      -> must be non-empty (device picker: at least one device; select: one option)
-//   number             -> integer (step 1) and >= 0, unless `range` "lo..hi" supplies the bounds
-//   decimal            -> at most two decimals (step 0.01), bounded by `range` when present
-//   range "lo..hi"     -> min/max; "*" leaves that side unbounded
-//   pattern            -> the whole value must match, on the text-like inputs a browser applies it to
-//                         (a textarea, date, time, color, select or checkbox ignores it)
-//   email              -> browser email syntax
-// Disabled inputs and hidden inputs (menu, file-text, download-text) are skipped and empty optional
-// values pass, as in the browser. Value writes
-// and app-button clicks are never validated by the UI, so callers apply this to navigation only.
-// Returns [[name, title, problem], ...]; empty when the UI would submit.
+@groovy.transform.Field static final Map UI_PAGE_RULES = new java.util.concurrent.ConcurrentHashMap()
+
+// How the hub's classic page draws its inputs, read once per firmware version from the template file the hub serves to
+// browsers. Empty when that file does not read this way; nothing is then refused on its account.
+Map _uiPageRules() {
+    String build = location?.hub?.firmwareVersionString ?: 'unknown'
+    Map known = UI_PAGE_RULES.get(build)
+    if (known) return known
+    Map rules = [:]
+    String why = 'it does not read as expected'
+    try { rules = _uiReadPageRules(hubInternalGet('/ui2/js/main.js')?.toString() ?: '') }
+    catch (Exception e) { why = e.message ?: e.toString() }
+    if (!rules) {
+        mcpLog("warn", "server", "The hub's page template (main.js) gave no page rules (${why}), so values are sent without the page's own checks")
+        return [:]
+    }
+    UI_PAGE_RULES.clear()
+    UI_PAGE_RULES.put(build, rules)
+    rules
+}
+
+// {routes: {type: template}, templates: {name: {required, options, pattern: whether it draws that}}, numbers: {type: {step, min}}}
+Map _uiReadPageRules(String js) {
+    return { unused ->
+        // The pieces of a text between the matches of a pattern, by each match's first group.
+        Closure pieces = { String text, String pattern ->
+            Map found = [:]
+            def m = (text =~ pattern)
+            String name = null
+            int from = 0
+            while (m.find()) {
+                if (name != null) found.put(name, text.substring(from, m.start()))
+                name = m.group(1)
+                from = m.end()
+            }
+            if (name != null) found.put(name, text.substring(from))
+            found
+        }
+        Map sources = pieces(js, /[,;]l\.(\w+)=n\(/)
+        // Each piece of a template that the page uses only for the types it names. One test can name two types.
+        Closure byType = { String template, Closure use ->
+            String text = sources.get(template) ?: ''
+            Map programs = pieces(text, /[{,](\d+):function\([\w,]+\)\{/)
+            def m = (text =~ /"type"\):\w+,"([\w\-]+)",(?=[^{}]*\{name:"\w+",hash:\{\},fn:n\.program\((\d+))/)
+            while (m.find()) use(m.group(1), programs.get(m.group(2)) ?: '')
+        }
+        Map routes = [:], numbers = [:]
+        byType('main') { String type, String piece ->
+            def m = (piece =~ /"(\w+)"/)
+            while (m.find()) if (sources.containsKey(m.group(1))) { routes.put(type, m.group(1)); break }
+        }
+        byType('input') { String type, String piece ->
+            def text = (piece =~ /return'([^']*)'/)
+            Map own = [:]
+            if (text.find()) {
+                def m = (text.group(1) =~ /([\w\-]+)="([^"]*)"/)
+                while (m.find()) own.put(m.group(1), m.group(2))
+            }
+            if (own.get('step')) numbers.put(type, [step: own.get('step'), min: own.get('min')])
+        }
+        if (!routes || !numbers) return [:]
+        Map templates = sources.collectEntries { name, text ->
+            [(name): [required: text.contains('required="'), options: text.contains('"options"'), pattern: text.contains('pattern="')]]
+        }
+        [routes: routes, templates: templates, numbers: numbers]
+    }.call(null)
+}
+
+// For a write's reply when the page's rules could not be read: its values went to the hub unchecked.
+Map _uiUncheckedNote() {
+    _uiPageRules() ? [:] : [pageChecksNote: "The hub's page rules (its main.js) could not be read, so these values were sent without the checks the page makes (required, limits, offered choices). Compare the stored values with each field's type, range and options."]
+}
+
+// Whether the page draws what (required, options or pattern) for an input of this type.
+boolean _uiDraws(type, String what) {
+    Map rules = _uiPageRules()
+    if (!rules) return false
+    rules.templates.get(_nrIsDeviceType(type?.toString()) ? 'capability' : (rules.routes.get(type?.toString()) ?: 'input'))?.get(what) == true
+}
+
+// What the page finds wrong before it navigates (Done, Next, Back or a link to a sub-page): [[name, title, problem], ...].
+// The limits are the hub's (its template and the field itself), compared the way any browser compares them.
 private List _uiNavigationViolations(Map schema, Map values) {
     def problems = []
+    if (!_uiPageRules()) return problems
     schema?.each { rawName, meta ->
+        if (meta?.disabled == true) return
         def name = rawName.toString()
-        // The browser's form check skips hidden inputs: a menu, a file-text and a download-text input are hidden.
-        if (meta?.disabled == true || meta?.type in ["button", "menu", "file-text", "download-text"]) return
         // The page pre-fills an unset input with its defaultValue, so navigation and Done see it alike.
         def v = _uiValueOrDefault(values?.get(name), meta as Map)
-        def empty = _uiValueIsEmpty(v, meta as Map)
-        def title = _uiPlainTitle(meta?.title) ?: name
-        if (empty) {
-            if (meta?.required == true) problems << [name: name, title: title, problem: "required but empty"]
+        Closure add = { String problem -> problems << [name: name, title: _uiPlainTitle(meta?.title) ?: name, problem: problem] }
+        if (_uiValueIsEmpty(v, meta as Map)) {
+            if (meta?.required == true && _uiDraws(meta.type, 'required')) add('required but empty')
             return
         }
-        def t = meta?.type?.toString()
         // A problem reaches the reply, the log and a kept form page, so it never quotes a secret.
-        def shown = _appConfigIsSecretSetting(name, t, v) ? _appConfigRedactedMarker() : v
-        if (t in ["number", "decimal"]) {
-            def n
-            try { n = new BigDecimal(v.toString().trim()) }
-            catch (Exception notNumber) {
-                problems << [name: name, title: title, problem: "'${shown}' is not a number".toString()]
-                return
-            }
-            def bounds = _uiRangeBounds(meta?.range)
-            def min = bounds != null ? bounds.min : (t == "number" ? BigDecimal.ZERO : null)
-            if (min != null && n < min) problems << [name: name, title: title, problem: "${shown} is below the minimum ${min}".toString()]
-            if (bounds?.max != null && n > bounds.max) problems << [name: name, title: title, problem: "${shown} is above the maximum ${bounds.max}".toString()]
-            def step = (t == "number") ? BigDecimal.ONE : new BigDecimal("0.01")
-            def base = min ?: BigDecimal.ZERO
+        def shown = _appConfigIsSecretSetting(name, meta?.type, v) ? _appConfigRedactedMarker() : v
+        Map box = _uiPageRules().numbers?.get(meta?.type?.toString())
+        if (box) {
+            if (!v.toString().trim().isBigDecimal()) { add("'${shown}' is not a number".toString()); return }
+            BigDecimal n = v.toString().trim().toBigDecimal()
+            List range = meta?.range ? meta.range.toString().split(/\.\./).toList() : [box.min, box.max]
+            List limits = [range[0], range[1]].collect { it?.toString()?.trim()?.isBigDecimal() ? it.toString().trim().toBigDecimal() : null }
+            if (limits[0] != null && n < limits[0]) add("${shown} is below the minimum ${limits[0]}".toString())
+            if (limits[1] != null && n > limits[1]) add("${shown} is above the maximum ${limits[1]}".toString())
             // BigDecimal.remainder, not %: Groovy 2.4's % does not support BigDecimal operands.
-            if ((n - base).remainder(step).compareTo(BigDecimal.ZERO) != 0) {
-                problems << [name: name, title: title, problem: (t == "number" ? "${shown} is not a whole number" : "${shown} has more than two decimal places").toString()]
-            }
-        } else if (meta?.pattern && !(t in ["textarea", "date", "time", "color", "bool", "enum", "mode"]) && !_isDevicePickerType(t)) {
-            def matched
-            try { matched = (v.toString() ==~ meta.pattern.toString()) }
-            catch (Exception badPattern) {
-                // The page's pattern is a browser regex; one Java cannot compile is left unchecked, as a browser
-                // skips a pattern it cannot compile.
-                mcpLog("debug", "hub-admin", "pattern of ${name} not checked: ${badPattern.message}")
-                matched = true
-            }
-            if (!matched) problems << [name: name, title: title, problem: "'${shown}' does not match the required format".toString()]
-        } else if (t == "email" && !(v.toString() ==~ _uiEmailPattern())) {
-            problems << [name: name, title: title, problem: "'${shown}' is not a valid email address".toString()]
+            if ((n - (limits[0] ?: 0G)).remainder(box.step.toBigDecimal()).signum() != 0) add("${shown} is not a step of ${box.step}".toString())
+        } else if (meta?.pattern && _uiDraws(meta.type, 'pattern')) {
+            boolean matched = true
+            // A browser skips a pattern it cannot compile.
+            try { matched = v.toString() ==~ meta.pattern.toString() }
+            catch (Exception badPattern) { mcpLog("debug", "hub-admin", "pattern of ${name} not checked: ${badPattern.message}") }
+            if (!matched) add("'${shown}' does not match the required format".toString())
         }
     }
     return problems
 }
 
-// The browser's input type=email syntax (WHATWG "valid e-mail address").
-private String _uiEmailPattern() {
-    return '[a-zA-Z0-9.!#\$%&\'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*'
+// Throws when the hub's page would refuse this navigation submit (see _uiNavigationViolations).
+// `action` names the submit for the message, e.g. "Done on page 'offMeansPage'".
+private void _requireUiNavigationValid(Integer appId, String action, Map schema, Map values) {
+    def problems = _uiNavigationViolations(schema, values)
+    if (!problems) return
+    def detail = problems.collect { "${it.name} (${it.title}): ${it.problem}" }.join("; ")
+    throw new IllegalStateException("Hubitat's app page would refuse ${action} on app ${appId}: ${detail}. " +
+        "The UI blocks this submit until these are fixed (required fields are the ones marked *). " +
+        "Write the missing values first, or deselect the option that revealed them, then retry.")
 }
 
 // The value Hubitat's page submits for an input: its stored value, or -- when nothing is stored --
@@ -11665,31 +11549,9 @@ private _devicePickerIds(v) {
     return v
 }
 
-private Map _uiRangeBounds(range) {
-    if (!range || !range.toString().contains("..")) return null
-    def parts = range.toString().split(/\.\./, 2)
-    def parse = { String p ->
-        def q = p?.trim()
-        if (!q || q == "*") return null
-        try { return new BigDecimal(q) } catch (Exception ignored) { return null }
-    }
-    return [min: parse(parts[0]), max: parts.size() > 1 ? parse(parts[1]) : null]
-}
-
 private String _uiPlainTitle(title) {
     if (!title) return null
     return title.toString().replaceAll(/<[^>]*>/, "").trim() ?: null
-}
-
-// Throws when Hubitat's UI would refuse this navigation submit (see _uiNavigationViolations).
-// `action` names the submit for the message, e.g. "Done on page 'offMeansPage'".
-private void _requireUiNavigationValid(Integer appId, String action, Map schema, Map values) {
-    def problems = _uiNavigationViolations(schema, values)
-    if (!problems) return
-    def detail = problems.collect { "${it.name} (${it.title}): ${it.problem}" }.join("; ")
-    throw new IllegalStateException("Hubitat's app page would refuse ${action} on app ${appId}: ${detail}. " +
-        "The UI blocks this submit until these are fixed (required fields are the ones marked *). " +
-        "Write the missing values first, or deselect the option that revealed them, then retry.")
 }
 
 /**
