@@ -3123,7 +3123,7 @@ private Map _zwSmartStartSave(String action, args) {
         Map got = key ? after.find { digits(it.dsk) == key } : null
         List added = qr ? after.findAll { e -> !before.any { digits(it.dsk) == digits(e.dsk) } } : []
         boolean landed = del ? got == null : qr ? !added.isEmpty() :
-            got != null && body.findAll { k, v -> k != "nodeDSK" }.every { k, v -> got.get(k)?.toString() == v?.toString() }
+            got != null && body.findAll { k, v -> k != "nodeDSK" }.every { k, v -> (got.get(k)?.toString() ?: "") == (v?.toString() ?: "") }
         if (!landed) {
             return out + [success: false, response: resp,
                           error: "The hub answered success, but the SmartStart list does not show the change${del ? ': the DSK is still listed' : qr ? ': no new entry appeared' : got == null ? ': the DSK is not listed' : ': the entry does not carry the values sent'}.",

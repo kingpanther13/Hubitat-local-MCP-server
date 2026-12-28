@@ -3588,6 +3588,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     static final String SS_LIST = '{"items":[{"dsk":"11111-22222","nodeName":"Porch","nodeLocation":"Front","grantKeys":2,"bootMode":2}]}'
 
     // The SmartStart list as the hub keeps it: each write changes it as the hub would, unless lands is false.
+    // The hub lists a name or location sent empty as null.
     private Map smartStartHub(List items, boolean lands = true, def reply = [status: 'success']) {
         Map posted = [:]
         hubGet.register('/mobileapi/zwave/smartstart/list') { p -> JsonOutput.toJson([items: items]) }
@@ -3597,7 +3598,7 @@ class RadioGatewaySpec extends ToolSpecBase {
             if (lands && path.endsWith('/delete')) items.removeAll { it.dsk == b.nodeDSK }
             if (lands && path.endsWith('/edit')) {
                 items.removeAll { it.dsk == b.nodeDSK }
-                items << [dsk: b.nodeDSK, nodeName: b.nodeName, nodeLocation: b.nodeLocation, grantKeys: b.grantKeys, bootMode: b.bootMode]
+                items << [dsk: b.nodeDSK, nodeName: b.nodeName ?: null, nodeLocation: b.nodeLocation ?: null, grantKeys: b.grantKeys, bootMode: b.bootMode]
             }
             if (lands && path.endsWith('/add')) items << [dsk: '55555-66666', nodeName: b.nodeName, nodeLocation: b.nodeLocation, grantKeys: 2, bootMode: 1]
             reply
