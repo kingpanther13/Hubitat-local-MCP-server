@@ -7288,6 +7288,7 @@ preferences {
 def buttonPage() { dynamicPage(name: "buttonPage", title: "Buttons") { section {
     paragraph buttonLink("plain", "Plain button", "", "row1", "", "15px")
     paragraph buttonLinkWithConfirm("wipe", "Wipe", "Erase everything?")
+    paragraph "<div class='form-group'><input type='hidden' name='.type' value='button'></div><div><div class='submitOnChange' aria-label='Own script' onclick=\\"event.preventDefault();\\">own</div></div><input type='hidden' name='settings[]' value=''>"
     paragraph "pressed: ${state.pressed}"
 } } }
 def appButtonHandler(btn) { state.pressed = btn }
@@ -7335,6 +7336,8 @@ def updated() {}
             # refused until the step repeats the hub's question.
             form = self._native_app_form(instance, {"kind": "open", "page": "buttonPage"})
             assert form["buttons"].get("Plain button") == ["plain||row1"], form
+            # A button with no name that runs the app's own script is named as unsupported, not a failed read (#693).
+            assert any(u.get("label") == "Own script" for u in form["unsupported"]), form["unsupported"]
             form = self._native_app_form(instance, self._native_app_step(form, None, self._rm_control(form, name="plain")))
             assert "pressed: plain" in str(form["messages"]), form
             wipe = self._rm_control(form, name="wipe")

@@ -153,6 +153,28 @@ Supporting files:
   not the one stored, and `/installedapp/configure/json/<id>` runs the first
   page's code again. A Done, Next or link follows as its own post;
   a Cancel is one post, with no check.
+- **The page's checks are in `main.js`, and the server reads them there.** Its Handlebars
+  templates hold them as text: the `main` template routes each input type to the template
+  that draws it, `input` gives `number` a `step="1" min="0"` and `decimal` a `step="0.01"`,
+  and each template draws `required`, `pattern` and the field's `range` or not. The server
+  reads that file once per hub version (`_uiPageRules`), so its own copy of these rules is
+  gone. The browser runs the checks only when it leaves the page (Done, Next, Back, a link
+  to a sub-page): a `submitOnChange` save and a button press send the value as typed, and
+  the hub stores it (150 in a `0..100` number, letters in a number, Feb 31). An email
+  address's syntax is checked by the browser alone; no hub file holds that rule. A
+  `file-text` input's required mark sits on a hidden box, which a browser never checks
+  (observed 2026-12-28, platform 2.5.3.161).
+- **Buttons drawn in text.** `buttonLink`, `buttonLinkWithConfirm` and `buttonLinkDisabled`
+  return the HTML of a button for a paragraph: a hidden `<name>.type` input, the element
+  with `onclick='buttonClick(this)'` or `confirmAppAction(this)` (its question in
+  `data-confirmation-message`), then a hidden `settings[<name>]`. An app can write that
+  HTML itself with its own `onclick`, even with an empty name (Sonos Advanced Controller's
+  Create preset); the hub cannot press such a button.
+- **Rule Machine's own word on blocks.** While an action list ends inside an open block, the
+  rule's state holds `inIf` or `inRepeat`, and the action editor offers ELSE, END-IF or
+  END-REP only then. The rule is saved either way and `broken()` stays false. The Actions
+  page prints `*** malformed IF-THEN-ENDIF ***` once, on the render that answers a delete
+  leaving an ELSE or END-IF behind (observed 2026-12-28).
 - **No `image` element.** Apps have no `image()` method (a page calling it errors
   with "No signature of method ... image()"); main.js draws images only as an
   `href`'s `image:` option.

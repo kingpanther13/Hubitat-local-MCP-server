@@ -2763,6 +2763,25 @@ class NativeFormsSpec extends ToolSpecBase {
         (0..<260).every { i -> allControls(result).find { it.controlId == "b${i}||".toString() } }
     }
 
+    // Live (#693): Sonos Advanced Controller 0.22.0's Presets page draws its Create button without a name.
+    def 'a button with no name that runs its own script is listed as unsupported, and the buttons beside it still work'() {
+        given:
+        Closure link = { String name, String label, String click ->
+            "<div class='form-group'><input type='hidden' name='${name}.type' value='button'></div><div style='display:inline-block'><div class='submitOnChange' role='button' tabindex='0' aria-label='${label}' onclick=\"${click}\" style='cursor:pointer'>x</div></div><input type='hidden' name='settings[${name}]' value=''>"
+        }
+        model.configPage.sections[0].input << [element: 'paragraph', title:
+            (link('', 'Create a Sonos preset', "event.preventDefault();document.getElementById('x').onclick()") + link('presetDelete|abc', 'Delete preset', 'buttonClick(this)')).toString()]
+        when:
+        def opened = open()
+        def pressed = submit([:], 'presetDelete%7Cabc||')
+        then:
+        opened.success
+        opened.unsupported.find { it.label == 'Create a Sonos preset' }.reason.startsWith("This button only runs the page's own script")
+        opened.buttons['Delete preset'] == ['presetDelete%7Cabc||']
+        pressed.success
+        calls.find { it.path == '/installedapp/btn' }.body.name == 'presetDelete|abc'
+    }
+
     def 'a button the hub asks the user about needs its exact confirmation text before it is pressed'() {
         given: "the hub's own confirm button"
         model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLinkWithConfirm('wipe', 'Wipe', 'Erase everything?')]
