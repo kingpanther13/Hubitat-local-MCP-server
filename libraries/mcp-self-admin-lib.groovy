@@ -19,10 +19,11 @@ def toolUpdateMcpSettings(args) {
     }
 
     // Every input on the app's pages is writable except the blocked ones; the type, range and options of each come
-    // from the page as the hub renders it. selectedDevices routes to _validateMcpDeviceScope: it is a device list
+    // from the page's own definition. selectedDevices routes to _validateMcpDeviceScope: it is a device list
     // with its own id validation and lockout guard.
     Set blocked = _mcpSettingsBlocked()
     Map inputs = null
+    boolean advancedRead = false
     def updates = [:]
     def types = [:]
     def previous = [:]   // each scalar key's stored value before this call (null: never set, so its default applied); selectedDevices is not recorded
@@ -38,7 +39,12 @@ def toolUpdateMcpSettings(args) {
         if (blocked.contains(keyStr)) {
             throw new IllegalArgumentException("Setting '${keyStr}' can only be changed on the MCP Rule Server app page in the hub UI. Blocked here: ${(blocked as List).sort().join(', ')}.")
         }
-        if (inputs == null) inputs = _mcpSettingInputs()
+        if (inputs == null) inputs = _mcpSettingInputs(mainPage())
+        if (!advancedRead && !inputs.containsKey(keyStr)) {
+            // The option lists left empty are those of blocked settings; filling them reads the hub's app list.
+            inputs.putAll(_mcpSettingInputs(_advancedPage([options: [:]], [gateways: [:], tools: [:]])))
+            advancedRead = true
+        }
         Map input = inputs.get(keyStr) instanceof Map ? inputs.get(keyStr) as Map : null
         if (input == null || input.type == "button") {
             def known = (inputs.findAll { k, v -> v?.type != "button" && !blocked.contains(k) }.keySet() as List).sort()
@@ -356,14 +362,11 @@ private Set _mcpSettingsBlocked() {
             "protectedAppIds", "additionalAllowedOrigins"] as Set
 }
 
-// The app's own inputs, name -> input, as its two settings pages render them now.
-private Map _mcpSettingInputs() {
+// The inputs a page of this app declares, name -> input, from what its page method returns.
+private Map _mcpSettingInputs(page) {
     Map inputs = [:]
-    Integer appId = app.id as Integer
-    [null, "advancedOverridesPage"].each { String page ->
-        (_rmFetchConfigJson(appId, page)?.configPage?.sections ?: []).each { section ->
-            (section?.input ?: []).each { input -> if (input?.name) inputs.put(input.name.toString(), input) }
-        }
+    (page?.sections ?: []).each { section ->
+        (section?.input ?: []).each { input -> if (input?.name) inputs.put(input.name.toString(), input) }
     }
     return inputs
 }
@@ -400,7 +403,9 @@ private coerceSettingValue(String key, value, Map input) {
             return type == "number" ? (n.abs() <= Integer.MAX_VALUE ? n.intValue() : n.longValue()) : n
 
         case "enum":
-            List allowed = (input.options ?: []).collect { it instanceof Map ? it.keySet() : [it] }.flatten()*.toString()
+            // A map, a list of values, or a list of one-entry maps.
+            def options = input.options instanceof Map ? [input.options] : (input.options ?: [])
+            List allowed = options.collectMany { it instanceof Map ? it.keySet() : [it] }*.toString()
             List chosen = input.multiple == true ? (value instanceof List ? value : [value])*.toString() : [value.toString()]
             def bad = chosen.findAll { !allowed.contains(it) }
             if (bad || (input.multiple != true && value instanceof List)) {
