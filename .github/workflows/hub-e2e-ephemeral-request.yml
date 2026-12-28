@@ -163,7 +163,7 @@ jobs:
     env:
       HOST: ${{ secrets.EPHEMERAL_HUB_KEY != '' }}
     permissions:
-      contents: write   # the request ref, refs/ci-runner/*
+      contents: write   # the request and tunnel refs, refs/ci-runner*
       actions: read
       statuses: write   # the host's verdict for this head
     steps:
@@ -193,6 +193,7 @@ jobs:
         continue-on-error: true
         env:
           EPHEMERAL_HUB_KEY: ${{ secrets.EPHEMERAL_HUB_KEY }}
+          EPHEMERAL_HUB_TUNNELS: ${{ secrets.EPHEMERAL_HUB_TUNNELS }}
           GH_TOKEN: ${{ github.token }}
           PUBLIC_SHA: ${{ needs.gate.outputs.sha }}
           PUBLIC_REPO: ${{ needs.gate.outputs.repo }}

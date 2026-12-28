@@ -31,10 +31,58 @@ def test_only_the_same_key_and_purpose_open_a_sealed_message():
         mailbox.seal("short", "pointer", {})
 
 
-def test_requests_go_to_tunnel_names_only():
-    for address in ("https://example.com/", "https://trycloudflare.com.example.com/", "http://a.trycloudflare.com/", "https://192.168.1.1/"):
-        with pytest.raises(OSError, match="not a tunnel address"):
-            mailbox.call(address)
+def test_the_tunnel_credentials_never_travel_unencrypted():
+    with pytest.raises(OSError, match="not a tunnel address"):
+        mailbox.call("http://box-1.example.com/")
+
+
+def test_every_part_of_the_tunnel_secret_is_hidden_from_the_log(monkeypatch, capsys):
+    pool = {"port": 1, "client_id": "id-x", "client_secret": "secret-x", "slots": [{"host": "box-1.example.com", "token": "token-1"}, {"host": "box-2.example.com", "token": "token-2"}]}
+    monkeypatch.setenv("EPHEMERAL_HUB_TUNNELS", json.dumps(pool))
+    assert mailbox.tunnel_pool() == pool
+    hidden = {line.removeprefix("::add-mask::") for line in capsys.readouterr().out.splitlines()}
+    assert hidden == {"id-x", "secret-x", "token-1", "token-2", "box-1.example.com", "box-2.example.com", "box-1", "box-2", "example.com"}
+
+
+class GitHub:
+    """The refs, tags and runs of a repository, as much of them as taking a tunnel needs."""
+    def __init__(self, runs):
+        self.refs, self.tags, self.runs = {}, {}, runs
+
+    def __call__(self, method, path, body=None):
+        def refuse(code):
+            raise mailbox.urllib.error.HTTPError(path, code, "", {}, None)
+        if path == "git/tags":
+            self.tags[str(len(self.tags))] = body["message"] + "\n"
+            return {"sha": str(len(self.tags) - 1)}
+        if path == "git/refs":
+            return refuse(422) if body["ref"] in self.refs else self.refs.update({body["ref"]: body["sha"]})
+        if path.startswith("git/tags/"):
+            return {"message": self.tags[path.rpartition("/")[2]]}
+        if path.startswith("actions/"):
+            return {"status": self.runs[path]} if path in self.runs else refuse(404)
+        name = path.replace("git/ref/", "refs/").replace("git/refs/", "refs/")
+        if name not in self.refs:
+            return refuse(404)
+        return self.refs.pop(name) and None if method == "DELETE" else {"object": {"sha": self.refs[name]}}
+
+
+def test_a_tunnel_has_one_job_at_a_time(monkeypatch, tmp_path):
+    github = GitHub({"actions/runs/1/attempts/1": "in_progress"})
+    monkeypatch.setattr(mailbox, "github", github)
+
+    def claim(run):
+        for name, value in (("GITHUB_RUN_ID", run), ("GITHUB_RUN_ATTEMPT", "1"), ("GITHUB_SHA", "a" * 40)):
+            monkeypatch.setenv(name, value)
+        return mailbox.claim(3)
+
+    assert claim("1") and not claim("2")
+    (tmp_path / "taken").write_text("3")
+    mailbox.release(tmp_path)
+    assert claim("2")                      # given back; run 2 is one GitHub no longer knows
+    assert claim("1") and not claim("3")   # so what it left behind is free
+    github.runs["actions/runs/1/attempts/1"] = "completed"
+    assert claim("3")                      # a killed job's tunnel is free once its run is over
 
 
 def _run(*arguments, box, check=True):
