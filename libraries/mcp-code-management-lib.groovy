@@ -1812,8 +1812,8 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 out.note = _concurrentSaveNote(type)
                 out.retryable = true
             }
-            // An empty reply, or a save the hub put at another id, may have changed the code.
-            if (parsed == null || (parsed instanceof Map && parsed.success == true)) out.outcomeUnknown = true
+            // Only a JSON refusal is definite: any other reply, or a save at another id, may have changed the code.
+            if (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true) out.outcomeUnknown = true
             return out
         }
     } catch (Exception e) {

@@ -2688,6 +2688,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('hub response lacked success=true')
         result.error.contains('foo')
+        !result.containsKey('outcomeUnknown')
     }
 
     def "hub_update_app reports failure on an unexpected response shape (hub returned a list)"() {
@@ -2705,6 +2706,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('Unexpected response shape')
+        result.outcomeUnknown == true
     }
 
     def "hub_update_app rejects bulk-mode args (updates[] not supported on apps)"() {
@@ -5157,6 +5159,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('non-JSON body')
+        result.outcomeUnknown == true
 
         and: 'the stash records the failure with the sentinel message, not an assumed success'
         atomicStateMap.lastSelfDeploy?.success == false
