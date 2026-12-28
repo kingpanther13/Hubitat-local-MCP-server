@@ -1019,6 +1019,18 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'array'  | ['a', 'b']   | 'create'
     }
 
+    def 'a null value on a hub variable is refused and nothing is written'() {
+        given:
+        seed('s', 'String', 'old')
+        when:
+        script.toolSetVariable([name: 's', value: null])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("Hub variable 's' needs a value")
+        posts().isEmpty()
+        variables.s.nativeRow.value == 'old'
+    }
+
     def 'a JSON array on a DateTime variable is refused before any request'() {
         given:
         seed('dt', 'DateTime', '2026-03-05T08:15:00.000+0000')
