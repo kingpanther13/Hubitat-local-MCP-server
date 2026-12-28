@@ -556,7 +556,7 @@ class NativeModelSpec extends ToolSpecBase {
         def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Switch', fields: [[name: kind == 'trigger' ? 'tDev#' : 'rDev_#', type: 'enum', value: ['7']]]])
         then:
         !result.success && result.rolledBack
-        result.error == "Rule Machine does not offer Done for this row, so it is incomplete; without a value: ${empty}"
+        result.error == "Rule Machine does not offer Done for this row, so it is incomplete; without a value: ${empty} (enum)"
         !writes.any { it instanceof Map && it.hasAll == true }
         settings.isEmpty()
         nativeState.capabsfalse == before.capabsfalse && nativeState.capabstrue == before.capabstrue
@@ -2090,7 +2090,7 @@ class NativeModelSpec extends ToolSpecBase {
         !nativeState.actions
         where:
         label                       | done                                     | error
-        'Done is not offered'       | []                                       | 'Rule Machine does not offer Done for this row, so it is incomplete; without a value: logmsg.1'
+        'Done is not offered'       | []                                       | 'Rule Machine does not offer Done for this row, so it is incomplete; without a value: logmsg.1 (text)'
         'Done is offered and fails' | [[name: 'actionDone', type: 'button']]   | 'Native action compilation or input verification failed'
     }
 

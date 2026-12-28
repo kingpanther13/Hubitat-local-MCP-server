@@ -2897,6 +2897,14 @@ class NativeDocumentsSpec extends ToolSpecBase {
         refused.message == 'changes[2]: Native row does not exist'
     }
 
+    def 'an action expression sent as a map is refused with the shape it takes'() {
+        when:
+        script._ndChanges([[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: [tokens: ['1']]]]])
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('Invalid action expression: it is a list of condition IDs and operators, such as ["2","AND","3"]')
+    }
+
     def 'an unknown id outside the ids the appends will take is refused before any write, even after an append'() {
         given:
         def condition = [part: 'condition', value: [capability: 'Switch',
@@ -2905,7 +2913,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script._ndPreflight(42L, script._ndChanges([condition, [part: 'required', value: [tokens: ['999999']]]]))
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message == 'changes[1]: Expression references an unknown condition'
+        refused.message.startsWith('changes[1]: Expression references an unknown condition: ')
         when: 'the id the append will take is accepted'
         script._ndPreflight(42L, script._ndChanges([condition, [part: 'required', value: [tokens: ['6']]]]))
         then:
@@ -2916,7 +2924,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script._ndPreflight(42L, script._ndChanges([trigger, [part: 'required', value: [tokens: ['6']]]]))
         then:
         def wrongKind = thrown(IllegalArgumentException)
-        wrongKind.message == 'changes[1]: Expression references an unknown condition'
+        wrongKind.message.startsWith('changes[1]: Expression references an unknown condition: ')
     }
 
     def 'appended rows take the ids Rule Machine counters give them: ndx for triggers and conditions, actNdx for actions'() {
@@ -2933,12 +2941,12 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script._ndPreflight(42L, script._ndChanges([condition, [part: 'required', value: [tokens: ['6']]]]))
         then:
         def stale = thrown(IllegalArgumentException)
-        stale.message == 'changes[1]: Expression references an unknown condition'
+        stale.message.startsWith('changes[1]: Expression references an unknown condition: ')
         when: 'an appended action takes actNdx, which is not a condition'
         script._ndPreflight(42L, script._ndChanges([logChange(), [part: 'required', value: [tokens: ['7']]]]))
         then:
         def wrongKind = thrown(IllegalArgumentException)
-        wrongKind.message == 'changes[1]: Expression references an unknown condition'
+        wrongKind.message.startsWith('changes[1]: Expression references an unknown condition: ')
         when: 'a later change names the appended action by the actNdx id'
         script._ndPreflight(42L, script._ndChanges([logChange(), [part: 'delete', value: [part: 'action', id: '7']]]))
         then:
@@ -3018,7 +3026,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script._ndPreflight(42L, script._ndChanges([[part: 'required', value: [tokens: ['4']]], condition, [part: 'required', value: [tokens: ['6']]]]))
         then:
         def stale = thrown(IllegalArgumentException)
-        stale.message == 'changes[2]: Expression references an unknown condition'
+        stale.message.startsWith('changes[2]: Expression references an unknown condition: ')
+        stale.message.endsWith('the conditions here are 4, 7')
         when: 'a rule that already has one keeps its counter'
         nativeState.eval = ['0': ['4']]
         script._ndPreflight(42L, script._ndChanges([[part: 'required', value: [tokens: ['4']]], condition, [part: 'required', value: [tokens: ['6']]]]))
@@ -3039,7 +3048,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         ]))
         then:
         def error = thrown(IllegalArgumentException)
-        error.message == 'changes[2]: Expression references an unknown condition'
+        error.message.startsWith('changes[2]: Expression references an unknown condition: ')
     }
 
     def 'an IF retargeted to another condition frees the old condition for deletion in the same batch'() {
