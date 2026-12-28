@@ -83,7 +83,8 @@ private Map _nfButtonMarks() {
     String drawn = buttonLink('@name@', '@text@', '@class@', '@state@', '@title@', '@size@')
     String asked = buttonLinkWithConfirm('@name@', '@text@', '@ask@')
     int name = drawn.indexOf('@name@'), text = drawn.indexOf('@text@')
-    Closure click = { String html -> int call = html.indexOf('(this)'); html.substring(html.lastIndexOf("'", call) + 1, call + 6) }
+    // From the attribute on: an app's own script can ask first and then make the hub's call, and must not be skipped.
+    Closure click = { String html -> int call = html.indexOf('(this)'); html.substring(html.lastIndexOf(' ', call) + 1, call + 6) }
     [named: drawn.substring(name + 6, drawn.indexOf('>', name) + 1), end: drawn.substring(drawn.lastIndexOf('<'), drawn.lastIndexOf('@name@')),
      tagEnd: drawn.substring(text - 2, text), click: click(drawn), askClick: click(asked),
      state: _nfMarkBefore(drawn, '@state@'), title: _nfMarkBefore(drawn, '@title@'), ask: _nfMarkBefore(asked, '@ask@'),
@@ -93,6 +94,12 @@ private Map _nfButtonMarks() {
 private String _nfMarkBefore(String drawn, String placeholder) {
     String before = drawn.substring(0, drawn.indexOf(placeholder))
     before.substring(before.lastIndexOf(' ') + 1)
+}
+
+// Where mark is, quoted as the hub does or with double quotes as some apps do; -1 when it is not there.
+private int _nfMarkAt(String html, String mark) {
+    int at = html.indexOf(mark)
+    at < 0 ? html.indexOf(mark.replace("'", '"')) : at
 }
 
 private String _nfMarked(String tag, String mark) {
@@ -113,9 +120,10 @@ private void _nfHtml(String html, Map controls, List unsupported) {
         String drawn = html.substring(at + marks.named.length(), next < 0 ? html.length() : next)
         int end = drawn.indexOf("${marks.end}${name}]".toString())
         if (end >= 0) drawn = drawn.substring(0, end)
-        boolean asks = drawn.contains(marks.askClick)
-        if (name && end >= 0 && (asks || drawn.contains(marks.click))) {
-            int tagEnd = drawn.indexOf(marks.tagEnd, drawn.indexOf(asks ? marks.askClick : marks.click))
+        int asked = _nfMarkAt(drawn, marks.askClick), click = asked < 0 ? _nfMarkAt(drawn, marks.click) : asked
+        boolean asks = asked >= 0
+        if (name && end >= 0 && click >= 0) {
+            int tagEnd = drawn.indexOf(marks.tagEnd, click)
             String tag = tagEnd < 0 ? drawn : drawn.substring(0, tagEnd)
             Map control = [name: _nfEntities(name), kind: 'button', title: _nfMarked(tag, marks.label) ?: _nfMarked(tag, marks.title) ?: _nfText(drawn), stateAttribute: _nfMarked(tag, marks.state), disabled: false, submitOnChange: tag.contains('submitOnChange')]
             // The page asks this when the app gives no question of its own.

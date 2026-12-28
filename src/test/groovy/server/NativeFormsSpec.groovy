@@ -2816,6 +2816,22 @@ class NativeFormsSpec extends ToolSpecBase {
         calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit']
     }
 
+    def "a button is pressed only when its onclick starts with the hub's own call: #label"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: "<div class='form-group'><input type='hidden' name='own.type' value='button'></div><div><div class='submitOnChange' onclick=${onclick} style='cursor:pointer'>Own</div></div><input type='hidden' name='settings[own]' value=''>".toString()]
+        when:
+        def opened = open()
+        then:
+        (opened.buttons?.Own == ['own||']) == pressable
+        opened.unsupported.any { it.label == 'own' } == !pressable
+        where:
+        label                                | onclick                                                                                  | pressable
+        'as the hub draws it'                | "'buttonClick(this); return false;'"                                                     | true
+        'with double quotes'                 | '"buttonClick(this)"'                                                                    | true
+        "the app's own question around it"   | '"if (confirm(\'Erase?\')) buttonClick(this); return false;"'                            | false
+        "the app's own function"             | '"event.preventDefault(); confirmButtonClick(this, \'Change type\', \'Continue?\');"'    | false
+    }
+
     def "a confirm button without a question asks the page's own, and is not pressed silently"() {
         given:
         model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLinkWithConfirm('wipe', 'Wipe', '')]
