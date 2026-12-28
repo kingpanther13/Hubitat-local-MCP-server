@@ -5326,7 +5326,7 @@ private String _bugReportScrubSecrets(String text) {
         def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
         def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
         def looseName = src =~ /\G${looseGap}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
-        String entryEnd = /,(?![ \t]*+["']?+[\w.-]++["']?+[ \t]*+:)/
+        String entryEnd = /,(?![ \t]*+'?+[\w.-]++'?+[ \t]*+:)/
         def mapValue = src =~ /\G(?:[^,\]}\r\n]|[\]}](?![\s,\])}]|\z)|${entryEnd})++/
         Map mapValues = ["[": src =~ /\G(?:[^,\]\r\n]|\](?![\s,\])}]|\z)|${entryEnd})++/, "{": src =~ /\G(?:[^,}\r\n]|\}(?![\s,\])}]|\z)|${entryEnd})++/]
         def opener = { int at ->
@@ -5372,9 +5372,15 @@ private String _bugReportScrubSecrets(String text) {
                 def rowSpan = row.is(rowValue) ? valueSpan(row.group(1), row.end(), ":", true) : quoted(row.end(), true) ?: mapSpan(key.start(), row.end())
                 if (rowSpan != null) spans << rowSpan
             } else if (name in ["value", "currentValue"]) {
-                span = quoted(pos, true) ?: (loose ? mapSpan(key.start(), pos) : null) ?: (matchAt(atom, pos) ? [pos, atom.end()] : null)
-                row = span == null ? null : json && matchAt(rowName, span[1]) ? rowName : loose && matchAt(looseName, span[1]) ? looseName : null
-                if (row == null || !secret(row.group(1))) span = null
+                def q = quoted(pos, true)
+                for (def cand : q ? [q] : [loose ? mapSpan(key.start(), pos) : null, matchAt(atom, pos) ? [pos, atom.end()] : null]) {
+                    row = cand == null ? null : json && matchAt(rowName, cand[1]) ? rowName : loose && matchAt(looseName, cand[1]) ? looseName : null
+                    if (row != null && secret(row.group(1))) {
+                        int cut = q ? -1 : src.lastIndexOf(",", row.start(1))
+                        span = cut > cand[1] ? [cand[0], cut] : cand
+                        break
+                    }
+                }
             } else if (secret(name)) {
                 span = valueSpan(name, pos, sep, json)
             } else if (sep == "=") {
