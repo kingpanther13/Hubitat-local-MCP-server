@@ -20538,7 +20538,9 @@ private Map _appClonerReadUpload(Map args) {
     if (!(replacements instanceof Map) || replacements.isEmpty()) {
         throw new IllegalArgumentException("${from} does not contain an appReplacements map — not a Hubitat app export")
     }
-    String sourceId = (replacements.find { id, row -> !replacements.containsKey(row?.parentAppInstalledAppId?.toString() ?: '') }?.key ?: '').toString()
+    List tops = replacements.findAll { id, row -> !replacements.containsKey(row?.parentAppInstalledAppId?.toString() ?: '') }*.key
+    if (tops.size() > 1) throw new IllegalArgumentException("${from} holds ${tops.size()} separate apps (${tops.join(', ')}), and one import takes one app with its child apps. Export and import each app by itself. Nothing was created.".toString())
+    String sourceId = (tops ? tops[0] : '').toString()
     if (!sourceId.isInteger()) throw new IllegalArgumentException("Could not find the exported app's id in appReplacements")
     return [data: parsed, id: sourceId as Integer, length: json.length()]
 }
