@@ -3160,6 +3160,52 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.structureNote.contains('terminator')
     }
 
+    def 'an END-IF with no IF open is refused before the change ahead of it is written'() {
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange(), [part: 'terminator', value: [subtype: 'endIf']]]])
+        then:
+        !result.success && !result.partial
+        result.error.startsWith('changes[1]') && result.error.contains('does not offer endIf')
+        events.empty
+    }
+
+    def 'an END-IF the page does not offer once the batch runs stops it there: #label'() {
+        given: 'the changes ahead of it can open or close a block, so only the page can tell'
+        script.metaClass._nmAddTerminator = { Long id, String subtype -> throw new IllegalArgumentException('Rule Machine does not offer endIf here') }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: ahead + [[part: 'terminator', value: [subtype: 'endIf']]]])
+        then:
+        !result.success
+        result.partial == partial
+        result.remaining == [[part: 'terminator', value: [subtype: 'endIf']]]
+        where:
+        label                 | partial | ahead
+        'after another IF'    | true    | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]]]
+        'after a delete'      | true    | [[part: 'delete', value: [part: 'action', id: '1']]]
+    }
+
+    def 'an action takes a simple condition or an expression, not both'() {
+        when:
+        script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4'], condition: '4']]]])
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('a simple condition or an expression, not both')
+        events.empty
+    }
+
+    def "an Exit Rule takes a simple condition, and a reply without the hub's page rules says so"() {
+        given:
+        List received = []
+        script.metaClass._nmUpsertAction = { Long id, Map value -> received << value; [success: true] }
+        script.metaClass._uiPageRules = { -> [:] }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [[part: 'action', value: [type: 'delayActs', subtype: 'getExitRule', fields: [], condition: '4']]]])
+        then:
+        result.success
+        received*.condition == ['4']
+        result.pageChecksNote.contains('could not be read')
+    }
+
     def 'only the last delete of a batch speaks for its blocks: #label'() {
         given:
         List answers = warnings.collect()

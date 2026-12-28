@@ -530,7 +530,7 @@ def form_controls(form: dict) -> list[dict]:
     rows = [{"controlId": control_id, "title": title} for title, ids in (form.get("buttons") or {}).items() for control_id in ids]
     parsed = []
     for row in rows + (form.get("controls") or []):
-        name, value, state = [*map(urllib.parse.unquote, row["controlId"].split("|")), "", ""][:3]
+        name, value, state = [*map(urllib.parse.unquote_plus, row["controlId"].split("|")), "", ""][:3]
         parsed.append({"name": name, "value": value, "stateAttribute": state or None, "kind": "button", **row})
     return parsed
 
@@ -1888,8 +1888,6 @@ class TestRunner:
         "test_rule_edit_backups_capture_once_per_edit",
         "test_set_rule_replace_required_expression",
         "test_set_rule_empty_required_expression",
-        # Its refused controller edit must report the backup it took.
-        "test_button_rule_create_via_controller",
         # Its in-place restore uses the backup a refused edit leaves.
         "test_visual_rule_backup_restore",
     })
@@ -7288,8 +7286,9 @@ preferences {
 def buttonPage() { dynamicPage(name: "buttonPage", title: "Buttons") { section {
     paragraph buttonLink("plain", "Plain button", "", "row1", "", "15px")
     paragraph buttonLinkWithConfirm("wipe", "Wipe", "Erase everything?")
+    paragraph buttonLinkWithConfirm("blank", "Blank", "")
     paragraph "<div class='form-group'><input type='hidden' name='.type' value='button'></div><div><div class='submitOnChange' aria-label='Own script' onclick=\\"event.preventDefault();\\">own</div></div><input type='hidden' name='settings[]' value=''>"
-    paragraph "pressed: ${state.pressed}"
+    paragraph "pressed: ${state.pressed} row1: ${state.row1}"
 } } }
 def appButtonHandler(btn) { state.pressed = btn }
 
@@ -7338,17 +7337,22 @@ def updated() {}
             assert form["buttons"].get("Plain button") == ["plain||row1"], form
             # A button with no name that runs the app's own script is named as unsupported, not a failed read (#693).
             assert any(u.get("label") == "Own script" for u in form["unsupported"]), form["unsupported"]
+            kept = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {
+                "appId": instance, "pageName": "buttonPage", "includeHtml": True}})
+            assert any("event.preventDefault()" in str(p) for s in kept["page"]["sections"] for p in s["paragraphs"]), kept["page"]
+            # A button with a state attribute is stored by the hub under that name, without the app's handler.
             form = self._native_app_form(instance, self._native_app_step(form, None, self._rm_control(form, name="plain")))
-            assert "pressed: plain" in str(form["messages"]), form
+            assert "row1: plain" in str(form["messages"]), form
             wipe = self._rm_control(form, name="wipe")
             assert wipe["confirmation"] == "Erase everything?" and "MUST show the user" in form["confirmationNote"], form
+            assert self._rm_control(form, name="blank")["confirmation"] == "Are you sure?", form
             try:
                 silent = self._native_app("form", {"steps": [self._native_app_step(form, None, wipe)]}, instance)
             except McpToolError as exc:
                 silent = _tool_error_payload(exc)
             assert silent.get("success") is False and "Erase everything?" in str(silent.get("error")), silent
             form = self._native_app_form(instance, {"kind": "open", "page": "buttonPage"})
-            assert "pressed: plain" in str(form["messages"]), f"a refused confirmation pressed the button: {form}"
+            assert "pressed: null" in str(form["messages"]), f"a refused confirmation pressed the button: {form}"
             form = self._native_app_form(instance, {**self._native_app_step(form, None, wipe), "confirmation": wipe["confirmation"]})
             assert "pressed: wipe" in str(form["messages"]), form
             read = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance}})
@@ -7430,17 +7434,12 @@ def updated() {}
             rule_id = br.get("appId")
             assert br.get("success") and rule_id and br.get("controllerId") == int(controller_id), f"button_rule create failed: {br}"
 
-            # A button number the controller's Add Button picker does not offer (the permanent button has
-            # fewer than 99) is refused after the page's Cancel, with the recovery point it took first.
-            refused = self._native_app("create", {"appType": "button_rule", "controllerId": int(controller_id),
-                                                  "buttonNumber": 99, "event": "pushed"}, refused=True)
-            assert not refused.get("partial") and "backup" in refused, \
-                f"a button number the picker does not offer should be refused with its backup: {refused}"
-            # With "Back up on every rule write" off, a baseline of the last hour is reused under its own reason.
-            assert refused["backup"].get("appId") == int(controller_id) and f"app {controller_id} " in refused["backup"]["rollbackScope"] and \
-                (refused["backup"].get("baselineReused") or refused["backup"]["reason"] == "pre-native-create"), refused["backup"]
-            assert "not 99" in str(refused.get("error")) and "left unchanged" in str(refused.get("error")), refused
-            assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
+            # A button number the controller does not have (the permanent button has fewer than 99), and a button
+            # and event that already hold a rule, are refused before anything is written.
+            for number, needle in ((99, "not 99 pushed"), (1, f"already has rule {rule_id}")):
+                self._expect_tool_refusal("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+                    "operation": "create", "confirm": True, "args": {"appType": "button_rule", "controllerId": int(controller_id),
+                                                                     "buttonNumber": number, "event": "pushed"}}}, needle)
             ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
             assert any(c.get("title") == "Add Button" for c in form_controls(ctrl_form)) and \
                 not any(f.get("name") == "newBut" for f in ctrl_form.get("fields") or []), \
@@ -7563,6 +7562,10 @@ def updated() {}
     def _rm_ids(self, result: dict) -> list[str]:
         """Native row ids of a write's changes, in request order."""
         return [str((row.get("result") or {}).get("id")) for row in result.get("results", [])]
+
+    def _rm_ids_in_order(self, app_id: Any) -> list[str]:
+        """The rule's action ids as the rule runs them."""
+        return [str(row["id"]) for row in self._native_rule_document(app_id)["actions"]]
 
     def _rm_settings(self, app_id: Any, doc: dict | None = None) -> dict[str, dict]:
         """The rule's typed settings by name, from doc when the caller already read the whole rule."""
@@ -8500,7 +8503,7 @@ def updated() {}
             doomed = {"actType." + row for row in branches}
             app_data["appSettings"] = [row for row in app_data["appSettings"] if row.get("name") not in doomed]
             app_data["appSettings"].append({"name": "actSubType.99", "type": "enum", "multiple": False,
-                                            "deviceList": {}, "value": "getIfThen"})
+                                            "deviceList": None, "value": "getIfThen"})
             imported = self.client.call_tool("hub_import_native_app", {
                 "parentHintAppId": app_id, "jsonContent": json.dumps(document),
                 "newName": f"{PREFIX}UIShapeImport_{_run_artifact_suffix()}", "confirm": True})
@@ -8510,13 +8513,29 @@ def updated() {}
             assert imported.get("success") is True and copy_id, imported
             try:
                 health = self._rm_health(copy_id)
-                # The stray row 99 is not one of the rule's actions, so it is not walked.
+                # The stray row 99 is not one of the rule's actions, so Rule Machine's flags ignore it.
                 assert health.get("ok") is True and health.get("structuralIssues") == [] and not health.get("checkErrors"), health
                 # The import keeps the row ids.
                 opened = self._rm_update(copy_id, [native_delete("action", ids[-1])])
                 assert any("END-IF" in issue for issue in opened["structuralIssues"]) and opened.get("structureNote"), opened
                 closed = self._rm_update(copy_id, [native_change("terminator", subtype="endIf")])
                 assert not closed.get("structuralIssues"), closed
+                # One END-IF too many is refused before the change ahead of it is written; a repeat inside the IF
+                # is closed first; an Exit Rule takes a simple condition; moving the IF last leaves it open.
+                before = self._rm_ids_in_order(copy_id)
+                assert "does not offer endIf" in self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
+                assert self._rm_ids_in_order(copy_id) == before, "a refused batch wrote its first change"
+                nested = self._rm_refuse(copy_id, [
+                    native_change("action", type="delayActs", subtype="getExitRule", fields=[], condition=condition),
+                    native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
+                    native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatMinute.#", "number", 5)]),
+                    native_change("terminator", subtype="endIf")])
+                assert "does not offer endIf" in nested and "END-REP" in nested, nested
+                done = self._rm_update(copy_id, [native_change("terminator", subtype="endRep"), native_change("terminator", subtype="endIf")])
+                assert not done.get("structuralIssues") and "Exit Rule" in str(done["document"]["actions"]), done
+                rows = self._rm_ids_in_order(copy_id)
+                moved = self._rm_update(copy_id, [native_change("order", ids=[*[r for r in rows if r != rows[0]], rows[0]])])
+                assert any("END-IF" in issue for issue in moved["structuralIssues"]), moved
             finally:
                 self._delete_native(copy_id)
             # Retargeting the IF to a second condition frees the first, which deletes in the same batch.

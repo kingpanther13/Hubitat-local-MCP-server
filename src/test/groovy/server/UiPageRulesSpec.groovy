@@ -51,30 +51,6 @@ class UiPageRulesSpec extends ToolSpecBase {
         'templates renamed' | mainJs().replace('l.input=n(', 'q.input=n(').replace('l.main=n(', 'q.main=n(')
     }
 
-    @Unroll
-    def "the page's verdict on #type #range = #value is #problem"() {
-        expect:
-        script._uiNavigationViolations([f: [type: type, range: range, required: required]], [f: value])*.problem == (problem ? [problem] : [])
-
-        where:
-        type      | range   | required | value    | problem
-        'number'  | null    | false    | '-5'     | '-5 is below the minimum 0'
-        'number'  | '-5..10' | false   | '-6'     | '-6 is below the minimum -5'
-        'number'  | '-5..10' | false   | '-5'     | null
-        'number'  | '1..*'  | false    | '0'      | '0 is below the minimum 1'
-        'number'  | '1..*'  | false    | '5000'   | null
-        'number'  | '1..10' | false    | '99'     | '99 is above the maximum 10'
-        'number'  | null    | false    | '1.5'    | '1.5 is not a step of 1'
-        'number'  | null    | false    | 'abc'    | "'abc' is not a number"
-        'decimal' | null    | false    | '1.234'  | '1.234 is not a step of 0.01'
-        'decimal' | null    | false    | '-1.23'  | null
-        'decimal' | '0..1'  | false    | '2'      | '2 is above the maximum 1'
-        'text'    | null    | true     | ''       | 'required but empty'
-        'enum'    | null    | true     | ''       | 'required but empty'
-        'bool'    | null    | true     | ''       | null
-        'text'    | null    | false    | ''       | null
-    }
-
     // The compiled method, past the harness's own answer.
     private Map fetch() { script.class.getMethod('_uiPageRules').invoke(script) as Map }
 
@@ -112,6 +88,20 @@ class UiPageRulesSpec extends ToolSpecBase {
         fetch() == [:]
         fetch() == [:]
         asked == 2
+    }
+
+    def "a template file that does not read as one is not asked for again"() {
+        given:
+        forget()
+        hubGet.register('/ui2/js/main.js') { params -> 'var a=1;' }
+
+        expect:
+        fetch() == [:]
+        fetch() == [:]
+        hubGet.calls*.path == ['/ui2/js/main.js']
+
+        cleanup:
+        forget()
     }
 
     def "without the rules nothing is refused and the reply says so"() {

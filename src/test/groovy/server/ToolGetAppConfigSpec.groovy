@@ -1127,6 +1127,53 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         [:]
     }
 
+    // Live: with Hide access tokens on, the token stayed in the title, which is a key of the buttons map.
+    @spock.lang.Unroll
+    def "an access token in a plain button's title is hidden through dispatch (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.redactAccessTokens = true
+        pageWithLocals(script.buttonLink('1.0.false', 'x', '', 'doAct', 'Send GET to: http://h/api?access_token=TITLETOK9', '15px'), [:])
+
+        when:
+        def response = mcpDriver.callTool('hub_get_app_config', [appId: 35])
+
+        then:
+        mcpDriver.parseInner(response).buttons == ['Send GET to: http://h/api?access_token=***redacted (access token)***': ['1.0.false||doAct']]
+        !response.toString().contains('TITLETOK9')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "includeHtml returns the page's HTML with a stored password and a credential-named local masked (useGateways=#useGateways)"() {
+        given: 'the page prints the password as HTML writes it, and as it is'
+        settingsMap.useGateways = useGateways
+        settingsMap.enableRead = true
+        String secret = "a&b<c\"d'e"
+        String html = "<b onclick=\"x()\">pw a&amp;b&lt;c&quot;d&#39;e and ${secret}, local HUNTER2LOCAL</b>"
+        def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'], [element: 'paragraph', description: html]]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections], settings: [pw: secret]])
+        }
+        registerAppStatus([[name: 'paused', value: false]])
+        script.metaClass._nrState = { Long id -> [:] }
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'HUNTER2LOCAL']] }] as Expando }
+
+        when:
+        String kept = mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: 35, includeHtml: true])).page.sections[0].paragraphs[0]
+        String plain = mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: 35])).page.sections[0].paragraphs[0]
+
+        then:
+        kept.startsWith('<b onclick="x()">pw ***redacted (password)*** and ***redacted (password)***')
+        !kept.contains('HUNTER2LOCAL') && !kept.contains('a&amp;b')
+        !plain.contains('<b') && !plain.contains('HUNTER2LOCAL')
+
+        where:
+        useGateways << [true, false]
+    }
+
     // Live: a local named accessToken was masked in hub_get_rule but printed in clear in this page's locals table.
     @spock.lang.Unroll
     def "a Rule Machine rule's accessToken local follows Hide access tokens in the page text (redactAccessTokens=#tokens)"() {

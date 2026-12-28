@@ -232,8 +232,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
             if (idx == 2) throw new IllegalStateException("click not accepted")
             [success: true]
         }
-        def orders = [[1, 2, 3], [1, 2]]
-        script.metaClass._rmOrderedActionIndices = { Integer appId -> orders.size() > 1 ? orders.remove(0) : orders[0] }
         def snap = snapshotState(actionList: ["1"])
         liveStates([[actionList: ["1", "2", "3"]], [actionList: ["1", "2"], inIf: true]])
 
@@ -631,6 +629,20 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
         rec.deletes.isEmpty()
         rec.replays == [[tstate1: "on"]]
+    }
+
+    def "an in-place replay of a backup with an open IF says the block is still open"() {
+        given:
+        nativeStubs()
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"],
+            nativeSnapshot(statusJson: [appSettings: [[name: "tstate1", type: "enum"]], appState: [[name: "inIf", value: true]]]), true)
+
+        then:
+        out.restoredVia == "settingsReplay"
+        out.structuralIssues == ['Rule Machine shows an IF block still open: it needs END-IF']
+        out.note.contains('repair what structuralIssues lists')
     }
 
     def "an in-place replay of a password-redacted backup never posts the password and reports it from the live app: #label"() {

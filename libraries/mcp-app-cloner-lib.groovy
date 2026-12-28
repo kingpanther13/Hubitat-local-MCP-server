@@ -882,7 +882,7 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         out.success = true
         out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
         // The copy can have been repaired since, so its own state is judged, not the backup's.
-        try { _rmUnfinishedNoted(out, _rmUnfinishedModel(priorCopy.toLong(), [state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false)) }
+        try { _rmUnfinishedNoted(out, _rmUnfinishedModel([state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false)) }
         catch (Exception unread) {
             mcpLog("warn", "rm-native", "App ${priorCopy}: whether the restored rule is finished could not be read (${unread.message})")
             out.note = "${out.note} Whether it is finished could not be read (${unread.message}): check its health with hub_get_rule.".toString()
@@ -903,7 +903,7 @@ private boolean _rmIsStopped(Integer ruleId) {
 // app, then the old app is deleted. Returns [fallback: reason] for the settings replay when the
 // export cannot be used: unparseable, no Rule Machine rule left to seed the import, or a device that
 // no longer exists (an import would not reuse it). Throws IllegalArgumentException, before a copy is
-// created, when the rule is still there and the backup is unfinished, when the old rule cannot be
+// created, when the rule is still there and the backup holds an unfinished expression, when the old rule cannot be
 // deleted because of app protection, or when the import itself refuses, for example a protected
 // parent, an unreadable hint or an export with no app data.
 private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null) {
@@ -912,10 +912,10 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         mcpLog("warn", "rm-native", "Restore of app ${savedId}: the backup's App Cloner export does not parse (${e.message}); restoring by settings replay")
         return [fallback: "the backup's App Cloner export could not be parsed: ${e.message}".toString()]
     }
-    // A rule that is still there is not replaced by an unfinished one, the settings replay included; a deleted rule
+    // A rule that is still there is not replaced by one with an unfinished expression, the settings replay included; a deleted rule
     // comes back as it was, and the result says so.
     Map models = parsed instanceof Map && parsed.appData instanceof Map ? parsed.appData : [:]
-    List unfinished = _rmUnfinishedModel(savedId.toLong(), models.get(savedId.toString()), exists)
+    List unfinished = _rmUnfinishedModel(models.get(savedId.toString()), exists)
     def gone = [:]
     def deadDevices = ((parsed?.deviceReplacements instanceof Map) ? (parsed.deviceReplacements as Map).keySet() : [])
         .collect { it.toString() }.findAll { _rmDeviceGone(it, gone) }
@@ -1225,6 +1225,8 @@ private Map _rmNativeModelSignature(Map state) {
                 'actNdx', 'ndx', 'ruleNdx', 'waitCondNdx', 'predCapabs', 'hasPredicate']
     Map result = state.findAll { key, value -> key in keys }
     ['actions', 'capabstrue', 'capabsfalse', 'eval'].each { key -> result[key] = state.get(key) instanceof Map ? state.get(key) : [:] }
+    // Rule Machine sets quick when it next draws the actions, so a backup taken before that lacks it.
+    result.actions = result.actions.collectEntries { id, row -> [(id): row instanceof Map ? row.findAll { it.key != 'quick' } : row] }
     result.actionList = state.actionList instanceof List ? state.actionList : []
     result
 }
@@ -1266,14 +1268,14 @@ private String _rmRestoredRuleName(List plan, Map identity) {
 private Map _rmUnfinishedNoted(Map out, List unfinished) {
     if (unfinished) {
         out.structuralIssues = unfinished
-        out.note = "${out.note} The restored rule is unfinished, as it was backed up: repair what structuralIssues lists with hub_set_rule(operation='update'), enabling the rule first if it is disabled.".toString()
+        out.note = "${out.note ? out.note + ' ' : ''}The restored rule is unfinished, as it was backed up: repair what structuralIssues lists with hub_set_rule(operation='update'), enabling the rule first if it is disabled.".toString()
     }
     out
 }
 
 // What is left unfinished in a rule's model (data: its state and settings, as App Cloner exports them). Empty too when
 // data holds no state. refuse: throw on an unfinished expression.
-private List _rmUnfinishedModel(Long id, Object data, boolean refuse) {
+private List _rmUnfinishedModel(Object data, boolean refuse) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
         if (!(data?.state instanceof Map)) return []
@@ -1295,7 +1297,7 @@ private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
         target.parentAppId?.toString() != identity.parentAppInstalledAppId?.toString()) throw new IllegalArgumentException('Recovery target must be the original native rule under its original parent')
     if (target.disabled == true) throw new IllegalArgumentException('Enable the native rule before restoring its configuration')
     Map expectedState = data.state as Map
-    _rmUnfinishedModel(id, data, true)
+    _rmUnfinishedModel(data, true)
     List plan = _rmNativeSettingPlan(data.appSettings)
     List redacted = _rmRedactedSettings(snapshot)
     def deviceIds = payload.deviceReplacements.keySet().collect { it.toString() }
@@ -1364,7 +1366,7 @@ private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
          stateVerified: true, settingsVerified: true, localVariablesVerified: true, broken: rebuilt.broken, stopped: rebuilt.stopped, paused: rebuilt.paused,
          eventSubscriptions: rebuilt.eventSubscriptions, scheduledJobs: rebuilt.scheduledJobs]
         _rmReportPasswords(restored, snapshot, id.toInteger()) { _rmNativeCurrentSettings(id) }
-        restored
+        _rmUnfinishedNoted(restored, rebuilt.structuralIssues)
     } catch (Exception failure) {
         if (!attempted) throw failure
         mcpLogError('rm-native', "native restore of rule ${id} failed after changes: ${failure.message}".toString(), failure)
@@ -1581,11 +1583,12 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             nativeSkipped = "the backup holds none (${snapshot.nativeExportSkipped})".toString()
         }
 
-        // Nor does the settings replay overwrite a rule with an unfinished one; every backup holds the App Status state.
+        // Nor does the settings replay overwrite a rule with an unfinished expression; every backup holds the App Status state.
+        List openBlocks = []
         if (exists && savedAppType in ['rule_machine', 'button_rule']) {
             def saved = snapshot.statusJson?.appState
             if (saved instanceof List) saved = saved.findAll { it instanceof Map }.collectEntries { [(it.name): it.value] }
-            _rmUnfinishedModel(savedId.toLong(), [state: saved, appSettings: snapshot.statusJson?.appSettings], true)
+            openBlocks = _rmUnfinishedModel([state: saved, appSettings: snapshot.statusJson?.appSettings], true)
         }
 
         def ruleId
@@ -1817,7 +1820,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').".toString()
             }
         }
-        return out
+        return _rmUnfinishedNoted(out, openBlocks)
     }.call(null)
 }
 

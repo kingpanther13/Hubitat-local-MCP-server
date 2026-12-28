@@ -552,8 +552,9 @@ Map _nmUpsertAction(Long ruleId, Map row) {
         List settings = [[name: "actType.${id}".toString(), type: 'enum', value: row.type], [name: "actSubType.${id}".toString(), type: 'enum', value: row.subtype]] + fields
         String editToken = 'N'
         if (editing) {
-            // As the row's own button sends it: true for IF and Repeat While, false for ELSE-IF and Wait for Expression.
-            boolean expressionAction = prior.method in ['getIfThen', 'getWhile']
+            // As the row's own button sends it: true for IF and the Repeats with an expression, false for ELSE-IF and
+            // Wait for Expression.
+            boolean expressionAction = prior.method in ['getIfThen', 'getWhile', 'getUntil']
             editToken = "${id}.${conditionId ?: 0}.${expressionAction}".toString()
         }
         Map savedSettings = _nmSettingsInventory(ruleId)
@@ -720,18 +721,30 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
 
 Map _nmAddTerminator(Long ruleId, String subtype) {
     if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
-    // The Actions page offers these only while its own flags show the block open.
-    _nrPage(ruleId, _nrRulePages(ruleId).actions)
+    // The Actions page draws an add button for each closer the block at the end of the actions can take.
+    Map drawn = [:]
+    _nmPageTexts(_nrPage(ruleId, _nrRulePages(ruleId).actions).result).each { _nfHtml(it, drawn, []) }
+    Map offered = drawn.values().findAll { it.name.startsWith('but') }.collectEntries { [(it.name): it.title] }
+    if (!offered.containsKey('but' + subtype.capitalize())) throw new IllegalArgumentException("Rule Machine does not offer ${subtype} here; its Actions page offers ${offered ? offered.values().join(', ') : 'no ELSE, END-IF or END-REP'}".toString())
     Map before = _nrState(ruleId)
-    String block = subtype == 'endRep' ? 'inRepeat' : 'inIf'
-    if (before.get(block) != true) throw new IllegalArgumentException("Rule Machine does not offer ${subtype} here: it shows no ${block == 'inIf' ? 'IF' : 'repeat'} open at the end of the actions".toString())
     String id = _nmId(before.actNdx)
     List priorOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
     _nrHandle(ruleId).addAction(subtype)
     Map after = _nrState(ruleId)
     def action = _nmEntry(after.actions instanceof Map ? after.actions : [:], id)
     boolean verified = action instanceof Map && action.method == ND_TERMINATOR_METHODS.get(subtype) && after.actionList instanceof List && after.actionList.collect { it.toString() } == priorOrder + [id]
-    [success: verified, id: id, action: action, partial: !verified, verificationNeeded: !verified]
+    if (verified) return [success: true, id: id, action: action, partial: false, verificationNeeded: false]
+    // Rule Machine leaves the row's subtype behind, and its editor then takes no new action under this id.
+    if (!action) _nrHandle(ruleId).removeSetting("actSubType.${id}".toString())
+    [success: false, id: id, action: action, partial: action != null, verificationNeeded: true,
+     error: "Rule Machine did not add ${subtype}. An ELSE, END-IF or END-REP left over earlier in the actions can stop it: delete that row, then add ${subtype} again.".toString()]
+}
+
+// The texts of a rendered page, at any depth.
+private List _nmPageTexts(Object node) {
+    if (node instanceof Map) return node.values().collectMany { _nmPageTexts(it) }
+    if (node instanceof List) return node.collectMany { _nmPageTexts(it) }
+    node instanceof CharSequence ? [node.toString()] : []
 }
 
 // What Rule Machine itself says about the rule's blocks: the flags it keeps for an IF or a repeat left open, and the
@@ -740,16 +753,10 @@ List _nmBlockNotices(Map nativeState, Object page = null) {
     List notices = []
     if (nativeState.inIf == true) notices << 'Rule Machine shows an IF block still open: it needs END-IF'
     if (nativeState.inRepeat == true) notices << 'Rule Machine shows a repeat still open: it needs END-REP'
-    Closure walk
-    walk = { node ->
-        if (node instanceof Map) walk(node.values() as List)
-        else if (node instanceof List) node.each { walk(it) }
-        else if (node instanceof String && node.contains('***')) {
-            String text = stripAppConfigHtml(node)
-            if (text?.startsWith('***') && text.endsWith('***')) notices << text
-        }
+    _nmPageTexts(page).findAll { it.contains('***') }.each {
+        String text = stripAppConfigHtml(it)
+        if (text?.startsWith('***') && text.endsWith('***')) notices << text
     }
-    walk(page)
     notices.unique()
 }
 
@@ -873,7 +880,7 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
         Closure rowPayloads = { Map source ->
             source.collectEntries { key, value ->
                 // Rule Machine derives quick, and nested on an END-IF when an IF block is removed; the other action fields
-                // stay authoritative, and the batch's structure check judges the blocks.
+                // stay authoritative.
                 [(key.toString()): part == 'action' && value instanceof Map ? value.findAll { name, ignored -> !(name in ['quick', 'nested']) } : value]
             }
         }

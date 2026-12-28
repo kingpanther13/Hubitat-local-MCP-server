@@ -2543,7 +2543,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success && result.completed == [[kind: 'open', page: 'edit', retained: false]]
         result.notRetained.full == true && result.notRetained.reason.startsWith('the shared form cache is full: it would pass 96 KiB with this page')
         result.notRetained.cachedBytes == 98304 - size + 1 && result.notRetained.cachedCallers == 4 && result.notRetained.bytes == size
-        !result.containsKey('compact') && allControls(result).find { it.controlId == 'apply||clicked' }.kind == 'button'
+        !result.containsKey('compact') && result.buttons.Apply == ['apply||clicked']
         result.oversizedNote.startsWith('The shared form cache is full, so this page is not kept between calls and ran within this call only.')
         cachedContexts().keySet() == ['other1', 'other2', 'other3', 'other4'] as Set
     }
@@ -2568,7 +2568,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = open()
         then:
         result.success && result.notRetained.full == true && !result.containsKey('messages')
-        allControls(result).find { it.controlId == 'apply||clicked' }.kind == 'button'
+        result.buttons.Apply == ['apply||clicked']
         result.oversizedNote.endsWith("This reply would pass the response limit, so it leaves out the page's messages.")
     }
 
@@ -2801,6 +2801,53 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         pressed.success
         calls[0].path == '/installedapp/btn' && calls[0].body.name == 'wipe'
+    }
+
+    def "a confirm button without a question asks the page's own, and is not pressed silently"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLinkWithConfirm('wipe', 'Wipe', '')]
+        when:
+        def opened = open()
+        calls.clear()
+        def silent = submit([:], 'wipe||')
+        then:
+        opened.controls.find { it.controlId == 'wipe||' }.confirmation == 'Are you sure?'
+        !silent.success && silent.error.contains('Are you sure?')
+        calls.empty
+    }
+
+    def "a link and an input box an app writes into its text show as text, as the guide says"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: "<a href='https://example.invalid/authorize'>Click to connect</a> <input type='text' name='code'>"]
+        when:
+        def opened = open()
+        then:
+        opened.messages.any { it.contains('Click to connect') }
+        opened.unsupported.empty
+        script.toolGetToolGuide('set_rule_reference').content.contains('shows only as text in messages')
+    }
+
+    def "a submit without the hub's page rules posts the values and says they went unchecked"() {
+        given:
+        script.metaClass._uiPageRules = { -> [:] }
+        assert open().success
+        calls.clear()
+        when:
+        def result = submit([selection: ['not offered']])
+        then:
+        result.success
+        result.pageChecksNote.contains('could not be read')
+        calls.last().body['settings[selection]'] == '["not offered"]'
+    }
+
+    def "a shortened reply keeps the new app's id and the unchecked note"() {
+        given:
+        Map page = [success: true, appId: 42, completed: [[kind: 'submit', page: 'edit']], page: [name: 'edit'], createdAppId: 51, pageChecksNote: 'N', fields: [],
+            messages: (0..<300).collect { 'M' * 400 }, unsupported: [], controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }]
+        when:
+        def reply = script._nfFitRetained(page, 'appId', [])
+        then:
+        reply.compact == true && reply.createdAppId == 51 && reply.pageChecksNote == 'N'
     }
 
     def 'a confirmation that prints a stored password is shown, refused and accepted with the password masked'() {
@@ -3212,7 +3259,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !reopened.containsKey('notRetained')
         !reopened.containsKey('compact')
         reopened.completed == [[kind: 'open', page: 'edit']]
-        allControls(reopened).find { it.controlId == 'apply||clicked' }?.kind == 'button'
+        reopened.buttons.Apply == ['apply||clicked']
         later.success
     }
 
@@ -3245,7 +3292,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success
         result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit']]
         !result.containsKey('notRetained') && !result.containsKey('compact') && !result.containsKey('oversizedNote')
-        allControls(result).find { it.controlId == 'apply||clicked' }?.kind == 'button'
+        result.buttons.Apply == ['apply||clicked']
         kept == 1
         later.success && later.completed == [[kind: 'submit', page: 'edit']]
     }

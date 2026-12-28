@@ -118,7 +118,8 @@ private void _nfHtml(String html, Map controls, List unsupported) {
             int tagEnd = drawn.indexOf(marks.tagEnd, drawn.indexOf(asks ? marks.askClick : marks.click))
             String tag = tagEnd < 0 ? drawn : drawn.substring(0, tagEnd)
             Map control = [name: _nfEntities(name), kind: 'button', title: _nfMarked(tag, marks.label) ?: _nfMarked(tag, marks.title) ?: _nfText(drawn), stateAttribute: _nfMarked(tag, marks.state), disabled: false, submitOnChange: true]
-            if (asks) control.confirmation = _nfMarked(tag, marks.ask)
+            // The page asks this when the app gives no question of its own.
+            if (asks) control.confirmation = _nfMarked(tag, marks.ask) ?: 'Are you sure?'
             _nfControl(controls, control)
             pressable++
         } else unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: _nfEntities(name),
@@ -128,14 +129,15 @@ private void _nfHtml(String html, Map controls, List unsupported) {
     if (html.contains('<script') || html.count('onclick=') > pressable) unsupported << [reason: 'The page has a script that only runs in a browser.']
 }
 
-// Lists plain buttons as {title: [controlIds]}: a rule's action page repeats the same few titles on every row.
+// Lists plain buttons as {title: [controlIds]}: a rule's action page repeats the same few titles on every row. Access
+// tokens are hidden first, as the pass over the whole reply reads values, not keys.
 Map _nfGroupButtons(Map reply) {
     if (!(reply.controls instanceof List)) return reply
     Map buttons = [:]
     List others = []
     reply.controls.each { Map control ->
         if (control.size() > 2) { others << control; return }
-        String title = control.title ?: ''
+        String title = (_redactsAccessTokens() ? _redactAccessTokens(control.title) : control.title) ?: ''
         if (!buttons.containsKey(title)) buttons.put(title, [])
         buttons.get(title) << control.controlId
     }
@@ -701,7 +703,7 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             if (candidate) return candidate
             result = compact
         }
-        Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
+        Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'createdAppId', 'pageChecksNote', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
         // A control named in controlsFor stays whole at every step that lists controls, and on its own after them.
         List wanted = controlsFor ?: [], named = result.controls.findAll { it.controlId in wanted }
         Map titled = [controls: result.controls.collect { Map control ->
@@ -736,7 +738,7 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
         try { reply = known ? _nfMinimalReply(result, idKey, null, 'This reply could not be fitted to the response limit, so it keeps only') : result }
         catch (Exception again) {
             failed += "; the last-resort reply failed too: ${again.class.name}"
-            reply = result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'labelRestored', 'fieldsNotLanded'] } +
+            reply = result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'pageChecksNote', 'labelRestored', 'fieldsNotLanded'] } +
                 [completed: (result.completed ?: []).collect { Map step -> [kind: step.kind] }, backup: [backupKey: result.backup instanceof Map ? result.backup.backupKey?.toString()?.take(200) : null],
                  error: result.error?.toString()?.take(1000), responseLimitNote: "This reply could not be fitted to the response limit, so it keeps only the status keys, each step's kind, the backup key and the start of the error. Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()]
         }
@@ -777,7 +779,7 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
     return { wrapped ->
     def full = fits != null
     Closure kept = { v -> v instanceof CharSequence && (full || v.length() <= 200) ? v.toString() : null }
-    Map reply = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'notRetained', 'compact', 'createdAppId', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] || (full && k in ['completed', 'backup']) })
+    Map reply = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'notRetained', 'compact', 'createdAppId', 'pageChecksNote', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] || (full && k in ['completed', 'backup']) })
     if (!full) reply.completed = (result.completed ?: []).collect { Map step -> [kind: step.kind] + (step.retained == false ? [retained: false] : [:]) }
     def pageName = kept(result.page instanceof Map ? result.page.name : null)
     def backupKey = full ? null : kept(result.backup instanceof Map ? result.backup.backupKey : null)

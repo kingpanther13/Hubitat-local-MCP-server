@@ -126,6 +126,25 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         ['0': ['4', 'AND']] | false
     }
 
+    def "a backup with an open repeat, taken before Rule Machine drew its new row, restores and names the block"() {
+        given: "live: the editor's Done stores a row without quick, which the next drawing adds"
+        Map payload = new JsonSlurper().parseText(snapshot.nativeExport) as Map
+        Map state = payload.appData['42'].state
+        state.actions['1'] = [method: 'getRepeat', delay: '0:05:00', indent: '']
+        state.inRepeat = true
+        snapshot.nativeExport = JsonOutput.toJson(payload)
+        Closure rebuild = child.rebuild
+        child.rebuild = { rebuild(); child.backing.actions['1'].quick = false }
+
+        when:
+        def result = restore()
+
+        then:
+        result.success
+        result.structuralIssues == ['Rule Machine shows a repeat still open: it needs END-REP']
+        result.note.startsWith('The restored rule is unfinished')
+    }
+
     @spock.lang.Unroll
     def 'a backup with #what is refused before anything is written'() {
         given:

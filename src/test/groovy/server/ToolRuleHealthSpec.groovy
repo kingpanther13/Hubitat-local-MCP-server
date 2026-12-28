@@ -532,8 +532,9 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     }
 
     def "an IF Rule Machine flags as open is a structural issue pointing at the terminator change and hub_get_rule"() {
-        given:
-        seed(100, [inIf: true, actionList: ['1', '2'], actions: ['1': [method: 'getIfThen', rule: '1'], '2': [method: 'getLogMsg']],
+        given: "the editor's Done stored the IF without its flag; drawing the lines sets it (live)"
+        liveState = [inIf: true]
+        seed(100, [actionList: ['1', '2'], actions: ['1': [method: 'getIfThen', rule: '1'], '2': [method: 'getLogMsg']],
                    eval: ['1': []]])
 
         when:

@@ -171,10 +171,13 @@ Supporting files:
   HTML itself with its own `onclick`, even with an empty name (Sonos Advanced Controller's
   Create preset); the hub cannot press such a button.
 - **Rule Machine's own word on blocks.** While an action list ends inside an open block, the
-  rule's state holds `inIf` or `inRepeat`, and the action editor offers ELSE, END-IF or
-  END-REP only then. The rule is saved either way and `broken()` stays false. The Actions
-  page prints `*** malformed IF-THEN-ENDIF ***` once, on the render that answers a delete
-  leaving an ELSE or END-IF behind (observed 2026-12-28).
+  rule's state holds `inIf` or `inRepeat` (set when the actions are next drawn, not by the
+  editor's Done), and the Actions page draws the buttons `butElse`, `butEndIf` or
+  `butEndRep` for what the innermost block can take. The rule is saved either way and
+  `broken()` stays false. The Actions page prints `*** malformed IF-THEN-ENDIF ***` once, on
+  the render that answers a delete leaving an END-IF without its IF; it prints nothing for a
+  leftover ELSE or END-REP, or after a move. With a leftover END-IF earlier in the list its
+  Add END-IF button adds nothing (observed 2026-12-28).
 - **No `image` element.** Apps have no `image()` method (a page calling it errors
   with "No signature of method ... image()"); main.js draws images only as an
   `href`'s `image:` option.

@@ -600,19 +600,29 @@ class NativeModelSpec extends ToolSpecBase {
 
     def 'terminator must actually enter native action list with correct method'() {
         given:
-        nativeState.inIf = true
+        actionsPageOffers(butEndIf: 'Add END-IF Action')
         nativeRule.addAction = { String subtype -> nativeState.actions = ['1': [method: 'getEndIf', label: 'END-IF']]; nativeState.actionList = ['1'] }
         when:
         def result = script._nmAddTerminator(42L, 'endIf')
         then:
         result.success
-        when:
+        when: 'a leftover END-IF makes Rule Machine fail, which leaves the subtype setting behind (live)'
+        List removed = []
+        nativeRule.removeSetting = { String name -> removed << name }
         nativeRule.addAction = { String subtype -> }
         nativeState.actions = [:]
         nativeState.actionList = []
         def ignored = script._nmAddTerminator(42L, 'endIf')
         then:
-        !ignored.success
+        !ignored.success && !ignored.partial
+        ignored.error.contains('delete that row')
+        removed == ['actSubType.1']
+    }
+
+    /** The Actions page with the add buttons Rule Machine draws for the innermost open block, by name and title. */
+    private void actionsPageOffers(Map buttons) {
+        nativeRule.selectActions = { Map params -> [name: 'selectActions', sections: [[body: [
+            [element: 'paragraph', description: buttons.collect { name, title -> script.buttonLink(name, 'x', '', '', title, '15px') }.join(' or ')]]]]] }
     }
 
     def 'an action write (#row) starts without what an editor left open keeps in the rule state'() {
@@ -1934,22 +1944,46 @@ class NativeModelSpec extends ToolSpecBase {
         result.warnings == ['*** malformed IF-THEN-ENDIF ***']
     }
 
-    def "a #subtype is added only while Rule Machine's flags show its block open"() {
-        given:
+    def "a #subtype is added only while the Actions page offers it: #label"() {
+        given: 'the flags alone would allow it'
         int added = 0
         nativeRule.addAction = { String name -> added++ }
-        nativeState.putAll(flags)
+        nativeState.putAll([inIf: true, inRepeat: true])
+        actionsPageOffers(offers)
         when:
         script._nmAddTerminator(42L, subtype)
         then:
         def refused = thrown(IllegalArgumentException)
         refused.message.contains("does not offer ${subtype}")
+        refused.message.contains(named)
         added == 0
         where:
-        subtype  | flags
-        'endIf'  | [:]
-        'else'   | [inRepeat: true]
-        'endRep' | [inIf: true]
+        subtype | label                     | offers                              | named
+        'endIf' | 'no block open'           | [:]                                 | 'no ELSE, END-IF or END-REP'
+        'endIf' | 'a repeat inside the IF'  | [butEndRep: 'Add END-REP Action']   | 'Add END-REP Action'
+        'else'  | 'the IF already has one'  | [butEndIf: 'Add END-IF Action']     | 'Add END-IF Action'
+    }
+
+    def "an edit of a #method row sends #token, as the row's own button does"() {
+        given:
+        nativeState.actions = ['1': [method: method, rule: 5]]
+        nativeState.actionList = ['1']
+        nativeState.eval.'5' = ['1']
+        String sent = null
+        nativeRule.doActPage = { ->
+            sent = sent ?: nativeState.doActN
+            nativeForm([[name: 'actType.1', type: 'enum', options: [type]], [name: 'actSubType.1', type: 'enum', options: [method]]])
+        }
+        nativeRule.appButtonHandler = { String name -> }
+        when:
+        script._nmUpsertAction(42L, [id: '1', type: type, subtype: method, fields: []])
+        then:
+        sent == token
+        where:
+        method      | type         | token
+        'getIfThen' | 'condActs'   | '1.0.true'
+        'getElseIf' | 'condActs'   | '1.0.false'
+        'getWhile'  | 'repeatActs' | '1.0.true'
     }
 
     def 'native input validation uses enum option keys and deduplicates section and body descriptors'() {
