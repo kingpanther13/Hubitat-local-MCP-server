@@ -1959,17 +1959,28 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         ex.message.toLowerCase().contains("sourceappid")
     }
 
-    def "hub_clone_native_app throws when source app config fetch returns empty"() {
+    @spock.lang.Unroll
+    def "#tool of an app that cannot be read gives the hub's own reason (#says)"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/configure/json/999') { params -> "" }
+        hubGet.register('/installedapp/configure/json/999', responder)
 
-        when: script.toolCloneNativeApp([sourceAppId: 999, confirm: true])
+        when: script."$method"(args + [confirm: true])
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains("999")
-        ex.message.toLowerCase().contains("not found")
+        ex.message.startsWith("${what} 999 could not be read: ")
+        ex.message.contains(says)
+
+        where:
+        [tool, method, args, what, responder, says] << [
+            ['clone', 'toolCloneNativeApp', [sourceAppId: 999], 'Source app'],
+            ['export', 'toolExportNativeApp', [sourceAppId: 999], 'Source app'],
+            ['import', 'toolImportNativeApp', [parentHintAppId: 999, jsonContent: '{"appReplacements":{"7":{}}}'], 'parentHintAppId']
+        ].collectMany { row -> [
+            row + [{ params -> throw new RuntimeException('status code: 404, reason phrase: Not Found') }, 'status code: 404, reason phrase: Not Found'],
+            row + [{ params -> '' }, 'Empty response']
+        ] }
     }
 
     @spock.lang.Unroll
@@ -2846,7 +2857,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.contains("action_href not found")
+        result.error.contains("did not offer the import within 4 seconds. ")
         result.note.contains("No app was created")
 
         and: "Clone was clicked its three times, nothing was imported and the copy is removed"
