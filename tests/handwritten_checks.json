@@ -306,7 +306,7 @@
   "_ndPreflight | (change.part in ['expression', 'required']": "arg",
   "_ndPreflight | change.part in ['condition', 'trigger']": "arg",
   "_ndPreflight | change.part in ['expression', 'required']": "arg",
-  "_ndPreflight | it.part in ['terminator', 'delete', 'order']": "arg",
+  "_ndPreflight | it.part in ['terminator', 'order']": "arg",
   "_ndPreflight | it.value.type in ['condActs', 'repeatActs']": "arg",
   "_ndSettings | /(?i)access_?token/": "arg",
   "_ndValidateChange | !(it in ['capability', 'fields']": "arg",

@@ -1267,7 +1267,7 @@ private String _rmRestoredRuleName(List plan, Map identity) {
 // A restore's result, saying what is unfinished in the rule it made or found.
 private Map _rmUnfinishedNoted(Map out, List unfinished) {
     if (unfinished) {
-        out.structuralIssues = unfinished
+        out.structuralIssues = ((out.structuralIssues ?: []) + unfinished).unique()
         out.note = "${out.note ? out.note + ' ' : ''}The restored rule is unfinished, as it was backed up: repair what structuralIssues lists with hub_set_rule(operation='update'), enabling the rule first if it is disabled.".toString()
     }
     out
@@ -1784,6 +1784,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
         if (reOutcome) out.putAll(reOutcome)
         if (structure) out.putAll(structure)
+        def hint = out.remove('blockHint')
+        if (hint) out.note = "${out.note} ${hint}".toString()
         _rmReportPasswords(out, snapshot, ruleId as Integer)
         if (out.leftoverConditionIds && structure?.removedConditionIds) {
             def gone = (structure.removedConditionIds as List)*.toString()

@@ -117,7 +117,7 @@ private void _nfHtml(String html, Map controls, List unsupported) {
         if (name && end >= 0 && (asks || drawn.contains(marks.click))) {
             int tagEnd = drawn.indexOf(marks.tagEnd, drawn.indexOf(asks ? marks.askClick : marks.click))
             String tag = tagEnd < 0 ? drawn : drawn.substring(0, tagEnd)
-            Map control = [name: _nfEntities(name), kind: 'button', title: _nfMarked(tag, marks.label) ?: _nfMarked(tag, marks.title) ?: _nfText(drawn), stateAttribute: _nfMarked(tag, marks.state), disabled: false, submitOnChange: true]
+            Map control = [name: _nfEntities(name), kind: 'button', title: _nfMarked(tag, marks.label) ?: _nfMarked(tag, marks.title) ?: _nfText(drawn), stateAttribute: _nfMarked(tag, marks.state), disabled: false, submitOnChange: tag.contains('submitOnChange')]
             // The page asks this when the app gives no question of its own.
             if (asks) control.confirmation = _nfMarked(tag, marks.ask) ?: 'Are you sure?'
             _nfControl(controls, control)

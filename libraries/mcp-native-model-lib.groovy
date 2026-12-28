@@ -1,5 +1,9 @@
 library(name: "McpNativeModelLib", namespace: "mcp", author: "kingpanther13", description: "Native rule semantic compiler.")
 
+// The action methods that open a block, and those that continue or close one, each with its name and the block it needs.
+@groovy.transform.Field static final Map NM_BLOCK_OPENS = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat', getUntil: 'repeat']
+@groovy.transform.Field static final Map NM_BLOCK_ROWS = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat']]
+
 private String _nmId(Object value, boolean allowZero = false) {
     if (!_nmCanonicalId(value) || value.toString().toInteger() < (allowZero ? 0 : 1)) throw new IllegalArgumentException("A ${allowZero ? 'native row ID of 0 or more' : 'positive native row ID'} is required, written as a plain number with no sign or leading zero".toString())
     value.toString()
@@ -763,8 +767,7 @@ List _nmBlockNotices(Map nativeState, Object page = null) {
 // The server's own hint for a note, never a refusal: the rows that continue or close a block no earlier row opened,
 // which Rule Machine does not mark. Null when there are none.
 String _nmBlockHint(Map nativeState) {
-    Map opens = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat', getUntil: 'repeat']
-    Map rows = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat']]
+    Map opens = NM_BLOCK_OPENS, rows = NM_BLOCK_ROWS
     List open = [], stray = []
     (nativeState.actionList instanceof List ? nativeState.actionList : []).each { id ->
         def action = _nmEntry(nativeState.actions instanceof Map ? nativeState.actions : [:], id.toString())

@@ -3172,17 +3172,26 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.containsKey('structuralIssues')
     }
 
-    def 'an END-IF with no IF open is refused before the change ahead of it is written'() {
+    def 'an END-IF with no IF open is refused before the change ahead of it is written: #label'() {
+        given:
+        nativeState.actionList = ['1', '3']
+        nativeState.actions = ['1': [method: 'getLogMsg'], '3': [method: 'getLogMsg']]
         when:
-        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange(), [part: 'terminator', value: [subtype: 'endIf']]]])
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [ahead, [part: 'terminator', value: [subtype: 'endIf']]]])
         then:
         !result.success && !result.partial
         result.error.startsWith('changes[1]') && result.error.contains('does not offer endIf')
         events.empty
+        where:
+        label                    | ahead
+        'a log action added'     | logChange()
+        'a log action deleted'   | [part: 'delete', value: [part: 'action', id: '1']]
     }
 
     def 'an END-IF the page does not offer once the batch runs stops it there: #label'() {
         given: 'the changes ahead of it can open or close a block, so only the page can tell'
+        nativeState.actionList = ['3', '1']
+        nativeState.actions = ['3': [method: 'getIfThen'], '1': [method: 'getEndIf']]
         script.metaClass._nmAddTerminator = { Long id, String subtype -> throw new IllegalArgumentException('Rule Machine does not offer endIf here') }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: ahead + [[part: 'terminator', value: [subtype: 'endIf']]]])

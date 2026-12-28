@@ -1148,11 +1148,11 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def "includeHtml returns the page's HTML with a stored password and a credential-named local masked (useGateways=#useGateways)"() {
-        given: 'the page prints the password as HTML writes it, and as it is'
+        given: 'the page prints the password fully escaped, with only some characters escaped, with a letter as a number, and as it is'
         settingsMap.useGateways = useGateways
         settingsMap.enableRead = true
         String secret = "a&b<c\"d'e"
-        String html = "<b onclick=\"x()\">pw a&amp;b&lt;c&quot;d&#39;e and ${secret}, local HUNTER2LOCAL</b>"
+        String html = "<b onclick=\"x()\">pw a&amp;b&lt;c&quot;d&#39;e and ${secret} and a&amp;b&lt;c\"d'e and a&#x26;&#98;&lt;c\"d'e, local HUNTER2LOCAL</b>"
         def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'], [element: 'paragraph', description: html]]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
             makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections], settings: [pw: secret]])
@@ -1166,8 +1166,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         String plain = mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: 35])).page.sections[0].paragraphs[0]
 
         then:
-        kept.startsWith('<b onclick="x()">pw ***redacted (password)*** and ***redacted (password)***')
-        !kept.contains('HUNTER2LOCAL') && !kept.contains('a&amp;b')
+        kept == '<b onclick="x()">pw ' + (['***redacted (password)***'] * 4).join(' and ') + ', local ***redacted (password)***</b>'
         !plain.contains('<b') && !plain.contains('HUNTER2LOCAL')
 
         where:

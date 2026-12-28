@@ -2275,6 +2275,8 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
     if (removed.triggers) out.removedTriggers = removed.triggers
     if (removed.actions) out.removedActions = removed.actions
     if (removed.conditions) out.removedConditionIds = removed.conditions
+    String hint = _nmBlockHint(after)
+    if (hint) out.blockHint = hint
     def problems = []
     def missingTrigs = trigs(snap) - trigs(after)
     def missingActs = acts(snap) - acts(after)

@@ -510,7 +510,11 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                 }
             }
             // With no such block open and none the batch could open first, the page cannot offer the closer.
-            boolean opened = changes.take(index).any { it.part in ['terminator', 'delete', 'order'] || (it.part == 'action' && it.value.type in ['condActs', 'repeatActs']) }
+            boolean opened = changes.take(index).any {
+                def row = it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null
+                it.part in ['terminator', 'order'] || (it.part == 'action' && it.value.type in ['condActs', 'repeatActs']) ||
+                    (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
+            }
             if (change.part == 'terminator' && !opened && before.get(value.subtype == 'endRep' ? 'inRepeat' : 'inIf') != true) {
                 throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${value.subtype == 'endRep' ? 'repeat' : 'IF'} open at the end of the actions".toString())
             }

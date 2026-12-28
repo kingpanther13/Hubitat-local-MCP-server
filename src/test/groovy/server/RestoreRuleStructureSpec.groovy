@@ -645,6 +645,32 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.note.contains('repair what structuralIssues lists')
     }
 
+    def "an in-place replay keeps what the live rule shows beside the backup's open block, and hints at a leftover row in its note"() {
+        given:
+        nativeStubs()
+        script.metaClass._rmReconcileRuleStructure = { Integer id, Map snap ->
+            [structureRestored: false, structureError: 'x', structuralIssues: ['Rule Machine shows a repeat still open: it needs END-REP'], blockHint: 'Hint from this server: action 3']
+        }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"],
+            nativeSnapshot(statusJson: [appSettings: [[name: "tstate1", type: "enum"]], appState: [[name: "inIf", value: true]]]), true)
+
+        then:
+        out.structuralIssues == ['Rule Machine shows a repeat still open: it needs END-REP', 'Rule Machine shows an IF block still open: it needs END-IF']
+        out.note.contains('Hint from this server: action 3')
+        !out.containsKey('blockHint')
+    }
+
+    def "removing an IF the backup lacks hints at the END-IF it leaves"() {
+        given:
+        def snap = snapshotState(actionList: ["2"])
+        liveStates([[actionList: ["1", "2"]], [actionList: ["2"], actions: ['2': [method: 'getEndIf']]]])
+
+        expect:
+        script._rmReconcileRuleStructure(100, snap).blockHint.contains('action 2 (END-IF)')
+    }
+
     def "an in-place replay of a password-redacted backup never posts the password and reports it from the live app: #label"() {
         given:
         def rec = nativeStubs()

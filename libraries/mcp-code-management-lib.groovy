@@ -575,8 +575,16 @@ def toolGetAppConfig(args) {
         // App Status types every setting, so once read it settles what the page could not.
         if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
-        // Kept HTML holds a value the way HTML writes it.
-        if (args?.includeHtml == true) hidden.putAll(hidden.collectEntries { text, marker -> [(groovy.xml.XmlUtil.escapeXml(text.toString())): marker, (text.toString().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;').replace("'", '&#39;')): marker] })
+        // Kept HTML can write any character of a value as an entity, so the spellings this page uses are hidden as well.
+        if (args?.includeHtml == true && result.page instanceof Map) {
+            String html = (result.page.sections ?: []).collectMany { it.paragraphs ?: [] }.collect { it instanceof Map ? it.text : it }.join('\n')
+            Map spelled = [:]
+            hidden.each { text, marker ->
+                def written = (html =~ _appConfigHtmlSpellings(text.toString()))
+                while (text && written.find()) spelled.put(written.group(), marker)
+            }
+            hidden.putAll(spelled)
+        }
         // Everything but the parts already masked and the server's own notes, whose words a hidden value can equal.
         if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
 
@@ -752,6 +760,15 @@ private List _appConfigDisabledRows(Object html) {
         if (row && !(row ==~ /(?i)Disabled (?:Action|Trigger)s?/)) disabled << row
     }
     return disabled
+}
+
+// A pattern for a text as HTML can write it: each character as it is, or as a named or numbered entity.
+private String _appConfigHtmlSpellings(String text) {
+    Map names = ['&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos']
+    text.collect { String mark ->
+        int code = mark.codePointAt(0)
+        "(?:${java.util.regex.Pattern.quote(mark)}|&#0*${code};|&#[xX]0*(?i:${Integer.toHexString(code)});${names.containsKey(mark) ? '|&' + names.get(mark) + ';' : ''})"
+    }.join('')
 }
 
 // The page's text without HTML, or null for the placeholder it prints under an input or link that holds nothing.

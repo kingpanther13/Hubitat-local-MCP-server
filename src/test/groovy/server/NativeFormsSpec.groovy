@@ -2803,6 +2803,19 @@ class NativeFormsSpec extends ToolSpecBase {
         calls[0].path == '/installedapp/btn' && calls[0].body.name == 'wipe'
     }
 
+    def "a button drawn without the submitOnChange class reloads the page after the press, as the browser does"() {
+        given: "HvacScheduler's buttons"
+        model.configPage.sections[0].input << [element: 'paragraph', title: "<div class='form-group'><input type='hidden' name='bare.type' value='button'></div><div><div class='app-button-link' onclick='buttonClick(this); return false;'>Bare</div></div><input type='hidden' name='settings[bare]' value=''>"]
+        when:
+        def opened = open()
+        calls.clear()
+        def result = submit([:], 'bare||')
+        then:
+        opened.controls.find { it.controlId == 'bare||' } == [controlId: 'bare||', title: 'Bare', submitOnChange: false]
+        result.success
+        calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit']
+    }
+
     def "a confirm button without a question asks the page's own, and is not pressed silently"() {
         given:
         model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLinkWithConfirm('wipe', 'Wipe', '')]
