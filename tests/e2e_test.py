@@ -4064,7 +4064,8 @@ def updated() {}
                                       "Unknown config key: bogus")
             assert self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"] == after, "a refused config changed the settings"
         finally:
-            self._delete_native(app_id, inline=True)
+            with self._teardown_step(f"deleting Climate Scheduler {app_id}"):
+                self._delete_native(app_id, inline=True)
 
     @test("native_apps")
     def test_set_native_app_config_room_occupancy(self) -> None:
@@ -7962,7 +7963,7 @@ def updated() {}
             restored = self.client.call_tool_result("hub_restore_backup", {
                 "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
             track(restored.get("ruleId"))
-            assert restored.get("partial") is True and "had child apps, which this backup does not hold" in restored["note"] \
+            assert restored.get("success") is True and restored.get("partial") is True and "had child apps, which this backup does not hold" in restored["note"] \
                 and f"{copied_rules[0]} '" in restored["note"], restored
         finally:
             for app in made:
@@ -8677,6 +8678,8 @@ def updated() {}
                     ("hub_import_native_app", {"jsonContent": '{"a": 1}', "confirm": True}, "appReplacements"),
                     ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {"appLabel": '
                                                '"***redacted (access token)***"}}}', "confirm": True}, "redaction marker"),
+                    ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {}, "6": {}}}', "confirm": True},
+                     "holds 2 separate apps (5, 6)"),
                     ("hub_import_native_app", {"jsonContent": json.dumps({**json.loads(exported["jsonContent"]), "deviceReplacements": {
                         "99999999": {"deviceLabel": "Gone"}}}), "confirm": True}, "does not have: 99999999 (Gone)"),
                     # An export the hub rejects makes nothing, and the result names the app type it lacks.
@@ -11507,7 +11510,8 @@ def updated() {}
             assert self._rm_settings(app_id) == settings, "the restore changed the rule's settings"
             self._assert_rule_healthy(app_id)
         finally:
-            self._delete_native(app_id)
+            with self._teardown_step(f"deleting rule {app_id}"):
+                self._delete_native(app_id)
 
     @test("native_apps")
     def test_set_native_app_button_edit(self) -> None:

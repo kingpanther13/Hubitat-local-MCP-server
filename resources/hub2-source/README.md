@@ -768,7 +768,8 @@ pause span to a paused rule of either builder (see "Paused rules" above).
   - `importAppData(<JSON text>)` creates the apps and returns `{newDeviceList, newAppList, newAppMap}` as text. A copy
     goes under the installed top-level app of its parent's type, and the hub creates that parent when there is none. A
     top-level app the hub holds once and already has is left as it is. A child whose parent is itself a child app (a
-    Button Rule) comes back under a new controller that belongs to nothing.
+    Button Rule) comes back under a new controller that belongs to nothing. A text that holds several separate apps
+    creates all of them, each under its own parent.
   - Each `deviceReplacements` entry needs a numeric `useThisDeviceId`. Without it the hub creates a new virtual device.
   - The copy's name comes from the row's `appLabel` and the `origLabel` (Rule Machine) or `name` (Group, Scene) setting.
     A name the hub has yet to set, as for a Basic Rule before its first Done, stays unset.
