@@ -531,9 +531,9 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         script._rmCheckRuleHealth(100).paused == true
     }
 
-    def "an unclosed IF in the compiled actions is a structural issue pointing at the terminator change and hub_get_rule"() {
+    def "an IF Rule Machine flags as open is a structural issue pointing at the terminator change and hub_get_rule"() {
         given:
-        seed(100, [actionList: ['1', '2'], actions: ['1': [method: 'getIfThen', rule: '1'], '2': [method: 'getLogMsg']],
+        seed(100, [inIf: true, actionList: ['1', '2'], actions: ['1': [method: 'getIfThen', rule: '1'], '2': [method: 'getLogMsg']],
                    eval: ['1': []]])
 
         when:
@@ -542,7 +542,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         then:
         h.ok == false
-        h.structuralIssues.contains('Native IF block has no END-IF')
+        h.structuralIssues.any { it.contains('needs END-IF') }
         text.contains("hub_set_rule(operation='update')")
         text.contains('terminator')
         text.contains("hub_get_rule(sections:['actions'])")

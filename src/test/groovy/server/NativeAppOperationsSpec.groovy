@@ -260,10 +260,10 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label                     | args                                                                   | message
         'unknown field'           | [appType: 'notifier', name: 'N', fields: [nope: 1]]                   | 'Field is not present on the current native page: nope'
         'button in fields'        | [appType: 'notifier', name: 'N', fields: [go: 'x']]                   | 'go is a button on the current native page'
-        'bad enum'                | [appType: 'notifier', name: 'N', fields: [devType: 'Fax']]            | 'Invalid native choice for devType'
-        'unknown device id'       | [appType: 'notifier', name: 'N', fields: [switches: ['99']]]          | 'Invalid native choice for switches'
+        'bad enum'                | [appType: 'notifier', name: 'N', fields: [devType: 'Fax']]            | 'The page does not offer Fax for devType'
+        'unknown device id'       | [appType: 'notifier', name: 'N', fields: [switches: ['99']]]          | 'The page does not offer 99 for switches'
         'device cardinality'      | [appType: 'notifier', name: 'N', fields: [switches: '7']]             | 'Incorrect cardinality for switches'
-        'required empty for Done' | [appType: 'notifier']                                                 | 'Complete required native fields before navigating: origLabel'
+        'required empty for Done' | [appType: 'notifier']                                                 | 'origLabel: required but empty'
     }
 
     def 'a label passed as name and in fields is refused from the arguments alone, before any parent is found or rendered'() {
@@ -692,9 +692,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label               | fields                 | message
         'unknown field'     | [nope: 1]              | 'Field is not present on the current native page: nope'
         'button in fields'  | [go: 'x']              | 'go is a button on the current native page'
-        'bad enum'          | [devType: 'Fax']       | 'Invalid native choice for devType'
-        'unknown device id' | [switches: ['99']]     | 'Invalid native choice for switches'
-        'required emptied'  | [origLabel: '']        | 'Required field: origLabel'
+        'bad enum'          | [devType: 'Fax']       | 'The page does not offer Fax for devType'
+        'unknown device id' | [switches: ['99']]     | 'The page does not offer 99 for switches'
+        'required emptied'  | [origLabel: '']        | 'origLabel: required but empty'
         'object value'      | [logging: [a: 1]]      | 'Scalar values are required for logging'
     }
 
@@ -973,33 +973,39 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
     // ---------------------------------------------------------------- button_rule
 
-    private Map controllerPage(List inputs) { page(60L, inputs) }
+    private Map controllerState
+    private List controllerButtons
+    private List controllerEvents
 
-    private static Map addButton(boolean disabled = false) { input('true', 'button', [title: 'Add Button', state: 'addBut', submitOnChange: true] + (disabled ? [disabled: true] : [:])) }
-
-    private static Map setButton(String name, boolean disabled = false) { input(name, 'button', [title: "Create Button Rule for ${name}".toString(), state: 'setBut', submitOnChange: true] + (disabled ? [disabled: true] : [:])) }
-
-    private void controller(String typeName = 'Button Controller-5.1') {
-        apps[60L] = [id: 60L, appType: [namespace: 'hubitat', name: typeName], disabled: false]
+    // A live Button Controller: it names its device's buttons and events, keeps each rule it made under childApps
+    // ("<button>.<event>"), and makes one while its page is drawn after a press of its setBut button.
+    private void controller(String typeName = 'Button Controller-5.1', Long makes = null) {
+        controllerState = [childApps: [:], removedActs: []]
+        controllerButtons = [1, 2]
+        controllerEvents = ['pushed', 'held', 'doubleTapped', 'released']
+        apps[60L] = [id: 60L, parentAppId: 47L, appType: [namespace: 'hubitat', name: typeName], disabled: false]
+        def handle = new Expando(id: 60L, getState: { -> controllerState }, getAllButtons: { -> controllerButtons }, getAllButtonPushedTypes: { -> controllerEvents })
+        script.metaClass.getChildAppsByParentId = { Long id -> gets << "children:${id}".toString(); id == 47L ? [handle] : [] }
+        pages['/installedapp/configure/json/60'] = { ->
+            def press = posts.find { it.body.stateAttribute == 'setBut' }
+            if (press && makes != null) controllerState.childApps[press.body.name.replace(' ', '.')] = makes
+            page(60L, [])
+        }
     }
 
-    private Map openedRule(Long id) {
-        [app: [id: 60L], configPage: [name: 'mainPage', sections: [[body: [[element: 'paragraph',
-            description: "<script>{window.open('/installedapp/configure/${id}/selectActions?resetScroll=true', '_self');}</script>".toString()]]]]]]
+    private void buttonRule(Long id, Long parentId = 60L) {
+        apps[id] = [id: id, parentAppId: parentId, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'Btn: button 1 pushed', disabled: false]
     }
 
-    def 'a button rule runs the controller page: Add Button, the number, the reload, then that event create control'() {
+    private Map createButtonRule(Map extra = [:]) { create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'] + extra) }
+
+    def 'a button rule is one press of the controller\'s own create button, and its id is the one the controller keeps'() {
         given:
-        controller()
-        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'Btn: button 1 pushed', disabled: false]
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), controllerPage([setButton('1 pushed'), setButton('1 held'), addButton()])]
-        replies['/installedapp/update/json'] = [
-            controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['1', '2']]), input('cancelBtn', 'button', [title: 'Cancel'])]),
-            controllerPage([]),
-            openedRule(95L)]
+        controller('Button Controller-5.1', 95L)
+        buttonRule(95L)
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = createButtonRule()
 
         then:
         result.success
@@ -1007,121 +1013,23 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.label == 'Btn: button 1 pushed'
         result.controllerId == 60L
         result.backup.skipped == true
-        posts*.path == ['/installedapp/btn', '/installedapp/update/json', '/installedapp/update/json', '/installedapp/btn', '/installedapp/update/json']
-        posts[0].body.stateAttribute == 'addBut'
-        posts[2].body['settings[newBut]'] == '["1"]'
-        posts[3].body.name == '1 pushed'
-        posts[3].body.stateAttribute == 'setBut'
-        gets.count { it == '/installedapp/configure/json/60' } == 2
-    }
-
-    def 'a button rule create that fails at its last step still reports the defaults its controller page posts sent'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton(), input('dfl', 'number', [defaultValue: 3])]), controllerPage([setButton('1 pushed'), addButton()])]
-        replies['/installedapp/update/json'] = [
-            controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['1', '2']]), input('cancelBtn', 'button', [title: 'Cancel'])]),
-            controllerPage([])]
-        postFailure = { String path, Map body -> if (path == '/installedapp/btn' && body.name == '1 pushed') throw new IllegalStateException('relay dropped') }
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        result.partial == true
-        posts[1].body['settings[dfl]'] == '3'
-        result.defaultsPosted == ['dfl']
-    }
-
-    def 'a button the controller already defines goes straight to its create control'() {
-        given:
-        controller()
-        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
-        replies['/installedapp/update/json'] = [openedRule(95L)]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
-
-        then:
-        result.success
-        result.appId == 95L
-        posts*.body*.stateAttribute == ['setBut', null]
-    }
-
-    def 'a button rule create that writes to the controller drops every caller form context and too-large record of it, and only it'() {
-        given:
-        controller()
-        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
-        replies['/installedapp/update/json'] = [openedRule(95L)]
-        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 61L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
-        sharedMap('NATIVE_FORM_OVERSIZED')['fifth:caller'] = [appId: 61L, page: 'mainPage', expires: Long.MAX_VALUE]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
-
-        then:
-        result.success
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
-        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fifth:caller'] as Set
-    }
-
-    def 'a button rule create refused before it writes drops only the calling caller form context and too-large record of the controller'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
-        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_OVERSIZED')[script._nfCallerKey()] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
-        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
-
-        when:
-        create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        thrown(IllegalArgumentException)
-        posts.isEmpty()
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
-        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fourth:caller'] as Set
-    }
-
-    def 'a button number the Add Button picker does not offer is refused after the page Cancel'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = controllerPage([addButton()])
-        pages['/installedapp/configure/json/60/mainPage'] = controllerPage([addButton()])
-        replies['/installedapp/update/json'] = [controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['2', '3']]), input('cancelBtn', 'button', [title: 'Cancel'])])]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        !result.partial
-        result.error.contains('offers buttons [2, 3], not 1')
-        result.error.contains('The controller was left unchanged.')
-        result.note.contains('Cancel was pressed; the controller renders as before.')
-        result.backup.skipped == true
-        posts.findAll { it.path == '/installedapp/btn' }*.body*.name == ['true', 'cancelBtn']
-        !posts.any { it.body.stateAttribute == 'setBut' }
-        gets.count { it == '/installedapp/configure/json/60' } == 2
+        posts*.path == ['/installedapp/btn']
+        posts[0].body.name == '1 pushed'
+        posts[0].body.stateAttribute == 'setBut'
+        gets.count { it == '/installedapp/configure/json/60' } == 1
     }
 
     @Unroll
-    def 'a button rule the controller page cannot make is refused before any write: #label'() {
+    def 'a button rule the controller cannot make is refused before any write: #label'() {
         given:
         controller(typeName)
-        pages['/installedapp/configure/json/60'] = controllerPage(inputs)
-
+        if (state) controllerState.putAll(state)
+        if (buttons != null) controllerButtons = buttons
+        buttonRule(95L)
         sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 60L, page: [name: 'mainPage']]
 
         when:
-        create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        createButtonRule()
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -1130,12 +1038,119 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['anotherCaller'] as Set
 
         where:
-        label                     | typeName                | inputs                              | message
-        'event already has one'   | 'Button Controller-5.1' | [setButton('1 held'), addButton()]   | 'offers no rule to create for pushed'
-        'no button device yet'    | 'Button Controller-5.1' | []                                  | 'renders no Add Button control'
-        'Add Button disabled'     | 'Button Controller-5.1' | [addButton(true)]                   | 'The native control is disabled'
-        'create button disabled'  | 'Button Controller-5.1' | [setButton('1 pushed', true), addButton()] | 'The native control is disabled'
-        'not a Button Controller' | 'Rule-5.1'              | [addButton()]                       | 'is not an installed Button Controller'
+        label                     | typeName                | state                          | buttons | message
+        'event already has one'   | 'Button Controller-5.1' | [childApps: ['1.pushed': 95L]] | null    | 'Button 1 pushed on controller 60 already has rule 95'
+        'no button device yet'    | 'Button Controller-5.1' | null                           | []      | 'has no buttons. Assign its button device first'
+        'no such button'          | 'Button Controller-5.1' | null                           | [2, 3]  | 'has buttons [2, 3]'
+        'an event taken off it'   | 'Button Controller-5.1' | [removedActs: ['pushed']]      | null    | 'with events [held, doubleTapped, released], not 1 pushed'
+        'not a Button Controller' | 'Rule-5.1'              | null                           | null    | 'is not an installed Button Controller'
+    }
+
+    def 'a rule the controller lists that no longer exists does not block a new one'() {
+        given:
+        controller('Button Controller-5.1', 95L)
+        controllerState.childApps['1.pushed'] = 94L
+        buttonRule(95L)
+
+        expect:
+        createButtonRule().appId == 95L
+    }
+
+    @Unroll
+    def 'a press that makes no Button Rule is a partial failure with its recovery backup: #label'() {
+        given:
+        controller('Button Controller-5.1', makes)
+        if (makes != null) buttonRule(makes, 61L)
+        settingsMap.backupBeforeRuleEdits = true
+        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> [backupKey: 'k1'] }
+
+        when:
+        def result = createButtonRule()
+
+        then:
+        !result.success
+        result.partial
+        result.error.contains('The controller did not make a new Button Rule')
+        result.backup.backupKey == 'k1'
+        result.note.contains("hub_restore_backup(backupKey:'k1')")
+        !result.note.contains('Nothing was changed')
+
+        where:
+        label                        | makes
+        'none appeared'              | null
+        'one under another app'      | 96L
+    }
+
+    def 'a press that fails in transport is a partial failure'() {
+        given:
+        controller()
+        postFailure = { String path, Map body -> throw new IOException('read timed out') }
+
+        when:
+        def result = createButtonRule()
+
+        then:
+        !result.success
+        result.partial
+        result.error.contains('read timed out')
+    }
+
+    def 'a button rule takes its backup before the press'() {
+        given:
+        controller('Button Controller-5.1', 95L)
+        buttonRule(95L)
+        settingsMap.backupBeforeRuleEdits = true
+        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> assert posts.isEmpty(); gets << "backup:${id}".toString(); [backupKey: "k${id}".toString(), reason: reason] }
+
+        when:
+        def result = createButtonRule()
+
+        then:
+        result.success
+        result.backup.backupKey == 'k60'
+        result.backup.reason == 'pre-native-create'
+        gets.indexOf('backup:60') < gets.indexOf('/installedapp/configure/json/60')
+    }
+
+    def 'a controller page error after the press is masked'() {
+        given:
+        controller()
+        pages['/installedapp/configure/json/60'] = erroredPage(60L, 'For input string: "R18SECRETPW"')
+        pages['/installedapp/statusJson/60'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def result = createButtonRule()
+
+        then:
+        !result.success
+        result.partial
+        !(JsonOutput.toJson(result) + records).contains('R18SECRETPW')
+    }
+
+    @Unroll
+    def 'a button rule create drops kept forms of its controller, #whose'() {
+        given:
+        controller('Button Controller-5.1', 95L)
+        buttonRule(95L)
+        if (!writes) controllerButtons = []
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 61L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
+
+        when:
+        try { createButtonRule() } catch (IllegalArgumentException refused) { assert !writes }
+
+        then:
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == contexts as Set
+        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
+
+        where:
+        whose                                   | writes | contexts                         | oversized
+        'every caller\'s once it wrote'         | true   | ['third:caller']                 | []
+        'only its own caller\'s when refused'   | false  | ['other:caller', 'third:caller'] | ['fourth:caller']
     }
 
     // ---------------------------------------------------------------- create and button_rule edge cases
@@ -1238,7 +1253,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         !result.containsKey('appId')
-        result.error == 'The first page accepted therm, but the page that save rendered needs more before its Done (Complete required native fields before navigating: heatSet). ' +
+        result.error == 'The first page accepted therm, but the page that save rendered needs more before its Done (The page refuses to leave until these are fixed: heatSet: required but empty). ' +
             'The new app was removed, so nothing was created; create without therm and finish it with update or form.'
         !result.error.contains('another call')
         !result.error.contains('saved')
@@ -1609,33 +1624,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'update'  | false
     }
 
-    @Unroll
-    def 'a button rule whose page error quotes a stored password is masked, #when the first write'() {
-        given:
-        controller()
-        Map broken = erroredPage(60L, 'For input string: "R18SECRETPW"')
-        pages['/installedapp/configure/json/60'] = posted ? controllerPage([setButton('1 pushed'), addButton()]) : broken
-        replies['/installedapp/update/json'] = [broken]
-        pages['/installedapp/statusJson/60'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
-        List records = []
-        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        (result.partial == true) == posted
-        result.error.contains('***redacted (password)***')
-        !(JsonOutput.toJson(result) + records).contains('R18SECRETPW')
-        records.any { it.level == 'error' && it.extra?.stackTrace }
-
-        where:
-        when     | posted
-        'before' | false
-        'after'  | true
-    }
-
     def 'an update page error is masked as far as it can be when App Status cannot be read, and the note says so'() {
         given:
         existing(73L)
@@ -1702,25 +1690,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
         gets == ['backup:70', '/installedapp/configure/json/70']
         posts.isEmpty()
-    }
-
-    def 'a button rule takes its backup before the first controller render'() {
-        given:
-        controller()
-        settingsMap.backupBeforeRuleEdits = true
-        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString(), reason: reason] }
-        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
-        replies['/installedapp/update/json'] = [openedRule(95L)]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
-
-        then:
-        result.success
-        result.backup.backupKey == 'k60'
-        result.backup.reason == 'pre-native-create'
-        gets.take(2) == ['backup:60', '/installedapp/configure/json/60']
     }
 
     @Unroll
@@ -2044,106 +2013,4 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts[0].body['settings[at]'] == '07:30'  // the page shows any other form as an empty input
     }
 
-    private Map pickerPage(List options) {
-        controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: options]), input('cancelBtn', 'button', [title: 'Cancel'])])
-    }
 
-    def 'a picker Cancel after which the controller still renders the picker is a partial failure'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), pickerPage(['2', '3'])]
-        pages['/installedapp/configure/json/60/mainPage'] = pickerPage(['2', '3'])
-        replies['/installedapp/update/json'] = [pickerPage(['2', '3'])]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        result.partial
-        result.error.contains('Its Cancel was pressed, but the controller still renders the Add Button picker')
-        !result.note.contains('renders as before')
-        !result.note.contains('Nothing was changed')
-        result.note.contains("hub_set_native_app(operation:'form', appId:60")
-    }
-
-    def 'a picker Cancel after which the controller renders no Add Button is a partial failure'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), controllerPage([])]
-        pages['/installedapp/configure/json/60/mainPage'] = controllerPage([])
-        replies['/installedapp/update/json'] = [pickerPage(['2', '3'])]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        result.partial
-        result.error.contains('Its Cancel was pressed, but the controller no longer renders its Add Button')
-        !result.note.contains('renders as before')
-    }
-
-    def 'a Cancel post that fails during the picker refusal is a partial failure'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = controllerPage([addButton()])
-        replies['/installedapp/update/json'] = [pickerPage(['2', '3'])]
-        postFailure = { String path, Map body -> if (path == '/installedapp/btn' && body.name == 'cancelBtn') throw new IOException('read timed out') }
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        result.partial
-        result.error.contains('read timed out')
-        !result.note.contains('Nothing was changed')
-    }
-
-    def 'a button added without a rule control for the event is a partial failure'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), controllerPage([addButton()])]
-        replies['/installedapp/update/json'] = [pickerPage(['1', '2']), controllerPage([])]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        result.partial
-        result.error.contains('Button 1 was added, but the controller offers no rule to create for pushed')
-        !result.note.contains('Nothing was changed')
-        posts.find { it.body.containsKey('settings[newBut]') }.body['settings[newBut]'] == '["1"]'
-    }
-
-    @Unroll
-    def 'a rule control that opens no new Button Rule is a partial failure with its recovery backup: #label'() {
-        given:
-        controller()
-        settingsMap.backupBeforeRuleEdits = true
-        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> [backupKey: 'k1'] }
-        if (other != null) apps[other.id] = other
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 pushed'), addButton()])
-        replies['/installedapp/update/json'] = [other == null ? controllerPage([]) : openedRule(other.id)]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        result.partial
-        result.error.contains('The controller did not open a new Button Rule')
-        result.backup.backupKey == 'k1'
-        result.note.contains("hub_restore_backup(backupKey:'k1')")
-        !result.note.contains('Nothing was changed')
-        result.openedAppId == (other == null ? null : other.id)
-        result.containsKey('openedAppId') == (other != null)
-
-        where:
-        label                   | other
-        'no app opened'         | null
-        'another app type'      | [id: 96L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Notifier'], label: 'N', disabled: false]
-    }
-}

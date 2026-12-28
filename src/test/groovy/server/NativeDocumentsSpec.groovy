@@ -2732,19 +2732,10 @@ class NativeDocumentsSpec extends ToolSpecBase {
         'time'    | 12345
     }
 
-    def 'removing one structural boundary is refused before writes but removing the entire block is allowed'() {
+    def 'an IF and its END-IF are deleted in one batch'() {
         given:
         nativeState.actionList = ['1', '2', '3']
         nativeState.actions = ['1': [method: 'getIfThen'], '2': [method: 'getLogMsg'], '3': [method: 'getEndIf']]
-        when:
-        def refused = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
-            [part: 'delete', value: [part: 'action', id: '3']]
-        ]])
-        then:
-        !refused.success
-        !refused.partial
-        refused.error.contains('END-IF')
-        events.empty
         when:
         def accepted = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
             [part: 'delete', value: [part: 'action', id: '1']],
@@ -3035,20 +3026,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         noExceptionThrown()
     }
 
-    def 'an appended END-IF named by its id and deleted in the same batch leaves its IF open, refused before any write'() {
-        when:
-        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
-            [part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]],
-            [part: 'terminator', value: [subtype: 'endIf']],
-            [part: 'delete', value: [part: 'action', id: '5']]
-        ]])
-        then:
-        !result.success
-        !result.partial
-        result.error.contains('Native IF block has no END-IF')
-        events.empty
-    }
-
     def 'a condition deleted after an append cannot be named by a later Required Expression'() {
         given:
         nativeState.capabsfalse = ['4': 'Switch is on', '8': 'Switch is off']
@@ -3172,76 +3149,33 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.empty
     }
 
-    def 'an order placing END-REP before its REPEAT is refused before any write'() {
+    def 'an update that leaves a block open is saved and carries what Rule Machine shows'() {
         given:
-        nativeState.actionList = ['1', '2', '3', '4']
-        nativeState.actions = ['1': [method: 'getLogMsg'], '2': [method: 'getRepeat'], '3': [method: 'getLogMsg'], '4': [method: 'getEndRepeat']]
+        nativeState.inIf = true
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange()]])
+        then:
+        result.success
+        result.structuralIssues.size() == 1 && result.structuralIssues[0].contains('needs END-IF')
+        result.structureNote.contains('terminator')
+    }
+
+    def 'only the last delete of a batch speaks for its blocks: #label'() {
+        given:
+        List answers = warnings.collect()
+        script.metaClass._nmDeleteRow = { Long id, String part, Object row -> [success: true, part: part, id: row.toString()] + (answers.remove(0) ? [warnings: ['*** malformed IF-THEN-ENDIF ***']] : [:]) }
+        nativeState.actionList = ['1', '3']
+        nativeState.actions = ['1': [method: 'getIfThen'], '3': [method: 'getEndIf']]
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
-            [part: 'order', value: [ids: ['1', '4', '3', '2']]]
-        ]])
+            [part: 'delete', value: [part: 'action', id: '1']], [part: 'delete', value: [part: 'action', id: '3']]]])
         then:
-        !result.success
-        !result.partial
-        result.error.contains('Native END-REP has no matching REPEAT')
-        result.error.contains('Native REPEAT block has no END-REP')
-        events.empty
-        nativeState.actionList == ['1', '2', '3', '4']
-    }
-
-    private void orderedBlock(List methods) {
-        List ids = (1..methods.size()).collect { it.toString() }
-        nativeState.actionList = ids
-        nativeState.actions = [ids, methods].transpose().collectEntries { pair -> [(pair[0]): [method: pair[1]]] }
-    }
-
-    private void preflightOrder() {
-        script._ndPreflight(42L, script._ndChanges([[part: 'order', value: [ids: nativeState.actionList]]]))
-    }
-
-    def 'nested IF and REPEAT blocks pass preflight when each closes in order'() {
-        given:
-        orderedBlock(methods)
-        when:
-        preflightOrder()
-        then:
-        noExceptionThrown()
+        result.success
+        result.structuralIssues == expected
         where:
-        methods << [
-            ['getIfThen', 'getRepeat', 'getLogMsg', 'getEndRepeat', 'getEndIf'],
-            ['getRepeat', 'getIfThen', 'getLogMsg', 'getElse', 'getLogMsg', 'getEndIf', 'getEndRepeat'],
-            ['getRepeat', 'getIfThen', 'getLogMsg', 'getElseIf', 'getLogMsg', 'getEndIf', 'getEndRepeat']
-        ]
-    }
-
-    def 'interleaved IF and REPEAT blocks are refused by preflight'() {
-        given:
-        orderedBlock(methods)
-        when:
-        preflightOrder()
-        then:
-        def error = thrown(IllegalArgumentException)
-        error.message.contains(message)
-        where:
-        methods                                                                          | message
-        ['getIfThen', 'getRepeat', 'getEndIf', 'getEndRepeat']                           | 'Native END-IF has no matching IF'
-        ['getIfThen', 'getRepeat', 'getElse', 'getEndRepeat', 'getEndIf']                | 'Native ELSE has no matching IF'
-    }
-
-    def 'every Rule Machine repeat opener starts a block that END-REP closes'() {
-        when:
-        orderedBlock([opener, 'getLogMsg', 'getEndRepeat'])
-        preflightOrder()
-        then:
-        noExceptionThrown()
-        when:
-        orderedBlock([opener, 'getLogMsg'])
-        preflightOrder()
-        then:
-        def error = thrown(IllegalArgumentException)
-        error.message.contains('Native REPEAT block has no END-REP')
-        where:
-        opener << ['getRepeat', 'getWhile', 'getUntil', 'getRepeatWhile']
+        label                        | warnings       | expected
+        'IF first, then its END-IF'  | [true, false]  | null
+        'a row is still left over'   | [false, true]  | ['*** malformed IF-THEN-ENDIF ***']
     }
 
     def 'two edits of the same wait in one batch keep its event count'() {
@@ -3338,19 +3272,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !events.any { it instanceof Map }
     }
 
-    def 'native unfinished IF cannot finalize despite a false broken flag'() {
-        given:
-        nativeState.actions.'3' = [method: 'getIfThen', rule: '0']
-        nativeState.inIf = true
-        nativeState.actions.'6' = [method: 'getEndIf']
-        nativeState.actionList = ['3', '1', '6']
-        when:
-        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
-        then:
-        !result.success
-        result.error.contains('unfinished IF')
-        !events.any { it instanceof Map }
-    }
 
     def "Rule Machine's own broken() blocks Done once the write breaks the rule, and a user's text that reads like its marker does not"() {
         given: 'the render breaks the rule, and broken() says so'
@@ -3566,7 +3487,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         [[part: 'variable', value: [operation: 'delete', name: 'missing']]] | 'Local variable does not exist'
         [[part: 'delete', value: [part: 'action', id: '3']]] | 'Native action does not exist'
         [[part: 'order', value: [ids: ['3']]]] | 'exact permutation'
-        [[part: 'terminator', value: [subtype: 'endIf']]] | 'END-IF'
         [logChange(), [part: 'action', value: [id: '1', type: 'messageActs', subtype: 'getNotifyMsg', fields: []]]] | 'Action 1 is getLogMsg, not getNotifyMsg'
     }
 

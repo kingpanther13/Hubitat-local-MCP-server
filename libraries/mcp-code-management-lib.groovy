@@ -575,6 +575,8 @@ def toolGetAppConfig(args) {
         // App Status types every setting, so once read it settles what the page could not.
         if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
+        // Kept HTML holds a value the way HTML writes it.
+        if (args?.includeHtml == true) hidden.putAll(hidden.collectEntries { text, marker -> [(groovy.xml.XmlUtil.escapeXml(text.toString())): marker, (text.toString().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;').replace("'", '&#39;')): marker] })
         // Everything but the parts already masked and the server's own notes, whose words a hidden value can equal.
         if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
 

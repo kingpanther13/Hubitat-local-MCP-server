@@ -114,8 +114,8 @@ class NativeModelSpec extends ToolSpecBase {
         def numeric = script._nmValidateInputs(page, [[name: 'atDate1', type: 'date', value: 20261110]])
         then:
         mismatched.error.contains("expected native type 'date', received 'text'")
-        invalid.error.contains('Date required as yyyy-MM-dd')
-        numeric.error.contains('native text input requires a string value')
+        invalid.error.contains('takes only a calendar date')
+        numeric.error.contains('takes only a calendar date')
     }
 
     def 'malformed expressions refuse before state write even when native validation would accept'() {
@@ -600,6 +600,7 @@ class NativeModelSpec extends ToolSpecBase {
 
     def 'terminator must actually enter native action list with correct method'() {
         given:
+        nativeState.inIf = true
         nativeRule.addAction = { String subtype -> nativeState.actions = ['1': [method: 'getEndIf', label: 'END-IF']]; nativeState.actionList = ['1'] }
         when:
         def result = script._nmAddTerminator(42L, 'endIf')
@@ -969,7 +970,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actionList = ['1']
         nativeState.eval.'5' = ['1']
         nativeRule.doActPage = { ->
-            assert nativeState.doActN == '1.0.true'
+            assert nativeState.doActN == '1.0.false'
             nativeForm([[name: 'actType.1', type: 'enum', options: ['delayActs']],
                         [name: 'actSubType.1', type: 'enum', options: ['getWaitRule']]])
         }
@@ -1867,19 +1868,19 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.keep == [unknown: true]
     }
 
-    def 'an action order that fails structure verification restores the original order'() {
+    def 'an action order that changes an action restores the original order'() {
         given:
         nativeState.actions = ['1': [method: 'getRepeat', indent: ''], '2': [method: 'getEndRepeat', indent: '']]
         nativeState.actionList = ['1', '2']
         nativeRule.selectActions = { Map params -> }
-        nativeRule.markIfs = { -> nativeState.inRepeat = nativeState.actionList.collect { it.toString() } != ['1', '2'] }
+        nativeRule.markIfs = { -> nativeState.actions['1'].rule = nativeState.actionList.collect { it.toString() } == ['1', '2'] ? null : 9 }
         when:
         def result = script._nmOrderActions(42L, ['2', '1'])
         then:
         !result.success
         result.rolledBack
         !result.partial
-        result.structuralIssues == ['A repeat block remains open']
+        !result.actionsPreserved
         result.error.contains('the original order was restored')
         nativeState.actionList == ['1', '2']
     }
@@ -1889,7 +1890,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actions = ['1': [method: 'getRepeat', indent: ''], '2': [method: 'getEndRepeat', indent: '']]
         nativeState.actionList = ['1', '2']
         nativeRule.selectActions = { Map params -> }
-        nativeRule.markIfs = { -> nativeState.actionList = ['2', '1']; nativeState.inRepeat = true }
+        nativeRule.markIfs = { -> nativeState.actionList = ['2', '1']; nativeState.actions['1'].rule = 9 }
         when:
         def result = script._nmOrderActions(42L, ['2', '1'])
         then:
@@ -1900,20 +1901,55 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actionList == ['2', '1']
     }
 
-    def 'native structural flags reject unfinished IF and repeat without relying on broken flag'() {
-        given:
-        nativeRule.selectActions = { Map params -> nativeState.inIf = inIf; nativeState.inRepeat = inRepeat }
+    def "an open block is reported from Rule Machine's own flags, inIf #inIf and inRepeat #inRepeat"() {
         when:
-        def result = script._nmValidateStructure(42L)
+        def notices = script._nmBlockNotices([inIf: inIf, inRepeat: inRepeat])
         then:
-        result.success == healthy
-        result.structuralIssues.size() == count
+        notices.size() == words.size()
+        words.every { word -> notices.any { it.contains(word) } }
         where:
-        inIf | inRepeat | healthy | count
-        true | false    | false   | 1
-        false| true     | false   | 1
-        true | true     | false   | 2
-        false| false    | true    | 0
+        inIf  | inRepeat | words
+        true  | false    | ['END-IF']
+        null  | true     | ['END-REP']
+        true  | true     | ['END-IF', 'END-REP']
+        null  | null     | []
+    }
+
+    def "the warning Rule Machine prints while deleting a row comes back in its own words"() {
+        given: 'the page a live hub drew for a delete that left an END-IF without its IF'
+        nativeState.actions = ['1': [method: 'getIfThen', rule: 1], '2': [method: 'getEndIf']]
+        nativeState.actionList = ['1', '2']
+        nativeRule.selectActions = { Map params ->
+            nativeState.actions.remove('1')
+            nativeState.actionList = ['2']
+            nativeState.remove('delAct')
+            [name: 'selectActions', sections: [[body: [
+                [element: 'paragraph', description: "<span class='text-hubitat-danger'>*** malformed IF-THEN-ENDIF ***</span>"],
+                [element: 'paragraph', description: "Log: '*** not a warning'"]]]]]
+        }
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '1')
+        then:
+        result.deleted
+        result.warnings == ['*** malformed IF-THEN-ENDIF ***']
+    }
+
+    def "a #subtype is added only while Rule Machine's flags show its block open"() {
+        given:
+        int added = 0
+        nativeRule.addAction = { String name -> added++ }
+        nativeState.putAll(flags)
+        when:
+        script._nmAddTerminator(42L, subtype)
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains("does not offer ${subtype}")
+        added == 0
+        where:
+        subtype  | flags
+        'endIf'  | [:]
+        'else'   | [inRepeat: true]
+        'endRep' | [inIf: true]
     }
 
     def 'native input validation uses enum option keys and deduplicates section and body descriptors'() {
@@ -1947,7 +1983,6 @@ class NativeModelSpec extends ToolSpecBase {
         [name: 'amount', type: 'decimal', multiple: false]                          | [name: 'amount', type: 'decimal', value: 'not a number']
         [name: 'enabled', type: 'bool', multiple: false]                            | [name: 'enabled', type: 'bool', value: 'true']
         [name: 'choice', type: 'enum', multiple: false]                             | [name: 'choice', type: 'enum', value: 'on']
-        [name: 'choice', type: 'enum', multiple: true, required: true, options: []]  | [name: 'choice', type: 'enum', value: []]
         [name: 'choice', type: 'enum', options: ['on']]                             | [name: 'choice', type: 'enum', value: ['on']]
     }
 
@@ -2108,7 +2143,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.capabsfalse.keySet() == ['1', '2'] as Set
     }
 
-    def 'model numeric inputs use shared numeric and native range checks'() {
+    def "a rule's number input takes what its page box saves: any number, in range or not"() {
         when:
         def result = script._nmValidateInputs(nativeForm([[name: 'amount', type: type, multiple: false] + bounds]),
             [[name: 'amount', type: type, value: value]])
@@ -2118,13 +2153,11 @@ class NativeModelSpec extends ToolSpecBase {
         where:
         type      | bounds                       | value | accepted
         'number'  | [:]                          | 1.5   | true
-        'number'  | [range: '0..10']             | -1    | false
-        'number'  | [range: '0..10']             | 11    | false
-        'number'  | [range: '0..10']             | 10    | true
-        'decimal' | [min: 1, max: 2]             | 1.5   | true
-        'decimal' | [range: '*..2']              | 2.1   | false
-        'number'  | [range: '0..10', min: -2]    | -1    | true
-        'number'  | [:]                          | ''    | false
+        'number'  | [range: '0..10']             | 11    | true
+        'decimal' | [range: '*..2']              | 2.1   | true
+        'number'  | [:]                          | ''    | true
+        'number'  | [range: '0..10']             | 'ten' | false
+        'decimal' | [:]                          | true  | false
     }
 
     def 'model device values must belong to native capability choices and respect excluded devices'() {

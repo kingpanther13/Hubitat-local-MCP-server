@@ -1776,78 +1776,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         out
     }
 
-    // Rule health reads structure from the compiled state; this settings walk is what action deletes
-    // and the restore reconciler still use.
-    private List walk(List<Map> rows, List ordered) {
-        def byName = ifStructureSettings(rows).collectEntries { [(it.name): it] }
-        script._rmStructuralIssuesFromSequence(script._rmStructuralSequenceFromSettings(byName, [] as Set, ordered))
-    }
-
-    // A row with an actType, and a UI-built row that carries actSubType alone.
-    private static Map a(int idx, String type, String sub) { [idx: idx, actType: type, actSubType: sub] }
-    private static Map u(int idx, String sub) { [idx: idx, actSubType: sub] }
-
-    def "the settings walk reports block imbalance: #desc"() {
-        when:
-        def issues = walk(rows, ordered)
-
-        then:
-        issues.size() == expected.size()
-        expected.every { needle -> issues.any { it.toString().contains(needle) } }
-
-        where:
-        desc | rows | ordered | expected
-        'IF never closed (three IFs, two END-IFs)' | [a(9, 'condActs', 'getIfThen'), a(10, 'condActs', 'getIfThen'), a(11, 'lockActs', 'getLULock'), a(13, 'condActs', 'getIfThen'), a(14, 'lockActs', 'getLULock'), a(15, 'condActs', 'getEndIf'), a(16, 'condActs', 'getEndIf')] | null | ['action 9 (IF) opened a block that was never closed']
-        'orphaned END-IF' | [a(1, 'condActs', 'getIfThen'), a(2, 'lockActs', 'getLULock'), a(3, 'condActs', 'getEndIf'), a(4, 'condActs', 'getEndIf')] | null | ['action 4 (END-IF) has no matching IF']
-        'orphaned END-REP' | [a(1, 'lockActs', 'getLULock'), a(2, 'repeatActs', 'getEndRepeat')] | null | ['action 2 (END-REP) has no matching Repeat']
-        'ELSE-IF outside an IF' | [a(1, 'condActs', 'getElseIf'), a(2, 'lockActs', 'getLULock')] | null | ['action 1 (ELSE-IF) is outside any IF block']
-        'END-IF closing a Repeat' | [a(1, 'repeatActs', 'getRepeat'), a(2, 'lockActs', 'getLULock'), a(3, 'condActs', 'getEndIf')] | null | ['action 3 (END-IF) closes a Repeat block opened at action 1']
-        'balanced nested IFs' | [a(1, 'condActs', 'getIfThen'), a(2, 'condActs', 'getIfThen'), a(3, 'lockActs', 'getLULock'), a(4, 'condActs', 'getEndIf'), a(5, 'condActs', 'getIfThen'), a(6, 'lockActs', 'getLULock'), a(7, 'condActs', 'getEndIf'), a(8, 'condActs', 'getEndIf')] | null | []
-        'IF / ELSE-IF / ELSE / END-IF' | [a(1, 'condActs', 'getIfThen'), a(2, 'lockActs', 'getLULock'), a(3, 'condActs', 'getElseIf'), a(4, 'lockActs', 'getLULock'), a(5, 'condActs', 'getElse'), a(6, 'lockActs', 'getLULock'), a(7, 'condActs', 'getEndIf')] | null | []
-        'Repeat / END-REP' | [a(1, 'repeatActs', 'getRepeat'), a(2, 'lockActs', 'getLULock'), a(3, 'repeatActs', 'getEndRepeat')] | null | []
-        'UI-built nested IF with blank rows and closers without actType' | [a(2, 'condActs', 'getIfThen'), a(3, 'switchActs', 'getOnOffSwitch'), u(4, 'getElse'), a(7, 'condActs', 'getIfThen'), a(8, 'switchActs', 'getOnOffSwitch'), a(10, '', ''), a(11, 'modeActs', 'getSetVariable'), u(12, 'getElse'), a(13, 'switchActs', 'getOnOffSwitch'), a(14, 'modeActs', 'getSetVariable'), u(15, 'getEndIf'), u(16, 'getEndIf')] | [2, 3, 4, 7, 8, 11, 12, 13, 14, 15, 16] | []
-        'UI-built IF / ELSE-IF / ELSE / END-IF' | [a(1, 'condActs', 'getIfThen'), a(2, 'switchActs', 'getOnOffSwitch'), u(3, 'getElseIf'), a(4, 'switchActs', 'getOnOffSwitch'), u(5, 'getElse'), a(6, 'switchActs', 'getOnOffSwitch'), u(7, 'getEndIf')] | [1, 2, 3, 4, 5, 6, 7] | []
-        'UI-built REPEAT / END-REP' | [u(1, 'getRepeat'), a(2, 'switchActs', 'getOnOffSwitch'), u(3, 'getEndRepeat')] | [1, 2, 3] | []
-        'UI-built REPEAT closed by END-IF' | [u(1, 'getRepeat'), a(2, 'switchActs', 'getOnOffSwitch'), u(3, 'getEndIf')] | [1, 2, 3] | ['mismatched block closer']
-        'empty action list with a leftover IF row' | [a(7, 'condActs', 'getIfThen')] | [] | []
-        'Repeat-While closed by END-REP' | [a(1, 'repeatActs', 'getWhile'), a(2, 'logActs', 'getLogMsg'), u(3, 'getEndRepeat')] | [1, 2, 3] | []
-        'Repeat-Until closed by END-REP' | [a(1, 'repeatActs', 'getUntil'), a(2, 'logActs', 'getLogMsg'), u(3, 'getEndRepeat')] | [1, 2, 3] | []
-        'Repeat (While) closed by END-REP' | [a(1, 'repeatActs', 'getRepeatWhile'), a(2, 'logActs', 'getLogMsg'), u(3, 'getEndRepeat')] | [1, 2, 3] | []
-        'Repeat-Until never closed' | [a(1, 'repeatActs', 'getUntil'), a(2, 'logActs', 'getLogMsg')] | [1, 2] | ['action 1 (Repeat) opened a block that was never closed']
-        'live IF / While / END-REP / ELSE / Stop Repeating / END-IF' | [a(1, 'condActs', 'getIfThen'), a(2, 'repeatActs', 'getWhile'), a(3, 'notificationActs', 'getMsg'), u(4, 'getEndRepeat'), u(5, 'getElse'), a(6, 'repeatActs', 'getStopRepeat'), a(7, 'notificationActs', 'getMsg'), u(8, 'getEndIf')] | [1, 2, 3, 4, 5, 6, 7, 8] | []
-        'IF / Repeat / END-REP / ELSE / END-IF' | [a(1, 'condActs', 'getIfThen'), a(2, 'repeatActs', 'getRepeat'), a(3, 'logActs', 'getLogMsg'), u(4, 'getEndRepeat'), u(5, 'getElse'), a(6, 'logActs', 'getLogMsg'), u(7, 'getEndIf')] | [1, 2, 3, 4, 5, 6, 7] | []
-        'Repeat never closed despite a Stop Repeating' | [a(1, 'repeatActs', 'getRepeat'), a(2, 'logActs', 'getLogMsg'), a(3, 'repeatActs', 'getStopRepeat')] | [1, 2, 3] | ['action 1 (Repeat) opened a block that was never closed — rule is missing an END-REP']
-        'END-REP without Repeat and without actType' | [a(1, 'logActs', 'getLogMsg'), u(2, 'getEndRepeat')] | [1, 2] | ['action 2 (END-REP) has no matching Repeat']
-        'UI-built flat IF / ELSE / END-IF' | [a(1, 'condActs', 'getIfThen'), a(2, 'switchActs', 'getOnOffSwitch'), u(3, 'getElse'), a(4, 'switchActs', 'getOnOffSwitch'), u(5, 'getEndIf')] | [1, 2, 3, 4, 5] | []
-        'UI-built rule missing its outer END-IF' | [a(2, 'condActs', 'getIfThen'), a(3, 'switchActs', 'getOnOffSwitch'), u(4, 'getElse'), a(7, 'condActs', 'getIfThen'), a(8, 'switchActs', 'getOnOffSwitch'), u(12, 'getElse'), a(13, 'switchActs', 'getOnOffSwitch'), u(15, 'getEndIf')] | null | ['action 2 (IF) opened a block that was never closed']
-        'UI-built orphaned END-IF' | [a(1, 'switchActs', 'getOnOffSwitch'), u(2, 'getEndIf')] | null | ['action 2 (END-IF) has no matching IF']
-        'stale IF outside the action list is not walked' | [a(1, 'switchActs', 'getOnOffSwitch'), u(3, ''), a(6, 'condActs', 'getIfThen'), a(8, 'modeActs', 'getSetVariable'), a(12, 'condActs', 'getIfThen'), a(13, 'switchActs', 'getOnOffSwitch'), u(14, 'getElse'), a(15, 'switchActs', 'getOnOffSwitch'), u(16, 'getEndIf')] | [1, 8, 12, 13, 14, 15, 16] | []
-        'stale IF is walked when the action list is unknown' | [a(1, 'switchActs', 'getOnOffSwitch'), a(6, 'condActs', 'getIfThen'), a(12, 'condActs', 'getIfThen'), a(13, 'switchActs', 'getOnOffSwitch'), u(16, 'getEndIf')] | null | ['action 6 (IF) opened a block that was never closed']
-        'missing END-IF inside the action list' | [a(1, 'condActs', 'getIfThen'), a(2, 'switchActs', 'getOnOffSwitch'), u(3, 'getElse'), a(4, 'switchActs', 'getOnOffSwitch')] | [1, 2, 3, 4] | ['action 1 (IF) opened a block that was never closed']
-        'half-committed row in the rule' | [a(1, 'switchActs', 'getOnOffSwitch'), a(2, 'condActs', '')] | [1, 2] | ['action 2 is in a partial-commit state']
-        'half-committed row outside the rule' | [a(1, 'switchActs', 'getOnOffSwitch'), a(2, 'condActs', '')] | [1] | []
-        'half-committed row, action list unknown' | [a(1, 'switchActs', 'getOnOffSwitch'), a(2, 'condActs', '')] | null | ['action 2 is in a partial-commit state']
-    }
-
-    def "_rmActTypeForStructuralSubType infers the family for every structural subtype (#subType)"() {
-        expect: "UI-authored rows carry no actType; the walker needs it to pair openers with closers"
-        script._rmActTypeForStructuralSubType(subType) == family
-
-        where:
-        subType         | family
-        'getIfThen'     | 'condActs'
-        'getElseIf'     | 'condActs'
-        'getElse'       | 'condActs'
-        'getEndIf'      | 'condActs'
-        'getRepeat'     | 'repeatActs'
-        'getWhile'      | 'repeatActs'
-        'getUntil'      | 'repeatActs'
-        'getRepeatWhile' | 'repeatActs'
-        'getEndRepeat'  | 'repeatActs'
-        'getStopRepeat' | null
-        'getLogMsg'     | null
-    }
-
     private void deletePreflight(List<Map> rows, List<Integer> ordered, List clicks) {
         def removedIdx = null
         hubGet.register('/app/ruleBuilderJson/100') { params ->
@@ -1859,57 +1787,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         script.metaClass._rmClickAppButton = { Integer appId, String btn, String attr = null, String page = null, Map cache = null ->
             clicks << btn; removedIdx = btn as Integer; [status: 200]
         }
-    }
-
-    def "removing a needed END-REP is refused before any click"() {
-        given:
-        def clicks = []
-        deletePreflight([
-            [idx: 1, actType: "repeatActs", actSubType: "getRepeat"],
-            [idx: 2, actType: "logActs",    actSubType: "getLogMsg"],
-            [idx: 3,                        actSubType: "getEndRepeat"]
-        ], [1, 2, 3], clicks)
-
-        when:
-        script._rmDeleteAction(100, 3)
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.contains("structural END-REP")
-        e.message.contains("never closed")
-        clicks.isEmpty()
-    }
-
-    // _ndBlockIssues already treats these as repeat openers; the delete's own walk must too.
-    def "removing the END-REP of a #opener block alone is refused before any click"() {
-        given:
-        def clicks = []
-        deletePreflight([
-            [idx: 1, actType: "repeatActs", actSubType: opener],
-            [idx: 2, actType: "logActs",    actSubType: "getLogMsg"],
-            [idx: 3,                        actSubType: "getEndRepeat"]
-        ], [1, 2, 3], clicks)
-
-        when:
-        script._rmDeleteAction(100, 3)
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.contains("structural END-REP")
-        clicks.isEmpty()
-
-        when: 'the opener alone'
-        script._rmDeleteAction(100, 1)
-
-        then:
-        def opened = thrown(IllegalArgumentException)
-        opened.message.contains("structural ${kind}")
-        clicks.isEmpty()
-
-        where:
-        opener           | kind
-        'getUntil'       | 'Repeat-Until'
-        'getRepeatWhile' | 'Repeat-While'
     }
 
     def "removing a Stop Repeating leaf inside a Repeat block is allowed"() {
@@ -3582,17 +3459,17 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'required text, filled'                      | [type: 'text', required: true]                              | 'x'     | []
         'optional empty number passes'               | [type: 'number']                                            | ''      | []
         'number below the implicit min 0'            | [type: 'number']                                            | '-1'    | ['-1 is below the minimum 0']
-        'number with a fraction'                     | [type: 'number']                                            | '1.5'   | ['1.5 is not a whole number']
+        'number with a fraction'                     | [type: 'number']                                            | '1.5'   | ['1.5 is not a step of 1']
         'number inside its range'                    | [type: 'number', range: '-60..60']                          | '-5'    | []
         'number above its range'                     | [type: 'number', range: '1..10']                            | '11'    | ['11 is above the maximum 10']
         'range side "*" is unbounded'                | [type: 'number', range: '*..10']                            | '-500'  | []
         'decimal with two places'                    | [type: 'decimal']                                           | '2.55'  | []
-        'decimal with three places'                  | [type: 'decimal']                                           | '2.555' | ['2.555 has more than two decimal places']
+        'decimal with three places'                  | [type: 'decimal']                                           | '2.555' | ['2.555 is not a step of 0.01']
         'decimal may be negative without a range'    | [type: 'decimal']                                           | '-3.5'  | []
         'not a number'                               | [type: 'number']                                            | 'abc'   | ["'abc' is not a number"]
         'pattern mismatch'                           | [type: 'text', pattern: '[0-9]{3}']                         | '12a'   | ["'12a' does not match the required format"]
         'a password is not quoted'                   | [type: 'password', pattern: '[0-9]{3}']                     | '12a'   | ["'***redacted (password)***' does not match the required format"]
-        'email syntax'                               | [type: 'email']                                             | 'nope'  | ["'nope' is not a valid email address"]
+        'email syntax, which only the browser knows'  | [type: 'email']                                            | 'nope'  | []
         'disabled input is skipped'                  | [type: 'text', required: true, disabled: true]              | ''      | []
         'buttons are never checked'                  | [type: 'button', required: true]                            | ''      | []
         'required mode, "[]" is empty'               | [type: 'mode', multiple: true, required: true]              | '[]'    | ['required but empty']

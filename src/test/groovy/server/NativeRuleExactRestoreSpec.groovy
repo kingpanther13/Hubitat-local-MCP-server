@@ -146,7 +146,6 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         what                             | named                 | change
         "an IF's expression half built"  | 'Native expression 8' | { Map state ->
             state.actions = ['1': [method: 'getIfThen', rule: '8'], '2': [method: 'getEndIf']]; state.actionList = ['1', '2']; state.eval['8'] = ['4', 'AND'] }
-        'a repeat block left open'       | 'A repeat block remains open' | { Map state -> state.inRepeat = true }
     }
 
     def 'a blank time setting is restored through the settings page, which the hub accepts empty'() {

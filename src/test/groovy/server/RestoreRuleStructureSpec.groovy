@@ -17,7 +17,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         calls = []
         script.metaClass._rmRemoveTrigger = { Integer appId, Integer idx -> calls << "trigger ${idx}".toString(); [success: true] }
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip = false -> calls << "action ${idx}".toString(); [success: true] }
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx -> calls << "action ${idx}".toString(); [success: true] }
         script.metaClass._rmDeleteExpressionConditions = { Integer appId, Collection ids -> calls << "conditions ${ids}".toString(); ids as List }
         script.metaClass._rmClickAppButton = { Integer appId, String btn, String attr = null, String page = null, Map cache = null -> calls << btn; [status: 200] }
         // A settings-replay restore finishes with the app's page Done.
@@ -148,15 +148,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.removedActions == ["2"]
     }
 
-    def "an extra IF/END-IF pair is removed as a set, past the per-row balance refusal"() {
+    def "an extra IF/END-IF pair is removed, last row first"() {
         given: "rows 2 (IF) and 3 (END-IF) were added after the backup"
-        def flags = []
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> flags << [idx, skip]; [success: true] }
-        hubGet.register('/installedapp/statusJson/100') { params ->
-            groovy.json.JsonOutput.toJson([appSettings: [[name: "actSubType.1", value: "getLogMsg"],
-                                                        [name: "actSubType.2", value: "getIfThen"],
-                                                        [name: "actSubType.3", value: "getEndIf"]], appState: []])
-        }
         script.metaClass._rmOrderedActionIndices = { Integer appId -> [1, 2, 3] }
         def snap = snapshotState(actionList: ["1"])
         liveStates([[actionList: ["1", "2", "3"]], [actionList: ["1"]]])
@@ -166,7 +159,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         out.structureRestored == true
-        flags == [[3, true], [2, true]]
+        calls.findAll { it.startsWith('action') } == ['action 3', 'action 2']
     }
 
     @spock.lang.Unroll
@@ -177,7 +170,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         and: 'the delete stays pending, so the next render of the Actions page drops them again (live)'
         Integer pending = null
         Closure drop = { if (pending == 2) stored.clear() }
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> pending = idx; drop(); if (fails && idx == 2) throw new IllegalStateException('relay 504'); [success: true] }
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx -> pending = idx; drop(); if (fails && idx == 2) throw new IllegalStateException('relay 504'); [success: true] }
         Closure actionsPage = { params -> drop(); pending = null; '{"app":{"id":100},"configPage":{"name":"selectActions"},"settings":{}}' }
         hubGet.register('/installedapp/configure/json/100/selectActions', actionsPage)
         List written = []
@@ -233,51 +226,24 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         shared << [true, false]
     }
 
-    def "a balanced set removed part way names the open block"() {
+    def "a set removed part way reports the block Rule Machine shows open"() {
         given: "rows 2 (IF) and 3 (END-IF) are extra, and the IF's delete fails after the END-IF went"
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip ->
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx ->
             if (idx == 2) throw new IllegalStateException("click not accepted")
             [success: true]
         }
-        def settings = [[name: "actSubType.1", value: "getLogMsg"], [name: "actSubType.2", value: "getIfThen"], [name: "actSubType.3", value: "getEndIf"]]
-        hubGet.register('/installedapp/statusJson/100') { params -> groovy.json.JsonOutput.toJson([appSettings: settings, appState: []]) }
         def orders = [[1, 2, 3], [1, 2]]
         script.metaClass._rmOrderedActionIndices = { Integer appId -> orders.size() > 1 ? orders.remove(0) : orders[0] }
         def snap = snapshotState(actionList: ["1"])
-        liveStates([[actionList: ["1", "2", "3"]], [actionList: ["1", "2"]]])
+        liveStates([[actionList: ["1", "2", "3"]], [actionList: ["1", "2"], inIf: true]])
 
         when:
         def out = script._rmReconcileRuleStructure(100, snap)
 
         then:
         out.structureRestored == false
-        out.structuralIssues
+        out.structuralIssues.any { it.contains('needs END-IF') }
         out.structureError.contains("unbalanced")
-    }
-
-    def "a set of extra rows that would unbalance the rule keeps the per-row refusal"() {
-        given: "only the END-IF (row 3) is extra; its IF (row 2) is in the backup"
-        def flags = []
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip ->
-            flags << [idx, skip]
-            if (!skip) throw new IllegalArgumentException("removing it would introduce a new structural-balance issue")
-            [success: true]
-        }
-        hubGet.register('/installedapp/statusJson/100') { params ->
-            groovy.json.JsonOutput.toJson([appSettings: [[name: "actSubType.2", value: "getIfThen"],
-                                                        [name: "actSubType.3", value: "getEndIf"]], appState: []])
-        }
-        script.metaClass._rmOrderedActionIndices = { Integer appId -> [2, 3] }
-        def snap = snapshotState(actionList: ["2"])
-        liveStates([[actionList: ["2", "3"]]])
-
-        when:
-        def out = script._rmReconcileRuleStructure(100, snap)
-
-        then:
-        flags == [[3, false]]
-        out.structureRestored == false
-        out.extraRemaining == [actions: ["3"]]
     }
 
     def "a condition the live expression uses is never removed, even when the backup's pool lacks its id"() {
@@ -325,9 +291,9 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
     def "an extra action RM refuses to remove is reported, never as restored"() {
         given:
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip = false ->
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx ->
             calls << "action ${idx}".toString()
-            throw new IllegalArgumentException("removeAction(${idx}) blocked: removing it would introduce a new structural-balance issue. RM is not touched.")
+            throw new IllegalStateException("removeAction(${idx}) blocked: rule ${appId} has state.editAct=1. RM is not touched.")
         }
         def snap = snapshotState(actionList: ["1"], capabsfalse: [:])
         liveStates([[actionList: ["1", "2"], capabsfalse: [:]]])

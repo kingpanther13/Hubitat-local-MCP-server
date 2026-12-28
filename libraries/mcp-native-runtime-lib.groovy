@@ -225,8 +225,20 @@ private void _nrValidateInput(Map field, Object value) {
     if (!given) return
     List options = null
     if (_nrIsDeviceType(field.type)) options = _nrDeviceChoices(field).collect { it.id.toString() }
-    else if (_uiDraws(field.type, 'options')) options = field.containsKey('optionKeys') ? field.optionKeys : _nrChoiceKeys(field.options)
+    else if (_uiDraws(field.type, 'options')) options = (field.containsKey('optionKeys') ? field.optionKeys : _nrChoiceKeys(field.options)) ?: []
     List unknown = options == null ? [] : given - options
     if (unknown) throw new IllegalArgumentException("The page does not offer ${unknown.join(', ')} for ${field.name}")
-    if (_uiPageRules().numbers?.get(field.type) && !given.every { it.isBigDecimal() }) throw new IllegalArgumentException("The page's box for ${field.name} takes only a number")
+    values.each { _nrValidateScalar(field, it) }
+}
+
+// What a page's switch, number, time or date box can hold; an empty value clears it.
+private void _nrValidateScalar(Map field, Object value) {
+    String text = value?.toString()
+    if (!text) return
+    String takes = null
+    if (field.type == 'bool') takes = value instanceof Boolean ? null : 'only true or false'
+    else if (_uiPageRules().numbers?.get(field.type)) takes = text.isBigDecimal() ? null : 'only a number'
+    else if (field.type == 'time') { try { _nrClock(value) } catch (Exception ignored) { takes = 'only a time, HH:mm in hub time' } }
+    else if (field.type == 'date') { try { java.time.LocalDate.parse(text) } catch (Exception ignored) { takes = 'only a calendar date, yyyy-MM-dd' } }
+    if (takes) throw new IllegalArgumentException("The page's box for ${field.name} takes ${takes}")
 }
