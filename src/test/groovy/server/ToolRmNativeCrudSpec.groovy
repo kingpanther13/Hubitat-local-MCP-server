@@ -2095,13 +2095,14 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.stagedDisabled == [4250, 4251]
     }
 
-    def "an import of a file that holds two separate apps is refused before the hub is asked"() {
+    @spock.lang.Unroll
+    def "an import of a file that holds two separate apps is refused before the hub is asked, the second with parent #parent"() {
         given:
         def hub = fakeCopies()
         String json = JsonOutput.toJson([appReplacements: [
             "42": [appLabel: 'BC', appTypeName: 'Button Controller-5.1', parentAppInstalledAppId: '9', parentAppTypeName: 'Button Controllers'],
             "43": [appLabel: 'BR', appTypeName: 'Button Rule-5.1', parentAppInstalledAppId: '42', parentAppTypeName: 'Button Controller-5.1'],
-            "44": [appLabel: 'R', appTypeName: 'Rule-5.1', parentAppInstalledAppId: '21', parentAppTypeName: 'Rule Machine']]])
+            "44": [appLabel: 'R', appTypeName: 'Rule-5.1', parentAppInstalledAppId: parent, parentAppTypeName: 'Rule Machine']]])
 
         when:
         script.toolImportNativeApp([jsonContent: json, confirm: true])
@@ -2110,6 +2111,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def refused = thrown(IllegalArgumentException)
         refused.message.contains('jsonContent holds 2 separate apps (42, 44)')
         hub.imports.isEmpty()
+
+        where: "the hub does not find a parent whose id is a number, not text"
+        parent << ['21', 42]
     }
 
     @spock.lang.Unroll

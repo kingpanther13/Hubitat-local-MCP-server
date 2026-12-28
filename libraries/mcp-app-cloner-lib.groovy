@@ -217,7 +217,8 @@ private Map _appClonerReadUpload(Map args) {
         throw new IllegalArgumentException("${from} does not contain an appReplacements map — not a Hubitat app export")
     }
     // An export lists the child apps beside the app itself, whose parent is not in the file. The hub would create every such app, and the checks cover one.
-    List tops = replacements.findAll { id, row -> !replacements.containsKey(row?.parentAppInstalledAppId?.toString() ?: '') }*.key
+    // The hub finds a parent only by its id as text, so a row that gives it as a number is a separate app too.
+    List tops = replacements.findAll { id, row -> !(row?.parentAppInstalledAppId instanceof String && replacements.containsKey(row.parentAppInstalledAppId)) }*.key
     if (tops.size() > 1) throw new IllegalArgumentException("${from} holds ${tops.size()} separate apps (${tops.join(', ')}), and one import takes one app with its child apps. Export and import each app by itself. Nothing was created.".toString())
     String sourceId = (tops ? tops[0] : '').toString()
     if (!sourceId.isInteger()) throw new IllegalArgumentException("Could not find the exported app's id in appReplacements")
