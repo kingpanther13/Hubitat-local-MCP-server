@@ -467,8 +467,10 @@ private boolean _rmIsStopped(Integer ruleId) {
 
 // Restore through the hub's own import: an exact copy (settings and app state) as a NEW
 // app, then the old app is deleted. Returns [fallback: reason] for the settings replay when the
-// export cannot be used: unparseable, or a device that no longer exists (the import refuses it). Throws IllegalArgumentException, before anything is created, when the rule is still there and
-// the backup is unfinished, or when the old rule cannot be deleted because of app protection.
+// export cannot be used: unparseable, or a device that no longer exists (the import refuses it). Throws
+// IllegalArgumentException, before a copy is created, when the rule is still there and the backup is unfinished,
+// when the old rule cannot be deleted because of app protection, or when the import itself refuses, for example
+// a protected parent or an export with no app data.
 // leftNotes gets a note for each temporary app the hub would not remove, from the import and from the backup each delete makes.
 private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null, List leftNotes = []) {
     def parsed

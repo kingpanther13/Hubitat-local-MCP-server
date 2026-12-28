@@ -116,7 +116,7 @@ Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before edi
 
 - After a review, fix every finding that is real. "Unrelated", "pre-existing", "out of scope", "follow-up", "non-blocking", "same on main", "next PR" and "can be added later" are not reasons, whether they come from you, a reviewer or a bot: verify the problem, then fix it.
 - Work that is left is never recorded only in a PR body, a comment or a chat message, where it gets missed. It is fixed in the PR, or a human has deferred it and it is in an issue or another open PR.
-- Only a human maintainer or the owner may defer, never an AI agent, and the owner has the final say. The usual case is a PR where everything else is settled and a small finding is not worth another CI run: it goes into an issue or another open PR. A docs-only finding left at that point always goes to another PR; never push a settled PR for one. An approved PR is merged, not pushed to.
+- Only a human maintainer or the owner may defer, never an AI agent, and the owner has the final say. The usual case is a PR where everything else is settled and a small finding is not worth another CI run: it goes into an issue or another open PR. Nitpicks left then are deferred by [`REVIEW.MD`](REVIEW.MD); never push a settled PR for one. An approved PR is merged, not pushed to.
 - Two kinds of finding may be dropped, with a line saying why: a purely cosmetic one, and one that cannot be reproduced live, which is probably not real. An item of the issue that your hub cannot exercise is different: say what blocked it and ask a maintainer to run it.
 
 ## Boundaries
