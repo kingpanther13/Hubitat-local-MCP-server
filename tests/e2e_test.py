@@ -521,7 +521,18 @@ _NOT_CAMEL_KEY = re.compile(r"[a-zA-Z][a-zA-Z0-9]*(?:[_-]+[a-zA-Z0-9]+)+[_-]*|[A
 # Containers keyed by the hub or the app (settings, input values and options, raw hub answers), so
 # their keys are not the server's to name.
 _HUB_KEYED_CONTAINERS = frozenset({"settings", "value", "values", "options", "defaultValue", "selected", "response",
-                                   "hubResponse", "state", "appState", "attributes", "preferences", "data"})
+                                   "hubResponse", "state", "appState", "attributes", "preferences", "data", "buttons"})
+
+
+def form_controls(form: dict) -> list[dict]:
+    """Everything a form or page reply lists to press, buttons and controls alike, with the name, value and
+    state attribute its controlId holds."""
+    rows = [{"controlId": control_id, "title": title} for title, ids in (form.get("buttons") or {}).items() for control_id in ids]
+    parsed = []
+    for row in rows + (form.get("controls") or []):
+        name, value, state = [*map(urllib.parse.unquote, row["controlId"].split("|")), "", ""][:3]
+        parsed.append({"name": name, "value": value, "stateAttribute": state or None, "kind": "button", **row})
+    return parsed
 
 
 def _snake_case_keys(*rows: Any) -> list[str]:
@@ -6161,7 +6172,7 @@ def updated() {}
     @staticmethod
     def _native_app_done(form: dict) -> dict:
         """A sub-page's Done: back to the previous page, else the app's own Done."""
-        rows = [c for c in form.get("controls") or [] if c.get("kind") == "navigation" and c.get("value") == "Done"]
+        rows = [c for c in form_controls(form) if c.get("kind") == "navigation" and c.get("value") == "Done"]
         rows.sort(key=lambda c: c.get("name") != "_action_previous")
         assert rows, f"the page offers no Done control: {form.get('controls')}"
         return rows[0]
@@ -6658,18 +6669,15 @@ def updated() {}
         sched = self._native_app_field(opened, "schedTypeL")
         assert "description" not in sched and sched.get("value") == "Hub Modes" and sched.get("options"), sched
         assert opened["notRetained"]["controls"] > 256, opened["notRetained"]
-        # Every control but the one named in controlsFor is compact; the named one keeps every key, kind included.
-        compact_keys = {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"}
-        loose = [c for c in opened["controls"] if c["controlId"] != button_id and not set(c) <= compact_keys]
-        assert not loose, f"controls not in compact form: {loose[:3]}"
-        assert len(opened["controls"]) == opened["notRetained"]["controls"] and "controlIds" not in opened, \
+        lean_keys = {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"}
+        loose = [c for c in opened["controls"] if not set(c) <= lean_keys]
+        assert not loose, f"controls carrying more than a caller needs: {loose[:3]}"
+        assert len(form_controls(opened)) == opened["notRetained"]["controls"] and "controlIds" not in opened, \
             f"every control should be listed: {len(opened['controls'])} of {opened['notRetained']['controls']}"
-        button = next((c for c in opened["controls"] if c["controlId"] == button_id), None)
+        button = next((c for c in form_controls(opened) if c["controlId"] == button_id), None)
         assert button and "Will Be Activated" in button["title"] and "..." not in button["title"], \
             f"sw~{device}~{mode} not found whole, or not active: {button}"
-        assert button.get("name") == f"sw~{device}~{mode}" and button.get("kind") == "button" \
-            and {"controlId", "name", "title", "kind", "submitOnChange", "disabled"} <= set(button), \
-            f"the named control should come back whole: {button}"
+        assert button["name"] == f"sw~{device}~{mode}" and button["kind"] == "button", button
 
         # Nothing is kept, so a later submit is refused before anything is sent, and says why.
         later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",
@@ -6807,7 +6815,7 @@ def updated() {}
             assert [(f.get("name"), f.get("type")) for f in fields] == [("note1", "text")] and all("description" not in f for f in fields), \
                 f"the text field was dropped or is not in compact form: {fields}"
             assert "pressed: b7" in " ".join(map(str, result.get("messages") or [])), f"the page's status message was dropped: {result.get('messages')}"
-            controls = {c.get("controlId"): c for c in result.get("controls") or []}
+            controls = {c.get("controlId"): c for c in form_controls(result)}
             b7 = str((controls.get("b7||") or {}).get("title"))
             assert len(controls) == 301 and "controlIds" not in result, \
                 f"an oversized reply should keep every control with a shortened title: {sorted(result)}"
@@ -6837,7 +6845,7 @@ def updated() {}
                                       app_id, tolerant=True)
             assert not second.get("responseTooLarge"), f"the second kept-page reply was replaced for its size: {sorted(second)}"
             assert second.get("success") is True, f"a submit against the kept page failed: {sorted(second)}"
-            title = next((str(c.get("title")) for c in second.get("controls") or [] if c.get("controlId") == "press||"), "")
+            title = next((str(c.get("title")) for c in form_controls(second) if c.get("controlId") == "press||"), "")
             assert "pressed: 2" in title, f"the second press should run against the kept page: {title!r}"
 
             info = self.client.call_tool("hub_get_info", {})
@@ -6927,7 +6935,7 @@ def updated() {}
                     break
 
             def press_title(reply: dict) -> str:
-                return next((str(c.get("title")) for c in reply.get("controls") or [] if c.get("controlId") == "press||"), "")
+                return next((str(c.get("title")) for c in form_controls(reply) if c.get("controlId") == "press||"), "")
 
             # The suite's open is not kept: the reply says the cache is full and is not compact, and a later submit
             # is refused, saying why.
@@ -7212,7 +7220,7 @@ def updated() {
             modes = self._native_app_field(form, "mode[mode]")
             assert str(label.get("value")).startswith("Deadman Test Target Form Defaults") and modes.get("multiple") is True and modes.get("options"), \
                 f"the default fields should carry the app's name and the hub's modes: {label} {modes}"
-            assert not form.get("unsupported") or all("label" not in str(u) for u in form["unsupported"]), form["unsupported"]
+            assert all(u.get("label") != "label" for u in form.get("unsupported") or []), form["unsupported"]
             mode_id = modes["options"][0]["value"]
             # The hub does not store a label posted together with mode[mode]; the update posts the label again
             # on its own, so both land.
@@ -7269,11 +7277,20 @@ preferences {
             input "importText", "file-text", title: "Import"
             input "exportText", "download-text", title: "Export", filename: "export.json", filecontent: '{"export":1}'
             input "notes", "textarea", title: "Notes", pattern: "[0-9]+"
+            input "level", "number", title: "Level", range: "0..100"
             href "both", title: "Docs", page: "otherPage", url: "https://example.com/docs"
         }
     }
     page(name: "otherPage", title: "Other")
+    page(name: "buttonPage", title: "Buttons")
 }
+
+def buttonPage() { dynamicPage(name: "buttonPage", title: "Buttons") { section {
+    paragraph buttonLink("plain", "Plain button", "", "row1", "", "15px")
+    paragraph buttonLinkWithConfirm("wipe", "Wipe", "Erase everything?")
+    paragraph "pressed: ${state.pressed}"
+} } }
+def appButtonHandler(btn) { state.pressed = btn }
 
 def otherPage() { dynamicPage(name: "otherPage", title: "Other") { section { paragraph "other" } } }
 def installed() {}
@@ -7301,18 +7318,36 @@ def updated() {}
             form = self._native_app_form(instance, {"kind": "open"})
             values = {f["name"]: f.get("value") for f in form.get("fields", [])}
             assert values["onDate"] == "2026-11-10" and values["pick"] == "y" and values["importText"] == "<b>kept</b>" and values["notes"] == "abc", values
-            # A field submit saves an invalid email as the browser does; navigating is refused until it is fixed.
+            # A field submit saves a number out of range as the browser does; navigating is refused until it is fixed.
             # The textarea's pattern is not checked: the page renders none on a textarea.
-            form = self._native_app_form(instance, self._native_app_step(form, {"mail": "not-an-email"}))
+            form = self._native_app_form(instance, self._native_app_step(form, {"level": 150}))
+            assert "pageChecksNote" not in form, f"the hub's page rules should be readable: {form['pageChecksNote']}"
             done = self._rm_control(form, name="_action_update")
             try:
                 blocked = self._native_app("form", {"steps": [self._native_app_step(form, None, done)]}, instance)
             except McpToolError as exc:
                 blocked = _tool_error_payload(exc)
-            assert blocked.get("success") is False and "mail: 'not-an-email' is not a valid email address" in str(blocked.get("error")) \
-                and "notes" not in str(blocked.get("error")), f"Done should be refused for the stored email only: {blocked}"
-            fixed = self._native_app("update", {"fields": {"mail": "b@example.com"}}, instance)
-            assert fixed.get("success") is True, f"Done with a valid email should go through: {fixed}"
+            assert blocked.get("success") is False and "level: 150 is above the maximum 100" in str(blocked.get("error")) \
+                and "notes" not in str(blocked.get("error")), f"Done should be refused for the stored number only: {blocked}"
+            fixed = self._native_app("update", {"fields": {"level": 50, "mail": "b@example.com"}}, instance)
+            assert fixed.get("success") is True, f"Done with a valid number should go through: {fixed}"
+            # Buttons an app draws in its text: a plain one is pressed; one the hub asks the user about is
+            # refused until the step repeats the hub's question.
+            form = self._native_app_form(instance, {"kind": "open", "page": "buttonPage"})
+            assert form["buttons"].get("Plain button") == ["plain||row1"], form
+            form = self._native_app_form(instance, self._native_app_step(form, None, self._rm_control(form, name="plain")))
+            assert "pressed: plain" in str(form["messages"]), form
+            wipe = self._rm_control(form, name="wipe")
+            assert wipe["confirmation"] == "Erase everything?" and "MUST show the user" in form["confirmationNote"], form
+            try:
+                silent = self._native_app("form", {"steps": [self._native_app_step(form, None, wipe)]}, instance)
+            except McpToolError as exc:
+                silent = _tool_error_payload(exc)
+            assert silent.get("success") is False and "Erase everything?" in str(silent.get("error")), silent
+            form = self._native_app_form(instance, {"kind": "open", "page": "buttonPage"})
+            assert "pressed: plain" in str(form["messages"]), f"a refused confirmation pressed the button: {form}"
+            form = self._native_app_form(instance, {**self._native_app_step(form, None, wipe), "confirmation": wipe["confirmation"]})
+            assert "pressed: wipe" in str(form["messages"]), form
             read = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance}})
             inputs = {i["name"]: i for sect in (read.get("page") or {}).get("sections", []) for i in sect.get("inputs", [])}
             assert inputs["exportText"].get("filename") == "export.json" and inputs["mail"].get("value") == "b@example.com", inputs
@@ -7404,7 +7439,7 @@ def updated() {}
             assert "not 99" in str(refused.get("error")) and "left unchanged" in str(refused.get("error")), refused
             assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
             ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
-            assert any(c.get("title") == "Add Button" for c in ctrl_form.get("controls") or []) and \
+            assert any(c.get("title") == "Add Button" for c in form_controls(ctrl_form)) and \
                 not any(f.get("name") == "newBut" for f in ctrl_form.get("fields") or []), \
                 f"the controller should render its Add Button and no picker after the refusal: {ctrl_form}"
 
@@ -7674,16 +7709,16 @@ def updated() {}
 
     @staticmethod
     def _rm_control(form: dict, name: str | None = None, title: str | None = None, **match: Any) -> dict:
-        rows = [row for row in form["controls"]
+        rows = [row for row in form_controls(form)
                 if (name is None or row.get("name") == name) and (title is None or title in str(row.get("title", "")))
                 and all(row.get(key) == value for key, value in match.items())]
-        assert len(rows) == 1, {"name": name, "title": title, "match": match, "controls": form["controls"]}
+        assert len(rows) == 1, {"name": name, "title": title, "match": match, "controls": form_controls(form)}
         return rows[0]
 
     def _rm_open_action(self, app_id: Any, action_id: Any) -> dict:
         """Open a saved action in the native editor and leave it open; returns the form."""
         form = self._rm_open(app_id, "selectActions")
-        edit = [row for row in form["controls"] if str(row.get("controlId")).split(".")[0] == str(action_id)
+        edit = [row for row in form_controls(form) if str(row.get("controlId")).split(".")[0] == str(action_id)
                 and row["controlId"].endswith("||doAct")]
         assert len(edit) == 1, form
         form = self._rm_submit(app_id, form, control=edit[0])
@@ -8439,8 +8474,8 @@ def updated() {}
     @test("native_apps")
     def test_rule_health_ui_shaped_else_endif_rows(self) -> None:
         # Rules saved by the UI can carry ELSE/END-IF rows without an actType, and a stray action row
-        # the action list does not reference. Health reads those shapes without a false imbalance, and
-        # deleting the END-IF a block needs is refused. An IF moved to another condition frees its first one,
+        # the action list does not reference. Health reports no open block on them, and deleting the END-IF a block
+        # needs reports the block Rule Machine then shows open. An IF moved to another condition frees its first one,
         # and the IF block and its condition delete in one batch.
         switch = self._ensure_perm_fixture("switch_a")
         app_id, doc = self._rm_rule("UiShape", [self._rm_switch_condition(switch), self._rm_switch_condition(switch, "off")])
@@ -8475,7 +8510,10 @@ def updated() {}
                 # The stray row 99 is not one of the rule's actions, so it is not walked.
                 assert health.get("ok") is True and health.get("structuralIssues") == [] and not health.get("checkErrors"), health
                 # The import keeps the row ids.
-                assert "END-IF" in self._rm_refuse(copy_id, [native_delete("action", ids[-1])])
+                opened = self._rm_update(copy_id, [native_delete("action", ids[-1])])
+                assert any("END-IF" in issue for issue in opened["structuralIssues"]) and opened.get("structureNote"), opened
+                closed = self._rm_update(copy_id, [native_change("terminator", subtype="endIf")])
+                assert not closed.get("structuralIssues"), closed
             finally:
                 self._delete_native(copy_id)
             # Retargeting the IF to a second condition frees the first, which deletes in the same batch.
@@ -8680,7 +8718,7 @@ def updated() {}
             original, original_slots = self._rm_wait_slots(created)
             action_id = str(original["id"])
             form = self._rm_open(app_id, "selectActions")
-            edit = [row for row in form["controls"] if row.get("kind") == "button"
+            edit = [row for row in form_controls(form) if row.get("kind") == "button"
                     and row.get("name", "").split(".")[0] == action_id and row.get("controlId", "").endswith("||doAct")]
             assert len(edit) == 1, form
             form = self._rm_submit(app_id, form, control=edit[0])
@@ -8695,7 +8733,7 @@ def updated() {}
             form = self._rm_submit(app_id, form, fields={added[0]: "Mode"})
             form = self._rm_submit(app_id, form, fields={"modesX" + slot: [day]})
             for name in ("hasAll", "doneWaits"):
-                if not any(row.get("name") == name for row in form["controls"]):
+                if not any(row.get("name") == name for row in form_controls(form)):
                     form = self._rm_open(app_id, "doActPage")
                 form = self._rm_submit(app_id, form, control=self._rm_control(form, name=name))
             # Both reads come while the added event is still an open, uncompiled edit: they must not render the
@@ -9042,7 +9080,7 @@ def updated() {}
             self._rm_submit(app_id, repeated, control=self._rm_control(repeated, name="actionDone"))
             health = self._rm_health(app_id)
             assert any("repeat" in str(issue).lower() for issue in health.get("structuralIssues", [])), health
-            # The write succeeds only once the block is balanced and the rule compiles.
+            # Rule Machine offers END-REP while the repeat is open, and not once it is closed.
             self._rm_update(app_id, [native_change("terminator", subtype="endRep")])
             health = self._rm_health(app_id)
             assert not health.get("structuralIssues"), health
@@ -10487,7 +10525,7 @@ def updated() {}
         opened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(app_id),
             "args": {"steps": [{"kind": "open", "page": page}]}, "confirm": True})
         assert opened.get("success") is True, opened
-        controls = [row for row in opened["controls"] if row.get("name") == name]
+        controls = [row for row in form_controls(opened) if row.get("name") == name]
         assert len(controls) == 1, opened
         result = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(app_id),
             "args": {"steps": [{"kind": "submit", "expectPage": opened["page"]["name"],
@@ -12199,7 +12237,7 @@ def updated() {}
                 return [row for holder in holders for row in (holder.get("disabled") or [])]
 
             def buttons_of(res: dict) -> dict:
-                return {c.get("name"): c for c in (res.get("controls") or []) if c.get("kind") == "button"}
+                return {c.get("name"): c for c in form_controls(res) if c.get("kind") == "button"}
 
             # (a) Nothing disabled yet: no flagged paragraph; the disable buttons follow the action
             # index (1 and 3), not the row position, and each carries a controlId.

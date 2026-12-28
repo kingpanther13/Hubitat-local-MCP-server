@@ -2784,6 +2784,23 @@ class NativeFormsSpec extends ToolSpecBase {
         calls[0].path == '/installedapp/btn' && calls[0].body.name == 'wipe'
     }
 
+    def 'a confirmation that prints a stored password is shown, refused and accepted with the password masked'() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLinkWithConfirm('wipe', 'Wipe', 'Forget private-password?')]
+        when:
+        String shown = open().controls.find { it.controlId == 'wipe||' }.confirmation
+        String kept = JsonOutput.toJson(cachedContexts())
+        def silent = submit([:], 'wipe||')
+        assert open().success
+        def pressed = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'edit', activate: 'wipe||', confirmation: shown]]])
+        then:
+        shown == 'Forget ***redacted (password)***?'
+        !kept.contains('private-password')
+        !silent.success && silent.error.contains(shown) && !silent.error.contains('private-password')
+        pressed.success
+        calls.count { it.path == '/installedapp/btn' } == 1
+    }
+
     def 'a child app made by a press is listed in childApps and named in createdAppId'() {
         given:
         model.childApps = [[id: 50, label: 'Old child']]
