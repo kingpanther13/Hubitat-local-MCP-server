@@ -186,7 +186,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         def tool = "hub_${operation}_native_app".toString()
         def rec = [outerTool: tool, leafTool: tool, checkpoint: [
             phase: "${operation}_commit".toString(), parentAppId: 42, clonerAppId: 900,
-            sourceAppId: 100, originalSourceId: 100, preIds: ['100']
+            sourceAppId: 100, originalSourceId: 100
         ]]
 
         when:
@@ -201,6 +201,56 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         where:
         operation << ['clone', 'import']
     }
+
+    // The hub reuses its own app of the parent type, so the exported parent id and the hint's parent decide nothing.
+    @Unroll
+    def 'an import #outcome (resumable #resumable)'() {
+        given: 'app 42 is protected; the hint rule is under app 10, which is not'
+        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: protectedType]] }
+        hubGet.register('/installedapp/configure/json/100') {
+            '{"app":{"id":100,"parentAppId":10,"label":"Hint"},"settings":{},"configPage":{"sections":[]}}'
+        }
+        def args = [parentHintAppId: 100, confirm: true, jsonContent: JsonOutput.toJson([appReplacements: exported.collectEntries { id, parent ->
+            [(id): [appLabel: 'Copy', parentAppInstalledAppId: parent[0], parentAppTypeNamespace: parent[1], parentAppTypeName: parent[2]]]
+        }])]
+
+        when:
+        def refusal = null
+        try {
+            if (resumable) script._mrtrImportNativeAppSlice([outerTool: 'hub_import_native_app', leafTool: 'hub_import_native_app'], args)
+            else script.toolImportNativeApp(args)
+        } catch (IllegalArgumentException e) { refusal = e.message }
+
+        then: 'an import that goes ahead opens the App Cloner, which this hub does not answer'
+        (refusal?.contains('App 42 is protected') ?: false) == refused
+        (refusal?.contains("under its own ${protectedType} app. Nothing was created.") ?: false) == refused
+        writes == (refused ? [] : ['/installedapp/sysAppApi/appCloner/app/100'])
+
+        where: 'exported: each app id with its parent\'s id, namespace and type'
+        [outcome, protectedType, exported, refused, resumable] << [
+            ['is refused under a protected parent of the exported type', 'Button Controllers', ['7': ['999', 'hubitat', 'Button Controllers']], true],
+            ['is refused when the export escapes that type name', 'Hubitat® Dashboard', ['7': ['999', 'hubitat', 'Hubitat\\u00ae Dashboard']], true],
+            ['goes ahead while an app of another type is protected', 'Rule Machine', ['7': ['999', 'hubitat', 'Button Controllers']], false],
+            ['goes ahead when the protected type is a parent the export brings along', 'Button Controller-5.1',
+             ['7': ['999', 'hubitat', 'Button Controllers'], '8': ['7', 'hubitat', 'Button Controller-5.1']], false],
+            ['goes ahead when the protected type has the name in another namespace', 'Porch Parent', ['7': ['999', 'mine', 'Porch Parent']], false]
+        ].collectMany { row -> [false, true].collect { row + [it] } }
+    }
+
+    def 'a resumed import refuses a parent protected since it started'() {
+        given:
+        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Button Controllers']] }
+
+        when:
+        script._mrtrImportNativeAppSlice([outerTool: 'hub_import_native_app', leafTool: 'hub_import_native_app', checkpoint: [
+            phase: 'import_commit', parentAppId: 10, parentTypes: [['hubitat', 'Button Controllers']], clonerAppId: 900, originalSourceId: 7]], [:])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('App 42 is protected')
+        writes == ['/installedapp/forcedelete/900/quiet']
+    }
+
     @Unroll
     def 'generic protection is enforced through #gateway dispatch with Developer Mode #developerMode'() {
         given:

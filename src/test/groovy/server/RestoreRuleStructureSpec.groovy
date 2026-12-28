@@ -87,6 +87,50 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.structureError.contains("not the backup's")
     }
 
+    // Drives the real _rmMoveAction: action 2 of [1, 2, 3] moves up, and each order read runs the next step.
+    private Map moveSecondActionUp(Closure readOrder) {
+        int reads = 0
+        script.metaClass._rmOrderedActionIndices = { Integer appId -> readOrder(++reads) }
+        hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[],"appState":[]}' }
+        def out = script._rmMoveAction(100, 2, "up")
+        return [out: out, reads: reads]
+    }
+
+    def "a move whose order changes on a later read is confirmed without a second click"() {
+        when: "the read right after the click and the first re-check still show the old order"
+        def move = moveSecondActionUp { int read -> read <= 3 ? [1, 2, 3] : [2, 1, 3] }
+
+        then:
+        move.out.success == true
+        move.out.beforePosition == 1
+        move.out.afterPosition == 0
+        move.reads == 4
+        calls == ["2"]
+    }
+
+    @spock.lang.Unroll
+    def "a move that cannot be confirmed returns a soft result after one click: #why"() {
+        when:
+        def move = moveSecondActionUp { int read ->
+            if (throwsOnRecheck && read == 3) throw new IOException("relay 504")
+            [1, 2, 3]
+        }
+
+        then: "at most 8 re-check reads after the ones before and right after the click"
+        noExceptionThrown()
+        move.out.success == false
+        move.out.asyncCommitLikely == true
+        move.out.partial == true
+        move.out.verifyHint.contains("VERIFY before retrying")
+        move.reads == reads
+        calls == ["2"]
+
+        where:
+        why                        | throwsOnRecheck || reads
+        "the order never changes"  | false           || 10
+        "a re-check read throws"   | true            || 3
+    }
+
     def "a failed closing updateRule is reported even when nothing extra remains"() {
         given:
         script.metaClass._rmClickAppButton = { Integer appId, String btn, String attr = null, String page = null, Map cache = null ->
@@ -678,12 +722,12 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.passwordsUnverified == ['apiKey']
         !out.containsKey('passwordsToReenter')
         !out.containsKey('passwordsKept')
-        out.note == "Restored. Password settings apiKey are not stored in backups, and the app's settings could not be read to confirm them; check them in the app's native page."
+        out.note == "Restored. Password settings apiKey are not stored in backups, and the app's settings could not be read to confirm them (${why}); check them in the app's native page."
 
         where:
-        label                     | responder
-        'the status read throws'  | { params -> throw new RuntimeException('statusJson timed out') }
-        'it has no settings list' | { params -> '{"appState":[]}' }
+        label                     | responder                                                            | why
+        'the status read throws'  | { params -> throw new RuntimeException('statusJson timed out') }      | 'statusJson timed out'
+        'it has no settings list' | { params -> '{"appState":[]}' }                                       | 'the read returned no settings list'
     }
 
     def "clearing settings the backup lacks leaves a redacted password alone"() {
@@ -814,6 +858,19 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.deletes == [200]
         rec.recorded.isEmpty()
         !out.containsKey("importedAppId")
+    }
+
+    def "a copy that does not match and cannot be deleted says why"() {
+        given:
+        nativeStubs(mismatch: "actions [1] vs the backup's [1, 2]", deleteResult: [success: false, hubMessage: "has children"])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+
+        then:
+        out.success == false
+        out.importedAppId == 200
+        out.note.contains("left disabled (it could not be deleted: has children); delete it with hub_delete_native_app")
     }
 
     // Live: a deleted rule's backup from before the Token position was kept restored as a broken copy, deleted with no cause given.
@@ -1025,7 +1082,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
         out.structuralIssues?.size() == issues
         out.note.contains("repair what structuralIssues lists") == (issues == 1)
-        out.note.contains("Whether it is finished could not be read: check its health with hub_get_rule.") == unread
+        out.note.contains("Whether it is finished could not be read (HTTP 500): check its health with hub_get_rule.") == unread
 
         where:
         tokens       | unread | issues
@@ -1337,7 +1394,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     def "a restored copy that will not re-enable says how to re-enable it"() {
         given:
         def rec = nativeStubs()
-        script.metaClass.toolSetAppDisabled = { Map a -> [success: false] }
+        script.metaClass.toolSetAppDisabled = { Map a -> [success: false, error: "the hub said no"] }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
@@ -1345,27 +1402,36 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         then:
         out.success == false
         out.partial == true
+        out.error.endsWith("could not be re-enabled (200: the hub said no).")
         out.note.contains("hub_set_app_disabled(disabled=false)")
     }
 
-    def "an import that never started deletes and creates nothing"() {
+    @spock.lang.Unroll
+    def "an import that #how deletes and creates nothing"() {
         given:
-        def rec = nativeStubs(importResult: [success: false, isError: true, error: "Cannot read the child-app snapshot"])
+        def rec = nativeStubs(importResult: result)
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
 
         then:
         out.success == false
-        out.error.contains("could not start")
+        out.error.contains("did not complete: ${result.error}")
         out.note.contains("Nothing was created or deleted")
+        !out.partial
         rec.deletes.isEmpty()
         rec.replays.isEmpty()
+
+        where:
+        how                | result
+        "never opened"     | [success: false, error: "appCloner 900 did not open for source 100"]
+        "the hub rejected" | [success: false, clonerAppId: 900, newAppId: null, error: "The App Cloner created no app: Error importing: App type not found"]
     }
 
-    def "an import that ran but whose copy was not found never advises a retry"() {
+    @spock.lang.Unroll
+    def "an import that may have made a copy never advises a retry (#uncertain)"() {
         given:
-        def rec = nativeStubs(importResult: [success: false, clonerAppId: 900, newAppId: null, error: "no new child appeared"])
+        def rec = nativeStubs(importResult: [success: false, clonerAppId: 900, newAppId: null, error: "unclear"] + uncertain)
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(appLabel: "Porch"), false)
@@ -1377,22 +1443,34 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.note.contains("Do not retry")
         !out.note.contains("Retry,")
         rec.deletes.isEmpty()
+
+        where:
+        uncertain << [[importedAppIds: [901, 902]], [outcomeUnknown: true]]
     }
 
-    def "an import that throws is treated as possibly having created a copy"() {
+    @spock.lang.Unroll
+    def "an import refused before anything was sent is that refusal, and nothing is deleted (rule still there: #exists)"() {
         given:
         def rec = nativeStubs()
-        script.metaClass.toolImportNativeApp = { Map a -> throw new RuntimeException("importNow rejected") }
+        script.metaClass.toolImportNativeApp = { Map a -> throw new IllegalArgumentException("App 10 is protected") }
+        if (!exists) {
+            hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+            hubGet.register('/hub2/appsList') { params -> '{"apps":[]}' }
+            atomicStateMap.parentAppIds = [rule_machine: 21]
+            hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"settings":{},"childApps":[{"id":50}]}' }
+        }
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+        script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
 
         then:
-        out.success == false
-        out.partial == true
-        out.error.contains("importNow rejected")
-        out.note.contains("Do not retry")
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message == "App 10 is protected"
         rec.deletes.isEmpty()
+        rec.replays.isEmpty()
+
+        where:
+        exists << [true, false]
     }
 
     def "a rule that was deleted restores as a copy seeded from another rule, with nothing to delete"() {
@@ -1456,14 +1534,15 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def out = script._rmRestoreViaNativeImport(nativeSnapshot(), 100, false, "f.json")
 
         then: 'each row falls back before any child is created or any import starts'
-        out == [fallback: 'no Rule Machine rule was found or could be created to seed the App Cloner import']
+        out.keySet() == ['fallback'] as Set
+        out.fallback.startsWith("no Rule Machine rule was found or could be created to seed the App Cloner import: ${reason}")
         raws.every { !it.contains('/createchild/') }
         rec.imports.isEmpty()
 
         where:
-        parentReadable | parentProtected
-        false          | false
-        true           | true
+        parentReadable | parentProtected | reason
+        false          | false           | 'parent unreadable'
+        true           | true            | 'App 21 is protected'
     }
 
     def "a deleted rule whose copy failed staging is told not to retry, never to delete the missing rule"() {

@@ -95,7 +95,7 @@
  "libraries/mcp-app-cloner-lib.groovy": {
   "_appClonerExtractJsonFromResponse | (key in [\"input\", \"inputs\", \"body\"]": "reads-hub",
   "_appClonerFindActionHrefIdx | /_action_href_name\\|${java.util.regex.Pattern.quote(targetActionName)}\\|(\\d+)/": "reads-hub",
-  "_appClonerInit | /\\/(?:apps\\/api|installedapp\\/configure)\\/(\\d+)/": "reads-hub",
+  "_appClonerInit | /\\/apps\\/api\\/(\\d+)/": "reads-hub",
   "_appClonerSubmitForm | /^settings\\[(.+)\\]$/": "reads-hub",
   "_rmDeviceGone | /(?s).*status code:? 404\\b.*/": "reads-hub",
   "_rmRestoreFromBackup | /Rule-[0-9.]+/": "copies-hub",

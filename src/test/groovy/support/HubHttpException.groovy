@@ -8,8 +8,8 @@ package support
 class HubHttpException extends RuntimeException {
     final Map response
 
-    HubHttpException(int status, String reason = status == 404 ? 'Not Found' : 'Error') {
+    HubHttpException(int status, String reason = status == 404 ? 'Not Found' : 'Error', String body = null) {
         super("status code: ${status}, reason phrase: ${reason}".toString())
-        this.response = [status: status]
+        this.response = body == null ? [status: status] : [status: status, data: body]
     }
 }
