@@ -760,6 +760,25 @@ List _nmBlockNotices(Map nativeState, Object page = null) {
     notices.unique()
 }
 
+// The server's own hint for a note, never a refusal: the rows that continue or close a block no earlier row opened,
+// which Rule Machine does not mark. Null when there are none.
+String _nmBlockHint(Map nativeState) {
+    Map opens = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat', getUntil: 'repeat']
+    Map rows = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat']]
+    List open = [], stray = []
+    (nativeState.actionList instanceof List ? nativeState.actionList : []).each { id ->
+        def action = _nmEntry(nativeState.actions instanceof Map ? nativeState.actions : [:], id.toString())
+        String method = action instanceof Map ? action.method?.toString() : null
+        if (opens.containsKey(method)) open << opens.get(method)
+        List row = rows.get(method)
+        if (!row) return
+        if (!open || open.last() != row[1]) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
+        // The block it does close, when another one crosses it.
+        if (method.startsWith('getEnd') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
+    }
+    stray ? "Hint from this server (Rule Machine does not mark such rows): ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
+}
+
 // Logs a failed row change and returns its text, both masked: Rule Machine's own exceptions can quote a stored or sent value.
 private String _nmFailureLogged(Long ruleId, String what, Exception failure, Map saved, List sent) {
     Map before = saved.collectEntries { name, row -> [(name): row.value] }

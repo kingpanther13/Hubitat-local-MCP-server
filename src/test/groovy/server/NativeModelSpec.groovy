@@ -1925,6 +1925,28 @@ class NativeModelSpec extends ToolSpecBase {
         null  | null     | []
     }
 
+    def "the block hint names the rows no earlier row opened a block for: #label"() {
+        given:
+        Map actions = [:]
+        methods.eachWithIndex { method, index -> actions.put((index + 1).toString(), [method: method]) }
+        when:
+        String hint = script._nmBlockHint([actionList: actions.keySet() as List, actions: actions])
+        then:
+        (hint == null) == named.empty
+        named.every { hint.contains(it) }
+        hint == null || hint.startsWith('Hint from this server')
+        hint == null || hint.count('has no open') == named.size()
+        where:
+        label                       | methods                                                                  | named
+        'balanced blocks'           | ['getIfThen', 'getRepeat', 'getEndRepeat', 'getElse', 'getEndIf']         | []
+        'an IF still open'          | ['getIfThen', 'getLogMsg']                                               | []
+        'a lone ELSE'               | ['getLogMsg', 'getElse']                                                 | ['action 2 (ELSE)']
+        'a leftover END-REP'        | ['getIfThen', 'getEndRepeat', 'getEndIf']                                | ['action 2 (END-REP)']
+        'ELSE moved before its IF'  | ['getElse', 'getIfThen', 'getEndIf']                                     | ['action 1 (ELSE)']
+        'an IF and repeat crossed'  | ['getIfThen', 'getRepeat', 'getEndIf', 'getEndRepeat']                    | ['action 3 (END-IF)']
+        'no actions'                | []                                                                       | []
+    }
+
     def "the warning Rule Machine prints while deleting a row comes back in its own words"() {
         given: 'the page a live hub drew for a delete that left an END-IF without its IF'
         nativeState.actions = ['1': [method: 'getIfThen', rule: 1], '2': [method: 'getEndIf']]

@@ -549,6 +549,19 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         text.contains("hub_get_rule(sections:['actions'])")
     }
 
+    def "a leftover END-REP gets a hint of this server's, and the verdict stays Rule Machine's"() {
+        given:
+        seed(100, [actionList: ['1', '2'], actions: ['1': [method: 'getLogMsg'], '2': [method: 'getEndRepeat']]])
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.ok == true
+        h.structuralIssues == []
+        h.note.contains('action 2 (END-REP) has no open repeat')
+    }
+
     def "a balanced IF / ELSE / END-IF and REPEAT / END-REP read clean"() {
         given:
         seed(100, [actionList: ['1', '2', '3', '4', '5', '6'], eval: ['1': ['1']], capabsfalse: ['1': [capab: 'Switch']],

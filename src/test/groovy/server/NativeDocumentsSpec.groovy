@@ -3157,7 +3157,19 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         result.success
         result.structuralIssues.size() == 1 && result.structuralIssues[0].contains('needs END-IF')
-        result.structureNote.contains('terminator')
+        result.note.contains('terminator')
+    }
+
+    def "a leftover ELSE is saved with this server's hint beside Rule Machine's own word"() {
+        given:
+        nativeState.actionList = ['1', '3']
+        nativeState.actions = ['1': [method: 'getLogMsg'], '3': [method: 'getElse']]
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange()]])
+        then:
+        result.success
+        result.note.contains('action 3 (ELSE) has no open IF')
+        !result.containsKey('structuralIssues')
     }
 
     def 'an END-IF with no IF open is refused before the change ahead of it is written'() {

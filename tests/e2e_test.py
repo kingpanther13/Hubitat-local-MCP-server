@@ -8519,7 +8519,7 @@ def updated() {}
                 assert health.get("ok") is True and health.get("structuralIssues") == [] and not health.get("checkErrors"), health
                 # The import keeps the row ids.
                 opened = self._rm_update(copy_id, [native_delete("action", ids[-1])])
-                assert any("END-IF" in issue for issue in opened["structuralIssues"]) and opened.get("structureNote"), opened
+                assert any("END-IF" in issue for issue in opened["structuralIssues"]) and "terminator" in opened["note"], opened
                 closed = self._rm_update(copy_id, [native_change("terminator", subtype="endIf")])
                 assert not closed.get("structuralIssues"), closed
                 # One END-IF too many is refused before the change ahead of it is written; a repeat inside the IF
@@ -8538,6 +8538,9 @@ def updated() {}
                 rows = self._rm_ids_in_order(copy_id)
                 moved = self._rm_update(copy_id, [native_change("order", ids=[*[r for r in rows if r != rows[0]], rows[0]])])
                 assert any("END-IF" in issue for issue in moved["structuralIssues"]), moved
+                # The ELSE it left behind is this server's hint, which Rule Machine does not give.
+                assert "(ELSE) has no open IF" in moved["note"] and "note" not in done, moved
+                assert "(ELSE) has no open IF" in self._rm_health(copy_id)["note"], moved
             finally:
                 self._delete_native(copy_id)
             # Retargeting the IF to a second condition frees the first, which deletes in the same batch.
