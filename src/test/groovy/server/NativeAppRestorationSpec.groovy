@@ -21,6 +21,8 @@ class NativeAppRestorationSpec extends ToolSpecBase {
         script.getAllToolDefinitions().count { it.name == 'hub_set_native_app' } == 1
         script.getAllToolDefinitions().count { it.name == 'hub_set_rule' } == 1
         script.getGatewayConfig().hub_manage_native_rules_and_apps.tools.contains('hub_set_native_app')
+        script.getGatewayConfig().findAll { it.value.tools.contains('hub_delete_native_app') }*.key ==
+            ['hub_manage_native_rules_and_apps', 'hub_manage_rule_machine']
         script._guideSectionForTool('hub_set_native_app') == 'set_native_app_reference'
         script._mrtrBackgroundWrite('hub_set_native_app', [:])
         !script._budgetAwareTools().contains('hub_set_native_app')

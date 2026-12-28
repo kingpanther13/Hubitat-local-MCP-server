@@ -516,6 +516,39 @@ def command_deploy_pr(args):
     warn_if_slow_install(result)
 
 
+def stray_basic_rules(transport, v3, *, attempts=3):
+    """Ids of the Basic Rules a test created and lost: they have no label, so the hub lists them
+    under their type name, or under no name when the app was never finished."""
+    for attempt in range(attempts):
+        try:
+            listed = transport.call(v3, "hub_list_app_instances", {})
+            break
+        except OSError:
+            if attempt + 1 == attempts:
+                raise HubError("The app list could not be read, so unlabelled Basic Rules were not checked") from None
+    if not isinstance(listed.get("apps"), list):
+        raise HubError(listed.get("error") or "The watchdog returned no app list")
+    return [app["id"] for app in listed["apps"]
+            if str(app.get("type")).startswith("Basic Rule-") and (app.get("name") or app["type"]) == app["type"]]
+
+
+def delete_stray_basic_rules(transport, v3):
+    """By id: the purge applies a name prefix to devices, rooms, files and variables too."""
+    answers = {}
+    for app_id in stray_basic_rules(transport, v3):
+        try:
+            answers[app_id] = transport.call(v3, "hub_force_delete_app", {"id": app_id, "confirm": True}).get("error")
+        except ToolError as error:
+            answers[app_id] = str(error)
+        except OSError:
+            answers[app_id] = "the delete got no answer"  # the list read below decides
+    left = stray_basic_rules(transport, v3) if answers else []
+    log(f"Unlabelled Basic Rules: {len(answers)} found, {len(answers) - len(left)} deleted")
+    if left:
+        reasons = "; ".join(f"{app_id}: {answers.get(app_id) or 'still listed after its delete'}" for app_id in left)
+        raise HubError(f"{len(left)} unlabelled Basic Rule(s) could not be deleted ({reasons})")
+
+
 def purge_fixtures(transport, v3, *, interval=15, attempts=60):
     """Run the hub-local BAT_E2E_ sweep and return its finished result. A lost response or an
     in-flight marker is followed by asking again: v3 never starts a second sweep for the same
@@ -572,7 +605,8 @@ def stop_test_processes(*, interrupt_s=15, terminate_s=5):
 
 
 def cancelled_teardown():
-    """Best effort, never fails: the next run's prepare step releases anything left. Calls stop 110 s
+    """Best effort, never fails: the next run's prepare step releases anything left, and its teardown
+    sweeps the unlabelled Basic Rules this one skips. Calls stop 110 s
     after this starts. With the sleeps that still fits the step's 3-minute timeout, and leaves the
     lease release its share of the five minutes GitHub gives a cancelled job."""
     transport = Transport(timeout=20)
@@ -594,16 +628,22 @@ def cancelled_teardown():
 
 
 def command_teardown(args):
-    """Release the run's hold and purge its fixtures. The PR's package stays installed: the next
-    run installs over it, and install-main restores main on demand."""
+    """Release the run's hold, purge its fixtures, then delete unlabelled Basic Rules, also after a
+    purge that left something. The PR's package stays installed: the next run installs over it, and
+    install-main restores main on demand."""
     if args.cancelled:
         cancelled_teardown()
         return
     transport, v3, _mcp = endpoints()
     clear_hold(transport, v3)
     purged = purge_fixtures(transport, v3)
-    if purged.get("success") is not True:
-        raise HubError(purged.get("error") or "The fixture purge reported failures")
+    problems = [] if purged.get("success") is True else [purged.get("error") or "The fixture purge reported failures"]
+    try:
+        delete_stray_basic_rules(transport, v3)
+    except HubError as error:
+        problems.append(str(error))
+    if problems:
+        raise HubError(" ".join(problems))
 
 
 def current_main_sha(repository):

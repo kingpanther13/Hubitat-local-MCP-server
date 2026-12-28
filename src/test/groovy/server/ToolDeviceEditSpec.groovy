@@ -602,6 +602,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         [mqttRead: [typo: 1]]                                                                  || 'mqttRead has unknown keys: typo'
         [mqttRead: [cursor: '']]                                                               || 'cursor needs type and sourceKey'
         [mqttRead: [type: 'ha']]                                                               || 'both type and sourceKey'
+        [mqttRead: [type: 'bad', sourceKey: 's1']]                                             || 'mqttRead.type must be one of'
         [mqttRead: [:], confirm: true]                                                         || 'takes no confirm'
         [mqttRead: [:], mqttImport: [:]]                                                       || 'not both'
         [mqttRead: [:], label: 'x']                                                            || 'label cannot be combined with mqttRead'

@@ -778,11 +778,35 @@ pause span to a paused rule of either builder (see "Paused rules" above).
   `filecontent`. Submitting `settings[fileName]` on page `main` returns the export. Rule Machine's
   status tags hold an apostrophe in their markup (`<span class='text-hubitat-danger'>(Paused)</span>`),
   so paused, stopped and Required Expression false rules all get this prompt.
+- App Cloner instance: `GET /installedapp/sysAppApi/appCloner/app/<sourceId>` redirects to
+  `/apps/api/<clonerId>/app/<sourceId>`. Following it stores the source id as `id` in the cloner's app state
+  (`/installedapp/statusJson/<clonerId>`). The cloner is listed in `/hub2/appsList` as "Export/Import/Clone" with
+  `hidden: true` and is not shown on the Apps page.
 - App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label text, status tag included.
   Rule Machine adds nothing, so the copied tag is stale: a clone of a stopped rule runs (`stopped: false`) yet
   still reads `<name> (Stopped)`. Rule Machine keeps the plain name in its `origLabel` setting, which the
   source's configure/json `settings` and the export's `appData.<id>.appSettings` both carry, so the server
   posts it as the copy's name. `state.paused` survives the copy. `state.stopped` does not: the copy runs.
+- App Cloner import, as its app status shows it (2026-12-27, platform 2.5.3.161): `importNow: true` from the button click
+  until the next render of page `importRule`, which does the import. After a success, `imported: true` and `importedAppIds`:
+  the existing parent, the new app and its children, `[40, 1129]` for a rule, `[304, 1134, 1135]` for a Button
+  Controller with one Button Rule. The order is not fixed: another import listed the Button Rule before its controller.
+  The hub places the copy by the app type in the export, not under the parent of the app the cloner was opened for, so a
+  controller imported through a rule lands under Button Controllers. Do not use `importedAppId`: for a copy whose shown
+  label differs from the name asked for it was the parent (40, Rule Machine, for a paused rule). Before an import, and
+  after a rejected one, these keys are absent.
+- App Cloner rejection: the reason is a paragraph in the `body` of the reply to the form refresh after the click ("Error
+  importing: ... App type not found for namespace: hubitat and name: ..."). The next read of the page no longer has it.
+- App Cloner export is handed out once: the first read of page `main` after the Export click, by any client, has the
+  `ruledownload` input with `filecontent`, and the next one has the Export button again. Another click brings the export
+  back; a refresh does not. The `fileName` prompt stays until it is answered.
+- App Cloner on a Button Rule: page `main` has no Export or Clone button. Its section title says "'...' cannot be Exported
+  or Cloned" and a paragraph "Use parent app to Export or Clone Button Rules". A posted `cloneRuleButton` click still
+  copies the rule, under a new Button Controller that has no parent, and so does an import of its export.
+- App Cloner on a parent app (Rule Machine, Button Controllers): page `main` has the enum pickers `exportRule` and
+  `cloneRule` for its child apps in place of the buttons. A posted `exportRuleButton` click answers an empty export.
+- `GET /installedapp/createchild/hubitat/Button Rule-5.1/parent/<Button Controllers id>` answers 404: a Button Rule is made
+  from its Button Controller's own page.
 - `/app/ajax/code` and `/driver/ajax/code` answer `status:"success"` with an empty `source` for built-in code.
   An app ID that does not exist (`99999`, `0`, `abc`) answers the same with `id:null`; a driver ID that does
   not exist answers HTTP 500. No read answers an empty body or `status:"error"`.
