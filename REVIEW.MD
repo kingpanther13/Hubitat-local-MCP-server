@@ -20,15 +20,16 @@ A finding that has not been verified live means nothing until someone verifies i
 
 ## Review state
 
-Every real finding is expected to be fixed in the PR before it merges (`AGENTS.md` § No deferrals). No finding is advisory: a custom check below, a tool-design rule or a wording fix is asked for the same way a bug is. The one thing not to raise is a purely cosmetic point, style or formatting that changes neither behaviour nor meaning: an author may drop one.
+Every real finding is expected to be fixed in the PR before it merges (`AGENTS.md` § No deferrals). No finding is advisory: a custom check below, a tool-design rule or a wording fix is asked for the same way a bug is. A nitpick (defined below) gets fixed too; it only does not hold up the PR. The one thing not to raise is a purely cosmetic point, style or formatting that changes neither behaviour nor meaning: an author may drop one.
 
-- Post "Request changes" while any real finding stands. This is the normal state for a review that has findings.
-- Post "Approve" only when none stands, or when a human has deferred what is left (see below). An approved PR is merged, not pushed to.
-- The state is the reviewer's call. The two lines above are the default, and a reviewer may post a different state where they judge it right, such as a "Comment" review that only asks questions. An AI agent drafting a review for a person's account asks that person which state to post.
+- Post "Request changes" while any real finding other than a nitpick stands. This is the normal state for a review that has findings.
+- Post "Approve" when none stands, when only nitpicks stand, or when a human has deferred what is left (see below). An approved PR is merged, not pushed to.
+- An approval with nitpicks lists them and says they are deferred. They go into the PR's next push if something else needs one, and otherwise into an issue or another open PR, where the author records them before the merge. The owner defers them through this rule, so an AI agent does not have to ask.
+- The state is the reviewer's call. The three lines above are the default, and a reviewer may post a different state where they judge it right, such as a "Comment" review that only asks questions. An AI agent drafting a review for a person's account asks that person which state to post.
 
-Severity labels say how serious a finding is, not whether it gets fixed. Label documentation-only and wording findings as nitpicks, not Minor or Major, so they are batched into a push that is happening anyway rather than restart the full e2e run for one sentence.
+Severity labels say how serious a finding is, not whether it gets fixed. A nitpick is a real finding that changes nothing a hub does or a caller gets back: documentation, a code comment, wording, or a small gap in a test. Label those as nitpicks, not Minor or Major, so they are batched into a push that is happening anyway rather than restart the full e2e run for one sentence. A wrong result, an error message that misleads, or changed behaviour without a test is not a nitpick.
 
-When everything else is settled and only small findings remain, a human maintainer or the owner may defer them rather than spend a CI cycle, and the owner has the final say. A deferred finding goes into an issue or another open PR, never only into a comment. A documentation-only finding left at that point always goes to another PR: a settled PR is not pushed for one. An AI agent never makes that choice on a person's behalf: it raises the finding, fixes it, or asks.
+When everything else is settled and only small findings beyond nitpicks remain, a human maintainer or the owner may defer them too rather than spend a CI cycle, and the owner has the final say. A deferred finding goes into an issue or another open PR, never only into a comment. A settled PR is not pushed for a nitpick. An AI agent never makes that choice on a person's behalf: it raises the finding, fixes it, or asks.
 
 Ask for the missing work, not for a note of where it will go. A PR body, comment or reply that lists work as left, as later or as another PR's job is a finding, unless a human maintainer or the owner deferred that work as described above: ask for that work in this PR. Do not offer a stack for work a review adds. It goes into the PR, whatever its size (`AGENTS.md` § One issue, one PR).
 
@@ -36,13 +37,13 @@ Ask for the missing work, not for a note of where it will go. A PR body, comment
 
 A small problem you find while reviewing is still a finding when it predates the PR, sits outside its diff or has nothing to do with its change (`AGENTS.md` § Boy Scout rule and scope). Raise it and expect it fixed in the same PR. List these findings apart from the ones the PR introduced and cite the Boy Scout rule, so the author knows why they are asked to fix code they did not break.
 
-An AI agent does not wave a real finding through as "non-blocking", "follow-up", "pre-existing", "unrelated" or "out of scope". A human maintainer or the owner may defer one, as described above. When the fix is large (more than about 500 added lines), say so in the finding: a human maintainer or the owner decides whether it is fixed here or goes into an issue.
+An AI agent does not wave a real finding through as "non-blocking", "follow-up", "pre-existing", "unrelated" or "out of scope". A human maintainer or the owner may defer one, as described above. Listing a nitpick in an approval is not waving it through. When the fix is large (more than about 500 added lines), say so in the finding: a human maintainer or the owner decides whether it is fixed here or goes into an issue.
 
 ### Pushback and re-review
 
 Pushback is expected. When the author pushes back, check their evidence. Withdraw the finding and say so when they are right; keep it, with what you ran, when they are not. Disagreeing does not close a finding, and a finding is not kept alive without evidence.
 
-A review is not finished when it is posted. After the author pushes fixes or replies, review again: check each earlier finding against the new head, resolve the threads that are fixed, and review what the push changed. Repeat until no real finding stands, or a human has deferred what is left, then approve. A reviewer who requested changes owes the re-review that clears it.
+A review is not finished when it is posted. After the author pushes fixes or replies, review again: check each earlier finding against the new head, resolve the threads that are fixed, and review what the push changed. Repeat until nothing but nitpicks stands, or a human has deferred the rest, then approve. A reviewer who requested changes owes the re-review that clears it.
 
 ## Regressions to check for first
 
