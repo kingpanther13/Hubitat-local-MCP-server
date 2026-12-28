@@ -17995,7 +17995,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 out.note = _concurrentSaveNote(type)
                 out.retryable = true
             }
-            if (parsed == null || (parsed instanceof Map && parsed.success == true)) out.outcomeUnknown = true
+            if (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true) out.outcomeUnknown = true
             return out
         }
     } catch (Exception e) {
