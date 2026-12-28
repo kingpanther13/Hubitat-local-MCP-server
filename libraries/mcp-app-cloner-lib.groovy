@@ -902,9 +902,10 @@ private boolean _rmIsStopped(Integer ruleId) {
 // Restore through Hubitat's own App Cloner import: an exact copy (settings and app state) as a NEW
 // app, then the old app is deleted. Returns [fallback: reason] for the settings replay when the
 // export cannot be used: unparseable, no Rule Machine rule left to seed the import, or a device that
-// no longer exists (an import would not reuse it). Throws IllegalArgumentException, before anything
-// is created, when the rule is still there and the backup is unfinished, or when the old rule cannot
-// be deleted because of app protection.
+// no longer exists (an import would not reuse it). Throws IllegalArgumentException, before a copy is
+// created, when the rule is still there and the backup is unfinished, when the old rule cannot be
+// deleted because of app protection, or when the import itself refuses: a protected parent or an
+// unreadable hint.
 private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null) {
     def parsed
     try { parsed = new groovy.json.JsonSlurper().parseText(snapshot.nativeExport.toString()) } catch (Exception e) {
