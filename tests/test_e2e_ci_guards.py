@@ -220,36 +220,46 @@ def test_run_gate_status_reads_only_a_decided_gate(available, lane, expected_sta
 ])
 @pytest.mark.parametrize("head_repo", ["owner/repo", "someone/fork"])
 @pytest.mark.parametrize("fast", ["ready", "deferred", "unread"])
+@pytest.mark.parametrize("ref", ["feature", "main"])
+@pytest.mark.parametrize("head_now", ["d", "c", "unread"])
 def test_dispatch_gate_status_lands_on_the_tested_pr_head(pr_input, resolved, labels, lane, skip_install, expected,
-                                                          head_repo, fast, tmp_path):
+                                                          head_repo, fast, ref, head_now, tmp_path):
     workflow = (ROOT / ".github/workflows/hub-e2e.yml").read_text()
     step = workflow.split("      - name: Post e2e gate status\n", 1)[1].split("\n      - ", 1)[0]
     command = textwrap.dedent(step.split("        run: |\n", 1)[1])
-    values = {"steps.gate.outputs.available": "true", "steps.gate.outputs.lane": lane,
+    values = {"steps.gate.outputs.available": "true", "steps.gate.outputs.lane": lane, "github.ref_name": ref,
               "steps.run_e2e.outcome": "success", "github.sha": "c" * 40, "github.repository": "owner/repo"}
     command = re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: values.get(m.group(1), ""), command)
     posted, event = tmp_path / "posted", tmp_path / "event"
-    # The fast-CI check reads the PR with its head set to the resolved one; "unread" is a failed read.
+    # The PR's branch is "feature". "unread" fails the whole-PR read (fast) or the head read (head_now);
+    # the fast-CI check sees the PR with its head set to the resolved one.
+    pr_json = json.dumps({"head": {"ref": "feature", "sha": "d" * 40}})
+    head_sha = {"d": "d" * 40, "c": "c" * 40}.get(head_now)
     script = f'''gh() {{
   case "$*" in
     *statuses/*) printf '%s\\n' "$@" > '{posted}' ;;
-    *pull_request:*) [ "{fast}" != unread ] && printf '%s\\n' "$@" > '{event}' ;;
-    *.head.sha*) echo {"d" * 40} ;;
+    *.head.sha*) [ -n "{head_sha or ""}" ] && echo {head_sha} ;;
     *.labels*) echo "{labels}" ;;
+    *pulls/7) [ "{fast}" != unread ] && echo '{pr_json}' ;;
   esac
 }}
-ruby() {{ echo "result={fast}" >> "$GITHUB_OUTPUT"; }}
+ruby() {{ cp "$GITHUB_EVENT_PATH" '{event}'; echo "result={fast}" >> "$GITHUB_OUTPUT"; }}
 ''' + command
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True,
                             env={**os.environ, "PR_INPUT": pr_input, "PR_HEAD_SHA_RESOLVED": resolved,
                                  "PR_HEAD_REPO_RESOLVED": head_repo, "SKIP_INSTALL": skip_install})
-    # A fork PR's head keeps its fork-scan verdict, and a head whose fast CI has not passed keeps its gate:
-    # the dispatch posts on its own commit instead.
-    speaks = pr_input == "7" and lane == "full" and not skip_install
-    if speaks and (head_repo != "owner/repo" or (resolved and fast != "ready")):
-        expected = ("c" * 40, "success")
-    if speaks and resolved and head_repo == "owner/repo" and fast != "unread":
-        assert f"{{pull_request: (.head.sha = \"{resolved}\")}}" in event.read_text().splitlines()
+    # Only a full, installed run of a same-repo head, dispatched from the PR's branch once its fast CI passed,
+    # speaks for the PR. Any other dispatch with pr_number posts on its own commit, or nowhere when that commit
+    # is (or may be) the PR's head.
+    candidate = pr_input == "7" and lane == "full" and not skip_install and head_repo == "owner/repo"
+    if candidate and resolved and fast != "unread" and ref == "feature":
+        assert json.loads(event.read_text())["pull_request"]["head"]["sha"] == resolved
+    if pr_input == "7" and not (candidate and (not resolved or (ref == "feature" and fast == "ready"))):
+        if head_now != "d":
+            assert result.returncode == 0, result.stderr
+            assert not posted.exists()
+            return
+        expected = ("c" * 40, "success" if lane == "full" else "pending")
     if expected is None:
         assert result.returncode != 0 and not posted.exists()
         return

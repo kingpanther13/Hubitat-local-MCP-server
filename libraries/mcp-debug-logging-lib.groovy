@@ -1017,25 +1017,28 @@ private String _bugReportScrubSecrets(String text) {
         def mapValue = src =~ /\G(?:[^,\]}\r\n]|[\]}](?![\s,\])}]|\z)|${entryEnd})++/
         Map mapValues = ["[": src =~ /\G(?:[^,\]\r\n]|\](?![\s,\])}]|\z)|${entryEnd})++/, "{": src =~ /\G(?:[^,}\r\n]|\}(?![\s,\])}]|\z)|${entryEnd})++/]
         // The bracket that opens the row holding `at`, crossing lists inside it; null when none is near.
+        // A closer of the other kind (Kitchen } sensor in a [ ] row) is text, not a list.
         def opener = { int at ->
-            int depth = 0
+            List closers = []
             for (int i = at - 1; i >= 0 && i >= at - 512; i--) {
                 String c = src.substring(i, i + 1)
-                if (c == "]" || c == "}") depth++
+                if (c == "]" || c == "}") closers << c
                 else if (c == "[" || c == "{") {
-                    if (depth == 0) return c
-                    depth--
+                    String close = c == "[" ? "]" : "}"
+                    while (closers && closers[-1] != close) closers.remove(closers.size() - 1)
+                    if (!closers) return c
+                    closers.remove(closers.size() - 1)
                 }
             }
             null
         }
-        // The unquoted map value at `from` in the row whose key is at `at`.
+        // The unquoted map value at `from` in the row whose key is at `at`; with no row bracket found, the longer reading hides more.
         def mapSpan = { int at, int from ->
             int end = runEnd(mapValue, from)
             if (end < 0) return null
             if (end < src.length() && "]}".contains(src.substring(end, end + 1))) {
                 def own = mapValues.get(opener(at))
-                if (own != null) end = runEnd(own, from)
+                end = own != null ? runEnd(own, from) : Math.max(runEnd(mapValues["["], from), runEnd(mapValues["{"], from))
             }
             [from, end]
         }

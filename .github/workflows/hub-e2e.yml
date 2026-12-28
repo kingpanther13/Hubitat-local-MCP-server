@@ -112,6 +112,9 @@ permissions:
   # "Full e2e (runs with label)" (pending without a full run, success/failure after one). Without it
   # the POST 403s ("Resource not accessible by integration") and the gate can never report.
   statuses: write
+  # A dispatch with pr_number reads the PR, its labels and its fast-CI runs before it posts on the PR head.
+  actions: read
+  pull-requests: read
 
 # New-commit-cancel, per branch: a fresh push / reopen / dispatch (and the FIRST full-run label, per
 # the group note below) on a branch cancels the older
@@ -1037,16 +1040,32 @@ jobs:
               if ! printf '%s' "$SHA" | grep -qE '^[0-9a-f]{40}$'; then
                 echo "::error::the install resolved no head of PR $PR; gate status not posted."; exit 1
               fi
-              # A dispatch skips the Fast CI prerequisites job, so it speaks for the PR only once that head's fast CI passed.
-              EVENT_FILE="$(mktemp)"; FAST_OUT="$(mktemp)"
-              if ! { gh api "repos/${{ github.repository }}/pulls/$PR" --jq "{pull_request: (.head.sha = \"$SHA\")}" > "$EVENT_FILE" \
-                     && GITHUB_EVENT_PATH="$EVENT_FILE" GITHUB_OUTPUT="$FAST_OUT" ruby .github/scripts/ephemeral_fast_ci.rb \
-                     && grep -qx 'result=ready' "$FAST_OUT"; }; then
-                echo "::notice::fast CI has not passed on the head of PR $PR (or could not be read); this dispatch's status goes on the dispatched commit."
+              # It must run from the PR's own branch, where an e2e:skip label cancels it as it does the PR's own run,
+              # and that head's fast CI must have passed, since a dispatch skips the Fast CI prerequisites job.
+              PR_JSON="$(mktemp)"; EVENT_FILE="$(mktemp)"; FAST_OUT="$(mktemp)"; WHY=""
+              if ! gh api "repos/${{ github.repository }}/pulls/$PR" > "$PR_JSON"; then
+                WHY="PR $PR could not be read"
+              elif [ "$(jq -r '.head.ref' "$PR_JSON")" != "${{ github.ref_name }}" ]; then
+                WHY="this dispatch did not run from the branch of PR $PR"
+              elif ! { jq "{pull_request: (.head.sha = \"$SHA\")}" "$PR_JSON" > "$EVENT_FILE" \
+                       && GITHUB_EVENT_PATH="$EVENT_FILE" GITHUB_OUTPUT="$FAST_OUT" ruby .github/scripts/ephemeral_fast_ci.rb \
+                       && grep -qx 'result=ready' "$FAST_OUT"; }; then
+                WHY="fast CI has not passed on the head of PR $PR (or could not be read)"
+              fi
+              if [ -n "$WHY" ]; then
+                echo "::notice::$WHY; this dispatch does not speak for the PR."
                 PR=""; SHA=""
               fi
             else
-              echo "::notice::this dispatch did not run the full suite on a same-repo head of PR $PR_INPUT; its status goes on the dispatched commit."
+              echo "::notice::this dispatch did not run the full suite on a same-repo head of PR $PR_INPUT; it does not speak for the PR."
+            fi
+            # Its status goes on the dispatched commit, unless that commit is (or may be) the PR's head, whose gate it must not replace.
+            if [ -z "$PR" ]; then
+              HEAD_NOW="$(gh api "repos/${{ github.repository }}/pulls/$PR_INPUT" --jq '.head.sha')" || HEAD_NOW=""
+              if [ -z "$HEAD_NOW" ] || [ "$HEAD_NOW" = "${{ github.sha }}" ] || [ "${PR_HEAD_SHA_RESOLVED:-}" = "${{ github.sha }}" ]; then
+                echo "::notice::the dispatched commit is, or may be, the head of PR $PR_INPUT; gate status not posted."
+                exit 0
+              fi
             fi
           fi
           [ -z "$SHA" ] && SHA="${{ github.sha }}"

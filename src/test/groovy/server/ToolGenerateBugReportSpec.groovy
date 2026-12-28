@@ -2801,6 +2801,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '[name:wifiPassword, value:correct} horse] after'                | '[name:wifiPassword, value:<redacted>] after'
         '[value:correct} horse, name:wifiPassword] after'                | '[value:<redacted>, name:wifiPassword] after'
         "{'name':'wifiKey','value':ab] cd} after"                        | "{'name':'wifiKey','value':<redacted>} after"
+        '[label:Kitchen } sensor, value:correct} horse, name:wifiPassword]' | '[label:Kitchen } sensor, value:<redacted>, name:wifiPassword]'
+        '[label:Kitchen ] sensor, value:correct} horse, name:wifiPassword]' | '[label:Kitchen ] sensor, value:<redacted>, name:wifiPassword]'
         '{name:pin, value:1234} after [ok]'                              | '{name:pin, value:<redacted>} after [ok]'
         "{'value':correct horse battery, 'name':'wifiPassword'} after"   | "{'value':<redacted>, 'name':'wifiPassword'} after"
         // A value glued to a scheme word does not take the word and leave the token.
