@@ -3489,8 +3489,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         then: "empty config fetch surfaces as isError validation result IAE (matches the direct-call test's IllegalArgumentException)"
         response.result.isError == true
-        mcpDriver.parseInner(response).error.contains("999")
-        mcpDriver.parseInner(response).error.toLowerCase().contains("not found")
+        mcpDriver.parseInner(response).error.contains("Source app 999 could not be read: Empty response")
 
         where:
         useGateways << [true, false]
