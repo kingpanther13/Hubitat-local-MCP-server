@@ -21117,6 +21117,9 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
         (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
         (copyDisabled ? stopLater : "")).toString()
+    def saved = models.get(savedId.toString())
+    String blockHint = saved?.state instanceof Map ? _nmBlockHint(saved.state) : null
+    if (blockHint) out.note = "${out.note} ${blockHint}".toString()
     _rmUnfinishedNoted(out, unfinished)
     _rmReportPasswords(out, snapshot, newId)
     return out
@@ -21482,7 +21485,7 @@ private Map _rmButtonRuleResult(controllerId, Map made, Map restored) {
         out.remove('backup')
         out.remove('ruleId')
         if (out.success == true) return out + [ruleId: made.appId, recreated: true,
-            note: "The Button Rule was deleted; Button Controller ${controllerId} made it again as app ${made.appId}, an exact copy of the backup. Update anything that referenced the old id.".toString()]
+            note: "The Button Rule was deleted; Button Controller ${controllerId} made it again as app ${made.appId}, an exact copy of the backup. Update anything that referenced the old id.${out.note ? ' ' + out.note : ''}".toString()]
         try {
             _rmForceDeleteApp(made.appId as Integer)
             return out + [partial: false, note: "The new rule was removed again, so the hub is as it was before this call."]
@@ -26462,13 +26465,14 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                     } else locals.remove(value.name)
                 }
             }
-            boolean opened = changes.take(index).any {
+            String kind = value.subtype == 'endRep' ? 'repeat' : 'IF'
+            boolean opened = change.part == 'terminator' && changes.take(index).any {
                 def row = it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null
-                it.part in ['terminator', 'order'] || (it.part == 'action' && it.value.type in ['condActs', 'repeatActs']) ||
+                it.part == 'order' || (it.part == 'action' && NM_BLOCK_OPENS.get(it.value.subtype) == kind) ||
                     (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
             }
-            if (change.part == 'terminator' && !opened && before.get(value.subtype == 'endRep' ? 'inRepeat' : 'inIf') != true) {
-                throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${value.subtype == 'endRep' ? 'repeat' : 'IF'} open at the end of the actions".toString())
+            if (change.part == 'terminator' && !opened && before.get(kind == 'repeat' ? 'inRepeat' : 'inIf') != true) {
+                throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${kind} open at the end of the actions".toString())
             }
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {
@@ -26606,7 +26610,8 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         def health = _ndRuleHealth(id)
         Map renderedState = _nrState(id) + (health instanceof Map ? health : [:])
         def structuralIssues = _ndExpressionIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
-        List blockNotices = _nmBlockNotices(renderedState) + (outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] })
+        List warned = outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] }
+        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState) ? warned : [])
         List marked = before != null ? before.rows : (created ? [] : null)
         List added = marked == null ? [] : _ndMarkedNow(id).rows.findAll { row -> !marked.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
         if (added) structuralIssues << "The write adds rows Rule Machine marks broken: ${added.join('; ')}".toString()
@@ -27047,7 +27052,7 @@ private Map _nfButtonMarks() {
     String drawn = buttonLink('@name@', '@text@', '@class@', '@state@', '@title@', '@size@')
     String asked = buttonLinkWithConfirm('@name@', '@text@', '@ask@')
     int name = drawn.indexOf('@name@'), text = drawn.indexOf('@text@')
-    Closure click = { String html -> int call = html.indexOf('(this)'); html.substring(html.lastIndexOf("'", call) + 1, call + 6) }
+    Closure click = { String html -> int call = html.indexOf('(this)'); html.substring(html.lastIndexOf(' ', call) + 1, call + 6) }
     [named: drawn.substring(name + 6, drawn.indexOf('>', name) + 1), end: drawn.substring(drawn.lastIndexOf('<'), drawn.lastIndexOf('@name@')),
      tagEnd: drawn.substring(text - 2, text), click: click(drawn), askClick: click(asked),
      state: _nfMarkBefore(drawn, '@state@'), title: _nfMarkBefore(drawn, '@title@'), ask: _nfMarkBefore(asked, '@ask@'),
@@ -27056,6 +27061,10 @@ private Map _nfButtonMarks() {
 private String _nfMarkBefore(String drawn, String placeholder) {
     String before = drawn.substring(0, drawn.indexOf(placeholder))
     before.substring(before.lastIndexOf(' ') + 1)
+}
+private int _nfMarkAt(String html, String mark) {
+    int at = html.indexOf(mark)
+    at < 0 ? html.indexOf(mark.replace("'", '"')) : at
 }
 private String _nfMarked(String tag, String mark) {
     int at = tag.lastIndexOf(mark)
@@ -27073,9 +27082,10 @@ private void _nfHtml(String html, Map controls, List unsupported) {
         String drawn = html.substring(at + marks.named.length(), next < 0 ? html.length() : next)
         int end = drawn.indexOf("${marks.end}${name}]".toString())
         if (end >= 0) drawn = drawn.substring(0, end)
-        boolean asks = drawn.contains(marks.askClick)
-        if (name && end >= 0 && (asks || drawn.contains(marks.click))) {
-            int tagEnd = drawn.indexOf(marks.tagEnd, drawn.indexOf(asks ? marks.askClick : marks.click))
+        int asked = _nfMarkAt(drawn, marks.askClick), click = asked < 0 ? _nfMarkAt(drawn, marks.click) : asked
+        boolean asks = asked >= 0
+        if (name && end >= 0 && click >= 0) {
+            int tagEnd = drawn.indexOf(marks.tagEnd, click)
             String tag = tagEnd < 0 ? drawn : drawn.substring(0, tagEnd)
             Map control = [name: _nfEntities(name), kind: 'button', title: _nfMarked(tag, marks.label) ?: _nfMarked(tag, marks.title) ?: _nfText(drawn), stateAttribute: _nfMarked(tag, marks.state), disabled: false, submitOnChange: tag.contains('submitOnChange')]
             if (asks) control.confirmation = _nfMarked(tag, marks.ask) ?: 'Are you sure?'
