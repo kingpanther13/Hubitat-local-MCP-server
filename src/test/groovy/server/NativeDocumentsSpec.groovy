@@ -3181,20 +3181,22 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.containsKey('structuralIssues')
     }
 
-    def 'an END-IF with no IF open is refused before the change ahead of it is written: #label'() {
+    def 'a closer with no block of its kind open is refused before the change ahead of it is written: #label'() {
         given:
         nativeState.actionList = ['1', '3']
         nativeState.actions = ['1': [method: 'getLogMsg'], '3': [method: 'getLogMsg']]
         when:
-        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [ahead, [part: 'terminator', value: [subtype: 'endIf']]]])
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [ahead, [part: 'terminator', value: [subtype: closer]]]])
         then:
         !result.success && !result.partial
-        result.error.startsWith('changes[1]') && result.error.contains('does not offer endIf')
+        result.error.startsWith('changes[1]') && result.error.contains("does not offer ${closer}")
         events.empty
         where:
-        label                    | ahead
-        'a log action added'     | logChange()
-        'a log action deleted'   | [part: 'delete', value: [part: 'action', id: '1']]
+        label                       | closer   | ahead
+        'a log action added'        | 'endIf'  | logChange()
+        'a log action deleted'      | 'endIf'  | [part: 'delete', value: [part: 'action', id: '1']]
+        'an IF does not open a repeat' | 'endRep' | [part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]]
+        'a repeat does not open an IF' | 'endIf'  | [part: 'action', value: [type: 'repeatActs', subtype: 'getWhile', fields: [], expression: ['4']]]
     }
 
     def 'an END-IF the page does not offer once the batch runs stops it there: #label'() {
@@ -3239,9 +3241,14 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'only the last delete of a batch speaks for its blocks: #label'() {
         given:
         List answers = warnings.collect()
-        script.metaClass._nmDeleteRow = { Long id, String part, Object row -> [success: true, part: part, id: row.toString()] + (answers.remove(0) ? [warnings: ['*** malformed IF-THEN-ENDIF ***']] : [:]) }
-        nativeState.actionList = ['1', '3']
-        nativeState.actions = ['1': [method: 'getIfThen'], '3': [method: 'getEndIf']]
+        script.metaClass._nmDeleteRow = { Long id, String part, Object row ->
+            boolean warned = answers.remove(0)
+            nativeState.actionList = left
+            nativeState.actions = left.collectEntries { [(it): [method: 'getEndIf']] }
+            [success: true, part: part, id: row.toString()] + (warned ? [warnings: ['*** malformed IF-THEN-ENDIF ***']] : [:])
+        }
+        nativeState.actionList = ['1', '3', '5']
+        nativeState.actions = ['1': [method: 'getIfThen'], '3': [method: 'getEndIf'], '5': [method: 'getEndIf']]
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
             [part: 'delete', value: [part: 'action', id: '1']], [part: 'delete', value: [part: 'action', id: '3']]]])
@@ -3249,9 +3256,10 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.success
         result.structuralIssues == expected
         where:
-        label                        | warnings       | expected
-        'IF first, then its END-IF'  | [true, false]  | null
-        'a row is still left over'   | [false, true]  | ['*** malformed IF-THEN-ENDIF ***']
+        label                        | warnings       | left  | expected
+        'IF first, then its END-IF'  | [true, false]  | []    | null
+        'a row is still left over'   | [false, true]  | ['5'] | ['*** malformed IF-THEN-ENDIF ***']
+        'no row is left over at the end' | [false, true] | [] | null
     }
 
     def 'two edits of the same wait in one batch keep its event count'() {

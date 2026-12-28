@@ -521,6 +521,25 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         return rec
     }
 
+    def "a restore through the App Cloner hints at a row left without its block"() {
+        given:
+        nativeStubs()
+        String export = '{"deviceReplacements":{},"appReplacements":{"100":{"appLabel":"r"}},"appData":{"100":{"state":{"actionList":["1"],"actions":{"1":{"method":"getEndRepeat"}}},"appSettings":[]}}}'
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: export), false)
+
+        then:
+        out.success == true
+        out.restoredVia == "nativeImport"
+        out.note.contains("action 1 (END-REP) has no open repeat")
+    }
+
+    def "a Button Rule made again keeps the hint its replay gave"() {
+        expect:
+        script._rmButtonRuleResult('28', [appId: 43], [success: true, note: 'Hint: action 3']).note.endsWith('Update anything that referenced the old id. Hint: action 3')
+    }
+
     def "a backup with an App Cloner export restores as an exact new app and the old rule is deleted"() {
         given:
         def rec = nativeStubs()

@@ -1070,6 +1070,9 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
         (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
         (copyDisabled ? stopLater : "")).toString()
+    def saved = models.get(savedId.toString())
+    String blockHint = saved?.state instanceof Map ? _nmBlockHint(saved.state) : null
+    if (blockHint) out.note = "${out.note} ${blockHint}".toString()
     _rmUnfinishedNoted(out, unfinished)
     _rmReportPasswords(out, snapshot, newId)
     return out
@@ -1491,7 +1494,7 @@ private Map _rmButtonRuleResult(controllerId, Map made, Map restored) {
         out.remove('backup')
         out.remove('ruleId')
         if (out.success == true) return out + [ruleId: made.appId, recreated: true,
-            note: "The Button Rule was deleted; Button Controller ${controllerId} made it again as app ${made.appId}, an exact copy of the backup. Update anything that referenced the old id.".toString()]
+            note: "The Button Rule was deleted; Button Controller ${controllerId} made it again as app ${made.appId}, an exact copy of the backup. Update anything that referenced the old id.${out.note ? ' ' + out.note : ''}".toString()]
         try {
             _rmForceDeleteApp(made.appId as Integer)
             return out + [partial: false, note: "The new rule was removed again, so the hub is as it was before this call."]

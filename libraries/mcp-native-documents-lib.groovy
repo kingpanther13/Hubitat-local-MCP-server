@@ -509,14 +509,15 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                     } else locals.remove(value.name)
                 }
             }
-            // With no such block open and none the batch could open first, the page cannot offer the closer.
-            boolean opened = changes.take(index).any {
+            // With no block of its kind open and none the batch could open first, the page cannot offer the closer.
+            String kind = value.subtype == 'endRep' ? 'repeat' : 'IF'
+            boolean opened = change.part == 'terminator' && changes.take(index).any {
                 def row = it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null
-                it.part in ['terminator', 'order'] || (it.part == 'action' && it.value.type in ['condActs', 'repeatActs']) ||
+                it.part == 'order' || (it.part == 'action' && NM_BLOCK_OPENS.get(it.value.subtype) == kind) ||
                     (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
             }
-            if (change.part == 'terminator' && !opened && before.get(value.subtype == 'endRep' ? 'inRepeat' : 'inIf') != true) {
-                throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${value.subtype == 'endRep' ? 'repeat' : 'IF'} open at the end of the actions".toString())
+            if (change.part == 'terminator' && !opened && before.get(kind == 'repeat' ? 'inRepeat' : 'inIf') != true) {
+                throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${kind} open at the end of the actions".toString())
             }
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {
@@ -678,7 +679,9 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         def structuralIssues = _ndExpressionIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
         // An open block is saved, as in the rule editor, and reported.
         // Of several deletes the last one speaks for the rule: deleting an IF and then its END-IF warns only in between.
-        List blockNotices = _nmBlockNotices(renderedState) + (outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] })
+        // Rule Machine gives that warning once, so it stands only while a row is still without its block: a later change can mend it.
+        List warned = outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] }
+        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState) ? warned : [])
         // A row marked now but not before the write fails it (broken() can stay false for one); one already marked may stay or be
         // repaired. A restore rebuild (no baseline, not created) is verified against its recovery state instead.
         List marked = before != null ? before.rows : (created ? [] : null)
