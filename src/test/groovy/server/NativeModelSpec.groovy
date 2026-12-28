@@ -2078,6 +2078,22 @@ class NativeModelSpec extends ToolSpecBase {
         !settings.containsKey('state_4')
     }
 
+    def 'an action Rule Machine does not take names its inputs that hold no value: #label'() {
+        given: 'the page draws Done with Action only once the row is complete'
+        nativeRule.doActPage = { -> authorForm([[name: 'logmsg.1', type: 'text', multiple: false], [name: 'quiet.1', type: 'bool', multiple: false]] + done) }
+        nativeRule.appButtonHandler = { String button -> }
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'messageActs', subtype: 'getLogMsg', fields: []])
+        then:
+        !result.success
+        result.error == error
+        !nativeState.actions
+        where:
+        label                       | done                                     | error
+        'Done is not offered'       | []                                       | 'Rule Machine does not offer Done for this row, so it is incomplete; without a value: logmsg.1'
+        'Done is offered and fails' | [[name: 'actionDone', type: 'button']]   | 'Native action compilation or input verification failed'
+    }
+
     def 'invalid or unrevealed action input stops before actionDone with explicit native field error'() {
         given:
         List buttons = []

@@ -8801,7 +8801,9 @@ def updated() {}
             self._rm_assert_stored(values, condition, {"rDev": [switch], "rCustomAttr": "switch", "state": "on"}, sep="_")
             page = self._rm_page(app_id)
             assert "fired" in page and "Broken Condition" not in page, page[:600]
-            # Repeat While takes the same expression tokens, on create and on edit.
+            # Repeat While takes the same expression tokens, on create and on edit. Without its time Rule Machine offers no Done.
+            untimed = self._rm_refuse(app_id, [native_change("action", type="repeatActs", subtype="getWhile", expression=[condition], fields=[])])
+            assert "does not offer Done" in untimed and "repeatSecond." in untimed, untimed
             looped = self._rm_update(app_id, [native_change("action", type="repeatActs", subtype="getWhile", expression=[condition],
                                                             fields=[native_field("repeatSecond.#", "decimal", 10)]),
                                               native_log("looping"), native_change("terminator", subtype="endRep")])["document"]
