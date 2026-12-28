@@ -584,13 +584,16 @@ private List _appClonerParentTypes(Map replacements) {
 private void _requireUnprotectedImport(hintParentId, List parentTypes) {
     String operation = "clone or import a child app under"
     _requireUnprotectedAppMutation(hintParentId, operation)
-    def landing = { wrapped ->
-        parentTypes ? _protectedAppIds().find { id ->
+    ({ wrapped ->
+        (parentTypes ? _protectedAppIds() : []).each { id ->
             def type = getAppByAppId(id.toLong())?.appType
-            parentTypes.any { it[0] == type?.namespace?.toString() && it[1] == type?.name?.toString() }
-        } : null
-    }.call(null)
-    _requireUnprotectedAppMutation(landing, operation)
+            if (!parentTypes.any { it[0] == type?.namespace?.toString() && it[1] == type?.name?.toString() }) return
+            try { _requireUnprotectedAppMutation(id, operation) }
+            catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("The export's parent type is '${type.name}', so the hub would put the import under its own ${type.name} app. Nothing was created. ${e.message}".toString())
+            }
+        }
+    }).call(null)
 }
 
 def toolImportNativeApp(args) {
@@ -962,6 +965,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     def imp
     try {
         imp = toolImportNativeApp([jsonContent: snapshot.nativeExport, parentHintAppId: hint, stageDisabled: true, confirm: true])
+    } catch (IllegalArgumentException refused) {
+        throw refused  // before anything was sent
     } catch (Exception impExc) {
         mcpLog("error", "rm-native", "Restore of app ${savedId}: the App Cloner import threw (${impExc.message})")
         imp = [success: false, clonerAppId: -1, error: impExc.message ?: impExc.toString()]
@@ -1918,7 +1923,7 @@ def _getAllToolDefinitions_partAppCloner() {
         ],
         [
             name: "hub_import_native_app",
-            description: """Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner.[[FLAT_TRIM]] Pair with hub_export_native_app for round-trip edits or backup/restore workflows.[[/FLAT_TRIM]] Pass jsonContent (the exported JSON string) OR fromFile (a File Manager filename written by hub_export_native_app). Pass parentHintAppId — any existing rule id under the parent you expect[[FLAT_TRIM]] (e.g. another RM rule for an RM import); the cloner opens on it, and the hub places the copy by its app type[[/FLAT_TRIM]]. Requires the Write master + confirm=true (+ a recent backup).""",
+            description: """Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner.[[FLAT_TRIM]] Pair with hub_export_native_app for round-trip edits or backup/restore workflows.[[/FLAT_TRIM]] Pass jsonContent (the exported JSON string) OR fromFile (a File Manager filename written by hub_export_native_app). Pass parentHintAppId — any existing rule id under the parent you expect[[FLAT_TRIM]] (e.g. another RM rule for an RM import); the cloner opens on it, and the hub places the copy by its app type[[/FLAT_TRIM]]. Refused when the hub's own app of the export's parent type is on Protected apps. Requires the Write master + confirm=true (+ a recent backup).""",
             inputSchema: [
                 type: "object",
                 properties: [

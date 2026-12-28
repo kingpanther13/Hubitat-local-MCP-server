@@ -210,8 +210,9 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/100') {
             '{"app":{"id":100,"parentAppId":10,"label":"Hint"},"settings":{},"configPage":{"sections":[]}}'
         }
-        def args = [parentHintAppId: 100, confirm: true, jsonContent: JsonOutput.toJson([appReplacements: ['7': [
-            appLabel: 'Copy', parentAppInstalledAppId: '999', parentAppTypeNamespace: 'hubitat', parentAppTypeName: exportedType]]])]
+        def args = [parentHintAppId: 100, confirm: true, jsonContent: JsonOutput.toJson([appReplacements: exported.collectEntries { id, parent ->
+            [(id): [appLabel: 'Copy', parentAppInstalledAppId: parent[0], parentAppTypeNamespace: parent[1], parentAppTypeName: parent[2]]]
+        }])]
 
         when:
         def refusal = null
@@ -222,13 +223,17 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
 
         then: 'an import that goes ahead opens the App Cloner, which this hub does not answer'
         (refusal?.contains('App 42 is protected') ?: false) == refused
+        (refusal?.contains("under its own ${protectedType} app. Nothing was created.") ?: false) == refused
         writes == (refused ? [] : ['/installedapp/sysAppApi/appCloner/app/100'])
 
-        where:
-        [outcome, protectedType, exportedType, refused, resumable] << [
-            ['is refused under a protected parent of the exported type', 'Button Controllers', 'Button Controllers', true],
-            ['is refused when the export escapes that type name', 'Hubitat® Dashboard', 'Hubitat\\u00ae Dashboard', true],
-            ['goes ahead while an app of another type is protected', 'Rule Machine', 'Button Controllers', false]
+        where: 'exported: each app id with its parent\'s id, namespace and type'
+        [outcome, protectedType, exported, refused, resumable] << [
+            ['is refused under a protected parent of the exported type', 'Button Controllers', ['7': ['999', 'hubitat', 'Button Controllers']], true],
+            ['is refused when the export escapes that type name', 'Hubitat® Dashboard', ['7': ['999', 'hubitat', 'Hubitat\\u00ae Dashboard']], true],
+            ['goes ahead while an app of another type is protected', 'Rule Machine', ['7': ['999', 'hubitat', 'Button Controllers']], false],
+            ['goes ahead when the protected type is a parent the export brings along', 'Button Controller-5.1',
+             ['7': ['999', 'hubitat', 'Button Controllers'], '8': ['7', 'hubitat', 'Button Controller-5.1']], false],
+            ['goes ahead when the protected type has the name in another namespace', 'Porch Parent', ['7': ['999', 'mine', 'Porch Parent']], false]
         ].collectMany { row -> [false, true].collect { row + [it] } }
     }
 

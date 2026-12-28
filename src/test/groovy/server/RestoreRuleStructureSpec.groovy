@@ -1434,6 +1434,31 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         uncertain << [[importedAppIds: [901, 902]], [outcomeUnknown: true]]
     }
 
+    @spock.lang.Unroll
+    def "an import refused before anything was sent is that refusal, and nothing is deleted (rule still there: #exists)"() {
+        given:
+        def rec = nativeStubs()
+        script.metaClass.toolImportNativeApp = { Map a -> throw new IllegalArgumentException("App 10 is protected") }
+        if (!exists) {
+            hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+            hubGet.register('/hub2/appsList') { params -> '{"apps":[]}' }
+            atomicStateMap.parentAppIds = [rule_machine: 21]
+            hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"settings":{},"childApps":[{"id":50}]}' }
+        }
+
+        when:
+        script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+
+        then:
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message == "App 10 is protected"
+        rec.deletes.isEmpty()
+        rec.replays.isEmpty()
+
+        where:
+        exists << [true, false]
+    }
+
     def "an import that throws is treated as possibly having created a copy"() {
         given:
         def rec = nativeStubs()

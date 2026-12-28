@@ -8189,7 +8189,13 @@ def updated() {}
                 "parentHintAppId": source, "jsonContent": exported["jsonContent"].replace("Rule-5.1", "Rule-9.9"), "confirm": True})
             assert "Rule-9.9" in str(rejected.get("error")) and not rejected.get("importedAppIds") \
                 and not rejected.get("outcomeUnknown"), rejected
-            assert states() == before, "a rejected import changed the rules"
+            # The hub places an import under its app of the parent type the export names. This server is on
+            # Protected apps by default, so the export imported above is refused once it names the server.
+            document = json.loads(exported["jsonContent"])
+            document["appReplacements"][str(source)].update(parentAppTypeName="MCP Rule Server", parentAppTypeNamespace="mcp")
+            self._expect_tool_refusal("hub_import_native_app", {
+                "parentHintAppId": source, "jsonContent": json.dumps(document), "confirm": True}, f"App {self.client.app_id} is protected")
+            assert states() == before, "a rejected or refused import changed the rules"
             if ephemeral_lane():
                 # The hub answers an upload under such a name as done and keeps no file.
                 self._expect_tool_refusal("hub_export_native_app", {"appId": source, "saveAs": f"{PREFIX}stage export.json"},
