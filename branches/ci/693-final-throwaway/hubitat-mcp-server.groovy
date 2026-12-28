@@ -25889,7 +25889,7 @@ String _nmBlockHint(Map nativeState) {
         if (!open || open.last() != row[1]) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
         if (method.startsWith('getEnd') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
     }
-    stray ? "Hint from this server (Rule Machine does not mark such rows): ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
+    stray ? "Hint: ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
 }
 private String _nmFailureLogged(Long ruleId, String what, Exception failure, Map saved, List sent) {
     Map before = saved.collectEntries { name, row -> [(name): row.value] }
