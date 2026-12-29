@@ -13962,7 +13962,8 @@ def updated() {}
         # Coverage by portion:
         #   1 create WITH icon -> list read-back asserts name+icon round-trip + modeManager block shape
         #   2 rename (by name) WITH a new icon -> read-back asserts new name landed, old gone, icon changed
-        #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate)
+        #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate); the rename sends no
+        #     icon and must keep the saved one
         #   4 currentMode/currentModeId read-back reflects the activate; restore the original mode by numeric id
         #   5 selects no manager and reads it back, then set_mode_manager applies manager + conditions in ONE call
         #   6 delete WITH confirm -> asserts success + deletedModeId + the mode is gone; the conditions the hub
@@ -14015,11 +14016,11 @@ def updated() {}
             assert isinstance(mm, dict), f"hub_list_modes missing the modeManager block: {sorted(listed.keys())}"
             assert mm.get("selected") in settable_managers, f"modeManager.selected not a valid manager: {mm}"
             # easyConditions is a best-effort sub-read: a miss of the separate /modes/easyModeManager/json
-            # GET sets easyConditionsUnavailable instead, so don't fail the lifecycle on a transient miss.
+            # GET sets easyConditionsUnavailable to the reason instead, so don't fail the lifecycle on a transient miss.
             if "easyConditions" in mm:
                 assert isinstance(mm["easyConditions"], dict), f"easyConditions not an object: {mm}"
             else:
-                assert mm.get("easyConditionsUnavailable"), f"easyConditions missing without the flag: {mm}"
+                assert mm.get("easyConditionsUnavailable"), f"easyConditions missing without a reason: {mm}"
 
             # PORTION 2 -- rename (by name) WITH a new icon, read back the new name + icon
             print("    [MODE PORTION 2] rename (by name) + icon read-back")

@@ -8325,7 +8325,8 @@ private String _hubErrorMessage(Exception e) {
             String text = _readRespText(resp)
             def parsed = null
             try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
-            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : text
+            // An HTML error page says only that something went wrong, so the status line in e.message tells more.
+            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : (text?.trim()?.startsWith('<') ? null : text)
         }
     } catch (Exception ignored) { }
     return (message ?: e.message ?: e.class.simpleName).toString().take(200)
