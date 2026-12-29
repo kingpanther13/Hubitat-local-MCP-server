@@ -76,7 +76,7 @@ jobs:
     env:
       HOST: ${{ secrets.EPHEMERAL_HUB_KEY != '' }}
     permissions:
-      contents: write   # the request ref, refs/ci-runner/*
+      contents: write   # the request and tunnel refs, refs/ci-runner*
       actions: read
     steps:
       - uses: actions/checkout@v7
@@ -110,13 +110,15 @@ jobs:
         continue-on-error: true
         env:
           EPHEMERAL_HUB_KEY: ${{ secrets.EPHEMERAL_HUB_KEY }}
+          EPHEMERAL_HUB_TUNNELS: ${{ secrets.EPHEMERAL_HUB_TUNNELS }}
           GH_TOKEN: ${{ github.token }}
           PUBLIC_SHA: ${{ github.sha }}
           PUBLIC_REPO: ${{ github.repository }}
           CONSUMER: ${{ github.run_id }}/${{ github.run_attempt }}
-        run: >-
-          python3 .github/scripts/ephemeral_hub_mailbox.py open --mailbox "$RUNNER_TEMP/mailbox"
-          --revision "$PUBLIC_SHA" --source-repository "$PUBLIC_REPO" --consumer "$CONSUMER"
+        run: |
+          bash .github/scripts/request_ephemeral_hub.sh hide
+          python3 .github/scripts/ephemeral_hub_mailbox.py open --mailbox "$RUNNER_TEMP/mailbox" \
+            --revision "$PUBLIC_SHA" --source-repository "$PUBLIC_REPO" --consumer "$CONSUMER"
       - name: Wait for the results
         id: results
         if: steps.ask.outcome == 'success'
