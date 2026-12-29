@@ -355,7 +355,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_metrics` | Retrieve hub metrics (memory, temperature, database size, CPU load, optional database table row counts) with CSV trend history (read-only by default; does not record a new snapshot) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) |
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. |
 | `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default) |
 
 Monitoring tools are gated by the Read master (ON by default). The network config read is available through `hub_get_info` (`includeNetwork=true`); the automatic-backup schedule is included in `hub_list_backups` (hub scopes).
@@ -487,7 +487,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | `hub_reboot` | Reboot the hub (1-3 min downtime) |
 | `hub_shutdown` | Power OFF the hub (requires physical restart) |
 | `hub_delete_device` | Permanently delete a device (**no undo**); `review` shows what the delete affects, a device apps use needs `acknowledgeAppsUsing`, and one a protected app uses or owns is refused. This server's own virtual devices are deleted with `hub_manage_virtual_device` |
-| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe + firmware (zwave/zigbee/matter), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
+| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe (zwave/zigbee/matter/thread) + firmware (zwave/zigbee), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
 
 All operations are disruptive. These tools are gated by the Write master (ON by default) and enforce a **three-layer safety gate**: Write master enabled + hub backup within 24 hours + explicit `confirm=true`.
 
@@ -549,23 +549,23 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) (also in `hub_read_diagnostics`) |
 | `hub_call_gc` | Force a Java garbage collection; `freeJavaKB` in `hub_get_memory_history` shows the effect (Write master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) (also in `hub_read_diagnostics`) |
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
 | `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default; also in `hub_read_diagnostics`) |
 | `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. Legacy engine, hidden by default. |
 
 </details>
 
 <details>
-<summary><b>hub_manage_radio</b> (6) — Z-Wave, Zigbee, and Matter radio administration</summary>
+<summary><b>hub_manage_radio</b> (6) — Z-Wave, Zigbee, Matter, and Thread radio administration</summary>
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
 | `hub_set_zwave` | Configure Z-Wave radio settings |
-| `hub_call_zwave` | Z-Wave radio operations including network repair (5-30 min) via `action` |
+| `hub_call_zwave` | Z-Wave radio operations including network repair, SmartStart add/edit/delete and radio reboot via `action` |
 | `hub_set_zigbee` | Configure Zigbee radio settings |
-| `hub_call_zigbee` | Zigbee radio operations via `action` |
-| `hub_call_matter` | Matter radio operations via `action` |
+| `hub_call_zigbee` | Zigbee radio reboot, network rebuild, trust center key clear (needs `confirm`), or device pairing start/status/stop via `action` |
+| `hub_call_matter` | Matter radio operations via `action`, including reinstall and unpair (both need `confirm`), and the Thread radio's `thread_` actions: enable/disable, channel, network create/join/leave, log snapshot, border router discovery |
 
 Non-destructive radio operations. Destructive radio ops (reset/wipe, firmware update) — along with network disconnects and cloud-controller disable — live in `hub_manage_destructive_ops` as `hub_call_destructive_ops`. Read tools are gated by the Read master; writes by the Write master (both ON by default).
 
@@ -1037,6 +1037,8 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.6** - feat: Thread radio tool and the remaining radio actions; Zigbee channel scan completes over the cloud. PRs: [#629](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/629)
+- **v6.2.5** - chore: approve a review whose only findings are nitpicks; ci: ask the hub host over a fixed route; ci: check for a hub write in flight with the fast app list; fix: read app page buttons and page rules from the hub instead of hand-written patterns. PRs: [#694](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/694), [#697](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/697), [#698](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/698), [#696](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/696)
 - **v6.2.4** - fix: faster MCP settings updates and native app backups; e2e suite trimmed to one live case per mechanism. PRs: [#692](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/692)
 - **v6.2.3** - feat: safer device delete, hub-sourced virtual types, MQTT device import and a device tag filter. PRs: [#681](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/681)
 - **v6.2.2** - feat: logs and metrics tools: hub_get_logs minLevel/summary/fresh, hub_get_metrics CPU and table rows, hub_delete_logs past logs, owner jobs and device stats. PRs: [#651](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/651)

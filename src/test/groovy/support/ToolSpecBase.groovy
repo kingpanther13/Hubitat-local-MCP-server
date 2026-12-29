@@ -12,8 +12,19 @@ abstract class ToolSpecBase extends HarnessSpec {
 
     /** The hub's toDateTime: a full date and time with or without milliseconds, or a bare date read as midnight (seen live); it throws on anything else. */
     protected static Date hubToDateTime(String value) {
-        value ==~ /\d{4}-\d{2}-\d{2}/ ? Date.parse('yyyy-MM-dd', value) :
-            Date.parse(value.contains('.') ? "yyyy-MM-dd'T'HH:mm:ss.SSSZ" : "yyyy-MM-dd'T'HH:mm:ssZ", value)
+        if (value ==~ /\d{4}-\d{2}-\d{2}/) return Date.parse('yyyy-MM-dd', value)
+        // Milliseconds are optional, and the offset is Z, +0000 or +00:00 (live).
+        String text = value.replaceAll(/Z$/, '+0000').replaceAll(/([+-]\d{2}):(\d{2})$/, '$1$2')
+        Date.parse(text.contains('.') ? "yyyy-MM-dd'T'HH:mm:ss.SSSZ" : "yyyy-MM-dd'T'HH:mm:ssZ", text)
+    }
+
+    /** Everything a form or page reply lists to press, buttons and controls alike, with the name, value and state its controlId holds. */
+    protected static List<Map> allControls(Map reply) {
+        List rows = (reply.buttons ?: [:]).collectMany { title, ids -> ids.collect { [controlId: it, title: title] } } + (reply.controls ?: [])
+        rows.collect { Map row ->
+            List parts = row.controlId.split(/\|/, -1).collect { URLDecoder.decode(it, 'UTF-8') }
+            [name: parts[0], value: parts[1], stateAttribute: parts[2] ?: null, kind: 'button'] + row
+        }
     }
 
     /** The hub's timeToday: today at the clock of an HH:mm or a full date and time; it throws on anything else. */

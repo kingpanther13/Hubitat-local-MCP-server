@@ -181,9 +181,8 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'navigation runs the page form checks on posted and stored values; a plain submit does not'() {
         given:
-        model.settings.mail = 'not-an-email'
+        model.settings.count = 11
         model.configPage.sections[0].input += [
-            [element: 'input', name: 'mail', type: 'email'],
             [element: 'input', name: 'zip', type: 'text', pattern: '[0-9]{5}'],
             [element: 'input', name: 'pick', type: 'menu', required: true, options: [['x': 'Ex']]],
             [element: 'input', name: 'import', type: 'file-text', required: true]
@@ -197,19 +196,19 @@ class NativeFormsSpec extends ToolSpecBase {
         saved.success
         calls*.path == ['/installedapp/update/json']
 
-        when: 'Done is refused for the posted pattern miss and the stored email; hidden menu and file-text inputs are not checked'
+        when: 'Done is refused for the posted pattern miss and the stored number out of range; hidden menu and file-text inputs are not checked'
         assert open().success
         calls.clear()
         def done = submit([zip: 'abc'], '_action_update|Done|')
         then:
         !done.success
         done.error.contains("zip: 'abc' does not match the required format")
-        done.error.contains("mail: 'not-an-email' is not a valid email address")
+        done.error.contains("count: 11 is above the maximum 10")
         !done.error.contains('pick') && !done.error.contains('import')
         calls.empty
 
         when: 'valid values navigate'
-        model.settings.mail = 'a@example.com'
+        model.settings.count = 10
         assert open().success
         calls.clear()
         def fixed = submit([zip: '12345'], '_action_update|Done|')
@@ -225,7 +224,7 @@ class NativeFormsSpec extends ToolSpecBase {
         model.settings.alarmCodeMail = 'stored-secret'
         model.settings.notes = 'abc'
         model.configPage.sections[0].input += [
-            [element: 'input', name: 'alarmCodeMail', type: 'email'],
+            [element: 'input', name: 'alarmCodeMail', type: 'text', pattern: '[0-9]+'],
             [element: 'input', name: 'notes', type: 'textarea', pattern: '[0-9]+']
         ]
         assert open().success
@@ -238,7 +237,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !done.success
         done.error.contains('count: 11 is above the maximum 10')
-        done.error.contains('alarmCodeMail: \'***redacted (password)***\' is not a valid email address')
+        done.error.contains('alarmCodeMail: \'***redacted (password)***\' does not match the required format')
         !done.error.contains('stored-secret') && !done.error.contains('notes')
         !cached.contains('stored-secret') && !cached.contains('"abc"')
         calls.empty
@@ -283,7 +282,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.partial
         !calls.any { it.path == '/installedapp/update/json' || it.path == '/installedapp/btn' }
         where:
-        fields << [[selection: ['invalid']], [selection: 'a'], [sensor: ['7']], [enabled: 'true'], [count: 11], [count: 'not numeric'], [unknown: 'value'], [devices: ['8']]]
+        fields << [[selection: ['invalid']], [selection: 'a'], [sensor: ['7']], [enabled: 'true'], [count: 'not numeric'], [unknown: 'value'], [devices: ['8']]]
     }
 
     // Live (C-7): Rule Machine's action editor draws Cancel and Done as two buttons both named actionDone.
@@ -293,13 +292,13 @@ class NativeFormsSpec extends ToolSpecBase {
         2.times { model.configPage.sections[0].input << [element: 'input', name: 'toggle', type: 'button', title: 'On / Off'] }
         when:
         def opened = open()
-        def control = opened.controls.findAll { it.name == 'actionDone' }
+        def control = allControls(opened).findAll { it.name == 'actionDone' }
         calls.clear()
         def pressed = submit([:], control[0].controlId)
         then:
         opened.success
         control*.title == ['Cancel editing Action / Done editing Action']
-        opened.controls.findAll { it.name == 'toggle' }*.title == ['On / Off']
+        allControls(opened).findAll { it.name == 'toggle' }*.title == ['On / Off']
         pressed.success
         calls.count { it.path == '/installedapp/btn' } == 1
     }
@@ -356,8 +355,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit([:], 'actionDone||')
         then:
         opened.success
-        opened.controls.findAll { it.name == 'actionDone' }*.title == ['Cancel editing Action / Done editing Action']
-        opened.controls.findAll { it.name == 'toggleIt' }*.title == ['On / Off']
+        allControls(opened).findAll { it.name == 'actionDone' }*.title == ['Cancel editing Action / Done editing Action']
+        allControls(opened).findAll { it.name == 'toggleIt' }*.title == ['On / Off']
         result.success
         calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit']
         calls[0].body == [id: '42', name: 'actionDone', 'settings[actionDone]': 'clicked', 'actionDone.type': 'button']
@@ -382,7 +381,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit([:], 'choose42||choice')
         then:
         opened.success
-        opened.controls.find { it.name == 'choose42' }.title == 'Choose & continue'
+        allControls(opened).find { it.name == 'choose42' }.title == 'Choose & continue'
         result.success
         calls[-2].path == '/installedapp/btn'
         calls[-2].body.name == 'choose42'
@@ -393,7 +392,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'href uses returned native name encoded params and current breadcrumbs'() {
         given:
         def opened = open()
-        def href = opened.controls.find { it.kind == 'href' }
+        def href = allControls(opened).find { it.kind == 'href' }
         calls.clear()
         when:
         def result = submit([count: 2], href.controlId)
@@ -412,7 +411,7 @@ class NativeFormsSpec extends ToolSpecBase {
             "<div><input type='hidden' name='Counter.type' value='button'></div><div><a href='#' class='submitOnChange' onclick='buttonClick(this); return false;' data-stateAttribute='deleteGV' title='Delete Counter'><i>delete</i></a><input type='hidden' name='settings[Counter]' value=''></div>"]
         when:
         def opened = open()
-        def controls = opened.controls.findAll { it.name == 'Counter' }
+        def controls = allControls(opened).findAll { it.name == 'Counter' }
         def result = submit([:], controls.find { it.title == 'Edit Counter' }.controlId)
         then:
         opened.success
@@ -446,8 +445,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit([:], 'custom')
         then:
         opened.success
-        opened.unsupported.any { it.contains('browser') }
-        opened.unsupported.contains('Custom browser script')
+        opened.unsupported.contains([label: 'External', reason: 'This link opens in a browser.'])
+        opened.unsupported*.reason.contains('The page has a script that only runs in a browser.')
         opened.fields.find { it.name == 'export' }.supported == false
         !result.success
         !result.partial
@@ -486,60 +485,20 @@ class NativeFormsSpec extends ToolSpecBase {
         calls*.path == ['/installedapp/configure/json/42', '/installedapp/update/json']
     }
 
-    def 'existing native child link exposes a guarded handoff without target rendering'() {
-        given:
-        model.configPage.sections[0].input << [element: 'paragraph', description:
-            "<table><tr><td><a href='/installedapp/configure/43/selectActions?resetScroll=true'><span style='color:purple'>On: Switch</span></a></td></tr></table>"]
-        def opened = open()
-        def link = opened.controls.find { it.kind == 'local_app' }
-        calls.clear()
-        script.metaClass.getAppByAppId = { Long id ->
-            [id: id, parentAppId: id == 43L ? 42 : null, appType: [namespace: 'hubitat'], disabled: false]
-        }
-        when:
-        def result = submit([:], link.controlId)
-        then:
-        link.title == 'On: Switch'
-        !opened.unsupported.contains('HTML navigation link')
-        result.success
-        result.closed
-        result.navigatedAppId == 43L
-        result.navigatedPage == 'selectActions'
-        calls.isEmpty()
-    }
-
-    def 'a closed form reply that would pass the response limit is fitted and keeps its navigation'() {
-        given:
-        model.configPage.sections[0].input << [element: 'paragraph', description:
-            "<a href='/installedapp/configure/43/selectActions?resetScroll=true'>Child</a>"]
-        def opened = open()
-        script.metaClass.getAppByAppId = { Long id ->
-            [id: id, parentAppId: id == 43L ? 42 : null, appType: [namespace: 'hubitat'], disabled: false]
-        }
-        script.metaClass._toolResultEnvelopeBytes = { Map r -> r.containsKey('responseLimitNote') ? 100 : 200000 }
-        when:
-        def result = submit([:], opened.controls.find { it.kind == 'local_app' }.controlId)
-        then:
-        result.success && result.closed
-        result.navigatedAppId == 43L && result.navigatedPage == 'selectActions'
-        result.completed.size() == 1
-        result.containsKey('responseLimitNote')
-    }
-
     def 'a closed reply that fits comes back as is, and one over the limit keeps its label and navigation keys with the defaults as counts'() {
         given:
-        Map small = [success: true, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true, navigatedAppId: 43, navigatedPage: 'next']
+        Map small = [success: true, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true]
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         Map large = [success: false, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true, createdAppId: 77,
-            navigatedAppId: 43, navigatedPage: 'next', labelRestored: true, note: 'label put back', fieldsNotLanded: ['label'], error: 'label lost',
+            labelRestored: true, note: 'label put back', fieldsNotLanded: ['label'], error: 'label lost',
             defaultsNotPosted: rejected]
         when:
         def fitted = script._nfFitPageless(large, 'appId')
         then:
         script._nfFitPageless(small, 'appId').is(small)
         fitted.defaultsNotPostedCount == 400 && !fitted.containsKey('defaultsNotPosted') && !fitted.containsKey('responseLimitNote')
-        fitted.subMap(['createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'note', 'fieldsNotLanded', 'error']) ==
-            [createdAppId: 77, navigatedAppId: 43, navigatedPage: 'next', labelRestored: true, note: 'label put back', fieldsNotLanded: ['label'], error: 'label lost']
+        fitted.subMap(['createdAppId', 'labelRestored', 'note', 'fieldsNotLanded', 'error']) ==
+            [createdAppId: 77, labelRestored: true, note: 'label put back', fieldsNotLanded: ['label'], error: 'label lost']
     }
 
     def 'the last-resort reply keeps the label result and the defaults counts'() {
@@ -632,7 +591,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def unnamed = script._nfFitReply(reply + [page: [name: 'p' * 201], backup: [backupKey: 'k' * 201, detail: 'B' * 150000]], 'appId')
         then:
         named.page == [name: 'edit'] && named.backup == [backupKey: 'k']
-        named.responseLimitNote.contains('the kind of each step that ran, the page name, navigated page and backup key when short')
+        named.responseLimitNote.contains('the kind of each step that ran, the page name and backup key when short')
         !unnamed.containsKey('page') && !unnamed.containsKey('backup')
         unnamed.completed == [[kind: 'open', retained: false]]
     }
@@ -663,7 +622,7 @@ class NativeFormsSpec extends ToolSpecBase {
             fields: [], messages: [], unsupported: [],
             controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400, kind: 'button', submitOnChange: true] }], 'appId', [])
         then:
-        reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 }
+        reply.controls.size() == 300 && allControls(reply).every { it.title.length() == 63 }
         reply.responseLimitNote.startsWith('This page is kept for the next call.')
         !reply.containsKey('oversizedNote') && !reply.responseLimitNote.contains('in one call')
     }
@@ -673,7 +632,7 @@ class NativeFormsSpec extends ToolSpecBase {
         settingsMap.redactAccessTokens = true
         Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit'], fields: [], unsupported: [], oversizedNote: 'N',
-            messages: ['access_token=x ' * 2000], controls: (0..<300).collect { [controlId: "c${it}||".toString(), title: 'T' * 60] }]
+            messages: ['access_token=x ' * 2000], controls: (0..<300).collect { [controlId: "c${it}||".toString(), title: 'T' * 60, kind: 'href'] }]
         expect:
         script._toolResultEnvelopeBytes(result) < script._responseSizeLimitBytes() - 2048
         when:
@@ -681,91 +640,6 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         reply.messages.size() == 1 && reply.messages[0].contains('characters cut to fit the response limit')
         script._toolResultEnvelopeBytes(script._redactAccessTokens(reply)) <= script._responseSizeLimitBytes() - 2048
-    }
-
-    def 'local app handoff refuses accompanying fields without discarding them'() {
-        given:
-        model.configPage.sections[0].input << [element: 'paragraph', description:
-            "<a href='/installedapp/configure/43/selectActions?resetScroll=true'>Child</a>"]
-        def opened = open()
-        calls.clear()
-        when:
-        def result = submit([count: 3], opened.controls.find { it.kind == 'local_app' }.controlId)
-        then:
-        !result.success
-        !result.partial
-        calls.isEmpty()
-    }
-
-    def 'native script handoff stops remaining source steps and retains verified target'() {
-        given:
-        model.configPage.sections[0].input << [element: 'paragraph', description:
-            "<script>{window.open('/installedapp/configure/42/selectActions?resetScroll=true', '_self')}</script>"]
-        when:
-        def result = script.toolCallAppForm([appId: 42, confirm: true,
-            steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 3]]]])
-        then:
-        !result.success
-        result.partial
-        result.closed
-        result.navigatedAppId == 42L
-        result.completed.size() == 1
-        result.remainingSteps == 1
-        calls*.path == ['/installedapp/configure/json/42']
-    }
-
-    @Unroll
-    def 'native local navigation hands off only a verified same app or child: #target'() {
-        given:
-        assert open().success
-        calls.clear()
-        model.configPage.sections[0].input << [element: 'paragraph', description:
-            "<script>{window.open('/installedapp/configure/${target}/selectActions?resetScroll=true', '_self')}</script>"]
-        // A user app's own child is as valid a target as a built-in one.
-        script.metaClass.getAppByAppId = { Long id ->
-            [id: id, parentAppId: id == 43L ? 42 : null, appType: [namespace: id == 43L ? 'user' : 'hubitat'], disabled: false]
-        }
-        when:
-        def result = submit([:], 'apply||clicked')
-        def retry = submit([:], 'apply||clicked')
-        then:
-        result.success
-        result.closed
-        result.appId == 42L
-        result.navigatedAppId == target
-        result.navigatedPage == 'selectActions'
-        !result.containsKey('createdAppId')
-        !retry.success
-        calls*.path == ['/installedapp/btn', '/installedapp/update/json']
-        where:
-        target << [42L, 43L]
-    }
-
-    @Unroll
-    def 'native navigation refuses invalid or protected target before reading it: #reason'() {
-        given:
-        assert open().success
-        calls.clear()
-        model.configPage.sections[0].input << [element: 'paragraph', description:
-            "<script>{window.open('/installedapp/configure/43/selectActions?resetScroll=true', '_self')}</script>"]
-        script.metaClass.getAppByAppId = { Long id ->
-            id == 42L ? [id: id, appType: [namespace: 'hubitat'], disabled: false] : target
-        }
-        if (reason == 'protected') atomicStateMap.protectedAppsPolicy = [ids: ['43']]
-        when:
-        def result = submit([:], 'apply||clicked')
-        then:
-        !result.success
-        result.partial
-        result.reopenRequired
-        !result.containsKey('navigatedAppId')
-        calls*.path == ['/installedapp/btn', '/installedapp/update/json']
-        where:
-        reason      | target
-        'unrelated' | [id: 43, parentAppId: 99, appType: [namespace: 'hubitat']]
-        'disabled'  | [id: 43, parentAppId: 42, appType: [namespace: 'hubitat'], disabled: true]
-        'missing'   | null
-        'protected' | [id: 43, parentAppId: 42, appType: [namespace: 'hubitat']]
     }
 
     @Unroll
@@ -777,8 +651,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         !result.closed
-        !result.containsKey('navigatedAppId')
-        result.unsupported.contains('Custom browser script')
+        result.unsupported*.reason.contains('The page has a script that only runs in a browser.')
         calls*.path == ['/installedapp/configure/json/42']
         where:
         html << [
@@ -808,7 +681,7 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'app', name: 'children', namespace: 'hubitat',
                                                appName: 'Example Child', appId: 42, title: 'Create child']
         def opened = open()
-        def control = opened.controls.find { it.kind == 'create_child' }
+        def control = allControls(opened).find { it.kind == 'create_child' }
         calls.clear()
         script.metaClass.hubInternalGetRaw = { String path ->
             calls << [path: path]
@@ -832,7 +705,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         model.configPage.sections[0].input << [element: 'app', name: 'children', namespace: 'hubitat',
                                                appName: 'Example Child', appId: 42, title: 'Create child']
-        def control = open().controls.find { it.kind == 'create_child' }
+        def control = allControls(open()).find { it.kind == 'create_child' }
         calls.clear()
         script.metaClass.hubInternalGetRaw = { String path ->
             calls << [path: path]
@@ -858,7 +731,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def opened = open()
         calls.clear()
         when:
-        def result = submit([count: 1], opened.controls.find { it.kind == 'create_child' }.controlId)
+        def result = submit([count: 1], allControls(opened).find { it.kind == 'create_child' }.controlId)
         then:
         !result.success
         !result.partial
@@ -948,8 +821,8 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.clear()
         def done = submit([:], '_action_previous|Done|')
         then:
-        !plain.controls*.controlId.contains('_action_previous|Done|')
-        opened.controls*.controlId.contains('_action_previous|Done|')
+        !allControls(plain)*.controlId.contains('_action_previous|Done|')
+        allControls(opened)*.controlId.contains('_action_previous|Done|')
         done.success
         def body = calls.find { it.path == '/installedapp/update/json' }.body
         body._action_previous == 'Done'
@@ -973,7 +846,7 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def missing = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'pageTwo', activate: '_action_done|Done|']]])
         then:
-        opened.controls*.controlId == ['_action_done|Done|']
+        allControls(opened)*.controlId == ['_action_done|Done|']
         opened.controls[0].kind == 'navigation'
         opened.unsupported.isEmpty()
         !missing.success
@@ -1144,7 +1017,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'a mode write with a link posts the fields, checks the label, then follows the link: #label'() {
         given:
         ownNameFields()
-        String link = open().controls.find { it.kind == 'href' }.controlId
+        String link = allControls(open()).find { it.kind == 'href' }.controlId
         calls.clear()
         labelStored('Porch', stored)
         Map next = new groovy.json.JsonSlurper().parseText(renderedWithLabel('Porch', 9).data) as Map
@@ -1181,7 +1054,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'a link that fails after a #outcome label still reports the label: #error'() {
         given:
         ownNameFields()
-        String link = open().controls.find { it.kind == 'href' }.controlId
+        String link = allControls(open()).find { it.kind == 'href' }.controlId
         labelStored('Porch', stored)
         replies << failure
         when:
@@ -1478,7 +1351,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         ownNameFields()
         model.cancelButton = true
-        String cancel = open().controls.find { it.value == 'Cancel' || it.controlId.contains('Cancel') }.controlId
+        String cancel = allControls(open()).find { it.value == 'Cancel' || it.controlId.contains('Cancel') }.controlId
         calls.clear()
         when:
         def result = submit(['mode[mode]': ['1']], cancel)
@@ -1577,7 +1450,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         ['SECRETPASS', 'SECRETKEY', 'SECRETVAL77', 'SECRET9', 'TOKVAL1234'].every { !text.contains(it) }
-        result.controls.find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
+        allControls(result).find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
         result.messages.contains('Edit value of apiKey: ***redacted (password)***')
         result.messages.contains('Edit value of valToken.1: ***redacted (password)***')
         result.messages.contains('Edit value of hookUrl: http://x/h?token=***redacted (password)***&x=1')
@@ -1586,7 +1459,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'varV' }.redacted == true
         result.fields.find { it.name == 'noteV' }.value == 'plain-note'
         !result.fields.find { it.name == 'noteV' }.containsKey('redacted')
-        result.controls.find { it.name == 'editAct' }.controlId.startsWith('editAct')
+        allControls(result).find { it.name == 'editAct' }.controlId.startsWith('editAct')
     }
 
     def 'a masked form field value sent back is refused before anything is posted'() {
@@ -1832,7 +1705,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         result.messages.contains('Broker login: ***redacted (password)*** (saved); ' + kept)
-        result.controls.find { it.name == 'temperatureSensor' }.title == 'Read ***redacted (password)***'
+        allControls(result).find { it.name == 'temperatureSensor' }.title == 'Read ***redacted (password)***'
         result.fields*.name.contains('temperatureNote')
         where:
         password | kept
@@ -1908,7 +1781,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         result.localVariablesError.contains('locals gone')
-        result.controls.find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
+        allControls(result).find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
     }
 
     def 'a field named accessToken reads the access-token marker with redacted:true under Hide access tokens'() {
@@ -1945,7 +1818,7 @@ class NativeFormsSpec extends ToolSpecBase {
         and: "a choice's option key is sent back as it is, so it stays"
         result.fields.find { it.name == 'pickKey' }.value == 'http://h/?token=KEPT1'
         result.messages.contains('Current key: ***redacted (password)***')
-        result.unsupported.contains('Navigation requires a browser: Open http://h/?apikey=***redacted (password)***')
+        result.unsupported*.label.contains('Open http://h/?apikey=***redacted (password)***')
     }
 
     def 'a form on a page whose settings hold a setCode PIN masks it in titles, paragraphs, option labels and its field'() {
@@ -1968,7 +1841,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('482913')
         result.fields.find { it.name == 'cpVal2.3' }.value == '***redacted (password)***'
         result.fields.find { it.name == 'cpVal2.3' }.redacted == true
-        result.controls.find { it.name == 'editAct3' }.title == 'Lock: setCode(1, ***redacted (password)***, Guest)'
+        allControls(result).find { it.name == 'editAct3' }.title == 'Lock: setCode(1, ***redacted (password)***, Guest)'
         result.messages.contains('Action 3 sets code ***redacted (password)*** on the lock')
         ['editParam', 'delParam'].every { name ->
             result.fields.find { it.name == name }.options == [[value: '1', label: '1'], [value: '2', label: '***redacted (password)***']]
@@ -2097,7 +1970,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'button reload after native href uses the current page and breadcrumbs'() {
         given:
         def opened = open()
-        def href = opened.controls.find { it.kind == 'href' }
+        def href = allControls(opened).find { it.kind == 'href' }
         model.configPage = [name: 'next', sections: [[input: [[element: 'input', name: 'reload', type: 'button', submitOnChange: false]]]]]
         model.pageBreadcrumbs = '%5B%22main%22%2C%22edit%22%5D'
         assert submit([:], href.controlId).success
@@ -2183,7 +2056,7 @@ class NativeFormsSpec extends ToolSpecBase {
         }
     }
 
-    def 'a page past the control bound runs within the call, is not kept, and returns its controls compactly'() {
+    def 'a page past the control bound runs within the call, is not kept, and returns its fields compactly'() {
         given:
         addButtons(260)
         when:
@@ -2202,10 +2075,10 @@ class NativeFormsSpec extends ToolSpecBase {
         result.notRetained.reason == 'more than 256 fields or controls'
         result.notRetained.controls > 256
         !result.notRetained.containsKey('bytes')
-        result.controls.find { it.controlId == 'b5||' } == [controlId: 'b5||', title: 'Button 5']
+        result.buttons['Button 5'] == ['b5||']
         result.controls.every { (it.keySet() - ['controlId', 'title', 'kind', 'page', 'confirmation', 'submitOnChange', 'disabled']).empty }
-        result.controls.find { it.controlId.startsWith('_action_update') }.kind == 'navigation'
-        result.controls.find { it.kind == 'href' }.page == 'next'
+        allControls(result).find { it.controlId.startsWith('_action_update') }.kind == 'navigation'
+        allControls(result).find { it.kind == 'href' }.page == 'next'
         result.fields.find { it.name == 'selection' }.options == [[value: 'a', label: 'Alpha'], [value: 'b', label: 'Beta']]
         cachedContexts().isEmpty()
     }
@@ -2272,9 +2145,9 @@ class NativeFormsSpec extends ToolSpecBase {
         result.backup.skipped == true
         !result.containsKey('closed') && result.notRetained.controls > 256
         result.page.name == 'edit'
-        def b5 = result.controls.find { it.controlId == 'b5||' }
+        def b5 = allControls(result).find { it.controlId == 'b5||' }
         b5.title.startsWith('"B5" ') && b5.title.endsWith('Will Be Activated') && b5.title.length() == 63
-        result.controls.any { it.controlId.startsWith('_action_update') }
+        allControls(result).any { it.controlId.startsWith('_action_update') }
         !result.containsKey('controlIds')
         and: 'the fields, in compact form, and the messages are kept'
         result.fields*.name.containsAll(['count', 'selection'])
@@ -2311,7 +2184,7 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
             defaultsPosted: ['text'], defaultsNotPosted: [[name: 'x', reason: 'r']], notRetained: [reason: 'r'], page: [name: 'edit'],
-            controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 20), title: 'T' * 60] }, fields: [], messages: [], oversizedNote: 'N'], 'appId')
+            controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 20), title: it.toString().padRight(60, 'T')] }, fields: [], messages: [], oversizedNote: 'N'], 'appId')
         then:
         reply.defaultsPosted == ['text']
         reply.defaultsNotPosted == [[name: 'x', reason: 'r']]
@@ -2417,7 +2290,7 @@ class NativeFormsSpec extends ToolSpecBase {
             notRetained: [reason: 'r'], page: [name: 'edit'], defaultsNotPosted: rejected, unsupported: [],
             controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'H' * 22 + 'q' * 200 + 'Will Be Activated' + 'x' * 23] }, fields: [], oversizedNote: 'N'], 'appId')
         then:
-        reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
+        reply.controls.size() == 300 && allControls(reply).every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('controlIds')
         reply.oversizedNote.contains('shortens each control title') && reply.oversizedNote.contains('defaults reports as counts')
     }
@@ -2503,14 +2376,14 @@ class NativeFormsSpec extends ToolSpecBase {
         !counted.responseLimitNote.contains('controlsFor')
     }
 
-    def 'a failure cuts the note before the vendor error, and the last-resort reply keeps navigatedPage'() {
+    def 'a failure cuts the note before the vendor error, and the last-resort reply says it was cut'() {
         when:
         def noteFirst = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 40000, note: 'N' * 80000], 'appId')
         def lastResort = script._nfFitPageless([success: false, appId: 42, completed: [[kind: 'submit', page: 'edit']], remainingSteps: 0, closed: true,
-            navigatedAppId: 43, navigatedPage: 'next', backup: [detail: 'B' * 150000], error: 'boom'], 'appId')
+            backup: [detail: 'B' * 150000], error: 'boom'], 'appId')
         then:
         noteFirst.error == 'E' * 40000 && noteFirst.note.contains('characters cut to fit the response limit')
-        lastResort.navigatedAppId == 43 && lastResort.navigatedPage == 'next' && lastResort.containsKey('responseLimitNote')
+        lastResort.error == 'boom' && lastResort.containsKey('responseLimitNote')
     }
 
     def 'a title is shortened only past 64 characters, never splits a character, and a missing or non-text title is left alone'() {
@@ -2519,7 +2392,7 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def reply = script._nfFitReply([success: true, appId: 42, completed: [], compact: true, notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N',
             controls: [[controlId: 'a||', title: 'A' * 64], [controlId: 'b||', title: 'B' * 65], [controlId: 'c||'], [controlId: 'd||', title: 7],
-                       [controlId: 'e||', title: 'E' * 19 + emoji + 'e' * 100]] + (0..<300).collect { [controlId: "x${it}||".toString(), title: 'X' * 400] }], 'appId')
+                       [controlId: 'e||', title: 'E' * 19 + emoji + 'e' * 100]] + (0..<300).collect { [controlId: "x${it}||".toString(), title: it.toString().padRight(400, 'X')] }], 'appId')
         Map byId = reply.controls.collectEntries { [(it.controlId): it] }
         then:
         byId['a||'].title == 'A' * 64
@@ -2541,7 +2414,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], fields: fields,
             messages: ['pressed: none', 'N' * 360, 'P' * 361, 'M' * 1000],
-            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
+            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: it.toString().padRight(400, 'T')] }], 'appId')
         Map byName = reply.fields.collectEntries { [(it.name): it] }
         then:
         reply.fields*.name == fields*.name
@@ -2559,11 +2432,11 @@ class NativeFormsSpec extends ToolSpecBase {
             notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], messages: ['m'],
             fields: (0..<600).collect { [name: "f${it}".toString(), type: 'text', value: 'v' * 190] }]
         when:
-        def titled = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
-        def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'appId')
+        def titled = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: it.toString().padRight(400, 'T')] }], 'appId')
+        def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: it.toString().padRight(60, 'T')] }], 'appId')
         then:
         !titled.containsKey('fields') && !titled.containsKey('messages') && !titled.containsKey('controlIds')
-        titled.controls.size() == 300 && titled.controls.every { it.title.length() == 63 }
+        titled.controls.size() == 300 && allControls(titled).every { it.title.length() == 63 }
         titled.oversizedNote.contains('its fields and messages and shortens each control title')
         !ids.containsKey('fields') && !ids.containsKey('messages') && !ids.containsKey('controls')
         ids.controlIds.size() == 1500
@@ -2579,7 +2452,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60, kind: 'link', page: 'p'] }], 'appId', ['c7', 'c9', 'absent'])
         def alone = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', [longIds[1]])
         def many = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', longIds.take(32))
-        def unmatched = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'appId', ['absent'])
+        def unmatched = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: it.toString().padRight(60, 'T')] }], 'appId', ['absent'])
         then:
         ids.controlIds.size() == 1500
         ids.controls == [[controlId: 'c7', title: 'T' * 60, kind: 'link', page: 'p'], [controlId: 'c9', title: 'T' * 60, kind: 'link', page: 'p']]
@@ -2591,8 +2464,8 @@ class NativeFormsSpec extends ToolSpecBase {
         !unmatched.containsKey('controls') && unmatched.controlIds.size() == 1500
         unmatched.oversizedNote.contains('lists only its controlIds (no controlId in controlsFor is on this page)')
         and: 'an unmatched controlsFor says so where titles are shortened and where nothing fits but the outcome'
-        def unmatchedTitles = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId', ['absent'])
-        unmatchedTitles.controls.every { it.title.length() == 63 }
+        def unmatchedTitles = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: it.toString().padRight(400, 'T')] }], 'appId', ['absent'])
+        allControls(unmatchedTitles).every { it.title.length() == 63 }
         unmatchedTitles.oversizedNote.contains('first 20 and last 40 (no controlId in controlsFor is on this page)')
         def unmatchedOutcome = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', ['absent'])
         !unmatchedOutcome.containsKey('controls') && !unmatchedOutcome.containsKey('controlIds')
@@ -2614,9 +2487,8 @@ class NativeFormsSpec extends ToolSpecBase {
         !reply.containsKey('oversizedNote')
         reply.responseLimitNote.startsWith('This page is kept for the next call.')
         reply.responseLimitNote.contains('shortens each control title over 64 characters to its first 20 and last 40 (except the controls named in controlsFor, which come back whole)')
-        reply.controls.find { it.controlId == 'b3||' } == result.controls[3]
-        reply.controls.find { it.controlId == 'b4||' }.title.length() == 63
-        !reply.controls.find { it.controlId == 'b4||' }.containsKey('kind')
+        reply.controls.contains(result.controls[3])
+        allControls(reply).find { it.controlId == 'b4||' }.title.length() == 63
     }
 
     def 'a long page title is cut in the middle, so the page\'s fields and controls still come back'() {
@@ -2671,7 +2543,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success && result.completed == [[kind: 'open', page: 'edit', retained: false]]
         result.notRetained.full == true && result.notRetained.reason.startsWith('the shared form cache is full: it would pass 96 KiB with this page')
         result.notRetained.cachedBytes == 98304 - size + 1 && result.notRetained.cachedCallers == 4 && result.notRetained.bytes == size
-        !result.containsKey('compact') && result.controls.find { it.controlId == 'apply||clicked' }.kind == 'button'
+        !result.containsKey('compact') && result.buttons.Apply == ['apply||clicked']
         result.oversizedNote.startsWith('The shared form cache is full, so this page is not kept between calls and ran within this call only.')
         cachedContexts().keySet() == ['other1', 'other2', 'other3', 'other4'] as Set
     }
@@ -2696,7 +2568,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = open()
         then:
         result.success && result.notRetained.full == true && !result.containsKey('messages')
-        result.controls.find { it.controlId == 'apply||clicked' }.kind == 'button'
+        result.buttons.Apply == ['apply||clicked']
         result.oversizedNote.endsWith("This reply would pass the response limit, so it leaves out the page's messages.")
     }
 
@@ -2746,10 +2618,8 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         response.result.isError != true
         inner.success && inner.notRetained && inner.compact == true
-        inner.controls.find { it.controlId == 'b5||' }.title == title
-        inner.controls.find { it.controlId == 'b5||' }.subMap(['name', 'kind', 'submitOnChange', 'disabled']) == [name: 'b5', kind: 'button', submitOnChange: true, disabled: false]
-        inner.controls.find { it.controlId == 'b6||' }.title.length() == 63
-        !inner.controls.find { it.controlId == 'b6||' }.containsKey('kind')
+        allControls(inner).find { it.controlId == 'b5||' }.title == title
+        allControls(inner).find { it.controlId == 'b6||' }.title.length() == 63
         inner.oversizedNote.contains('(except the controls named in controlsFor, which come back whole)')
         where:
         tool                 | idKey    | useGateways
@@ -2780,7 +2650,7 @@ class NativeFormsSpec extends ToolSpecBase {
             controls: (0..<200).collect { [controlId: "b${it}||".toString(), title: 'H' * 22 + 'q' * 300 + 'Will Be Activated', kind: 'button', submitOnChange: true] }], 'ruleId', [])
         then:
         reply.ruleId == 42 && reply.controls.size() == 200 && !reply.containsKey('fields') && !reply.containsKey('messages')
-        reply.controls.every { it.keySet() == ['controlId', 'title'] as Set && it.title == 'H' * 20 + '...' + 'q' * 23 + 'Will Be Activated' }
+        reply.controls.every { it.title == 'H' * 20 + '...' + 'q' * 23 + 'Will Be Activated' }
         reply.compact == true
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('defaultsNotPosted')
         reply.responseLimitNote.startsWith('This page is kept for the next call.')
@@ -2820,7 +2690,7 @@ class NativeFormsSpec extends ToolSpecBase {
             fieldsNotLanded: ['label'], error: 'label lost', localVariablesError: 'locals unread', compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit', title: 'Edit'], fields: [], messages: ['m'], unsupported: ['u'], oversizedNote: 'N']
         when:
-        def withIds = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'ruleId')
+        def withIds = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: it.toString().padRight(60, 'T')] }], 'ruleId')
         def alone = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 80), title: 'T'] }], 'ruleId')
         then:
         [withIds, alone].every { Map r ->
@@ -2890,25 +2760,211 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !result.containsKey('controlIds')
         !result.oversizedNote.contains('response limit')
-        (0..<260).every { i -> result.controls.find { it.controlId == "b${i}||".toString() } }
+        (0..<260).every { i -> allControls(result).find { it.controlId == "b${i}||".toString() } }
     }
 
-    def 'a compact control keeps its confirmation, its link target and a reload without submitOnChange, and a control named in controlsFor stays whole'() {
+    // Live (#693): Sonos Advanced Controller 0.22.0's Presets page draws its Create button without a name.
+    def 'a button with no name that runs its own script is listed as unsupported, and the buttons beside it still work'() {
         given:
-        Map named = [controlId: 'keep||', name: 'keep', title: 'Keep', kind: 'button', submitOnChange: true, disabled: false]
+        Closure link = { String name, String label, String click ->
+            "<div class='form-group'><input type='hidden' name='${name}.type' value='button'></div><div style='display:inline-block'><div class='submitOnChange' role='button' tabindex='0' aria-label='${label}' onclick=\"${click}\" style='cursor:pointer'>x</div></div><input type='hidden' name='settings[${name}]' value=''>"
+        }
+        model.configPage.sections[0].input << [element: 'paragraph', title:
+            (link('', 'Create a Sonos preset', "event.preventDefault();document.getElementById('x').onclick()") + link('presetDelete|abc', 'Delete preset', 'buttonClick(this)')).toString()]
         when:
-        def reply = script._nfOversizedReply([fields: [], controls: [
-            [controlId: 'wipe||', name: 'wipe', title: 'Wipe', kind: 'button', submitOnChange: false, confirmation: 'Erase everything?', disabled: false],
-            [controlId: 'go||', name: 'go', title: 'Go', kind: 'href', page: 'next', submitOnChange: true],
-            [controlId: 'skip||', name: 'skip', title: 'Skip', kind: 'button', submitOnChange: true, disabled: false],
-            new LinkedHashMap(named)
-        ]], [reason: 'more than 256 fields or controls'], [], ['keep||'])
+        def opened = open()
+        def pressed = submit([:], 'presetDelete%7Cabc||')
         then:
-        reply.controls[0] == [controlId: 'wipe||', title: 'Wipe', submitOnChange: false, confirmation: 'Erase everything?']
-        reply.controls[1] == [controlId: 'go||', title: 'Go', kind: 'href', page: 'next']
-        reply.controls[2] == [controlId: 'skip||', title: 'Skip']
-        reply.controls[3] == named
-        reply.oversizedNote.startsWith('This page is too large to keep between calls, so it ran within this call only.')
+        opened.success
+        opened.unsupported.find { it.label == 'Create a Sonos preset' }.reason.startsWith("This button only runs the page's own script")
+        opened.buttons['Delete preset'] == ['presetDelete%7Cabc||']
+        pressed.success
+        calls.find { it.path == '/installedapp/btn' }.body.name == 'presetDelete|abc'
+    }
+
+    def 'a button the hub asks the user about needs its exact confirmation text before it is pressed'() {
+        given: "the hub's own confirm button"
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLinkWithConfirm('wipe', 'Wipe', 'Erase everything?')]
+        when:
+        def opened = open()
+        calls.clear()
+        def silent = submit([:], 'wipe||')
+        then:
+        opened.controls.find { it.controlId == 'wipe||' }.confirmation == 'Erase everything?'
+        opened.confirmationNote.contains('You MUST show the user')
+        !silent.success && silent.error.contains('Erase everything?')
+        calls.empty
+        when:
+        assert open().success
+        calls.clear()
+        def pressed = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'edit', activate: 'wipe||', confirmation: 'Erase everything?']]])
+        then:
+        pressed.success
+        calls[0].path == '/installedapp/btn' && calls[0].body.name == 'wipe'
+    }
+
+    def 'a confirmation sent with a control that asks for none, or with no control, is refused: #activate'() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLink('plain', 'Plain', '', '', '', '15px')]
+        assert open().success
+        calls.clear()
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'edit', activate: activate, confirmation: 'Erase everything?']]])
+        then:
+        !result.success && result.error.contains('so nothing was sent') && result.error.contains(named)
+        calls.empty
+        where:
+        activate  | named
+        'plain||' | 'plain|| asks for no confirmation'
+        null      | 'A confirmation needs activate'
+    }
+
+    def 'a page whose plain buttons fit once they are listed by title is returned whole'() {
+        given:
+        Map page = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit'], fields: [], messages: ['m'], unsupported: [],
+                    controls: (0..<2500).collect { [controlId: "b${it}||".toString(), title: 'Edit this row'] }]
+        when:
+        def reply = script._nfFitRetained(page, 'appId', [])
+        then:
+        reply.buttons['Edit this row'].size() == 2500 && reply.controls == [] && reply.messages == ['m']
+        !reply.containsKey('responseLimitNote')
+    }
+
+    def "a button drawn without the submitOnChange class reloads the page after the press, as the browser does"() {
+        given: "HvacScheduler's buttons"
+        model.configPage.sections[0].input << [element: 'paragraph', title: "<div class='form-group'><input type='hidden' name='bare.type' value='button'></div><div><div class='app-button-link' onclick='buttonClick(this); return false;'>Bare</div></div><input type='hidden' name='settings[bare]' value=''>"]
+        when:
+        def opened = open()
+        calls.clear()
+        def result = submit([:], 'bare||')
+        then:
+        opened.controls.find { it.controlId == 'bare||' } == [controlId: 'bare||', title: 'Bare', submitOnChange: false]
+        result.success
+        calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit']
+    }
+
+    def "a button is pressed only when its onclick starts with the hub's own call: #label"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: "<div class='form-group'><input type='hidden' name='own.type' value='button'></div><div><div class='submitOnChange' onclick=${onclick} style='cursor:pointer'>Own</div></div><input type='hidden' name='settings[own]' value=''>".toString()]
+        when:
+        def opened = open()
+        then:
+        (opened.buttons?.Own == ['own||']) == pressable
+        opened.unsupported*.label == (pressable ? [] : ['Own'])
+        opened.unsupported.every { it.reason }
+        where:
+        label                                | onclick                                                                                  | pressable
+        'as the hub draws it'                | "'buttonClick(this); return false;'"                                                     | true
+        'with double quotes'                 | '"buttonClick(this)"'                                                                    | true
+        "the app's own question around it"   | '"if (confirm(\'Erase?\')) buttonClick(this); return false;"'                            | false
+        "the app's own function"             | '"event.preventDefault(); confirmButtonClick(this, \'Change type\', \'Continue?\');"'    | false
+    }
+
+    def "a button written in double quotes throughout is pressed as the hub's own is, between two of the hub's"() {
+        given: "live: the hub's own markup in double quotes, which a browser presses"
+        model.configPage.sections[0].input << [element: 'paragraph', title: (script.buttonLink('one', 'One', '', 'r1', '', '15px') +
+            '<div class="form-group"><input type="hidden" name="dq.type" value="button"></div><div><div class="submitOnChange" onclick="buttonClick(this)" data-stateAttribute="r9">It\'s DQ</div></div><input type="hidden" name="settings[dq]" value="">' +
+            script.buttonLink('two', 'Two', '', 'r2', '', '15px')).toString()]
+        when:
+        def opened = open()
+        calls.clear()
+        def pressed = submit([:], 'dq||r9')
+        then:
+        opened.buttons.subMap(['One', "It's DQ", 'Two']) == [One: ['one||r1'], "It's DQ": ['dq||r9'], Two: ['two||r2']]
+        !opened.unsupported
+        pressed.success
+        calls.find { it.path == '/installedapp/btn' }.body.name == 'dq'
+    }
+
+    def "a button the hub cannot press is named by its text when it has no name"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLink('', 'Empty name', '', '', '', '15px')]
+        expect:
+        open().unsupported*.label.contains('Empty name')
+    }
+
+    def "a confirm button without a question asks the page's own, and is not pressed silently"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLinkWithConfirm('wipe', 'Wipe', '')]
+        when:
+        def opened = open()
+        calls.clear()
+        def silent = submit([:], 'wipe||')
+        then:
+        opened.controls.find { it.controlId == 'wipe||' }.confirmation == 'Are you sure?'
+        !silent.success && silent.error.contains('Are you sure?')
+        calls.empty
+    }
+
+    def "a link and an input box an app writes into its text show as text, as the guide says"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: "<a href='https://example.invalid/authorize'>Click to connect</a> <input type='text' name='code'>"]
+        when:
+        def opened = open()
+        then:
+        opened.messages.any { it.contains('Click to connect') }
+        opened.unsupported.empty
+        script.toolGetToolGuide('set_rule_reference').content.contains('shows only as text in messages')
+    }
+
+    def "a submit without the hub's page rules posts the values and says they went unchecked"() {
+        given:
+        script.metaClass._uiPageRules = { -> [:] }
+        assert open().success
+        calls.clear()
+        when:
+        def result = submit([selection: ['not offered']])
+        then:
+        result.success
+        result.pageChecksNote.contains('could not be read')
+        calls.last().body['settings[selection]'] == '["not offered"]'
+    }
+
+    def "a shortened reply keeps the new app's id and the unchecked note"() {
+        given:
+        Map page = [success: true, appId: 42, completed: [[kind: 'submit', page: 'edit']], page: [name: 'edit'], createdAppId: 51, pageChecksNote: 'N', fields: [],
+            messages: (0..<300).collect { 'M' * 400 }, unsupported: [], controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }]
+        when:
+        def reply = script._nfFitRetained(page, 'appId', [])
+        then:
+        reply.compact == true && reply.createdAppId == 51 && reply.pageChecksNote == 'N'
+    }
+
+    def 'a confirmation that prints a stored password is shown, refused and accepted with the password masked'() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLinkWithConfirm('wipe', 'Wipe', 'Forget private-password?')]
+        when:
+        String shown = open().controls.find { it.controlId == 'wipe||' }.confirmation
+        String kept = JsonOutput.toJson(cachedContexts())
+        def silent = submit([:], 'wipe||')
+        assert open().success
+        def pressed = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'edit', activate: 'wipe||', confirmation: shown]]])
+        then:
+        shown == 'Forget ***redacted (password)***?'
+        !kept.contains('private-password')
+        !silent.success && silent.error.contains(shown) && !silent.error.contains('private-password')
+        pressed.success
+        calls.count { it.path == '/installedapp/btn' } == 1
+    }
+
+    def 'a child app made by a press is named in createdAppId, and the page stays open for the next step'() {
+        given:
+        model.childApps = [[id: 50, label: 'Old child']]
+        assert open().childApps*.appId*.toString() == ['50']
+        calls.clear()
+        replies << [status: 200, data: '{"status":"success"}'] << { ->
+            model.childApps << [id: 51, label: 'New child']
+            [status: 200, data: JsonOutput.toJson(model)]
+        }
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'submit', expectPage: 'edit', activate: 'apply||clicked'], [kind: 'submit', expectPage: 'edit', fields: [count: 3]]]])
+        then:
+        result.success
+        result.completed == [[kind: 'submit', page: 'edit'], [kind: 'submit', page: 'edit']]
+        result.createdAppId == 51
+        result.childApps*.appId*.toString() == ['50', '51']
+        calls.last().body['settings[count]'] == '3'
     }
 
     def 'a write outside the form workflow clears every caller\'s kept page and too-large record for the app'() {
@@ -2975,22 +3031,6 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.findAll { it.path == '/installedapp/update/json' }*.body*.get('settings[count]') == ['1']
         !later.success && later.reopenRequired == true && later.partial == false
         later.error.startsWith('The last page returned for this app (edit) was not kept between calls because the shared form cache was full')
-    }
-
-    def 'a submit that only opens another app\'s form keeps every other caller\'s kept page of this app'() {
-        given:
-        model.configPage.sections[0].input << [element: 'paragraph', title: '<a href="/installedapp/configure/43/mainPage?resetScroll=true">Child</a>']
-        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat'], disabled: false, parentAppId: id == 43L ? 42L : null] }
-        assert open().success
-        script.callerClient = [id: 'second']
-        String link = open().controls.find { it.kind == 'local_app' }.controlId
-        when:
-        def navigated = submit([:], link)
-        script.callerClient = null
-        def first = submit([count: 1])
-        then:
-        navigated.success && navigated.navigatedAppId == 43L
-        first.success
     }
 
     def 'a failed form submit reports its defaults only when the hub took the post: #label'() {
@@ -3299,7 +3339,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !reopened.containsKey('notRetained')
         !reopened.containsKey('compact')
         reopened.completed == [[kind: 'open', page: 'edit']]
-        reopened.controls.find { it.controlId == 'apply||clicked' }?.kind == 'button'
+        reopened.buttons.Apply == ['apply||clicked']
         later.success
     }
 
@@ -3332,7 +3372,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success
         result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit']]
         !result.containsKey('notRetained') && !result.containsKey('compact') && !result.containsKey('oversizedNote')
-        result.controls.find { it.controlId == 'apply||clicked' }?.kind == 'button'
+        result.buttons.Apply == ['apply||clicked']
         kept == 1
         later.success && later.completed == [[kind: 'submit', page: 'edit']]
     }
@@ -3394,10 +3434,8 @@ class NativeFormsSpec extends ToolSpecBase {
         inner.success && inner.completed == [[kind: 'open', page: 'edit']]
         !inner.containsKey('notRetained') && cachedContexts().size() == 1
         inner.responseLimitNote.startsWith('This page is kept for the next call.')
-        inner.controls.find { it.controlId == 'b5||' }.title == title
-        inner.controls.find { it.controlId == 'b5||' }.subMap(['name', 'kind', 'submitOnChange', 'disabled']) == [name: 'b5', kind: 'button', submitOnChange: true, disabled: false]
-        inner.controls.find { it.controlId == 'b6||' }.title.length() == 63
-        !inner.controls.find { it.controlId == 'b6||' }.containsKey('kind')
+        allControls(inner).find { it.controlId == 'b5||' }.title == title
+        allControls(inner).find { it.controlId == 'b6||' }.title.length() == 63
         where:
         useGateways << [true, false]
     }
@@ -3510,8 +3548,8 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.clear()
         def result = submit([:], '_action_remove|Remove|')
         then:
-        opened.unsupported.any { it.contains('dedicated native-app deletion tool') }
-        !opened.controls.any { it.name == '_action_remove' }
+        opened.unsupported.contains([label: 'Remove', reason: 'Use hub_delete_native_app.'])
+        !allControls(opened).any { it.name == '_action_remove' }
         !result.success
         !result.partial
         calls.empty
@@ -3530,7 +3568,7 @@ class NativeFormsSpec extends ToolSpecBase {
         [kind: 'open', page: '../settings']                                                                    | 'A registered native page name is required'
         [kind: 'open', url: '/anything']                                                                       | 'Unknown form step property: url. Valid for open: kind, page, from.'
         [kind: 'submit', fields: [:]]                                                                          | 'Submit requires expectPage and an optional fields object'
-        [kind: 'submit', expect_page: 'edit', fields: [:]]                                                     | 'Unknown form step property: expect_page. Valid for submit: kind, expectPage, fields, activate.'
+        [kind: 'submit', expect_page: 'edit', fields: [:]]                                                     | 'Unknown form step property: expect_page. Valid for submit: kind, expectPage, fields, activate, confirmation.'
         [kind: 'invoke', method: 'updated']                                                                    | 'Unknown form step'
         [kind: 'submit', expectPage: 'edit', fields: [text: '***redacted (password)***']]                      | 'text contains a redaction marker'
         [kind: 'submit', expectPage: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']] | 'text contains a redaction marker'

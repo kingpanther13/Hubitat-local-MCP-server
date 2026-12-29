@@ -96,7 +96,7 @@ revision's published release files. `.github/scripts/ephemeral_hub_mailbox.py` a
 3. For a fork head, the `publish` job publishes its release files once, for every kind, with
    `.github/scripts/publish_fork_bundle.sh`. `request-hub` waits until the revision's files are served. For a pull request it then finds the running
    `pull_request` test run for the same head SHA, waiting up to 10 minutes.
-4. `request-hub` opens a mailbox: a small HTTP server behind a temporary Cloudflare tunnel. It creates
+4. `request-hub` opens a mailbox: a small HTTP server behind a tunnel. It creates
    a git ref, `refs/ci-runner/<time>-<sealed pointer>`, whose name holds the mailbox's address sealed
    with `EPHEMERAL_HUB_KEY`. The hub host lists those refs over anonymous git, reads the sealed request
    from the mailbox and answers there: queued, starting, testing, then the results. The ref is
@@ -133,7 +133,7 @@ The suite does not need the internet, so a run on the host goes on while its con
 `request-hub` waits for the results, up to an hour in all. When the host lost the run, for example to a restart,
 or could not finish it, `request-hub` asks for it once more.
 
-The [provider](#the-provider) runs the suite only when the host does not take a request within 5 minutes, fails a
+The [provider](#the-provider) runs the suite only when the host cannot be asked or does not take a request within 5 minutes, fails a
 run twice, has no free hub for an hour, or has brought no result after that hour. It returns the same three files.
 A suite that ran and failed is a result and is not run again.
 
@@ -203,6 +203,7 @@ gate is exercised by its tests and by the first PR and push after it merges.
 ## Repository secrets
 
 - `EPHEMERAL_HUB_KEY` seals the requests for the `jvm` hub and the answers. The hub host holds the same key.
+- `EPHEMERAL_HUB_TUNNELS` is what the mailbox needs to be reachable.
 - `PRIVATE_CI_TOKEN` can dispatch the external workflow, list its runs and download its artifacts. That workflow
   provides the `os` and beta hubs, and the `jvm` hub when its host is away.
 - `SOFTWARE_HUB_PROVIDER` names the repository (`owner/name`) that hosts that workflow.
