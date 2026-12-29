@@ -1642,7 +1642,7 @@ private Map _readBundleList() {
     } catch (Exception e) {
         mcpLog("warn", "hub-admin", "Bundle list read failed: ${e.message}")
         return [records: null, source: "unavailable",
-                note: "Hub internal API unavailable (${e.message}). This may require Hub Security credentials or a firmware update."]
+                note: "Hub internal API unavailable (${e.message}). Retry after a few seconds."]
     }
     if (!text) return [records: null, source: "unavailable", note: "Empty response from hub API"]
     def parsed = null
@@ -3822,7 +3822,7 @@ def toolCreateHubBackup(args) {
             success: false,
             error: "Backup failed: ${e.message}",
             note: "The backup could not be created. Do NOT proceed with any Write master operations. " +
-                  "Check Hub Security credentials if Hub Security is enabled, or try creating a backup manually from the Hubitat web UI."
+                  "Retry, or create a backup from the Hubitat web UI."
         ]
     }
 }
@@ -10039,7 +10039,7 @@ def toolManageMode(args) {
             if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
             return { wrapped ->
                 def body = [id: mode.id, name: name]
-                if (args.icon) body.icon = args.icon.toString()
+                if (args.icon != null) body.icon = args.icon.toString()
                 else {
                     def current = _modesJson()
                     def saved = current instanceof Map ? current.modes.find { it?.id?.toString() == mode.id.toString() } : null
@@ -10084,7 +10084,7 @@ private _modeWriteResult(String op, parsed) {
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
     return [success: false, action: op, error: err ?: "/modes/${op == 'create' ? 'jsonCreate' : 'jsonUpdate'} did not report success"] + _modeUnconfirmed(parsed) +
-           [note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_modes')."
+           [note: _modeRefused(parsed) ? "Verify the mode name/id; read current modes with hub_list_modes. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_modes')."
                 : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_modes')."]
 }
 private _modeDelete(modeId, String name) {
@@ -10101,7 +10101,7 @@ private _modeDelete(modeId, String name) {
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
     return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300)] + _modeUnconfirmed(parsed) +
-           [note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted. See hub_get_tool_guide(section='hub_admin_write_modes')."
+           [note: _modeRefused(parsed) ? "Verify the mode name/id; read current modes with hub_list_modes. Nothing was deleted. See hub_get_tool_guide(section='hub_admin_write_modes')."
                 : "The delete may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_modes')."]
 }
 private _modeActivate(target) {
@@ -10252,16 +10252,43 @@ def toolGetHsmStatus() {
         if (status == null) return [status: null, note: _hsmMissingNote()]
         def result = [status: status]
         try {
-            def events = new groovy.json.JsonSlurper().parseText(hubInternalGet("/logs/eventsJson"))
-            def alert = events.find { it.name == "hsmAlert" }
-            result.lastAlert = !alert ? null : [value: alert.value, date: alert.date,
+            def hsm = _hsmState(_hsmAppId())
+            result.rulesArmed = hsm.rulesArmed
+            result.activeAlert = hsm.activeAlert
+        } catch (Exception e) {
+            String why = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "Could not read the HSM app's state: ${why}")
+            result.stateError = "HSM's own state could not be read, so an alert may be active: ${why}. Retry, or check the HSM app in the hub UI.".toString()
+        }
+        try {
+            def alert = getLocationEventsSince("hsmAlert", new Date(0), [max: 1])?.find { it }
+            result.lastAlert = !alert ? null : [value: alert.value, date: alert.date?.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ"),
                                                 description: _devicePublicAttributeValue("hsmAlert", stripAppConfigHtml(alert.descriptionText?.toString()))]
         } catch (Exception e) {
             String why = _hubErrorMessage(e)
-            mcpLog("warn", "modes", "Could not read HSM alerts from /logs/eventsJson: ${why}")
+            mcpLog("warn", "modes", "Could not read the last HSM alert: ${why}")
             result.lastAlertError = "The last alert could not be read, so there may have been one: ${why}. Retry, or check hub_get_logs(mode='locationEvents').".toString()
         }
         return result
+    }.call(null)
+}
+private String _hsmAppId() {
+    def m = hubInternalGetRaw("/app/hubitatSafetyMonitor")?.location?.toString() =~ /\/installedapp\/configure\/(\d+)/
+    if (!m.find()) throw new IllegalStateException("the hub's HSM link did not lead to it")
+    return m.group(1)
+}
+private Map _hsmState(String hsmId) {
+    return { wrapped ->
+        def rows = new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/statusJson/${hsmId}", null, 10)).appState
+        if (!rows) throw new IllegalStateException("the hub returned no state for the HSM app")
+        def all = rows.collectEntries { [(it.name): it.value] }
+        def alert = null
+        if (all.alerting == true || all.delayedAlerts == true) {
+            alert = [type: all.which, device: all.alertDevice, value: all.alertValue]
+            if (all.alerting != true) alert.pending = true
+        }
+        if (all.childAlerting) alert = (alert ?: [type: "Rule"]) + [rules: all.alertingRules]
+        return [raw: all, rulesArmed: all.rulesArmed, allDisarmed: all.allDisarmed, activeAlert: alert]
     }.call(null)
 }
 private String _hsmMissingNote() {
@@ -10355,23 +10382,19 @@ def toolSetHsm(args) {
         def targets = _hsmArmTargets()[cmd]
         String exitDelay = "HSM is in its exit delay and not armed yet; confirm with hub_get_hsm_status."
         boolean already = targets != null && targets.contains(previous)
-        if (already && cmd != "disarmAll") {
+        boolean armsIntrusion = cmd in ["armAway", "armHome", "armNight"]
+        if (already && armsIntrusion) {
             return [success: true, armCommand: cmd, previousStatus: previous, status: previous,
                     note: "HSM was already ${previous}; nothing was sent.${previous.toString().startsWith("arming") ? " " + exitDelay : ""}".toString()]
         }
         def protectedIds = _protectedAppIds() - app?.id?.toString()
-        boolean armsIntrusion = cmd in ["armAway", "armHome", "armNight"]
-        def findHsm = {
-            def m = hubInternalGetRaw("/app/hubitatSafetyMonitor")?.location?.toString() =~ /\/installedapp\/configure\/(\d+)/
-            return m.find() ? m.group(1) : null
-        }
         String hsmId = null
         if (protectedIds) {
             def ids = null
-            String why = "HSM was not found through the hub's HSM link and app list"
+            String why = "HSM was not found in the hub's app list"
             try {
-                hsmId = findHsm()
-                def node = hsmId ? new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/appsList")).apps.find { it?.data?.id?.toString() == hsmId } : null
+                hsmId = _hsmAppId()
+                def node = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/appsList")).apps.find { it?.data?.id?.toString() == hsmId }
                 if (node) ids = [hsmId] + (armsIntrusion ? [] : (node.children ?: []).collect { it?.data?.id?.toString() })
             } catch (Exception e) { why = _hubErrorMessage(e) }
             if (ids == null) {
@@ -10383,38 +10406,88 @@ def toolSetHsm(args) {
                 _requireUnprotectedAppMutation(id, "send ${cmd} to HSM${i ? ", which acts on this HSM rule (hub_get_tool_guide section 'hub_admin_write_modes')" : ""}", protectedIds)
             }
         }
-        String unchecked = null
+        String unread = null
+        def readState = {
+            try {
+                hsmId = hsmId ?: _hsmAppId()
+                unread = null
+                return _hsmState(hsmId)
+            } catch (Exception e) {
+                unread = _hubErrorMessage(e)
+                return null
+            }
+        }
+        def before = readState()
         if (armsIntrusion) {
             String mode = cmd.substring(3)
-            try {
-                hsmId = hsmId ?: findHsm()
-                def sensors = hsmId ? new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/statusJson/${hsmId}", null, 10)).appState.find { it?.name == "has" + mode }?.value : null
-                if (sensors == null) unchecked = hsmId ? "its state has no has${mode} value" : "the hub's HSM link did not lead to it"
-                else if (!sensors.toString().trim()) {
-                    return [success: false, armCommand: cmd, previousStatus: previous, status: previous,
-                            error: "HSM has no sensors chosen for Intrusion-${mode}, so it cannot arm that mode. Nothing was sent.".toString(),
-                            note: "In the HSM app in the hub UI, open Intrusion-${mode}, choose its sensors and click Done. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()]
-                }
-            } catch (Exception e) { unchecked = _hubErrorMessage(e) }
-            if (unchecked) mcpLog("warn", "modes", "hub_set_hsm ${cmd}: could not read whether HSM has sensors for it: ${unchecked}")
+            def sensors = before?.raw?.get("has" + mode)
+            if (before && sensors == null) unread = "its state has no has${mode} value"
+            else if (before && !sensors.toString().trim()) {
+                return [success: false, armCommand: cmd, previousStatus: previous, status: previous,
+                        error: "HSM has no sensors chosen for Intrusion-${mode}, so it cannot arm that mode. Nothing was sent.".toString(),
+                        note: "In the HSM app in the hub UI, open Intrusion-${mode}, choose its sensors and click Done. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()]
+            }
         }
+        String unchecked = unread
+        if (unchecked) mcpLog("warn", "modes", "hub_set_hsm ${cmd}: could not read the HSM app's state: ${unchecked}")
         sendLocationEvent(name: "hsmSetArm", value: cmd)
-        def status = location.hsmStatus
-        for (int i = 0; targets != null && i < 8 && !targets.contains(status); i++) {
-            pauseExecution(250)
+        def status = null
+        def after = null
+        boolean noRules = false
+        def landed = {
             status = location.hsmStatus
+            if (armsIntrusion) return targets.contains(status)
+            after = readState()
+            if (after == null) return (targets == null || targets.contains(status)) ? null : false
+            if (cmd == "disarm") return targets.contains(status) && !after.activeAlert
+            if (cmd == "disarmAll") return targets.contains(status) && after.allDisarmed == true && after.rulesArmed == false
+            if (cmd == "disarmRules") return after.rulesArmed == false
+            if (cmd == "cancelAlerts") return !after.activeAlert
+            noRules = cmd == "armAll" && after.raw.containsKey("hasCustom") && !after.raw.hasCustom?.toString()?.trim()
+            return noRules ? after.allDisarmed == false : after.rulesArmed == true
         }
-        def result = [success: true, armCommand: cmd, previousStatus: previous, status: status]
-        if (targets == null || already) {
-            result.outcomeUnknown = true
-            result.note = "${cmd} was sent. The HSM status does not show its effect, so it is not confirmed; check the HSM app in the hub UI, or the hsmRules and hsmAlert events in hub_get_logs(mode='locationEvents').".toString()
-        } else if (status.toString().startsWith("arming")) result.note = exitDelay
-        if (targets != null && !targets.contains(status)) {
-            result.success = false
-            result.outcomeUnknown = true
-            result.error = "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}.".toString()
-            result.note = "HSM may have refused the command or still be working on it. ${unchecked ? "Whether it has sensors chosen for this mode could not be read (${unchecked}). " : ""}Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()
+        def ok = landed()
+        long giveUp = now() + 20000
+        for (int i = 0; ok == false && i < (armsIntrusion ? 8 : 16) && now() < giveUp; i++) {
+            pauseExecution(250)
+            ok = landed()
         }
+        def result = [success: ok != false, armCommand: cmd, previousStatus: previous, status: status]
+        if (after?.activeAlert) result.activeAlert = after.activeAlert
+        def notes = []
+        if (ok == false) {
+            if (armsIntrusion) after = readState()
+            def refusal = armsIntrusion ? after?.activeAlert : null
+            if (refusal) result.activeAlert = refusal
+            if (refusal?.type == "Arming" && refusal != before?.activeAlert) {
+                result.error = "HSM refused ${cmd}: ${refusal.device} is ${refusal.value}.".toString()
+                notes << "Clear that sensor and send ${cmd} again. The refusal is an active HSM alert, which cancelAlerts ends. See hub_get_tool_guide(section='hub_admin_write_modes')."
+            } else {
+                result.outcomeUnknown = true
+                result.error = (targets != null && !targets.contains(status) ? "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}." :
+                    "HSM's state does not show that ${cmd} took effect: ${cmd == "disarm" || cmd == "cancelAlerts" ? "an alert is still active" : "rulesArmed is ${after?.rulesArmed}${cmd == "disarmAll" ? " and allDisarmed is ${after?.allDisarmed}" : ""}"}.").toString()
+                notes << "HSM may have refused the command or still be working on it. ${(unread ?: unchecked) ? "HSM's own state could not be checked (${unread ?: unchecked}). " : ""}Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."
+            }
+        } else if (ok == null) {
+            result.outcomeUnknown = true
+            notes << "${cmd} was sent and HSM reports '${status}', but HSM's own state could not be read (${unread}), so its alerts and rules are not confirmed; check hub_get_hsm_status."
+        } else {
+            if (status.toString().startsWith("arming")) notes << exitDelay
+            if (noRules) {
+                notes << "HSM has no rules, so armAll had none to arm."
+            } else if (!armsIntrusion && cmd.startsWith("arm") && before?.rulesArmed != false) {
+                result.outcomeUnknown = true
+                notes << "${cmd} was sent. HSM shows only that at least one rule is armed, ${before ? "which was so before" : "and what it was before could not be read (${unchecked})"}, so it is not confirmed for every rule; check the HSM app in the hub UI."
+            }
+        }
+        if (cmd == "disarm" && ok != false && before?.rulesArmed != true) {
+            notes << "${before ? "No HSM rule was armed, so" : "Whether an HSM rule was armed before could not be read (${unchecked}). If none was,"} disarm also arms the HSM rules, if there are any. Send disarmRules to disarm them again."
+        }
+        if (cmd == "armAll" && ok != false && status == "allDisarmed" && before?.raw?.hasSmokeWater != false) {
+            result.partial = true
+            notes << "HSM keeps smoke and water monitoring off after disarmAll until disarm is sent."
+        }
+        if (notes) result.note = notes.join(" ").toString()
         return result
     }.call(null)
 }
@@ -10446,7 +10519,7 @@ def toolRebootHub(args) {
             success: false,
             isError: true,
             error: "Reboot failed: ${e.message}",
-            note: "If the request reached the hub it may already be restarting: wait 3 minutes and check hub_get_info before trying again. Otherwise check Hub Security credentials or reboot from the Hubitat web UI at Settings → Reboot Hub."
+            note: "If the request reached the hub it may already be restarting: wait 3 minutes and check hub_get_info before trying again. Otherwise retry, or reboot from the Hubitat web UI at Settings → Reboot Hub."
         ]
     }
 }
@@ -10471,7 +10544,7 @@ def toolShutdownHub(args) {
         return [
             success: false,
             error: "Shutdown failed: ${e.message}",
-            note: "The shutdown command could not be sent. Check Hub Security credentials or try shutting down manually from the Hubitat web UI."
+            note: "The shutdown command could not be sent. Retry, or shut the hub down from the Hubitat web UI."
         ]
     }
 }
@@ -10590,7 +10663,7 @@ def toolUpdateFirmware(args) {
             ]
         } catch (Exception e) {
             mcpLogError("hub-admin", "Firmware update status poll failed", e)
-            return [success: false, error: "Update status poll failed: ${e.message}", note: "Check Hub Security credentials."]
+            return [success: false, error: "Update status poll failed: ${e.message}", note: "Retry after a few seconds."]
         }
     }
     requireDestructiveConfirm(args.confirm)
@@ -10611,7 +10684,7 @@ def toolUpdateFirmware(args) {
         return [
             success: false,
             error: "Firmware update failed: ${e.message}",
-            note: "The update command could not be sent. Check Hub Security credentials, or apply it from the hub UI (Settings -> Check for Updates)."
+            note: "The update command could not be sent. Retry, or apply it from the hub UI (Settings -> Check for Updates)."
         ]
     }
 }
@@ -10630,7 +10703,7 @@ private Map _parseFirmwareCheck(rawText) {
 }
 private Map _hsmArmTargets() {
     return [armAway: ["armedAway", "armingAway"], armHome: ["armedHome", "armingHome"], armNight: ["armedNight", "armingNight"],
-            disarm: ["disarmed", "allDisarmed"], disarmAll: ["allDisarmed"]]
+            disarm: ["disarmed"], disarmAll: ["allDisarmed"]]
 }
 private String _modeHsmGuideSection() {
     return '''## Mode, Mode Manager & HSM Tools
@@ -10653,7 +10726,7 @@ Create, rename, delete, or activate a hub location mode — the full mode-manage
 - **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
 - **create / rename / activate** do NOT require confirm.
 - **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. A name in the exact case wins over one in another case; a name that still fits several modes is refused, with their ids. The hub activates by name, so activating a mode, by id or by name, is refused while another mode has the same name: rename one first.
-- **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`. A rename without it keeps the mode's icon.
+- **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`. A rename without it keeps the mode's icon; `""` removes it.
 - A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
 
 ### hub_set_mode_manager
@@ -10668,24 +10741,25 @@ Configure the hub's Mode Manager — select which manager runs and/or set its pe
 
 A manager that is not installed is refused, because the hub would accept it and then run no Mode Manager. Switching enables the chosen Mode Manager app and disables the others, so it is refused when either app is on the Protected apps list.
 
-**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
+**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`) and times as `HHmm` (`1430`, not `14:30`): the hub saves the other forms without an error, and the condition then never fires. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
 
 When both are passed and the manager selection fails, the conditions are not applied; when only the conditions fail, the result has `partial: true` and the manager stays changed. Read state back with `hub_list_modes`.
 
 ### hub_get_hsm_status
 
-Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`) and `lastAlert`: the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. A `value` of `cancel` means the alert was cancelled; cancelling a rule alert leaves no entry, so a `rule` alert may already be over. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although smoke, water or rules are armed again.
+Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`), `rulesArmed`, `activeAlert` and `lastAlert`. `rulesArmed` is true when at least one HSM rule is armed. `activeAlert` is the alert going on now, or null: `type` (`Intrusion`, `Water`, `Arming` for an arm command HSM refused, or `Rule`), the `device` and its `value`, and for HSM rules their names in `rules` (rules that alert at the same moment may not all be listed). `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `stateError` in place of the two means HSM's own state could not be read. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` can be `intrusion`, `intrusion-delay` (an alert delay started), `arming` (HSM refused to arm because a sensor was open), `water`, `rule` or `cancel` (the alert was cancelled). Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
 
 ### hub_set_hsm
 
-Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and, from an armed state, also arms every HSM rule, even one that was disarmed before; send `disarmRules` afterwards, or use `disarmAll`, to leave the rules disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armAll` arms smoke, water and HSM rules, not intrusion.
+Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion, ends an active alert and turns smoke and water monitoring back on after `disarmAll`. When no HSM rule is armed it also arms all of them; when at least one is, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armAll` arms the HSM rules, not intrusion, and after `disarmAll` it leaves smoke and water off: send `disarm` to turn those back on.
 
 - A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
 - When HSM is not set up, or `armAway`, `armHome` or `armNight` names a mode with no sensors chosen in the HSM app, the call returns `success: false` and sends nothing. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
-- After sending, the tool reads the HSM status for up to about 2 seconds and returns `previousStatus` and `status`. When `armAway`, `armHome`, `armNight`, `disarm` or `disarmAll` does not reach its state the call returns `success: false` and `outcomeUnknown: true` with the status seen; check `hub_get_hsm_status` and the HSM app before retrying.
+- After sending, the tool reads the HSM status and HSM's own state for a few seconds and returns `previousStatus` and `status`. When they do not show the command's effect the call returns `success: false` and `outcomeUnknown: true` with what was seen; check `hub_get_hsm_status` and the HSM app before retrying.
+- When HSM refuses to arm because a sensor is open and its Arming Alerts are set up, `error` names the sensor and `activeAlert` holds the alert, which `cancelAlerts` ends. Without Arming Alerts, HSM arms with the sensor open.
 - An `arming...` status is an exit delay: HSM is not armed yet.
-- `armAll`, `armRules`, `disarmRules` and `cancelAlerts` have no status that shows their effect, so the result has `outcomeUnknown: true` with `success: true`: they were sent but not confirmed. Each HSM rule that arms or disarms logs an `hsmRules` event, and cancelling an intrusion alert logs an `hsmAlert` event: `hub_get_logs(mode='locationEvents')`.
-- An arm command or `disarm` when HSM is already in that state sends nothing and says so in `note`. `disarmAll` is always sent, because `allDisarmed` can hide smoke, water or rules that were armed again; from `allDisarmed` it is reported as not confirmed too.
+- `armRules` and `armAll` are confirmed only when no HSM rule was armed before, because HSM shows only whether at least one is. Otherwise the result has `outcomeUnknown: true` with `success: true`. `armAll` from `allDisarmed` returns `partial: true`, because smoke and water stay off.
+- An arm command when HSM is already in that state sends nothing and says so in `note`. Every other command is always sent: `disarmed` can hide an active alert, and `allDisarmed` rules that were armed again.
 '''
 }
 def _getAllToolDefinitions_partSystem() {
@@ -10711,14 +10785,14 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it, so confirm with the user first unless they asked for it directly[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops kept form pages[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses): every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_modes')[[/FLAT_TRIM]].""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it, so confirm with the user first unless they asked for it directly[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops every kept hub_set_rule / hub_set_native_app form page[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses), so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_modes')[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
                     action: [type: "string", enum: ["create", "rename", "delete", "activate"], description: "Which mode operation to perform."],
                     name: [type: "string", description: "The mode's new name[[FLAT_TRIM]] (create, rename)[[/FLAT_TRIM]]."],
                     mode: [type: "string", description: "Target: id or name[[FLAT_TRIM]] (from hub_list_modes), for rename/delete/activate[[/FLAT_TRIM]]."],
-                    icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon. A rename without it keeps the icon."],
+                    icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon. A rename without it keeps the icon; \"\" clears it."],
                     confirm: [type: "boolean", description: "true + a backup <24h, for delete[[FLAT_TRIM]] (hub_create_backup): it breaks every app and rule that uses the mode[[/FLAT_TRIM]]."],
                     args: [type: "object"]
                 ],
@@ -10739,12 +10813,12 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_get_hsm_status",
-            description: "Get the current HSM (Hubitat Safety Monitor) arm status and its last alert.[[FLAT_TRIM]] status is null when HSM is not set up. See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]",
+            description: "Get the current HSM (Hubitat Safety Monitor) arm status, the alert going on now and the last alert.[[FLAT_TRIM]] status is null when HSM is not set up. See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]",
             inputSchema: [type: "object", properties: [:]]
         ],
         [
             name: "hub_set_hsm",
-            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status or its exit delay; the others are sent unconfirmed.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]",
+            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. It fails when HSM does not show the command's effect. disarm also arms every HSM rule when none is armed.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -10881,8 +10955,8 @@ def _toolDisplayMeta_partSystem() {
         hub_list_modes: [title: "List Modes", summary: "List the hub's location modes with ids and icons, the active one, and Mode Manager state."],
         hub_manage_mode: [title: "Manage Modes", summary: "Create, rename, delete, or activate a hub location mode, confirming the active mode after an activate."],
         hub_set_mode_manager: [title: "Set Mode Manager", summary: "Pick the Mode Manager and update its per-mode conditions."],
-        hub_get_hsm_status: [title: "Get HSM Status", summary: "Get the current Hubitat Safety Monitor arm status and last alert."],
-        hub_set_hsm: [title: "Set HSM Arm Mode", summary: "Arm or disarm Hubitat Safety Monitor, confirming the status it reaches, or send it another command."],
+        hub_get_hsm_status: [title: "Get HSM Status", summary: "Get the current Hubitat Safety Monitor arm status and alerts."],
+        hub_set_hsm: [title: "Set HSM Arm Mode", summary: "Arm or disarm Hubitat Safety Monitor or cancel its alerts, and confirm the result."],
         hub_set_system_settings: [title: "Set System Settings", summary: "Set hub name, time zone, location, zip, temperature scale, dark mode, network config, or dismiss a hub alert."],
         hub_get_hub_mesh: [title: "Get Hub Mesh", summary: "Read Hub Mesh config: enabled state, peer hubs, shared and linked devices/variables, sync interval."],
         hub_update_hub_mesh: [title: "Update Hub Mesh", summary: "Change Hub Mesh settings and peer tokens, or sync, reconnect, regenerate the token or migrate linked devices."],
@@ -14562,7 +14636,7 @@ def toolCallDeviceSwap(args) {
     if (!review?.token) {
         mcpLog("warn", "device-swap", "review of ${fromId} -> ${toId} was not usable")
         return [success: false, error: "The hub's answer was not a usable swap review for devices ${fromId} and ${toId}.".toString(),
-                note: "Nothing was swapped. Check both devices with hub_get_device and the Hub Security credentials, then retry."]
+                note: "Nothing was swapped. Check both devices with hub_get_device, then retry."]
     }
     def lacking = [['original.apps', review.original.apps], ['original.features', review.original.features],
                    ['replacement.apps', review.replacement.apps], ['replacement.features', review.replacement.features]]
@@ -14681,7 +14755,7 @@ def toolCallDeviceReplace(args) {
             if (!(parsed instanceof List)) {
                 mcpLog("warn", "device-replace", "getReplacementOptions for ${oldId} returned a non-list response: ${raw?.take(200)}")
                 return [success: false, error: "Replacement-options read returned an unexpected (non-list) response.", response: raw?.take(300),
-                        note: "Verify oldDeviceId (from hub_list_devices) and Hub Security credentials; the hub did not return a candidate list."]
+                        note: "Verify oldDeviceId (from hub_list_devices); the hub did not return a candidate list."]
             }
             def allowedIds = _mcpAuthorizedIds(getChildDevices() ?: [])
             def candidates = allowedIds == null ? parsed : parsed.findAll { it instanceof Map && allowedIds.contains(it.id?.toString()) }
@@ -14693,7 +14767,7 @@ def toolCallDeviceReplace(args) {
         } catch (Exception e) {
             mcpLogError("device-replace", "getReplacementOptions for ${oldId} failed", e)
             return [success: false, error: "Could not read replacement options: ${e.message}",
-                    note: "Verify oldDeviceId (from hub_list_devices) and Hub Security credentials."]
+                    note: "Verify oldDeviceId (from hub_list_devices), then retry."]
         }
     }
     requireDestructiveConfirm(args.confirm)
@@ -18286,7 +18360,7 @@ private String _appInstanceCreateHint(Integer codeAppId, status) {
     switch (status) {
         case 401:
         case 403:
-            return "Hub Security authentication failed (status ${status}). Verify MCP credentials and Hub Security state.".toString()
+            return "The hub refused the request (status ${status}). Retry after a few seconds, or add the app in the hub UI (Apps > Add User App).".toString()
         case 404:
             return "codeAppId ${codeAppId} does not exist in Apps Code.".toString()
         case 500:
@@ -19233,7 +19307,7 @@ private Map _updateAppOAuth(appId, oauth) {
             }
             if (unparseable) {
                 return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
-                        note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
+                        note: "That is not a hub OAuth answer: the hub may be busy or restarting, so the change may have landed. Check the app's OAuth settings on its code page before retrying. This says nothing about whether the app's source declares OAuth."]
             }
             if (!respText) {
                 return [success: false, error: "/app/updateOAuth returned an empty body",
@@ -19243,7 +19317,7 @@ private Map _updateAppOAuth(appId, oauth) {
                     note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
         } catch (Exception e) {
             mcpLogError("hub-admin", "OAuth update failed", e)
-            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id and Hub Security credentials too."]
+            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id too."]
         }
     }
     return run()
@@ -23367,7 +23441,7 @@ def _getAllToolDefinitions_partDiscovery() {
     def defs = { [
         [
             name: "hub_get_tool_guide",
-            description: "Get the deep-reference guide for an MCP tool topic[[FLAT_TRIM]] (exhaustive capability tables, wire formats, worked examples)[[/FLAT_TRIM]]. Read a write tool's section before calling that tool: the section publishes the acknowledgment key the best-practice gate requires, and best_practice_reference maps each write tool to its section. A `<parent>_<part>` key (e.g. hub_admin_write_radios) returns just that part of its parent section; the bare parent key returns all of it.[[FLAT_TRIM]] A parent's response lists its own sub-keys.[[/FLAT_TRIM]] Prefer a section: omitting it returns the key list plus the first page of the whole guide (30,000-character pages via nextCursor)[[FLAT_TRIM]], the largest response this tool produces, so on a timeout retry a specific section[[/FLAT_TRIM]].[[FLAT_TRIM]] platformApiSearch / platformApiPage read the hub's own Groovy API documentation instead.[[/FLAT_TRIM]]",
+            description: "Get the deep-reference guide for an MCP tool topic[[FLAT_TRIM]] (exhaustive capability tables, wire formats, worked examples)[[/FLAT_TRIM]]. Read a write tool's section before calling that tool: the section publishes the acknowledgment key the best-practice gate requires, and best_practice_reference maps each write tool to its section. A `<parent>_<part>` key (e.g. hub_admin_write_code) returns just that part of its parent section; the bare parent key returns all of it.[[FLAT_TRIM]] A parent's response lists its own sub-keys.[[/FLAT_TRIM]] Prefer a section: omitting it returns the key list plus the first page of the whole guide (30,000-character pages via nextCursor)[[FLAT_TRIM]], the largest response this tool produces, so on a timeout retry a specific section[[/FLAT_TRIM]].[[FLAT_TRIM]] platformApiSearch / platformApiPage read the hub's own Groovy API documentation instead.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -23616,7 +23690,7 @@ def toolListRmRules(args) {
         result.visualRulesNote = "/hub2/appsList was unreadable, so Visual Rules are not listed. Retry."
     }
     if (!treeReadable && !rules.isEmpty()) {
-        result.statusNote = "/hub2/appsList was unreadable, so each rule's status is \"unknown\" (enabled/paused/stopped/disabled could not be determined). Retry; if it persists the hub's internal API may need Hub Security credentials."
+        result.statusNote = "/hub2/appsList was unreadable, so each rule's status is \"unknown\" (enabled/paused/stopped/disabled could not be determined). Retry after a few seconds."
     }
     if (nameOnly) {
         result.statusSourceNote = "The state of rule(s) ${nameOnly.join(', ')} could not be fully read, so their paused flag, stopped flag or both come from the name decoration (statusSource:'name'), which shows one of them at a time and can lag a stop made elsewhere. hub_get_rule reads one rule's state.".toString()
@@ -31403,7 +31477,7 @@ private Map _writeOutcome(result) {
     }
 }
 private String _writeOutcomeCode(Map r, String fallback) {
-    def status = r.status
+    def status = r.isError == true ? r.status : null
     if (status instanceof CharSequence && status.toString() ==~ /[A-Za-z0-9_.-]{1,64}/) return status.toString()
     return fallback
 }
@@ -35011,7 +35085,7 @@ private String _hubErrorMessage(Exception e) {
             String text = _readRespText(resp)
             def parsed = null
             try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
-            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : (text?.trim()?.startsWith('<') ? null : text)
+            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : (resp.contentType?.toString()?.contains("html") ? null : text)
         }
     } catch (Exception ignored) { }
     return (message ?: e.message ?: e.class.simpleName).toString().take(200)
@@ -37545,7 +37619,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 ''',
         hub_admin_write: '''## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (hub info, system settings, Hub Mesh) AND the destructive write tools. The device write tools are in hub_get_tool_guide(section='hub_admin_write_devices'); modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'). The read-only / non-destructive entries below (e.g. hub_get_info) do not take the `confirm` parameter. Only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (hub info, system settings, Hub Mesh) AND the destructive write tools. The device write tools are in hub_get_tool_guide(section='hub_admin_write_devices'); the Z-Wave, Zigbee and Matter write tools are in hub_get_tool_guide(section='hub_admin_write_radios'); modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'). The read-only / non-destructive entries below (e.g. hub_get_info) do not take the `confirm` parameter. Only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 
