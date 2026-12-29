@@ -52,7 +52,7 @@ class Issue257FoldsSpec extends ToolSpecBase {
         result.matterData.devices[0].name == "HW1"
     }
 
-    def "radio='matter' falls back to sdk_only with a C-8 note when the endpoint is empty (benign: no error field)"() {
+    def "radio='matter' falls back to sdk_only with a no-details note when the endpoint is empty (benign: no error field)"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/matterDetails/json') { params -> null }
@@ -62,9 +62,9 @@ class Issue257FoldsSpec extends ToolSpecBase {
 
         then:
         result.source == "sdk_only"
-        result.note?.toLowerCase()?.contains("c-8")
+        result.note == "The hub returned no Matter details."
         !result.containsKey("matterData")
-        // Empty 2xx is the benign "no Matter radio" signal -- NOT a fault, so no error field.
+        // An empty 2xx is not a fault, so no error field.
         !result.containsKey("error")
     }
 
@@ -98,9 +98,9 @@ class Issue257FoldsSpec extends ToolSpecBase {
         result.note?.toLowerCase()?.contains("matter")
     }
 
-    def "invalid radio value throws (matter is the only added member)"() {
+    def "invalid radio value throws"() {
         when:
-        script.toolGetRadioDetails([radio: "thread"])
+        script.toolGetRadioDetails([radio: "bluetooth"])
 
         then:
         thrown(IllegalArgumentException)
@@ -149,6 +149,23 @@ class Issue257FoldsSpec extends ToolSpecBase {
         result.containsKey("zigbee")
         !result.containsKey("matter")
         !result.containsKey("matterData")
+    }
+
+    def "omitting radio: a failed Zigbee details read fails the whole read and keeps the Z-Wave data"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/hub/zwaveDetails/json') { params -> JsonOutput.toJson([enabled: true]) }
+        hubGet.register('/hub/zigbeeDetails/json') { params -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolGetRadioDetails([:])
+
+        then:
+        result.success == false
+        result.error == 'Zigbee query failed: Read timed out'
+        result.zigbee.success == false
+        result.zwave.source == 'hub_api'
+        !result.zwave.containsKey('success')
     }
 
     // ---- FOLD 2: traceroute into hub_get_device_health -------------------
