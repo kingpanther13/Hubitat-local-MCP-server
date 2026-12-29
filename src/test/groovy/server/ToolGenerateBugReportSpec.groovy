@@ -2810,6 +2810,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         // A value may itself hold what looks like a next field; it is hidden with the rest.
         '[name:wifiPassword, value:correct,"unit":hunter2]'               | '[name:wifiPassword, value:<redacted>]'
         '{\'value\':correct,"unit":hunter2,"name":"wifiPassword"} after'    | '{\'value\':<redacted>,"name":"wifiPassword"} after'
+        // A JSON row's unquoted value is a number, so the fields after it stay.
+        '{"value":1234,"unit":"keep","name":"pin"} after'               | '{"value":<redacted>,"unit":"keep","name":"pin"} after'
         "{'value':correct horse battery, 'name':'wifiPassword'} after"   | "{'value':<redacted>, 'name':'wifiPassword'} after"
         // A value glued to a scheme word does not take the word and leave the token.
         'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'
@@ -3123,6 +3125,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'code keys'                   | 'userCode='                       | ''
         'passcode fragments'          | 'passcode=#'                      | ''
         'unquoted map values'         | 'value:x '                        | ''
+        'unquoted map values, tight'  | 'value:'                          | 'x'
         'nested names with a colon'   | 'pw:'                             | ''
         'form passwords'              | 'user=b&password='                | ''
         'setCode lists'               | 'setCode [1,'                     | ''

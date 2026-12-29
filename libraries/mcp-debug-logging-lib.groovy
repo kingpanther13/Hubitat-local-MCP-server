@@ -1066,12 +1066,14 @@ private String _bugReportScrubSecrets(String text) {
                 def rowSpan = row.is(rowValue) ? valueSpan(row.group(1), row.end(), ":", true) : quoted(row.end(), true) ?: mapSpan(key.start(), row.end())
                 if (rowSpan != null) spans << rowSpan
             } else if (name in ["value", "currentValue"]) {
-                // An unquoted value may hold a comma, so the shorter reading is tried too, and all up to the row's name is hidden.
+                // A loose value may hold a comma, so the shorter reading is tried too, and all up to the row's name is hidden.
+                // A JSON value that is not quoted is a number or a word, which holds none.
                 def q = quoted(pos, true)
-                for (def cand : q ? [q] : [loose ? mapSpan(key.start(), pos) : null, matchAt(atom, pos) ? [pos, atom.end()] : null]) {
+                int atomEnd = q ? -1 : runEnd(atom, pos)
+                for (def cand : q ? [q] : [loose ? mapSpan(key.start(), pos) : null, atomEnd < 0 ? null : [pos, atomEnd]]) {
                     row = cand == null ? null : json && matchAt(rowName, cand[1]) ? rowName : loose && matchAt(looseName, cand[1]) ? looseName : null
                     if (row != null && secret(row.group(1))) {
-                        int cut = q ? -1 : src.lastIndexOf(",", row.start(1))
+                        int cut = q || !loose ? -1 : src.lastIndexOf(",", row.start(1))
                         span = cut > cand[1] ? [cand[0], cut] : cand
                         break
                     }
