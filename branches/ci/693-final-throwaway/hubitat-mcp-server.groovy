@@ -25200,7 +25200,6 @@ private void _nrValidateScalar(Map field, Object value) {
 }
 @groovy.transform.Field static final Map NM_BLOCK_OPENS = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat']
 @groovy.transform.Field static final Map NM_BLOCK_ROWS = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat'], getUntil: ['Until', 'repeat']]
-@groovy.transform.Field static final Map NM_BLOCK_TAKES = [IF: ['else', 'endIf'], 'IF with its ELSE': ['endIf'], repeat: ['endRep', 'getUntil']]
 private String _nmId(Object value, boolean allowZero = false) {
     if (!_nmCanonicalId(value) || value.toString().toInteger() < (allowZero ? 0 : 1)) throw new IllegalArgumentException("A ${allowZero ? 'native row ID of 0 or more' : 'positive native row ID'} is required, written as a plain number with no sign or leading zero".toString())
     value.toString()
@@ -25854,8 +25853,16 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
     List parts = formatted.tokenize(':')
     parts.size() == 3 && parts.every { it.isBigDecimal() } && parts.collect { new BigDecimal(it) } == expected
 }
+void _nmCloserFits(Long ruleId, String subtype) {
+    _nrHandle(ruleId).getInsertContext('N')
+    Map now = _nrState(ruleId)
+    boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = repeat || now.inIf == true
+    if (subtype in ['endRep', 'getUntil'] ? repeat : (open && !repeat && !(subtype == 'else' && now.hasElse == true))) return
+    throw new IllegalArgumentException("${subtype} does not fit here: ${!open ? 'Rule Machine has no IF or repeat open at the end of the actions' : 'the innermost block Rule Machine has open is ' + (repeat ? 'a repeat, which takes endRep or getUntil' : (now.hasElse == true ? 'an IF with its ELSE, which takes endIf' : 'an IF, which takes else or endIf'))}".toString())
+}
 Map _nmAddTerminator(Long ruleId, String subtype) {
     if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
+    _nmCloserFits(ruleId, subtype)
     Map before = _nrState(ruleId)
     String id = _nmId(before.actNdx)
     List priorOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
@@ -25883,25 +25890,18 @@ List _nmBlockNotices(Map nativeState, Object page = null) {
     }
     notices.unique()
 }
-List _nmOpenBlocks(Map nativeState, List stray = []) {
+String _nmBlockHint(Map nativeState) {
     Map opens = NM_BLOCK_OPENS, rows = NM_BLOCK_ROWS
-    List open = []
+    List open = [], stray = []
     (nativeState.actionList instanceof List ? nativeState.actionList : []).each { id ->
         def action = _nmEntry(nativeState.actions instanceof Map ? nativeState.actions : [:], id.toString())
         String method = action instanceof Map ? action.method?.toString() : null
         if (opens.containsKey(method)) open << opens.get(method)
         List row = rows.get(method)
         if (!row) return
-        if (!open || !open.last().startsWith(row[1])) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
-        else if (method == 'getElse') open.set(open.size() - 1, 'IF with its ELSE')
-        int closed = method.startsWith('getEnd') || method == 'getUntil' ? open.findLastIndexOf { it.startsWith(row[1]) } : -1
-        if (closed >= 0) open.remove(closed)
+        if (!open || open.last() != row[1]) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
+        if ((method.startsWith('getEnd') || method == 'getUntil') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
     }
-    open
-}
-String _nmBlockHint(Map nativeState) {
-    List stray = []
-    _nmOpenBlocks(nativeState, stray)
     stray ? "Hint: ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
 }
 private String _nmFailureLogged(Long ruleId, String what, Exception failure, Map saved, List sent) {
@@ -26475,9 +26475,13 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                 }
             }
             if (change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))) {
-                List open = _nmOpenBlocks([actionList: projectedOrder, actions: projectedActions])
-                List takes = open ? NM_BLOCK_TAKES.get(open.last()) : []
-                if (!(value.subtype in takes)) throw new IllegalArgumentException("${value.subtype} does not fit here: ${open ? "the innermost open block (${open.last()}) takes ${takes.join(' or ')}" : 'no IF or repeat is open at the end of the actions'}".toString())
+                boolean moved = changes.take(index).any {
+                    def row = it.part == 'action' && !it.value.containsKey('id') ? [method: it.value.subtype] :
+                        (it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null)
+                    it.part in ['order', 'terminator'] || (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
+                }
+                if (!moved && id == null) throw new IllegalArgumentException("${value.subtype} does not fit here: the new rule has no IF or repeat open".toString())
+                if (!moved) _nmCloserFits(id, value.subtype)
             }
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {
