@@ -3569,8 +3569,14 @@ def toolCallMatter(args) {
                         return [success: false, action: action, deviceId: deviceId, nodeId: node, error: "The hub did not unpair device ${deviceId}: ${_radioReason(resp)}",
                                 note: "Check hub_get_radio_details(radio='matter') before repeating it.", response: resp]
                     }
-                    // The hub answers with an empty body, so its device list says whether the node left.
-                    def after = _radioGetSafe("/hub/matterDetails/json")
+                    // The hub answers with an empty body, so its device list says whether the node left. It drops the
+                    // node a moment after answering, so the list is read up to 10 times, 500 ms apart.
+                    def after = null
+                    for (int read = 0; read < 10; read++) {
+                        if (read > 0) pauseExecution(500)
+                        after = _radioGetSafe("/hub/matterDetails/json")
+                        if (after instanceof Map && !after.error && after.devices instanceof List && !after.devices.any { it instanceof Map && it.nodeId?.toString() == node }) break
+                    }
                     if (!(after instanceof Map) || after.error || !(after.devices instanceof List)) {
                         return [success: false, action: action, deviceId: deviceId, nodeId: node, outcome: "unknown",
                                 error: "The hub answered, but its Matter device list could not be read back${after instanceof Map && after.error ? ': ' + after.error : '.'}",

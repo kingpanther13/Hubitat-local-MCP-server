@@ -2279,6 +2279,26 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.note == 'The Hubitat device 42 stays behind; remove it with hub_delete_device.'
     }
 
+    // Live: the hub still lists the node about 0.3 s after answering and drops it a moment later.
+    def "hub_call_matter unpair reads the list again and succeeds when the node is gone from a later read"() {
+        given:
+        enableWrite()
+        settingsMap.selectedDevices = [new TestDevice(id: 42)]
+        int reads = 0
+        hubGet.register('/hub/matterDetails/json') { p ->
+            JsonOutput.toJson([enabled: true, devices: ++reads <= 2 ? [[id: 42, nodeId: '3', name: 'Plug']] : []])
+        }
+        hubGet.register('/hub/matter/unpair?deviceId=3') { p -> '' }
+
+        when:
+        def r = script.toolCallMatter([action: 'unpair', deviceId: '42', confirm: true])
+
+        then:
+        hubGet.calls*.key == ['/hub/matterDetails/json', '/hub/matter/unpair?deviceId=3', '/hub/matterDetails/json', '/hub/matterDetails/json']
+        r.success == true
+        r.message == 'Matter node 3 unpaired: the hub no longer lists it.'
+    }
+
     @spock.lang.Unroll
     def "hub_call_matter unpair is success:false when the list read after the unpair #label"() {
         given:
@@ -2294,6 +2314,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         def r = script.toolCallMatter([action: 'unpair', deviceId: '42', confirm: true])
 
         then:
+        reads == 11
         r.success == false
         r.nodeId == '3'
         r.error.startsWith(err)
