@@ -216,17 +216,6 @@ def withdraw(box):
             print(f'::warning::A request ref could not be deleted ({type(error).__name__}).')
 
 
-def tunnel_pool():
-    """{port, client_id, client_secret, slots: [{host, token}]}. GitHub hides the secret only as a whole, so each part is
-    hidden here before anything can print it."""
-    pool = json.loads(os.environ['EPHEMERAL_HUB_TUNNELS'])
-    for slot in pool['slots']:
-        for value in (slot['token'], slot['host'], *slot['host'].split('.', 1)):
-            print(f'::add-mask::{value}')
-    print(f'::add-mask::{pool["client_id"]}\n::add-mask::{pool["client_secret"]}', flush=True)
-    return pool
-
-
 def found(path):
     try:
         return github('GET', path)
@@ -300,7 +289,8 @@ def open_tunnel(box, pool, probe, detached):
 
 def open_mailbox(args):
     box, probe = args.mailbox, secrets.token_hex(16)
-    pool = {} if args.local else tunnel_pool()
+    # {port, client_id, client_secret, slots: [{host, token}]}; the caller has hidden each part from the log.
+    pool = {} if args.local else json.loads(os.environ['EPHEMERAL_HUB_TUNNELS'])
     box.mkdir(parents=True, mode=0o700)
     save(box / 'mailbox.json', {'id': '', 'probe': probe})
     detached = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL, 'start_new_session': True}

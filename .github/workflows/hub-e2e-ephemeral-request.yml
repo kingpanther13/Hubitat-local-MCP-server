@@ -198,9 +198,10 @@ jobs:
           PUBLIC_SHA: ${{ needs.gate.outputs.sha }}
           PUBLIC_REPO: ${{ needs.gate.outputs.repo }}
           CONSUMER: ${{ steps.consumer.outputs.run_id }}/${{ steps.consumer.outputs.attempt }}
-        run: >-
-          python3 .github/scripts/ephemeral_hub_mailbox.py open --mailbox "$RUNNER_TEMP/mailbox"
-          --revision "$PUBLIC_SHA" --source-repository "$PUBLIC_REPO" --consumer "$CONSUMER"
+        run: |
+          bash .github/scripts/request_ephemeral_hub.sh hide
+          python3 .github/scripts/ephemeral_hub_mailbox.py open --mailbox "$RUNNER_TEMP/mailbox" \
+            --revision "$PUBLIC_SHA" --source-repository "$PUBLIC_REPO" --consumer "$CONSUMER"
       - name: Wait for the results
         id: results
         if: steps.ask.outcome == 'success'

@@ -36,12 +36,20 @@ def test_the_tunnel_credentials_never_travel_unencrypted():
         mailbox.call("http://box-1.example.com/")
 
 
-def test_every_part_of_the_tunnel_secret_is_hidden_from_the_log(monkeypatch, capsys):
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+def test_every_part_of_the_tunnel_secret_is_hidden_from_the_log():
     pool = {"port": 1, "client_id": "id-x", "client_secret": "secret-x", "slots": [{"host": "box-1.example.com", "token": "token-1"}, {"host": "box-2.example.com", "token": "token-2"}]}
-    monkeypatch.setenv("EPHEMERAL_HUB_TUNNELS", json.dumps(pool))
-    assert mailbox.tunnel_pool() == pool
-    hidden = {line.removeprefix("::add-mask::") for line in capsys.readouterr().out.splitlines()}
+
+    def hide(value):
+        return subprocess.run(["bash", str(SCRIPT.with_name("request_ephemeral_hub.sh")), "hide"], env=os.environ | {"EPHEMERAL_HUB_TUNNELS": value},
+                              capture_output=True, text=True, check=False)
+
+    result = hide(json.dumps(pool))
+    assert result.returncode == 0 and all(line.startswith("::add-mask::") for line in result.stdout.splitlines())
+    hidden = {line.removeprefix("::add-mask::") for line in result.stdout.splitlines()}
     assert hidden == {"id-x", "secret-x", "token-1", "token-2", "box-1.example.com", "box-2.example.com", "box-1", "box-2", "example.com"}
+    broken = hide("token-1 is not JSON")
+    assert broken.returncode == 1 and "token-1" not in broken.stdout + broken.stderr
 
 
 class GitHub:

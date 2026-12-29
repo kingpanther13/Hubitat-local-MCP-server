@@ -456,6 +456,7 @@ def test_ephemeral_jvm_hub_comes_from_the_host_and_falls_back_to_the_provider():
         # The host's key reaches the two steps that ask; the request ends whatever happened, a cancel included, before the provider starts.
         assert request.count("EPHEMERAL_HUB_KEY: ${{ secrets.EPHEMERAL_HUB_KEY }}") == 2 and all("secrets.EPHEMERAL_HUB_KEY }}" in steps[name] for name in order[:2])
         assert request.count("secrets.EPHEMERAL_HUB_TUNNELS") == 1 and "EPHEMERAL_HUB_TUNNELS: ${{ secrets.EPHEMERAL_HUB_TUNNELS }}" in steps[order[0]]
+        assert "        run: |\n          bash .github/scripts/request_ephemeral_hub.sh hide\n" in steps[order[0]]  # before anything that could print a part
         assert "always()" in steps["End the request"] and "steps.ask.outcome != 'skipped'" in steps["End the request"]
     assert "matrix.kind == 'jvm'" in dict(re.findall(r"      - name: (.*)\n((?:(?!      - ).*\n)*)", _jobs(EPHEMERAL)[1]["request-hub"]))["Ask for a hub"]
     e2e = _jobs(EPHEMERAL)[1]["e2e"]
