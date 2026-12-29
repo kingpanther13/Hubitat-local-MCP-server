@@ -8531,10 +8531,10 @@ def updated() {}
                     native_change("action", type="delayActs", subtype="getExitRule", fields=[], condition=condition),
                     native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
                     native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatMinute.#", "number", 5)])]
+                # A batch that opens the blocks itself stops at the closer: Rule Machine knows of them once they are written.
                 crossed = self._rm_refuse(copy_id, [*nested, native_change("terminator", subtype="endIf")])
-                assert "endIf does not fit here" in crossed and "repeat" in crossed, crossed
-                assert self._rm_ids_in_order(copy_id) == before, "a batch with a crossed closer wrote its first change"
-                self._rm_update(copy_id, nested)
+                assert "endIf does not fit here" in crossed and "endRep" in crossed, crossed
+                assert len(self._rm_ids_in_order(copy_id)) == len(before) + 3, "the crossed closer was written, or the changes ahead of it were not"
                 before = self._rm_ids_in_order(copy_id)
                 crossed = self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
                 assert "endIf does not fit here" in crossed and "endRep" in crossed, crossed

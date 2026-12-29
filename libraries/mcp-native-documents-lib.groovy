@@ -510,9 +510,14 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                 }
             }
             if (change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))) {
-                List open = _nmOpenBlocks([actionList: projectedOrder, actions: projectedActions])
-                List takes = open ? NM_BLOCK_TAKES.get(open.last()) : []
-                if (!(value.subtype in takes)) throw new IllegalArgumentException("${value.subtype} does not fit here: ${open ? "the innermost open block (${open.last()}) takes ${takes.join(' or ')}" : 'no IF or repeat is open at the end of the actions'}".toString())
+                // Once an earlier change opens, closes or moves a block, only the rule as it is by then has the answer.
+                boolean moved = changes.take(index).any {
+                    def row = it.part == 'action' && !it.value.containsKey('id') ? [method: it.value.subtype] :
+                        (it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null)
+                    it.part in ['order', 'terminator'] || (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
+                }
+                if (!moved && id == null) throw new IllegalArgumentException("${value.subtype} does not fit here: the new rule has no IF or repeat open".toString())
+                if (!moved) _nmCloserFits(id, value.subtype)
             }
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {

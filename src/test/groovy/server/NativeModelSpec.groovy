@@ -38,6 +38,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeRule.conditionLabelN = { Object rowId, Object trigger -> (trigger ? 'Native trigger ' : 'Native condition ') + rowId }
         nativeRule.actionLabel = { -> '' }
         nativeRule.getState = { -> nativeState }
+        nativeRule.getInsertContext = { Object at -> }
         nativeRule.broken = { -> nativeState.broken = false; false }
         nativeRule.selectActions = { Map params -> nativeState.broken = false; nativeForm([]) }
         nativeRule.getLocalVar = { String name -> locals.get(name) }
@@ -600,6 +601,7 @@ class NativeModelSpec extends ToolSpecBase {
 
     def 'terminator must actually enter native action list with correct method'() {
         given:
+        nativeState.inIf = true
         nativeRule.addAction = { String subtype -> nativeState.actions = ['1': [method: 'getEndIf', label: 'END-IF']]; nativeState.actionList = ['1'] }
         when:
         def result = script._nmAddTerminator(42L, 'endIf')
@@ -616,6 +618,32 @@ class NativeModelSpec extends ToolSpecBase {
         !ignored.success && !ignored.partial
         ignored.error.contains('delete that row')
         removed == ['actSubType.1']
+    }
+
+    def "Rule Machine's own nesting decides which closers fit: #rows"() {
+        given: 'the fields a live hub gave for these rows'
+        nativeState.putAll(fields)
+        List asked = []
+        nativeRule.getInsertContext = { Object at -> asked << at }
+        when:
+        List fitting = ['else', 'endIf', 'endRep', 'getUntil'].findAll { subtype ->
+            try { script._nmCloserFits(42L, subtype); true } catch (IllegalArgumentException refused) { false }
+        }
+        then:
+        fitting == fits
+        asked.unique() == ['N']
+        where:
+        rows                          | fields                                                                                | fits
+        'log'                         | [:]                                                                                   | []
+        'IF'                          | [inIf: true, nestedInIf: [null], nestedElse: [null]]                                  | ['else', 'endIf']
+        'IF, ELSE'                    | [inIf: true, hasElse: true, nestedInIf: [null], nestedElse: [null]]                   | ['endIf']
+        'Repeat'                      | [inRepeat: true]                                                                      | ['endRep', 'getUntil']
+        'IF, Repeat'                  | [inIf: true, inRepeat: true, nestedInIf: [null], nestedElse: [null]]                  | ['endRep', 'getUntil']
+        'IF, ELSE, Repeat'            | [inIf: true, inRepeat: true, hasElse: true, nestedInIf: [null], nestedElse: [null]]   | ['endRep', 'getUntil']
+        'Repeat, IF'                  | [inIf: true, inRepeat: true, nestedRepIf: [null], nestedElse: [null]]                 | ['else', 'endIf']
+        'Repeat, IF, ELSE'            | [inIf: true, inRepeat: true, hasElse: true, nestedRepIf: [null], nestedElse: [null]]  | ['endIf']
+        'IF, Repeat, IF'              | [inIf: true, inRepeat: true, nestedInIf: [null], nestedRepIf: [true], nestedElse: [null, null]] | ['else', 'endIf']
+        'Repeat, IF, IF, END-IF'      | [inIf: true, inRepeat: true, nestedRepIf: [null], nestedElse: [null, null]]           | ['else', 'endIf']
     }
 
     def 'an action write (#row) starts without what an editor left open keeps in the rule state'() {
