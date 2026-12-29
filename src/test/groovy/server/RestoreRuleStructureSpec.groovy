@@ -1085,6 +1085,23 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         tokens << [["4"], []]
     }
 
+    def "a retry hints at a row the copy an earlier restore made still has without its block"() {
+        given:
+        nativeStubs()
+        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"],"actions":{"1":{"method":"getElse"}},"capabsfalse":{},"eval":{}}' }
+        hubGet.register('/installedapp/settings/200') { params -> '{"settings":[]}' }
+        hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[]}]}' }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200], nativeSnapshot())
+
+        then:
+        out.success == true && out.alreadyRestored == true
+        out.note.contains("action 1 (ELSE) has no open IF")
+        !out.containsKey("structuralIssues")
+    }
+
     def "a retry says the copy an earlier restore made is still unfinished"() {
         given:
         def rec = nativeStubs()
