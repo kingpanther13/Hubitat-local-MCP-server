@@ -531,10 +531,11 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         script._rmCheckRuleHealth(100).paused == true
     }
 
-    def "an unclosed IF in the compiled actions is a structural issue pointing at the terminator change and hub_get_rule"() {
-        given:
+    def "an IF Rule Machine flags as open is a structural issue pointing at the terminator change and hub_get_rule"() {
+        given: "the editor's Done stored the IF without its flag; drawing the lines sets it (live)"
         seed(100, [actionList: ['1', '2'], actions: ['1': [method: 'getIfThen', rule: '1'], '2': [method: 'getLogMsg']],
                    eval: ['1': []]])
+        liveState = liveState + [inIf: true]
 
         when:
         def h = script._rmCheckRuleHealth(100)
@@ -542,10 +543,23 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         then:
         h.ok == false
-        h.structuralIssues.contains('Native IF block has no END-IF')
+        h.structuralIssues.any { it.contains('needs END-IF') }
         text.contains("hub_set_rule(operation='update')")
         text.contains('terminator')
         text.contains("hub_get_rule(sections:['actions'])")
+    }
+
+    def "a leftover END-REP gets a hint of this server's, and the verdict stays Rule Machine's"() {
+        given:
+        seed(100, [actionList: ['1', '2'], actions: ['1': [method: 'getLogMsg'], '2': [method: 'getEndRepeat']]])
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.ok == true
+        h.structuralIssues == []
+        h.note.contains('action 2 (END-REP) has no open repeat')
     }
 
     def "a balanced IF / ELSE / END-IF and REPEAT / END-REP read clean"() {

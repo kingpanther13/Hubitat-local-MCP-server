@@ -95,11 +95,13 @@ class LegacyNativeRecoverySpec extends ToolSpecBase {
 
     def 'an unfinished backup is refused while its rule exists (#type, copy #copy, preserveRuleId #preserve)'() {
         given: 'without a copy a settings replay would report success and bring no actions back'
-        snapshot.statusJson.appState = [[name: 'actionList', value: ['1']], [name: 'actions', value: ['1': [method: 'getIfThen', rule: null]]]]
+        Map unfinished = [actionList: ['1', '2'], actions: ['1': [method: 'getIfThen', rule: '1'], '2': [method: 'getEndIf']],
+            capabsfalse: ['1': 'Switch is on'], eval: ['1': ['1', 'AND']]]
+        snapshot.statusJson.appState = unfinished.collect { key, value -> [name: key, value: value] }
         snapshot.configJson.app.appType.name = type
         if (copy) snapshot.nativeExport = JsonOutput.toJson([deviceReplacements: [:],
             appReplacements: ['42': [appTypeNamespace: 'hubitat', appTypeName: type, parentAppInstalledAppId: '28']],
-            appData: ['42': [state: [actionList: ['1'], actions: ['1': [method: 'getIfThen']]], appSettings: [], subscriptions: []]]])
+            appData: ['42': [state: unfinished, appSettings: [], subscriptions: []]]])
         script.metaClass.getAppByAppId = { Long id -> [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: type]] }
         when:
         script._rmRestoreFromBackup([fileName: 'old.json'], snapshot, preserve, 'source')

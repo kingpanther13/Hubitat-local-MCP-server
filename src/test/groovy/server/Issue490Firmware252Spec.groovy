@@ -30,6 +30,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
     def setupSpec() {
         appExecutor.getLocation() >> sharedLocation
+        appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
         appExecutor.asynchttpGet(*_) >> { args -> asyncPaths << args[1]?.path }
         appExecutor.httpPost(*_) >> { args -> httpPostHook?.call(args[0], args[1]) }
         appExecutor.getExceptionMessageWithLine(_) >> { args -> exceptionLineHook?.call(args[0]) }

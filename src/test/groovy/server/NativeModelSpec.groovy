@@ -38,6 +38,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeRule.conditionLabelN = { Object rowId, Object trigger -> (trigger ? 'Native trigger ' : 'Native condition ') + rowId }
         nativeRule.actionLabel = { -> '' }
         nativeRule.getState = { -> nativeState }
+        nativeRule.getInsertContext = { Object at -> }
         nativeRule.broken = { -> nativeState.broken = false; false }
         nativeRule.selectActions = { Map params -> nativeState.broken = false; nativeForm([]) }
         nativeRule.getLocalVar = { String name -> locals.get(name) }
@@ -114,8 +115,8 @@ class NativeModelSpec extends ToolSpecBase {
         def numeric = script._nmValidateInputs(page, [[name: 'atDate1', type: 'date', value: 20261110]])
         then:
         mismatched.error.contains("expected native type 'date', received 'text'")
-        invalid.error.contains('Date required as yyyy-MM-dd')
-        numeric.error.contains('native text input requires a string value')
+        invalid.error.contains('takes only a calendar date')
+        numeric.error.contains('takes only a calendar date')
     }
 
     def 'malformed expressions refuse before state write even when native validation would accept'() {
@@ -556,7 +557,7 @@ class NativeModelSpec extends ToolSpecBase {
         def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Switch', fields: [[name: kind == 'trigger' ? 'tDev#' : 'rDev_#', type: 'enum', value: ['7']]]])
         then:
         !result.success && result.rolledBack
-        result.error == "Rule Machine does not offer Done for this row, so it is incomplete; without a value: ${empty}"
+        result.error == "Rule Machine does not offer Done for this row, so it is incomplete; without a value: ${empty} (enum)"
         !writes.any { it instanceof Map && it.hasAll == true }
         settings.isEmpty()
         nativeState.capabsfalse == before.capabsfalse && nativeState.capabstrue == before.capabstrue
@@ -600,18 +601,50 @@ class NativeModelSpec extends ToolSpecBase {
 
     def 'terminator must actually enter native action list with correct method'() {
         given:
+        nativeState.inIf = true
         nativeRule.addAction = { String subtype -> nativeState.actions = ['1': [method: 'getEndIf', label: 'END-IF']]; nativeState.actionList = ['1'] }
         when:
         def result = script._nmAddTerminator(42L, 'endIf')
         then:
         result.success
-        when:
+        when: 'a leftover END-IF makes Rule Machine fail, which leaves the subtype setting behind (live)'
+        List removed = []
+        nativeRule.removeSetting = { String name -> removed << name }
         nativeRule.addAction = { String subtype -> }
         nativeState.actions = [:]
         nativeState.actionList = []
         def ignored = script._nmAddTerminator(42L, 'endIf')
         then:
-        !ignored.success
+        !ignored.success && !ignored.partial
+        ignored.error.contains('delete that row')
+        removed == ['actSubType.1']
+    }
+
+    def "Rule Machine's own nesting decides which closers fit: #rows"() {
+        given: 'the fields a live hub gave for these rows'
+        Map before = [:] + nativeState
+        List asked = []
+        nativeRule.getInsertContext = { Object at -> asked << [at, nativeState.actionList, nativeState.actions]; nativeState.putAll(fields) }
+        when:
+        List fitting = ['else', 'endIf', 'endRep', 'getUntil'].findAll { subtype ->
+            try { script._nmCloserFits(42L, subtype, ['7'], ['7': [method: 'planned']]); true } catch (IllegalArgumentException refused) { false }
+        }
+        then: 'it is asked about the planned rows, and the rule is as it was afterwards'
+        fitting == fits
+        asked.unique() == [['N', ['7'], ['7': [method: 'planned']]]]
+        nativeState == before
+        where:
+        rows                          | fields                                                                                | fits
+        'log'                                | [nestedInIf: [], nestedRepIf: []]                                  | []
+        'IF'                                 | [inIf: true, nestedInIf: [null], nestedRepIf: []]                  | ['else', 'endIf']
+        'IF, IF, END-IF'                     | [nestedInIf: [null], nestedRepIf: [], inIf: true]                  | ['else', 'endIf']
+        'Repeat'                             | [inRepeat: true, nestedInIf: [], nestedRepIf: []]                  | ['endRep', 'getUntil']
+        'IF, Repeat'                         | [inRepeat: true, inRepIf: true, nestedInIf: [null], nestedRepIf: []] | ['endRep', 'getUntil']
+        'Repeat, IF'                         | [inIf: true, inRepeat: true, nestedInIf: [], nestedRepIf: [null]]  | ['else', 'endIf']
+        'Repeat, IF, IF, END-IF'             | [inRepeat: true, inRepIf: true, nestedInIf: [], nestedRepIf: [null]] | ['else', 'endIf']
+        'Repeat, IF, IF, END-IF, END-IF'     | [inRepeat: true, nestedInIf: [], nestedRepIf: []]                  | ['endRep', 'getUntil']
+        'IF, Repeat, IF, IF, END-IF'         | [inRepeat: true, inRepIf: true, nestedInIf: [null], nestedRepIf: [true]] | ['else', 'endIf']
+        'IF, Repeat, END-REP'                | [inIf: true, nestedInIf: [null], nestedRepIf: []]                  | ['else', 'endIf']
     }
 
     def 'an action write (#row) starts without what an editor left open keeps in the rule state'() {
@@ -969,7 +1002,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actionList = ['1']
         nativeState.eval.'5' = ['1']
         nativeRule.doActPage = { ->
-            assert nativeState.doActN == '1.0.true'
+            assert nativeState.doActN == '1.0.false'
             nativeForm([[name: 'actType.1', type: 'enum', options: ['delayActs']],
                         [name: 'actSubType.1', type: 'enum', options: ['getWaitRule']]])
         }
@@ -983,7 +1016,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actionList == ['1']
     }
 
-    def 'wait completion rendering is bounded and a missing compiled row cannot pass'() {
+    def '#subtype completion rendering is bounded and a missing compiled row cannot pass'() {
         given:
         nativeState.ruleNdx = 5
         nativeState.actions = [:]
@@ -992,8 +1025,8 @@ class NativeModelSpec extends ToolSpecBase {
         nativeRule.doActPage = { ->
             if (nativeState.actionCancel) nativeState.remove('actionCancel')
             else if (nativeState.actionDone) completionRenders++
-            nativeForm([[name: 'actType.1', type: 'enum', options: ['delayActs']],
-                        [name: 'actSubType.1', type: 'enum', options: ['getWaitRule']]])
+            nativeForm([[name: 'actType.1', type: 'enum', options: [type]],
+                        [name: 'actSubType.1', type: 'enum', options: [subtype]]])
         }
         nativeRule.appButtonHandler = { String name ->
             assert name in ['hasRule', 'actionCancel']
@@ -1001,12 +1034,16 @@ class NativeModelSpec extends ToolSpecBase {
             else nativeState.actionCancel = true
         }
         when:
-        def result = script._nmUpsertAction(42L, [type: 'delayActs', subtype: 'getWaitRule', expression: ['2'], fields: []])
+        def result = script._nmUpsertAction(42L, [type: type, subtype: subtype, expression: ['2'], fields: []])
         then:
         !result.success
         result.partial
         completionRenders == 2
         nativeState.actionList == []
+        where:
+        type         | subtype
+        'delayActs'  | 'getWaitRule'
+        'repeatActs' | 'getUntil'
     }
 
     def 'simple conditional action uses native condition selection and verifies compiled binding'() {
@@ -1867,19 +1904,19 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.keep == [unknown: true]
     }
 
-    def 'an action order that fails structure verification restores the original order'() {
+    def 'an action order that changes an action restores the original order'() {
         given:
         nativeState.actions = ['1': [method: 'getRepeat', indent: ''], '2': [method: 'getEndRepeat', indent: '']]
         nativeState.actionList = ['1', '2']
         nativeRule.selectActions = { Map params -> }
-        nativeRule.markIfs = { -> nativeState.inRepeat = nativeState.actionList.collect { it.toString() } != ['1', '2'] }
+        nativeRule.markIfs = { -> nativeState.actions['1'].rule = nativeState.actionList.collect { it.toString() } == ['1', '2'] ? null : 9 }
         when:
         def result = script._nmOrderActions(42L, ['2', '1'])
         then:
         !result.success
         result.rolledBack
         !result.partial
-        result.structuralIssues == ['A repeat block remains open']
+        !result.actionsPreserved
         result.error.contains('the original order was restored')
         nativeState.actionList == ['1', '2']
     }
@@ -1889,7 +1926,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actions = ['1': [method: 'getRepeat', indent: ''], '2': [method: 'getEndRepeat', indent: '']]
         nativeState.actionList = ['1', '2']
         nativeRule.selectActions = { Map params -> }
-        nativeRule.markIfs = { -> nativeState.actionList = ['2', '1']; nativeState.inRepeat = true }
+        nativeRule.markIfs = { -> nativeState.actionList = ['2', '1']; nativeState.actions['1'].rule = 9 }
         when:
         def result = script._nmOrderActions(42L, ['2', '1'])
         then:
@@ -1900,20 +1937,84 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actionList == ['2', '1']
     }
 
-    def 'native structural flags reject unfinished IF and repeat without relying on broken flag'() {
-        given:
-        nativeRule.selectActions = { Map params -> nativeState.inIf = inIf; nativeState.inRepeat = inRepeat }
+    def "an open block is reported from Rule Machine's own flags, inIf #inIf and inRepeat #inRepeat"() {
         when:
-        def result = script._nmValidateStructure(42L)
+        def notices = script._nmBlockNotices([inIf: inIf, inRepeat: inRepeat])
         then:
-        result.success == healthy
-        result.structuralIssues.size() == count
+        notices.size() == words.size()
+        words.every { word -> notices.any { it.contains(word) } }
         where:
-        inIf | inRepeat | healthy | count
-        true | false    | false   | 1
-        false| true     | false   | 1
-        true | true     | false   | 2
-        false| false    | true    | 0
+        inIf  | inRepeat | words
+        true  | false    | ['END-IF']
+        null  | true     | ['END-REP']
+        true  | true     | ['END-IF', 'END-REP']
+        null  | null     | []
+    }
+
+    def "the block hint names the rows no earlier row opened a block for: #label"() {
+        given:
+        Map actions = [:]
+        methods.eachWithIndex { method, index -> actions.put((index + 1).toString(), [method: method]) }
+        when:
+        String hint = script._nmBlockHint([actionList: actions.keySet() as List, actions: actions])
+        then:
+        (hint == null) == named.empty
+        named.every { hint.contains(it) }
+        hint == null || hint.startsWith('Hint: action')
+        hint == null || hint.count('action ') == named.size()
+        where:
+        label                       | methods                                                                  | named
+        'balanced blocks'           | ['getIfThen', 'getRepeat', 'getEndRepeat', 'getElse', 'getEndIf']         | []
+        'an IF still open'          | ['getIfThen', 'getLogMsg']                                               | []
+        'a lone ELSE'               | ['getLogMsg', 'getElse']                                                 | ['action 2 (ELSE)']
+        'a leftover END-REP'        | ['getIfThen', 'getEndRepeat', 'getEndIf']                                | ['action 2 (END-REP)']
+        'ELSE moved before its IF'  | ['getElse', 'getIfThen', 'getEndIf']                                     | ['action 1 (ELSE)']
+        'an IF and repeat crossed'  | ['getIfThen', 'getRepeat', 'getEndIf', 'getEndRepeat']                    | ['action 3 (END-IF)']
+        'a repeat closed by Until'  | ['getIfThen', 'getRepeat', 'getUntil', 'getElse', 'getEndIf']             | []
+        'an Until with no repeat'   | ['getIfThen', 'getUntil', 'getEndIf']                                    | ['action 2 (Until)']
+        'a second ELSE'             | ['getIfThen', 'getElse', 'getIfThen', 'getElse', 'getEndIf', 'getElse', 'getEndIf'] | ['action 6 (ELSE) is a second ELSE']
+        'no actions'                | []                                                                       | []
+    }
+
+    def "the warning Rule Machine prints while deleting a row comes back in its own words"() {
+        given: 'the page a live hub drew for a delete that left an END-IF without its IF'
+        nativeState.actions = ['1': [method: 'getIfThen', rule: 1], '2': [method: 'getEndIf']]
+        nativeState.actionList = ['1', '2']
+        nativeRule.selectActions = { Map params ->
+            nativeState.actions.remove('1')
+            nativeState.actionList = ['2']
+            nativeState.remove('delAct')
+            [name: 'selectActions', sections: [[body: [
+                [element: 'paragraph', description: "<span class='text-hubitat-danger'>*** malformed IF-THEN-ENDIF ***</span>"],
+                [element: 'paragraph', description: "Log: '*** not a warning'"]]]]]
+        }
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '1')
+        then:
+        result.deleted
+        result.warnings == ['*** malformed IF-THEN-ENDIF ***']
+    }
+
+    def "an edit of a #method row sends #token, as the row's own button does"() {
+        given:
+        nativeState.actions = ['1': [method: method, rule: 5]]
+        nativeState.actionList = ['1']
+        nativeState.eval.'5' = ['1']
+        String sent = null
+        nativeRule.doActPage = { ->
+            sent = sent ?: nativeState.doActN
+            nativeForm([[name: 'actType.1', type: 'enum', options: [type]], [name: 'actSubType.1', type: 'enum', options: [method]]])
+        }
+        nativeRule.appButtonHandler = { String name -> }
+        when:
+        script._nmUpsertAction(42L, [id: '1', type: type, subtype: method, fields: []])
+        then:
+        sent == token
+        where:
+        method      | type         | token
+        'getIfThen' | 'condActs'   | '1.0.true'
+        'getElseIf' | 'condActs'   | '1.0.false'
+        'getWhile'  | 'repeatActs' | '1.0.true'
     }
 
     def 'native input validation uses enum option keys and deduplicates section and body descriptors'() {
@@ -1947,7 +2048,6 @@ class NativeModelSpec extends ToolSpecBase {
         [name: 'amount', type: 'decimal', multiple: false]                          | [name: 'amount', type: 'decimal', value: 'not a number']
         [name: 'enabled', type: 'bool', multiple: false]                            | [name: 'enabled', type: 'bool', value: 'true']
         [name: 'choice', type: 'enum', multiple: false]                             | [name: 'choice', type: 'enum', value: 'on']
-        [name: 'choice', type: 'enum', multiple: true, required: true, options: []]  | [name: 'choice', type: 'enum', value: []]
         [name: 'choice', type: 'enum', options: ['on']]                             | [name: 'choice', type: 'enum', value: ['on']]
     }
 
@@ -1985,6 +2085,36 @@ class NativeModelSpec extends ToolSpecBase {
         renders == [false, false]
         nativeState.capabsfalse.keySet() == ['1', '2'] as Set
         !settings.containsKey('state_4')
+    }
+
+    def 'an action Rule Machine does not take names its inputs that hold no value: #label'() {
+        given: 'the page draws Done with Action only once the row is complete'
+        nativeRule.doActPage = { -> authorForm([[name: 'logmsg.1', type: 'text', multiple: false], [name: 'quiet.1', type: 'bool', multiple: false]] + done) }
+        nativeRule.appButtonHandler = { String button -> }
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'messageActs', subtype: 'getLogMsg', fields: []])
+        then:
+        !result.success
+        result.error == error
+        !nativeState.actions
+        where:
+        label                       | done                                     | error
+        'Done is not offered'       | []                                       | 'Rule Machine does not offer Done for this row, so it is incomplete; without a value: logmsg.1 (text)'
+        'Done is offered and fails' | [[name: 'actionDone', type: 'button']]   | 'Native action compilation or input verification failed'
+    }
+
+    def 'an action input Rule Machine does not keep is named in the refusal'() {
+        given:
+        nativeRule.doActPage = { -> authorForm([[name: 'logmsg.1', type: 'text', multiple: false]]) }
+        nativeRule.appButtonHandler = { String button -> }
+        script.metaClass._nrWriteSettings = { Long ruleId, List rows ->
+            rows.any { it.name == 'logmsg.1' } ? [success: false, attempted: ['logmsg.1'], rejected: ['logmsg.1']] : [success: true, rejected: []]
+        }
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'messageActs', subtype: 'getLogMsg', fields: [[name: 'logmsg.#', type: 'text', value: 'x']]])
+        then:
+        !result.success
+        result.error == 'Rule Machine did not keep logmsg.1 as sent'
     }
 
     def 'invalid or unrevealed action input stops before actionDone with explicit native field error'() {
@@ -2108,7 +2238,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.capabsfalse.keySet() == ['1', '2'] as Set
     }
 
-    def 'model numeric inputs use shared numeric and native range checks'() {
+    def "a rule's number input takes what its page box saves: any number, in range or not"() {
         when:
         def result = script._nmValidateInputs(nativeForm([[name: 'amount', type: type, multiple: false] + bounds]),
             [[name: 'amount', type: type, value: value]])
@@ -2118,13 +2248,11 @@ class NativeModelSpec extends ToolSpecBase {
         where:
         type      | bounds                       | value | accepted
         'number'  | [:]                          | 1.5   | true
-        'number'  | [range: '0..10']             | -1    | false
-        'number'  | [range: '0..10']             | 11    | false
-        'number'  | [range: '0..10']             | 10    | true
-        'decimal' | [min: 1, max: 2]             | 1.5   | true
-        'decimal' | [range: '*..2']              | 2.1   | false
-        'number'  | [range: '0..10', min: -2]    | -1    | true
-        'number'  | [:]                          | ''    | false
+        'number'  | [range: '0..10']             | 11    | true
+        'decimal' | [range: '*..2']              | 2.1   | true
+        'number'  | [:]                          | ''    | true
+        'number'  | [range: '0..10']             | 'ten' | false
+        'decimal' | [:]                          | true  | false
     }
 
     def 'model device values must belong to native capability choices and respect excluded devices'() {
