@@ -1602,8 +1602,8 @@ A transport drop can lose the response while the hub still commits this write; v
                     confirm: [type: "boolean", description: "true to create a backup now (omit with scheduleOnly)."],
                     mock: [type: "boolean", description: "Developer Mode only: stamp the 24h gate record; no real backup (test envs)."],
                     mockEpoch: [type: "integer", description: "Developer Mode only, with mock=true: epoch-millis to stamp instead of now (test envs)."],
-                    cloud: [type: "boolean", description: "Back up to the Hubitat cloud now (cloud backup subscription); send alone with confirm. Does not update the 24h backup record; destructive tools need a local backup."],
-                    schedule: [type: "object", description: "Optional: set the automatic-backup schedule; omitted fields keep their value.[[FLAT_TRIM]] Without cloudBackupPassword the stored one is kept.[[/FLAT_TRIM]]", properties: [
+                    cloud: [type: "boolean", description: "Back up to the Hubitat cloud now; send alone with confirm.[[FLAT_TRIM]] Needs a cloud backup subscription. Does not update the 24h backup record; destructive tools need a local backup.[[/FLAT_TRIM]]"],
+                    schedule: [type: "object", description: "Optional: set the automatic-backup schedule.[[FLAT_TRIM]] Omitted fields keep their value. Without cloudBackupPassword the stored one is kept.[[/FLAT_TRIM]]", properties: [
                         hour: [type: "integer", description: "[[FLAT_TRIM]]0-23[[/FLAT_TRIM]]"],
                         minute: [type: "integer", description: "[[FLAT_TRIM]]0-59[[/FLAT_TRIM]]"],
                         localBackupFrequency: [type: "integer", enum: [0, 1, 2, 3, 5, 7, 14, 21, 28], description: "[[FLAT_TRIM]]Days; 0=off[[/FLAT_TRIM]]"],
@@ -1636,12 +1636,12 @@ A transport drop can lose the response while the hub still commits this write; v
         // ==================== Source-code item backup tools ====================
         [
             name: "hub_list_backups",
-            description: "List backups: scope=source (default; auto-created code and rule backups, each with a backupKey) | hub_local | hub_cloud | hub | all. Read-only. The hub scopes also return the automatic-backup `schedule` and the `networkBackup` share settings.[[FLAT_TRIM]] See hub_get_tool_guide(section='backup').[[/FLAT_TRIM]]",
+            description: "List backups: scope=source (default; auto-created code and rule backups, each with a backupKey) | hub_local | hub_cloud | hub | all. Read-only.[[FLAT_TRIM]] The hub scopes also return the automatic-backup `schedule` and the `networkBackup` share settings. See hub_get_tool_guide(section='backup').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     scope: [type: "string", enum: ["source", "hub_local", "hub_cloud", "hub", "all"], description: "Which backups to list; default source."],
-                    cursor: [type: "string", description: "Source backups page 50 at a time, newest first; pass the returned nextCursor to continue."]
+                    cursor: [type: "string", description: "[[FLAT_TRIM]]Source backups page 50 at a time, newest first. [[/FLAT_TRIM]]Pass the returned nextCursor to continue."]
                 ],
                 required: []
             ]
@@ -1652,7 +1652,7 @@ A transport drop can lose the response while the hub still commits this write; v
             inputSchema: [
                 type: "object",
                 properties: [
-                    backupKey: [type: "string", description: "The backup key from hub_list_backups (e.g., 'app_123', 'driver_456', or 'library_42')"]
+                    backupKey: [type: "string", description: "backupKey from hub_list_backups[[FLAT_TRIM]] (e.g. app_123, driver_456 or library_42)[[/FLAT_TRIM]]."]
                 ],
                 required: ["backupKey"]
             ]
@@ -1667,7 +1667,7 @@ A transport drop can lose the response while the hub still commits this write; v
                 properties: [
                     scope: [type: "string", enum: ["source", "hub_local", "hub_cloud", "hub_uploaded"], description: "Default source."],
                     backupKey: [type: "string", description: "scope=source: backupKey from hub_list_backups (e.g. app_123)."],
-                    sourceFile: [type: "string", description: "scope=source: unindexed File Manager JSON copy of a complete native-rule-edit-v1 snapshot, restored to its existing original rule. Not with backupKey."],
+                    sourceFile: [type: "string", description: "scope=source: File Manager JSON copy of a rule snapshot, instead of backupKey.[[FLAT_TRIM]] An unindexed copy of a complete native-rule-edit-v1 snapshot, restored to its existing original rule.[[/FLAT_TRIM]]"],
                     fileName: [type: "string", description: "scope=hub_local: backup name from hub_list_backups."],
                     path: [type: "string", description: "scope=hub_cloud: `path` from hub_list_backups."],
                     cloudBackupPassword: [type: "string", description: "scope=hub_cloud: the backup's password, if one was set."],
