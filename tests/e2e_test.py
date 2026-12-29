@@ -15093,16 +15093,22 @@ def updated() {}
         self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": "e2e-no-such-mode"}, "confirm": True},
                                   "valid modes are")
         # A DNS-only save flips the fallback and nothing else about the network; the hub refuses a bad address.
+        # A hub with neither a saved nor a router DNS server refuses fallback off, so save one first where none is.
         dns_keys = ("ipMode", "dhcpNameServers", "staticNameServers", "useDNSFallover", "ethernetAutoneg")
         dns_before = {k: net.get(k) for k in dns_keys}
         fallback = net["useDNSFallover"]
-        dns_restore = {"useDNSFallover": fallback, "nameserver": ", ".join(net[f"{net['ipMode']}NameServers"])}
+        servers_key = f"{net['ipMode']}NameServers"
+        dns_restore = {"useDNSFallover": fallback, "nameserver": ", ".join(net[servers_key])}
+        expected = {**dns_before, "useDNSFallover": not fallback}
         try:
+            if not net[servers_key]:
+                _set_call({"network": {"nameserver": "1.1.1.1"}, "confirm": True}, "DNS server save")
+                expected[servers_key] = ["1.1.1.1"]
             saved = _set_call({"network": {"useDNSFallover": not fallback}, "confirm": True}, "DNS fallback flip")
             assert saved.get("success") is True and saved.get("applied") == ["network.dns"], f"DNS save failed: {saved}"
             assert ("undoing it then takes LAN access" in saved["note"]) is self.client.is_cloud, f"cloud warning wrong for this connection: {saved}"
             after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
-            assert {k: after.get(k) for k in dns_keys} == {**dns_before, "useDNSFallover": not fallback}, f"DNS save read back wrong: {after}"
+            assert {k: after.get(k) for k in dns_keys} == expected, f"DNS save read back wrong: {after}"
             self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True}, "banana")
         finally:
             _set_call({"network": dns_restore, "confirm": True}, "DNS restore")
