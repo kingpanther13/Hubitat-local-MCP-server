@@ -1602,7 +1602,7 @@ class ToolModeSpec extends ToolSpecBase {
     private List<Map> recordHsmEventsWithState(Map before, Map after, String statusAfter = null, int delay = 3) {
         def events = []
         int pauses = 0
-        Map state = [:] + before
+        Map state = before
         stubHsmApp()
         hubGet.register('/installedapp/statusJson/27') { params -> hsmState(state) }
         SEND_LOCATION_EVENT_OVERRIDE.set({ Map event -> events << event })
@@ -1619,7 +1619,8 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         sharedLocation.hsmStatus = status
-        def events = recordHsmEventsWithState(before, after, statusAfter)
+        Map state = [:] + before
+        def events = recordHsmEventsWithState(state, after, statusAfter)
 
         when:
         def result = script.toolSetHsm([armCommand: cmd])
@@ -1630,6 +1631,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.status == (statusAfter ?: status)
         !result.containsKey('outcomeUnknown')
         !result.containsKey('activeAlert')
+        after.every { k, v -> state[k] == v }
         result.partial == partial
         (note == null && result.note == null) || result.note.contains(note)
 
@@ -1638,6 +1640,7 @@ class ToolModeSpec extends ToolSpecBase {
         'disarm'       | 'disarmed'    | [alerting: true, rulesArmed: true]        | [alerting: false]                       | null          | null    | null                 | 'ends an alert'
         'disarm'       | 'disarmed'    | [childAlerting: true, rulesArmed: true]   | [childAlerting: false]                  | null          | null    | null                 | 'ends a rule alert'
         'disarm'       | 'disarmed'    | [rulesArmed: false]                       | [rulesArmed: true]                      | null          | null    | 'Send disarmRules'   | 'arms the rules'
+        'disarm'       | 'disarmed'    | [rulesArmed: false, hasCustom: '']        | [:]                                     | null          | null    | null                 | 'no rules'
         'disarm'       | 'allDisarmed' | [rulesArmed: true]                        | [:]                                     | 'disarmed'    | null    | null                 | 'restores smoke and water'
         'disarmAll'    | 'allDisarmed' | [rulesArmed: true, allDisarmed: false]    | [rulesArmed: false, allDisarmed: true]  | null          | null    | null                 | 'rules armed since'
         'disarmAll'    | 'disarmed'    | [rulesArmed: true]                        | [rulesArmed: false, allDisarmed: true]  | 'allDisarmed' | null    | null                 | 'from disarmed'
@@ -1650,6 +1653,22 @@ class ToolModeSpec extends ToolSpecBase {
         'disarmRules'  | 'armedAway'   | [rulesArmed: true]                        | [rulesArmed: false]                     | null          | null    | null                 | 'rules were armed'
         'cancelAlerts' | 'armedAway'   | [alerting: true]                          | [alerting: false]                       | null          | null    | null                 | 'an alert'
         'cancelAlerts' | 'armedAway'   | [delayedAlerts: true]                     | [delayedAlerts: false]                  | null          | null    | null                 | 'an alert delay'
+    }
+
+    def "hub_set_hsm disarm says so when HSM's state never shows its rules armed"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        recordHsmEventsWithState([rulesArmed: false, hasCustom: 'Leak <span>Disarmed</span>'], [:])
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'disarm'])
+
+        then:
+        result.success == true
+        result.status == 'disarmed'
+        result.outcomeUnknown == true
+        result.note.contains('does not show them armed yet')
     }
 
     def "hub_set_hsm #cmd fails when HSM's state never shows it"() {

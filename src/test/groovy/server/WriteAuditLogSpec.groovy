@@ -99,7 +99,8 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'success'              | 'completed' | { Map a -> [success: true] }                                           | { it == null }
         'background requestId' | 'accepted'  | { Map a -> [success: true, status: 'in_progress', requestId: 'r1'] }   | { it == null }
         'paused remainder'     | 'partial'   | { Map a -> [success: true, status: 'in_progress', stepsRemaining: [1]] } | { it?.contains('remaining work') }
-        'partial flag'         | 'partial'   | { Map a -> [success: false, partial: true] }                           | { it != null }
+        'partial flag'         | 'partial'   | { Map a -> [success: false, partial: true] }                           | { it == 'some items did not apply' }
+        'partial, rest unknown' | 'partial'  | { Map a -> [success: false, partial: true, outcomeUnknown: true] }     | { it == 'some items applied and the hub did not confirm the rest' }
         'isError'              | 'failed'    | { Map a -> [isError: true, error: 'token=abc leaked text'] }           | { it == 'tool returned a failure result' }
         'an error code'        | 'failed'    | { Map a -> [success: false, isError: true, status: 'schedule_failed', error: 'x'] } | { it == 'schedule_failed' }
         'the target state'     | 'failed'    | { Map a -> [success: false, status: 'disarmed', error: 'x'] }          | { it == 'tool returned a failure result' }
@@ -316,21 +317,22 @@ class WriteAuditLogSpec extends ToolSpecBase {
         (script._mrtrRecentOperations() as List).every { it.status == 'finished' && it.success == true && !it.containsKey('outcomeUnknown') }
     }
 
-    def "recentWrites says when the hub did not confirm a sent write"() {
+    def "recentWrites says when a sent write was partial and not confirmed"() {
         given:
         settingsMap.useGateways = false
-        script.metaClass.toolSetVariable = { Map a -> [success: true, outcomeUnknown: true, note: 'sent'] }
+        script.metaClass.toolSetVariable = { Map a -> [success: true, partial: true, outcomeUnknown: true, note: 'sent'] }
 
         when:
         def sent = modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
 
         then:
         !sent.result.isError
-        writeRecords()[-1].details.outcome == 'unknown'
+        writeRecords()[-1].details.outcome == 'partial'
         with((script._mrtrRecentOperations() as List)[0]) {
             status == 'finished'
             success == true
             outcomeUnknown == true
+            partial == true
         }
     }
 

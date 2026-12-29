@@ -3463,7 +3463,7 @@ private Map _writeOutcome(result) {
             return r.requestId != null ? [outcome: "accepted"]
                 : [outcome: "partial", error: "paused with remaining work in the result"]
         }
-        if (r.partial == true) return [outcome: "partial", error: _writeOutcomeCode(r, "some items did not apply")]
+        if (r.partial == true) return [outcome: "partial", error: _writeOutcomeCode(r, r.outcomeUnknown == true ? "some items applied and the hub did not confirm the rest" : "some items did not apply")]
         if (r.outcomeUnknown == true || r.outcome == "unknown") return [outcome: "unknown", error: "the hub did not confirm the write"]
         if (_isFailureResult(r)) {
             // A failure that lists applied work changed the hub before it failed.
@@ -5068,7 +5068,7 @@ def _mrtrRecentOperations(int limit = 10) {
         if (callerClient == null && rec.clientLabel) row.client = rec.clientLabel
         if (status == "terminal" && rec.terminalResult instanceof Map) {
             Map result = rec.terminalResult as Map
-            ["success", "outcomeUnknown", "appId", "ruleId", "newAppId", "deviceId", "driverId", "error"].each {
+            ["success", "partial", "outcomeUnknown", "appId", "ruleId", "newAppId", "deviceId", "driverId", "error"].each {
                 if (result.containsKey(it)) row.put(it, result.get(it))
             }
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
