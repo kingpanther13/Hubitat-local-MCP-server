@@ -25853,12 +25853,15 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
     List parts = formatted.tokenize(':')
     parts.size() == 3 && parts.every { it.isBigDecimal() } && parts.collect { new BigDecimal(it) } == expected
 }
-Map _nmAddTerminator(Long ruleId, String subtype) {
-    if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
+void _nmCloserOffered(Long ruleId, String subtype) {
     Map drawn = [:]
     _nmPageTexts(_nrPage(ruleId, _nrRulePages(ruleId).actions).result).each { _nfHtml(it, drawn, []) }
     Map offered = drawn.values().findAll { it.name.startsWith('but') }.collectEntries { [(it.name): it.title] }
-    if (!offered.containsKey('but' + subtype.capitalize())) throw new IllegalArgumentException("Rule Machine does not offer ${subtype} here; its Actions page offers ${offered ? offered.values().join(', ') : 'no ELSE, END-IF or END-REP'}".toString())
+    if (!offered.containsKey('but' + (subtype == 'getUntil' ? 'endRep' : subtype).capitalize())) throw new IllegalArgumentException("Rule Machine does not offer ${subtype} here; its Actions page offers ${offered ? offered.values().join(', ') : 'no ELSE, END-IF or END-REP'}".toString())
+}
+Map _nmAddTerminator(Long ruleId, String subtype) {
+    if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
+    _nmCloserOffered(ruleId, subtype)
     Map before = _nrState(ruleId)
     String id = _nmId(before.actNdx)
     List priorOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
@@ -26470,15 +26473,19 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                     } else locals.remove(value.name)
                 }
             }
-            String kind = value.subtype in ['endRep', 'getUntil'] ? 'repeat' : 'IF'
-            boolean closer = change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))
-            boolean opened = closer && changes.take(index).any {
-                def row = it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null
-                it.part == 'order' || (it.part == 'action' && NM_BLOCK_OPENS.get(it.value.subtype) == kind) ||
-                    (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
-            }
-            if (closer && !opened && before.get(kind == 'repeat' ? 'inRepeat' : 'inIf') != true) {
-                throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${kind} open at the end of the actions".toString())
+            if (change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))) {
+                List ahead = changes.take(index).findAll {
+                    def row = it.part == 'action' && !it.value.containsKey('id') ? [method: it.value.subtype] :
+                        (it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null)
+                    it.part in ['order', 'terminator'] || (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
+                }
+                String kind = value.subtype in ['endRep', 'getUntil'] ? 'repeat' : 'IF'
+                String inner = ahead && ahead.last().part == 'action' ? NM_BLOCK_OPENS.get(ahead.last().value.subtype) : null
+                if (id != null && !ahead) _nmCloserOffered(id, value.subtype)
+                else if (inner && inner != kind) throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: the ${inner} opened just before it is closed first".toString())
+                else if (!ahead.any { it.part in ['order', 'delete'] || (it.part == 'action' && NM_BLOCK_OPENS.get(it.value.subtype) == kind) } && before.get(kind == 'repeat' ? 'inRepeat' : 'inIf') != true) {
+                    throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${kind} open at the end of the actions".toString())
+                }
             }
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {
@@ -27068,9 +27075,9 @@ private String _nfMarkBefore(String drawn, String placeholder) {
     String before = drawn.substring(0, drawn.indexOf(placeholder))
     before.substring(before.lastIndexOf(' ') + 1)
 }
-private int _nfMarkAt(String html, String mark) {
-    int at = html.indexOf(mark)
-    at < 0 ? html.indexOf(mark.replace("'", '"')) : at
+private int _nfMarkAt(String html, String mark, int from = 0) {
+    int at = html.indexOf(mark, from), other = html.indexOf(mark.replace("'", '"'), from)
+    at < 0 || (other >= 0 && other < at) ? other : at
 }
 private String _nfMarked(String tag, String mark) {
     int at = tag.lastIndexOf(mark)
@@ -27079,16 +27086,19 @@ private String _nfMarked(String tag, String mark) {
     _nfEntities(tag.substring(from, to < 0 ? tag.length() : to))
 }
 private void _nfHtml(String html, Map controls, List unsupported) {
-    Map marks = _nfButtonMarks()
+    Map hubMarks = _nfButtonMarks()
+    Map doubled = hubMarks.collectEntries { key, mark -> [(key): mark.replace("'", '"')] }
     int pressable = 0
-    int at = html.indexOf(marks.named)
+    int at = _nfMarkAt(html, hubMarks.named)
     while (at >= 0) {
-        int next = html.indexOf(marks.named, at + 1)
-        String name = html.substring(html.lastIndexOf("'", at - 1) + 1, at)
+        int next = _nfMarkAt(html, hubMarks.named, at + 1)
+        boolean twice = html.startsWith(doubled.named, at)
+        Map marks = twice ? doubled : hubMarks
+        String name = html.substring(html.lastIndexOf(twice ? '"' : "'", at - 1) + 1, at)
         String drawn = html.substring(at + marks.named.length(), next < 0 ? html.length() : next)
         int end = drawn.indexOf("${marks.end}${name}]".toString())
         if (end >= 0) drawn = drawn.substring(0, end)
-        int asked = _nfMarkAt(drawn, marks.askClick), click = asked < 0 ? _nfMarkAt(drawn, marks.click) : asked
+        int asked = _nfMarkAt(drawn, hubMarks.askClick), click = asked < 0 ? _nfMarkAt(drawn, hubMarks.click) : asked
         boolean asks = asked >= 0
         if (name && end >= 0 && click >= 0) {
             int tagEnd = drawn.indexOf(marks.tagEnd, click)
@@ -27097,11 +27107,11 @@ private void _nfHtml(String html, Map controls, List unsupported) {
             if (asks) control.confirmation = _nfMarked(tag, marks.ask) ?: 'Are you sure?'
             _nfControl(controls, control)
             pressable++
-        } else unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: _nfEntities(name),
+        } else unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: (end >= 0 ? _nfText(drawn) : null) ?: _nfEntities(name),
                               reason: "This button only runs the page's own script in a browser. hub_get_app_config(includeHtml=true) shows what the script does."]
         at = next
     }
-    if (html.contains('<script') || html.count('onclick=') > pressable) unsupported << [reason: 'The page has a script that only runs in a browser.']
+    if (html.contains('<script') || html.count('onclick=') > pressable) unsupported << [label: 'Page script', reason: 'The page has a script that only runs in a browser.']
 }
 Map _nfGroupButtons(Map reply) {
     if (!(reply.controls instanceof List)) return reply
