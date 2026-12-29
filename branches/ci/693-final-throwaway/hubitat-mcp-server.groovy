@@ -25856,9 +25856,9 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
 void _nmCloserFits(Long ruleId, String subtype) {
     _nrHandle(ruleId).getInsertContext('N')
     Map now = _nrState(ruleId)
-    boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = repeat || now.inIf == true
-    if (subtype in ['endRep', 'getUntil'] ? repeat : (open && !repeat && !(subtype == 'else' && now.hasElse == true))) return
-    throw new IllegalArgumentException("${subtype} does not fit here: ${!open ? 'Rule Machine has no IF or repeat open at the end of the actions' : 'the innermost block Rule Machine has open is ' + (repeat ? 'a repeat, which takes endRep or getUntil' : (now.hasElse == true ? 'an IF with its ELSE, which takes endIf' : 'an IF, which takes else or endIf'))}".toString())
+    boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = now.inRepeat == true || now.nestedInIf || now.inIf == true
+    if (subtype in ['endRep', 'getUntil'] ? repeat : (open && !repeat)) return
+    throw new IllegalArgumentException("${subtype} does not fit here: ${!open ? 'Rule Machine has no IF or repeat open at the end of the actions' : 'the innermost block Rule Machine has open is ' + (repeat ? 'a repeat, which takes endRep or getUntil' : 'an IF, which takes else or endIf')}".toString())
 }
 Map _nmAddTerminator(Long ruleId, String subtype) {
     if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
@@ -25899,8 +25899,13 @@ String _nmBlockHint(Map nativeState) {
         if (opens.containsKey(method)) open << opens.get(method)
         List row = rows.get(method)
         if (!row) return
-        if (!open || open.last() != row[1]) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
-        if ((method.startsWith('getEnd') || method == 'getUntil') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
+        if (!open || !open.last().startsWith(row[1])) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
+        else if (method == 'getElse') {
+            if (open.last() != row[1]) stray << "action ${id} (ELSE) is a second ELSE in its IF".toString()
+            open.set(open.size() - 1, 'IF with its ELSE')
+        }
+        int closed = method.startsWith('getEnd') || method == 'getUntil' ? open.findLastIndexOf { it.startsWith(row[1]) } : -1
+        if (closed >= 0) open.remove(closed)
     }
     stray ? "Hint: ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
 }
