@@ -600,7 +600,6 @@ class NativeModelSpec extends ToolSpecBase {
 
     def 'terminator must actually enter native action list with correct method'() {
         given:
-        actionsPageOffers(butEndIf: 'Add END-IF Action')
         nativeRule.addAction = { String subtype -> nativeState.actions = ['1': [method: 'getEndIf', label: 'END-IF']]; nativeState.actionList = ['1'] }
         when:
         def result = script._nmAddTerminator(42L, 'endIf')
@@ -617,12 +616,6 @@ class NativeModelSpec extends ToolSpecBase {
         !ignored.success && !ignored.partial
         ignored.error.contains('delete that row')
         removed == ['actSubType.1']
-    }
-
-    /** The Actions page with the add buttons Rule Machine draws for the innermost open block, by name and title. */
-    private void actionsPageOffers(Map buttons) {
-        nativeRule.selectActions = { Map params -> [name: 'selectActions', sections: [[body: [
-            [element: 'paragraph', description: buttons.collect { name, title -> script.buttonLink(name, 'x', '', '', title, '15px') }.join(' or ')]]]]] }
     }
 
     def 'an action write (#row) starts without what an editor left open keeps in the rule state'() {
@@ -1970,26 +1963,6 @@ class NativeModelSpec extends ToolSpecBase {
         then:
         result.deleted
         result.warnings == ['*** malformed IF-THEN-ENDIF ***']
-    }
-
-    def "a #subtype is added only while the Actions page offers it: #label"() {
-        given: 'the flags alone would allow it'
-        int added = 0
-        nativeRule.addAction = { String name -> added++ }
-        nativeState.putAll([inIf: true, inRepeat: true])
-        actionsPageOffers(offers)
-        when:
-        script._nmAddTerminator(42L, subtype)
-        then:
-        def refused = thrown(IllegalArgumentException)
-        refused.message.contains("does not offer ${subtype}")
-        refused.message.contains(named)
-        added == 0
-        where:
-        subtype | label                     | offers                              | named
-        'endIf' | 'no block open'           | [:]                                 | 'no ELSE, END-IF or END-REP'
-        'endIf' | 'a repeat inside the IF'  | [butEndRep: 'Add END-REP Action']   | 'Add END-REP Action'
-        'else'  | 'the IF already has one'  | [butEndIf: 'Add END-IF Action']     | 'Add END-IF Action'
     }
 
     def "an edit of a #method row sends #token, as the row's own button does"() {

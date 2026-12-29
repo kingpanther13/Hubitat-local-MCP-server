@@ -8525,23 +8525,27 @@ def updated() {}
                 # One END-IF too many is refused before the change ahead of it is written; a repeat inside the IF
                 # is closed first; an Exit Rule takes a simple condition; moving the IF last leaves it open.
                 before = self._rm_ids_in_order(copy_id)
-                assert "does not offer endIf" in self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
+                assert "endIf does not fit here" in self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
                 assert self._rm_ids_in_order(copy_id) == before, "a refused batch wrote its first change"
                 nested = [
                     native_change("action", type="delayActs", subtype="getExitRule", fields=[], condition=condition),
                     native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
                     native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatMinute.#", "number", 5)])]
                 crossed = self._rm_refuse(copy_id, [*nested, native_change("terminator", subtype="endIf")])
-                assert "does not offer endIf" in crossed and "repeat" in crossed, crossed
+                assert "endIf does not fit here" in crossed and "repeat" in crossed, crossed
                 assert self._rm_ids_in_order(copy_id) == before, "a batch with a crossed closer wrote its first change"
                 self._rm_update(copy_id, nested)
                 before = self._rm_ids_in_order(copy_id)
-                # The IF and the repeat are both open, and only the page tells which one the closer has to fit.
                 crossed = self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
-                assert "does not offer endIf" in crossed and "END-REP" in crossed, crossed
+                assert "endIf does not fit here" in crossed and "endRep" in crossed, crossed
                 assert self._rm_ids_in_order(copy_id) == before, "a closer of the wrong kind was refused after the change ahead of it"
                 done = self._rm_update(copy_id, [native_change("terminator", subtype="endRep"), native_change("terminator", subtype="endIf")])
                 assert not done.get("structuralIssues") and "Exit Rule" in str(done["document"]["actions"]), done
+                # The other way round, an IF inside a repeat: Rule Machine's page offers only END-REP there.
+                inside = self._rm_update(copy_id, [nested[2], nested[1], native_log("then"), native_change("terminator", subtype="else"),
+                                                   native_log("else"), native_change("terminator", subtype="endIf"),
+                                                   native_change("terminator", subtype="endRep")])
+                assert not inside.get("structuralIssues") and "note" not in inside, inside
                 rows = self._rm_ids_in_order(copy_id)
                 moved = self._rm_update(copy_id, [native_change("order", ids=[*[r for r in rows if r != rows[0]], rows[0]])])
                 assert any("END-IF" in issue for issue in moved["structuralIssues"]), moved

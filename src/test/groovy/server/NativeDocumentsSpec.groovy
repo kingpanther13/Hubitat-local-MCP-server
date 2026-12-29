@@ -3189,8 +3189,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [ahead, [part: 'terminator', value: [subtype: closer]]]])
         then:
         !result.success && !result.partial
-        result.error.startsWith('changes[1]') && result.error.contains("does not offer ${closer}")
-        events - 'selectActions' == []
+        result.error.startsWith('changes[1]') && result.error.contains("${closer} does not fit here")
+        events.empty
         where:
         label                       | closer   | ahead
         'a log action added'        | 'endIf'  | logChange()
@@ -3205,35 +3205,37 @@ class NativeDocumentsSpec extends ToolSpecBase {
             [part: 'action', value: [type: 'repeatActs', subtype: 'getUntil', fields: [], expression: ['4']]]]])
         then:
         !result.success && !result.partial
-        result.error.startsWith('changes[1]') && result.error.contains('does not offer getUntil here; its Actions page offers no ELSE, END-IF or END-REP')
-        events - 'selectActions' == []
+        result.error.startsWith('changes[1]') && result.error.contains('getUntil does not fit here: no IF or repeat is open')
+        events.empty
     }
 
-    def 'with an IF and a repeat both open, the Actions page decides which closer goes in first'() {
-        given: 'live: IF, Repeat, log; the page offers only END-REP'
-        nativeState.actionList = ['1', '2', '3']
-        nativeState.actions = ['1': [method: 'getIfThen'], '2': [method: 'getRepeat'], '3': [method: 'getLogMsg']]
-        nativeState.putAll([inIf: true, inRepeat: true])
-        script.metaClass._nrPage = { Long id, String page, Map params = [:] ->
-            [result: [name: page, sections: [[body: [[element: 'paragraph', description: script.buttonLink('butEndRep', 'x', '', '', 'Add END-REP Action', '15px')]]]]]]
-        }
-        List closers = [[part: 'terminator', value: [subtype: 'endRep']], [part: 'terminator', value: [subtype: 'endIf']]]
+    def 'a closer goes into the innermost open block: #stored, then #closers'() {
+        given: 'the flags say only that both kinds are open, not which is inside'
+        nativeState.actions = stored.withIndex().collectEntries { method, index -> [((index + 1).toString()): [method: method]] }
+        nativeState.actionList = nativeState.actions.keySet() as List
+        nativeState.putAll([actNdx: stored.size() + 1, inIf: true, inRepeat: true])
         when:
-        script._ndPreflight(42L, script._ndChanges([logChange()] + closers))
+        String refused = null
+        try { script._ndPreflight(42L, script._ndChanges([logChange()] + closers.collect { [part: 'terminator', value: [subtype: it]] })) }
+        catch (IllegalArgumentException failure) { refused = failure.message }
         then:
-        noExceptionThrown()
-        when:
-        script._ndPreflight(42L, script._ndChanges([logChange()] + closers.reverse()))
-        then:
-        def refused = thrown(IllegalArgumentException)
-        refused.message == 'changes[1]: Rule Machine does not offer endIf here; its Actions page offers Add END-REP Action'
+        refused == error
+        where:
+        stored                                  | closers                     | error
+        ['getIfThen', 'getRepeat', 'getLogMsg'] | ['endRep', 'else', 'endIf'] | null
+        ['getRepeat', 'getIfThen', 'getLogMsg'] | ['else', 'endIf', 'endRep'] | null
+        ['getIfThen', 'getElse', 'getIfThen']   | ['else', 'endIf', 'endIf']  | null
+        ['getIfThen', 'getRepeat']              | ['endIf']                   | 'changes[1]: endIf does not fit here: the innermost open block (repeat) takes endRep or getUntil'
+        ['getRepeat', 'getIfThen']              | ['endRep']                  | 'changes[1]: endRep does not fit here: the innermost open block (IF) takes else or endIf'
+        ['getIfThen']                           | ['else', 'else']            | 'changes[2]: else does not fit here: the innermost open block (IF with its ELSE) takes endIf'
+        ['getIfThen']                           | ['endIf', 'endIf']          | 'changes[2]: endIf does not fit here: no IF or repeat is open at the end of the actions'
     }
 
-    def 'an END-IF the page does not offer once the batch runs stops it there: #label'() {
-        given: 'the changes ahead of it can open or close a block, so only the page can tell'
+    def 'an END-IF Rule Machine fails to add stops the batch there: #label'() {
+        given:
         nativeState.actionList = ['3', '1']
         nativeState.actions = ['3': [method: 'getIfThen'], '1': [method: 'getEndIf']]
-        script.metaClass._nmAddTerminator = { Long id, String subtype -> throw new IllegalArgumentException('Rule Machine does not offer endIf here') }
+        script.metaClass._nmAddTerminator = { Long id, String subtype -> throw new IllegalStateException('Rule Machine did not add endIf') }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: ahead + [[part: 'terminator', value: [subtype: 'endIf']]]])
         then:

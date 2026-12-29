@@ -3,6 +3,9 @@ library(name: "McpNativeModelLib", namespace: "mcp", author: "kingpanther13", de
 // The action methods that open a block, and those that continue or close one, each with its name and the block it needs.
 @groovy.transform.Field static final Map NM_BLOCK_OPENS = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat']
 @groovy.transform.Field static final Map NM_BLOCK_ROWS = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat'], getUntil: ['Until', 'repeat']]
+// What goes into each open block next. Rule Machine's page cannot say: with an IF and a repeat both open it offers only
+// END-REP, whichever is inside (live).
+@groovy.transform.Field static final Map NM_BLOCK_TAKES = [IF: ['else', 'endIf'], 'IF with its ELSE': ['endIf'], repeat: ['endRep', 'getUntil']]
 
 private String _nmId(Object value, boolean allowZero = false) {
     if (!_nmCanonicalId(value) || value.toString().toInteger() < (allowZero ? 0 : 1)) throw new IllegalArgumentException("A ${allowZero ? 'native row ID of 0 or more' : 'positive native row ID'} is required, written as a plain number with no sign or leading zero".toString())
@@ -725,18 +728,8 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
     parts.size() == 3 && parts.every { it.isBigDecimal() } && parts.collect { new BigDecimal(it) } == expected
 }
 
-// The Actions page draws an add button for each closer the block at the end of the actions can take. Until has none:
-// its subtype is offered while END-REP is (live).
-void _nmCloserOffered(Long ruleId, String subtype) {
-    Map drawn = [:]
-    _nmPageTexts(_nrPage(ruleId, _nrRulePages(ruleId).actions).result).each { _nfHtml(it, drawn, []) }
-    Map offered = drawn.values().findAll { it.name.startsWith('but') }.collectEntries { [(it.name): it.title] }
-    if (!offered.containsKey('but' + (subtype == 'getUntil' ? 'endRep' : subtype).capitalize())) throw new IllegalArgumentException("Rule Machine does not offer ${subtype} here; its Actions page offers ${offered ? offered.values().join(', ') : 'no ELSE, END-IF or END-REP'}".toString())
-}
-
 Map _nmAddTerminator(Long ruleId, String subtype) {
     if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
-    _nmCloserOffered(ruleId, subtype)
     Map before = _nrState(ruleId)
     String id = _nmId(before.actNdx)
     List priorOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
@@ -771,21 +764,30 @@ List _nmBlockNotices(Map nativeState, Object page = null) {
     notices.unique()
 }
 
-// The server's own hint for a note, never a refusal: the rows that continue or close a block no earlier row opened,
-// which Rule Machine does not mark. Null when there are none.
-String _nmBlockHint(Map nativeState) {
+// The blocks still open at the end of the actions, innermost last. stray collects the rows that continue or close a
+// block no earlier row opened.
+List _nmOpenBlocks(Map nativeState, List stray = []) {
     Map opens = NM_BLOCK_OPENS, rows = NM_BLOCK_ROWS
-    List open = [], stray = []
+    List open = []
     (nativeState.actionList instanceof List ? nativeState.actionList : []).each { id ->
         def action = _nmEntry(nativeState.actions instanceof Map ? nativeState.actions : [:], id.toString())
         String method = action instanceof Map ? action.method?.toString() : null
         if (opens.containsKey(method)) open << opens.get(method)
         List row = rows.get(method)
         if (!row) return
-        if (!open || open.last() != row[1]) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
+        if (!open || !open.last().startsWith(row[1])) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
+        else if (method == 'getElse') open.set(open.size() - 1, 'IF with its ELSE')
         // The block it does close, when another one crosses it.
-        if ((method.startsWith('getEnd') || method == 'getUntil') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
+        int closed = method.startsWith('getEnd') || method == 'getUntil' ? open.findLastIndexOf { it.startsWith(row[1]) } : -1
+        if (closed >= 0) open.remove(closed)
     }
+    open
+}
+
+// The server's own hint for a note, never a refusal: the stray rows, which Rule Machine does not mark. Null when there are none.
+String _nmBlockHint(Map nativeState) {
+    List stray = []
+    _nmOpenBlocks(nativeState, stray)
     stray ? "Hint: ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
 }
 
