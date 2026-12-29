@@ -20955,8 +20955,9 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         out.success = true
         out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
     }
+    if (exists) return out
     try {
-        _rmUnfinishedNoted(out, _rmUnfinishedModel([state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false))
+        _rmUnfinishedNoted(out,_rmUnfinishedModel([state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false))
         String blockHint = copyState instanceof Map ? _nmBlockHint(copyState) : null
         if (blockHint) out.note = "${out.note} ${blockHint}".toString()
     }
@@ -25287,7 +25288,8 @@ private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object pag
             Map validation = _nmValidateInputs(page, batch ?: pending)
             if (!batch || validation.success != true) return [success: false, partial: true, error: validation.error ?: 'Native inputs are not exposed; no authoring progress is possible', fieldErrors: validation.fieldErrors]
             Map written = _nrWriteSettings(ruleId, batch)
-            if (written.success != true) return [success: false, partial: true, error: "Rule Machine did not keep ${written.rejected?.join(', ') ?: 'the values'} as sent".toString(), settings: written]
+            if (written.success != true) return [success: false, partial: true, settings: written, error: (written.error ? "Writing ${written.attempted.join(', ')} failed; settings.error has the hub's message" :
+                written.attempted ? "Rule Machine did not keep ${written.rejected.join(', ')} as sent" : "${written.rejected.join(', ')} was not written: the rule stores it with another type").toString()]
             pending.removeAll(batch)
             page = render.call()
         }
@@ -25549,8 +25551,8 @@ private Map _nmRejectEdit(Long ruleId, String id, Map baseline, Map savedSetting
             else remove << name
         }
         _nrStatePatch(ruleId, values, remove)
-        _nmRefreshHealth(ruleId, baseline)
         Map fresh = _nrState(ruleId)
+        _nmRefreshHealth(ruleId, baseline)
         verified = consumed && _nmSettingsInventory(ruleId) == savedSettings && keys.every { key -> fresh.containsKey(key) == baseline.containsKey(key) && fresh.get(key) == baseline.get(key) } && entries.every { name, targets ->
             Map actual = fresh.get(name) instanceof Map ? fresh.get(name) : [:]
             Map original = baseline.get(name) instanceof Map ? baseline.get(name) : [:]
@@ -25853,16 +25855,22 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
     List parts = formatted.tokenize(':')
     parts.size() == 3 && parts.every { it.isBigDecimal() } && parts.collect { new BigDecimal(it) } == expected
 }
-void _nmCloserFits(Long ruleId, String subtype) {
-    _nrHandle(ruleId).getInsertContext('N')
-    Map now = _nrState(ruleId)
+void _nmCloserFits(Long ruleId, String subtype, List order, Map actions) {
+    Map kept = _nrState(ruleId), now
+    try {
+        _nrStatePatch(ruleId, [actionList: order.collect(), actions: [:] + actions])
+        _nrHandle(ruleId).getInsertContext('N')
+        now = _nrState(ruleId)
+    } finally {
+        Map after = _nrState(ruleId)
+        _nrStatePatch(ruleId, kept.findAll { key, value -> after.get(key) != value }, (after.keySet() - kept.keySet()) as List)
+    }
     boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = now.inRepeat == true || now.nestedInIf || now.inIf == true
     if (subtype in ['endRep', 'getUntil'] ? repeat : (open && !repeat)) return
     throw new IllegalArgumentException("${subtype} does not fit here: ${!open ? 'Rule Machine has no IF or repeat open at the end of the actions' : 'the innermost block Rule Machine has open is ' + (repeat ? 'a repeat, which takes endRep or getUntil' : 'an IF, which takes else or endIf')}".toString())
 }
 Map _nmAddTerminator(Long ruleId, String subtype) {
     if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
-    _nmCloserFits(ruleId, subtype)
     Map before = _nrState(ruleId)
     String id = _nmId(before.actNdx)
     List priorOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
@@ -26393,6 +26401,9 @@ private void _ndDropRow(Map rows, String rowId, String missing) {
     else { rows.predicted.remove(rowId); rows.added-- }
     rows.deleted << rowId
 }
+private boolean _ndCloser(Map change) {
+    change.part == 'terminator' || (change.part == 'action' && change.value.subtype == 'getUntil' && !change.value.containsKey('id'))
+}
 private void _ndPreflight(Long id, List changes, Map marked = null) {
     List inUse = marked?.inUse
     List emptied = (marked?.emptied ?: []).collect { it.toString() }
@@ -26479,15 +26490,7 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                     } else locals.remove(value.name)
                 }
             }
-            if (change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))) {
-                boolean moved = changes.take(index).any {
-                    def row = it.part == 'action' && !it.value.containsKey('id') ? [method: it.value.subtype] :
-                        (it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null)
-                    it.part in ['order', 'terminator'] || (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
-                }
-                if (!moved && id == null) throw new IllegalArgumentException("${value.subtype} does not fit here: the new rule has no IF or repeat open".toString())
-                if (!moved) _nmCloserFits(id, value.subtype)
-            }
+            if (id != null && _ndCloser(change)) _nmCloserFits(id, value.subtype, projectedOrder, projectedActions)
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {
                 boolean newRow = !value.containsKey('id')
@@ -26625,7 +26628,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         Map renderedState = _nrState(id) + (health instanceof Map ? health : [:])
         def structuralIssues = _ndExpressionIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
         List warned = outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] }
-        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState) ? warned : [])
+        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState)?.contains('no open IF') ? warned : [])
         List marked = before != null ? before.rows : (created ? [] : null)
         List added = marked == null ? [] : _ndMarkedNow(id).rows.findAll { row -> !marked.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
         if (added) structuralIssues << "The write adds rows Rule Machine marks broken: ${added.join('; ')}".toString()
@@ -26856,6 +26859,13 @@ Map toolCreateRuleDocument(Map args) {
         _nrHandle(id).initState()
         _nrHandle(id).updateSetting('origLabel', [type: 'text', value: name])
         _nrHandle(id).updateLabel(name)
+        if (changes.any { _ndCloser(it) }) {
+            try { _ndPreflight(id, changes) }
+            catch (IllegalArgumentException misfit) {
+                _rmForceDeleteApp(id.toInteger())
+                return [success: false, partial: false, error: misfit.message]
+            }
+        }
         _ndApply(id, changes, true)
     } catch (Exception failure) {
         Map masked = _nfFailureLogged(verifiedChild ? id : null, "hub_set_rule create failed for rule ${id} under parent ${parentId}".toString(), failure, null, true, true)
@@ -27003,6 +27013,7 @@ Opening another app replaces only that caller's context; reopen the previous app
 @groovy.transform.Field static final Map NATIVE_FORM_CONTEXTS = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_BUSY = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_OVERSIZED = new java.util.concurrent.ConcurrentHashMap()
+@groovy.transform.Field Map nfHubMarks = null
 private String _nfEncode(Object value) { java.net.URLEncoder.encode(value == null ? '' : value.toString(), 'UTF-8') }
 private String _nfBody(Map values) { values.collect { key, value -> "${_nfEncode(key)}=${_nfEncode(value)}" }.join('&') }
 private boolean _nfTrue(Object value) { value == true || value == 'true' }
@@ -27087,9 +27098,9 @@ private String _nfMarked(String tag, String mark) {
     _nfEntities(tag.substring(from, to < 0 ? tag.length() : to))
 }
 private void _nfHtml(String html, Map controls, List unsupported) {
-    Map hubMarks = _nfButtonMarks()
+    Map hubMarks = nfHubMarks ?: (nfHubMarks = _nfButtonMarks())
     Map doubled = hubMarks.collectEntries { key, mark -> [(key): mark.replace("'", '"')] }
-    int pressable = 0
+    int known = 0
     int at = _nfMarkAt(html, hubMarks.named)
     while (at >= 0) {
         int next = _nfMarkAt(html, hubMarks.named, at + 1)
@@ -27107,12 +27118,15 @@ private void _nfHtml(String html, Map controls, List unsupported) {
             Map control = [name: _nfEntities(name), kind: 'button', title: _nfMarked(tag, marks.label) ?: _nfMarked(tag, marks.title) ?: _nfText(drawn), stateAttribute: _nfMarked(tag, marks.state), disabled: false, submitOnChange: tag.contains('submitOnChange')]
             if (asks) control.confirmation = _nfMarked(tag, marks.ask) ?: 'Are you sure?'
             _nfControl(controls, control)
-            pressable++
-        } else unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: (end >= 0 ? _nfText(drawn) : null) ?: _nfEntities(name),
-                              reason: "This button only runs the page's own script in a browser. hub_get_app_config(includeHtml=true) shows what the script does."]
+            known++
+        } else {
+            unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: (end >= 0 ? _nfText(drawn) : null) ?: _nfEntities(name),
+                            reason: "This button only runs the page's own script in a browser. hub_get_app_config(includeHtml=true) shows what the script does."]
+            if (end >= 0) known += drawn.count('onclick=')
+        }
         at = next
     }
-    if (html.contains('<script') || html.count('onclick=') > pressable) unsupported << [label: 'Page script', reason: 'The page has a script that only runs in a browser.']
+    if (html.contains('<script') || html.count('onclick=') > known) unsupported << [label: 'Page script', reason: 'The page has a script that only runs in a browser.']
 }
 Map _nfGroupButtons(Map reply) {
     if (!(reply.controls instanceof List)) return reply
@@ -27545,6 +27559,8 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
         Closure fits = { Map reply -> _toolResultEnvelopeBytes(reply) <= budget }
         if (fits(result)) return result
         known = true
+        Map grouped = shape == 0 ? [:] : _nfGroupButtons(new LinkedHashMap(result))
+        if (grouped.buttons && fits(grouped)) return grouped
         if (shape == 0) {
             Map base = _nfCountDefaults(result)
             Map error = base.error == null ? [:] : [error: _cutTextMiddle(base.error, 3000, 500, 500, null)]
@@ -27720,6 +27736,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
             if (problems) throw new IllegalArgumentException("The page refuses to leave until these are fixed: ${problems.collect { "${it.name}: ${it.problem}" }.join('; ')}")
         }
     }
+    if (confirmation && !control?.confirmation) throw new IllegalArgumentException("${control ? "${activate} asks for no confirmation" : 'A confirmation needs activate, the control that asks for it'}, so nothing was sent. Check that this is the control you meant; send a confirmation only with one that shows it.".toString())
     Map named = body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label, supplied: supplied.containsKey('label')] : null
     Map relabel = body.containsKey('mode[mode]') ? named : null
     Map lock = _nfPageLock(null, context.lock)
@@ -27893,6 +27910,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Map backup = null
     Map pageLock = null
     Map pageSettings = null
+    Map pageMask = null
     Map notRetained = null
     try {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
@@ -27939,15 +27957,16 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 pageLock = context.lock
                 context.backup = backup
                 List asked = context.controls.values().findAll { it.confirmation }
+                pageMask = asked ? _nfPageMask(id, nativeApp, pageLock, context, pageSettings) : null
                 if (asked) {
-                    Map shown = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+                    Map shown = pageMask.mask
                     asked.each { it.confirmation = _redactsAccessTokens() ? _redactAccessTokens(_ruleSecretsMasked(it.confirmation, shown)) : _ruleSecretsMasked(it.confirmation, shown) }
                 }
                 notRetained = _nfCache(key, context)
                 completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
         }
-        Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), pageMask ?: _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
         pageError = stepLabel.pageError ?: pageError
         if (pageError) result.note = ([result.note, pageError] - null).join(' ')
         context ? _nfGroupButtons(notRetained && !notRetained.full ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
@@ -27957,7 +27976,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         String unread = null
         Map mask = null
         try {
-            Map pageMask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings)
+            pageMask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings)
             mask = pageMask.mask
             if (failure.message?.contains('Native form reported an error')) {
                 Map checked = _nfFailureMask(id, mask, pageSettings, pageMask.fetched)
