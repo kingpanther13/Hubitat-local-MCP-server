@@ -1753,7 +1753,7 @@ class ToolModeSpec extends ToolSpecBase {
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
         Map alert = [alerting: true, which: which, alertDevice: 'Sink', alertValue: 'wet']
-        recordHsmEventsWithState(alert, alert)
+        recordHsmEventsWithState(earlier ? alert : [:], alert)
 
         when:
         def result = script.toolSetHsm([armCommand: 'armAway'])
@@ -1765,9 +1765,9 @@ class ToolModeSpec extends ToolSpecBase {
         result.activeAlert.type == which
 
         where:
-        label                   | which
-        'a water alert'         | 'Water'
-        'an earlier refusal'    | 'Arming'
+        label                | which    | earlier
+        'a new water alert'  | 'Water'  | false
+        'an earlier refusal' | 'Arming' | true
     }
 
     def "hub_set_hsm #cmd is not confirmed when neither the status nor HSM's state can show it"() {
