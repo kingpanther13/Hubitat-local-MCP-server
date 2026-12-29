@@ -15109,7 +15109,8 @@ def updated() {}
             assert ("undoing it then takes LAN access" in saved["note"]) is self.client.is_cloud, f"cloud warning wrong for this connection: {saved}"
             after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
             assert {k: after.get(k) for k in dns_keys} == expected, f"DNS save read back wrong: {after}"
-            self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True}, "banana")
+            self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True},
+                                      "Enter valid DNS server addresses")
         finally:
             _set_call({"network": dns_restore, "confirm": True}, "DNS restore")
         after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
