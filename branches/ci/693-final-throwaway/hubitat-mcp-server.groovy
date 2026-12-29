@@ -25858,7 +25858,7 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
 void _nmCloserFits(Long ruleId, String subtype, List order, Map actions) {
     Map kept = _nrState(ruleId), now
     try {
-        _nrStatePatch(ruleId, [actionList: order, actions: actions])
+        _nrStatePatch(ruleId, [actionList: order.collect(), actions: [:] + actions])
         _nrHandle(ruleId).getInsertContext('N')
         now = _nrState(ruleId)
     } finally {
