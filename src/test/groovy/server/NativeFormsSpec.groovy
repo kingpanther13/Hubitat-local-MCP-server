@@ -2834,9 +2834,9 @@ class NativeFormsSpec extends ToolSpecBase {
     }
 
     def "a button written in double quotes throughout is pressed as the hub's own is, between two of the hub's"() {
-        given: "live: the page's own script reads the elements, so the browser presses it whatever the quotes"
+        given: "live: the hub's own markup in double quotes, which a browser presses"
         model.configPage.sections[0].input << [element: 'paragraph', title: (script.buttonLink('one', 'One', '', 'r1', '', '15px') +
-            '<input type="hidden" name="dq.type" value="button"><div class="submitOnChange" onclick="buttonClick(this)" data-stateAttribute="r9">It\'s DQ</div><input type="hidden" name="settings[dq]" value="">' +
+            '<div class="form-group"><input type="hidden" name="dq.type" value="button"></div><div><div class="submitOnChange" onclick="buttonClick(this)" data-stateAttribute="r9">It\'s DQ</div></div><input type="hidden" name="settings[dq]" value="">' +
             script.buttonLink('two', 'Two', '', 'r2', '', '15px')).toString()]
         when:
         def opened = open()
