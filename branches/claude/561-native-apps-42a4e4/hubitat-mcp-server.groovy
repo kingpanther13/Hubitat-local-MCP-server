@@ -14410,9 +14410,8 @@ def toolGetVariable(args) {
         mcpLog("debug", "hub-vars", "Hub variable '${name}' lookup threw ${e.class.simpleName}: ${e.message}")
     }
     if (found == null && _legacyEngineShown()) {
-        String key = _ruleVarKey(args.name, name)
-        def ruleVar = state.ruleVariables?.get(key)
-        if (ruleVar != null) found = [name: key, value: ruleVar, source: "rule_engine"]
+        def ruleVar = state.ruleVariables?.get(name)
+        if (ruleVar != null) found = [name: name, value: ruleVar, source: "rule_engine"]
     }
     if (found == null && hubReadError != null) {
         return [success: false, isError: true, name: name,
@@ -14423,9 +14422,6 @@ def toolGetVariable(args) {
     if (includeDependents && found.source == "hub") _attachHubVarDependents(found, name)
     if (includeHistory && found.source == "hub") _attachHubVarHistory(found, name)
     return found
-}
-private String _ruleVarKey(given, String name) {
-    _legacyEngineShown() && state.ruleVariables?.containsKey(given?.toString()) ? given.toString() : name
 }
 private void _attachHubVarHistory(Map found, String name) {
     String readError = null
@@ -15392,7 +15388,7 @@ def toolSetVariable(Map args) {
                     "Create it with hub_create_variable first, or drop meshShared.")
             }
         }
-        def result = hasValue ? _setVariableValueLeg(name, args.value, args.name) : [success: true, name: name, source: "hub"]
+        def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
         if (result.success != true) return result
         if (hasMeshShared) {
             String valueNote = result.note
@@ -15447,7 +15443,7 @@ def toolSetVariable(Map args) {
         return result
     }.call(null)
 }
-private Map _setVariableValueLeg(String name, value, given) {
+private Map _setVariableValueLeg(String name, value) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
         mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
@@ -15467,7 +15463,6 @@ private Map _setVariableValueLeg(String name, value, given) {
     } catch (Exception e) {
         mcpLog("debug", "hub-vars", "setGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
     }
-    name = _ruleVarKey(given, name)
     if (!state.ruleVariables) state.ruleVariables = [:]
     state.ruleVariables.put(name, value)
     return [success: true, name: name, value: value, source: "rule_engine"]
@@ -15569,7 +15564,6 @@ def toolDeleteHubVariable(args) {
         requireDestructiveConfirm(args?.confirm)
         def varName = args?.name?.toString()?.trim()
         if (!varName) throw new IllegalArgumentException("name is required")
-        varName = _ruleVarKey(args.name, varName)
         def force = args?.force == true
         def hubVar = null
         try { hubVar = getGlobalVar(varName) }
@@ -17079,8 +17073,9 @@ private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolea
     node instanceof CharSequence ? _ruleSecretsMasked(node, mask) : node
 }
 boolean _appConfigChoiceInput(Map field) {
-    String type = field.type?.toString()
-    type in ['enum', 'mode', 'menu', 'bool'] || _nrIsDeviceType(type) || field.selected != null
+    if (field.type == 'bool' || _nrIsDeviceType(field.type?.toString())) return true
+    List keys = field.options instanceof List ? field.options.collect { it instanceof Map ? it.value?.toString() : it?.toString() } : []
+    keys && (field.value instanceof List ? field.value : [field.value]).every { it?.toString() in keys }
 }
 private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minLength = 4) {
     if (raw == null || masked == null) return
@@ -17584,7 +17579,7 @@ private Map _commitUserAppInstall(Integer instanceId, String pageName) {
     if (installedConfirmed == false) {
         return [
             success: false,
-            error: "Done POST returned ${st} but the instance still reads app.installed=false -- the commit did not take (inert shell). Delete via hub_delete_native_app(appId:${instanceId}, confirm:true) and retry.",
+            error: "Done POST returned ${st} but the instance still reads app.installed=false -- the commit did not take (inert shell).",
             scheduledJobCount: 0,
             eventSubscriptionCount: 0
         ]
@@ -20368,6 +20363,10 @@ private def _appDataCall(Map live, Map kind, Closure work) {
     Map parent
     try { parent = kind?.parentType ? _discoverParentAppId(kind.parentType.toString(), 0L) : null }
     catch (IllegalArgumentException refused) { mcpLog('warn', 'rm-native', "No temporary app was made: ${refused.message}") }
+    if (parent?.refused) {
+        String left = _naRemoveUnfinished(parent.id as Long)
+        throw new IllegalStateException("the hub did not install ${kind.parentType}, which its export and import calls need here: ${parent.refused}${left ? " App ${parent.id} could not be removed: ${left}" : ''}".toString())
+    }
     if (parent == null) throw new IllegalStateException('the hub has no enabled child app to run its own export and import calls from: enable or create one first')
     _requireUnprotectedAppMutation(parent.id, 'create a temporary child app under')
     Integer helper = null
@@ -20399,6 +20398,11 @@ private Map _appClonerLiveApps() {
     Map live = _collectLiveApps()
     if (live == null) throw new IllegalStateException("the hub's list of installed apps could not be read")
     live
+}
+private void _appClonerMissing(Integer appId) {
+    String says = "it is not in the hub's app list."
+    try { hubInternalGet("/installedapp/statusJson/${appId}") } catch (Exception gone) { says = _hubErrorMessage(gone) }
+    throw new IllegalArgumentException("App ${appId} not found: ${says} List the installed apps with hub_list_apps(scope='instances').".toString())
 }
 private String _appDataExport(Integer appId, Map live) {
     Map row = live.get(appId)
@@ -20441,7 +20445,7 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
         def parentAppId
         try {
             live.putAll(_appClonerLiveApps())
-            if (!importing && !live.containsKey(sourceId)) throw new IllegalArgumentException("App ${sourceId} not found. List the installed apps with hub_list_apps(scope='instances').")
+            if (!importing && !live.containsKey(sourceId)) _appClonerMissing(sourceId)
             if (!importing) {
                 Map above = live.get(live.get(sourceId).parentId)
                 if (above?.parentId != null) _appClonerRefuseNested(above.type, "clone app ${live.get(sourceId).parentId} instead. Nothing was created.")
@@ -20461,24 +20465,35 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
             parents.each { _requireUnprotectedAppMutation(it, "clone or import a child app under") }
             differ = _appClonerKeepDevices(data)
         } catch (Exception failed) { return _appClonerRefused(op, failed) }
-        String label = row.appLabel?.toString()
+        List stored = (data.appData?.get(sourceId.toString())?.appSettings ?: []).findAll { it instanceof Map }
+        String label = _rmLabelName(row.appLabel, stored.collectEntries { [it.name, it.value] })
         if (newName) {
+            stored.each { if (it.name == 'origLabel' || it.name == 'name' && it.value?.toString() in [row.appLabel?.toString(), label]) it.value = kept }
             row.appLabel = kept
-            (data.appData?.get(sourceId.toString())?.appSettings ?: []).each {
-                if (it instanceof Map && (it.name == 'origLabel' || it.name == 'name' && it.value?.toString() in [label, _rmLabelName(label)])) it.value = kept
-            }
         }
         String broken = null
+        Map answer = null
+        def caller = null
+        String asked = new Date().format('yyyy-MM-dd HH:mm:ss.SSS', _hubTimeZone())
         try {
-            _appDataCall(live, [type: row.appTypeName, parentType: row.parentAppTypeName]) { handle -> handle.importAppData(groovy.json.JsonOutput.toJson(data)) }
+            def said = _appDataCall(live, [type: row.appTypeName, parentType: row.parentAppTypeName]) { handle ->
+                caller = handle.id
+                handle.importAppData(groovy.json.JsonOutput.toJson(data))
+            }
+            if (said) answer = _appClonerAnswer(said.toString(), row.parentAppTypeName != null)
         } catch (Exception failed) {
             broken = failed.message ?: failed.toString()
             mcpLogError("rm-native", "hub_${op}_native_app: the hub's import call failed", failed)
         }
-        Map after = _collectLiveApps()
-        Map made = after?.findAll { id, app -> !live.containsKey(id) } ?: [:]
-        List found = made.findAll { id, app -> app.type == row.appTypeName && made.get(app.parentId)?.type != row.appTypeName }*.key
-        Integer newAppId = found.size() == 1 ? found[0] : null
+        Map after = null, made = [:]
+        if (answer == null) {
+            after = _collectLiveApps()
+            made = after?.findAll { id, app -> !live.containsKey(id) } ?: [:]
+            List found = made.findAll { id, app -> app.type == row.appTypeName && made.get(app.parentId)?.type != row.appTypeName }*.key
+            if (found.size() == 1) answer = [app: found[0], parent: made.get(found[0]).parentId, family: _appFamily(made, found[0])]
+            else if (after != null && !made && !broken) broken = _appClonerLogged(caller, asked)
+        }
+        Integer newAppId = answer?.app
         Map result = [success: newAppId != null && !broken, newAppId: newAppId]
         if (importing) result.putAll([originalSourceId: sourceId, originalLabel: label, contentLength: file.length])
         else result.sourceAppId = sourceId
@@ -20486,7 +20501,7 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
             boolean nothing = after != null && !made
             if (!nothing) result.partial = true
             if (after == null) result.outcomeUnknown = true
-            result.error = (nothing ? "The hub created no app from this ${importing ? 'file' : 'export'}${broken ? ": ${broken}" : ". Its app type${row.appTypeName ? " '" + row.appTypeName + "'" : ''} may not be installed here"}" :
+            result.error = (nothing ? "The hub created no app from this ${importing ? 'file' : 'export'}${broken ? ": ${broken}" : " (type '${row.appTypeName}') and logged no reason"}" :
                 (broken ? "The hub did not confirm the ${op} (${broken}), and" : "The ${op} ran, but") +
                 (after == null ? " the hub's app list could not be read to find the new app." : " the new app could not be identified.")).toString()
             result.note = (nothing ? "Nothing was created." : (made ? "Apps created since it started: ${made.keySet().join(', ')}. " : "") +
@@ -20494,15 +20509,16 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
             if (args.stageDisabled == true && !nothing) _appClonerStagingDiscoveryMiss(result, op)
             return result
         }
-        result.family = _appFamily(made, newAppId)
+        result.family = answer.family
         if (differ) result.devicesDiffer = differ
-        def newParent = made.containsKey(made.get(newAppId).parentId) ? made.get(newAppId).parentId : null
+        def newParent = answer.parent != null && !live.containsKey(answer.parent) ? answer.parent : null
         if (newParent != null) result.newParentAppId = newParent
-        String shown = _rmLabelName(made.get(newAppId).name)?.replace('&lt;', '<')
-        boolean unnamed = newName && !shown?.startsWith(newName)
+        String shown = newName ? getAppByAppId(newAppId as Long)?.label : null
+        boolean unnamed = newName && !_rmLabelCarriesName(shown, kept)
+        if (unnamed) shown = _rmLabelName(shown).replace('&lt;', '<')
         if (broken || unnamed) result.partial = true
         if (broken) result.error = "App ${newAppId} was created, but the hub did not confirm the ${op} finished: ${broken}".toString()
-        result.note = ((importing ? "Imported '${_rmLabelName(label) ?: 'app'}' as new app ${newAppId}" : "Cloned app ${sourceId} as new app ${newAppId}") +
+        result.note = ((importing ? "Imported '${label ?: 'app'}' as new app ${newAppId}" : "Cloned app ${sourceId} as new app ${newAppId}") +
             (newName && !unnamed ? " (renamed to '${newName}')" : "") + (unnamed ? ". The hub named it '${shown}', not '${newName}': an unfinished app takes its name when its page is finished" : "") +
             (newParent != null ? " under app ${newParent}, which the hub created for it" : "") +
             (broken ? ". Check the new app before using it, and delete it before trying again." :
@@ -20510,6 +20526,29 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
             (differ ? " The app uses the devices with the ids in the file, and devicesDiffer lists those with another name here: if the file came from another hub, they are other devices, so correct the app before it runs." : "")).toString()
         return result
     }.call(null)
+}
+private Map _appClonerAnswer(String json, boolean hasParent) {
+    Map said = new groovy.json.JsonSlurper().parseText(json) as Map
+    def top = said.newAppMap?.keySet()?.find { true }
+    if (top == null) return null
+    def app = top
+    if (hasParent) {
+        def below = said.newAppMap.get(top).childIds
+        app = below instanceof Map ? below.keySet().find { true } : null
+        if (app == null) return null
+    }
+    Integer above = hasParent ? top as Integer : null
+    app = app as Integer
+    [app: app, parent: above, family: [app] + said.newAppList.collect { it as Integer }.findAll { it != app && it != above }]
+}
+private String _appClonerLogged(caller, String since) {
+    if (caller == null) return null
+    try {
+        List rows = new groovy.json.JsonSlurper().parseText(hubInternalGet('/logs/past/json', [type: 'app', id: caller], 30)) as List
+        Map last = rows.collect { _parseHubLogLine(it?.toString()) }.findAll { it?.hubLocalTime && it.level.equalsIgnoreCase('error') && it.time >= since }.max { it.time }
+        return last?.message?.split('\\|', 4)?.last()?.replaceAll(/^(?:[\w.]+Exception: )+/, '')?.replaceAll(/ on line \d+ \(method \w+\)$/, '')
+    } catch (Exception unread) { mcpLog('warn', 'rm-native', "The hub's log of app ${caller} could not be read: ${unread.message}"); return "the reason could not be read from the hub's log" }
+    null
 }
 private List _appClonerKeepDevices(Map data) {
     Map devices = data.deviceReplacements instanceof Map ? data.deviceReplacements : [:]
@@ -20563,7 +20602,7 @@ def toolExportNativeApp(args) {
     try {
         live.putAll(_appClonerLiveApps())
         source = live.get(appId)
-        if (source == null) throw new IllegalArgumentException("App ${appId} not found. List the installed apps with hub_list_apps(scope='instances').")
+        if (source == null) _appClonerMissing(appId)
         Map above = live.get(source.parentId)
         if (above?.parentId != null) _appClonerRefuseNested(above.type, "export app ${source.parentId} instead.")
         json = _appClonerExportJson(appId, live)
@@ -20779,6 +20818,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         imp = [success: false, partial: true, error: impExc.message ?: impExc.toString()]
     }
     if (imp?.temporaryApps) leftNotes.addAll(_appDataLeftNotes(imp.temporaryApps as List))
+    if (imp?.newParentAppId) leftNotes << "Its parent app was gone too, so the hub has a new one, app ${imp.newParentAppId}.".toString()
     Integer newId = imp?.newAppId as Integer
     if (newId == null) {
         def out = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName]
@@ -20840,7 +20880,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     }
     _rmRecordNativeRestore(backupKey, newId, stayDisabled, wasStopped)
     def out = [success: true, type: "rm-rule", ruleId: newId, originalRuleId: savedId, recreated: true,
-               restoredVia: "nativeImport", backupFile: fileName]
+               restoredVia: "nativeImport", backupFile: fileName] + (imp.newParentAppId ? [newParentAppId: imp.newParentAppId] : [:])
     if (exists) {
         def del
         try { del = toolDeleteNativeApp([appId: savedId, confirm: true, protectedBackupKey: backupKey]) } catch (Exception delExc) {
@@ -21019,16 +21059,16 @@ private Map _rmButtonRuleResult(Map plan, Map snapshot, Map made, Map restored, 
         return out
     }.call(null)
 }
-private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
+private Map _rmFinishAppRestore(Integer appId, Map saved) {
     return { wrapped ->
         Long id = appId as Long
-        Map backup = [app: savedApp ?: [:]]
+        Map backup = saved?.app ? saved : [app: [:]]
         def differs = { Map model, String key ->
             boolean mode = key != 'label'
             Map shape = [name: key, type: mode ? 'mode' : 'text', multiple: mode, supported: true]
-            def saved = _nfAppValue(backup, mode), live = _nfAppValue(model, mode)
-            if (!mode) (saved, live) = [_rmLabelName(saved), _rmLabelName(live)]
-            (!mode && !saved) || _naComparable(shape, saved, true) == _naComparable(shape, live, false) ? null : (saved ?: [])
+            def was = _nfAppValue(backup, mode), live = _nfAppValue(model, mode)
+            if (!mode) (was, live) = [_rmLabelName(was, backup.settings), _rmLabelName(live, model.settings)]
+            (!mode && !was) || _naComparable(shape, was, true) == _naComparable(shape, live, false) ? null : (was ?: [])
         }
         Map gone = [:], want = [:]
         String reason = null
@@ -21037,11 +21077,11 @@ private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
             Map model = _nfPage(id)
             Map context = _nfContext(id, model)
             ['label', 'mode[mode]'].each { String key ->
-                def saved = differs(model, key)
+                def was = differs(model, key)
                 Map field = context.get('fields').get(key)
-                if (saved == null || field == null) return
-                List missing = key == 'label' ? [] : saved.findAll { modeId -> !field.options.any { it.value.toString() == modeId.toString() } }
-                if (missing) gone.put(key, missing) else want.put(key, saved)
+                if (was == null || field == null) return
+                List missing = key == 'label' ? [] : was.findAll { modeId -> !field.options.any { it.value.toString() == modeId.toString() } }
+                if (missing) gone.put(key, missing) else want.put(key, was)
             }
             if (want || !context.page.name) reason = _naSave(id, context, want, null, true, [], [], [:]).committed ? null : "the hub did not accept the page's Done"
             else {
@@ -21050,12 +21090,12 @@ private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
             }
             Map after = _nfPage(id)
             List left = ['label', 'mode[mode]'].findAll { String key -> differs(after, key) != null }
-            def paused = { Map read -> String name = _nfAppValue(read, false); name?.contains('Paused') && _rmLabelName(name) != name }
+            def paused = { Map read -> String name = _nfAppValue(read, false); name?.contains('Paused') && _rmLabelName(name, read.settings) != name }
             return [reason: reason, unpaused: paused(backup) && !paused(after),
                 restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' },
                 left: left.collect { String key ->
-                    def saved = _nfAppValue(backup, key != 'label')
-                    (key == 'label' ? "name (backup: '${saved}')" : "mode restriction (backup: ${saved ? 'mode ids ' + saved.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
+                    def was = _nfAppValue(backup, key != 'label')
+                    (key == 'label' ? "name (backup: '${was}')" : "mode restriction (backup: ${was ? 'mode ids ' + was.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
                 }]
         } finally {
             _nfForgetApp(id, true)
@@ -21207,7 +21247,7 @@ private void _rmNativeRestoreFlags(Long id, Map savedState) {
 }
 private boolean _rmLabelCarriesName(label, String name) {
     String live = label?.toString() ?: ''
-    live == name || (live.startsWith(name) && _rmLabelName(live.substring(name.length())).trim().isEmpty())
+    live.startsWith(name) && live.substring(name.length()).replaceAll(/<span\b[^>]*>[^<]*<\/span>/, '').trim().isEmpty()
 }
 private String _rmRestoredRuleName(List plan, Map identity) {
     def name = plan.find { it.name == 'origLabel' }?.value
@@ -21411,7 +21451,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             String room = snapshot.roomConfig.roomId?.toString()
             Map unfinished = atomicState.unfinishedRoomRestores?.get(room) as Map
             if (unfinished?.file != fileName) unfinished = null
-            try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true]) }
+            try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true], true) }
             catch (IllegalArgumentException refused) {
                 throw new IllegalArgumentException("${refused.message} ${rest}".toString())
             }
@@ -21456,7 +21496,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         if (parentType == null && !exists && savedAppType != 'button_rule') {
             return [success: false, type: "rm-rule", originalRuleId: savedId,
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it. Nothing was created.".toString(),
-                    note: "Add the app again (a built-in app with Add Built-In App; reinstall a user app from its code), then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
+                    note: "Add the app again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
         }
         if (!exists && savedTypeName == 'Room Occupancy Lighting') {
             return [success: false, type: "rm-rule", originalRuleId: savedId,
@@ -21489,14 +21529,24 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             _rmUnfinishedModel(savedId.toLong(), [state: saved, appSettings: snapshot.statusJson?.appSettings], true)
         }
         def ruleId
+        Integer newParentId = null
         if (exists) {
             ruleId = savedId
             _rmRejectDisabledAppEdit(ruleId, "restore")
         } else {
             def savedParent = snapshot?.configJson?.app?.parentAppId
-            Integer parentId = _discoverParentAppId(parentType, savedParent?.toString()?.isLong() ? savedParent.toString().toLong() : 0L).id
+            Map parent = _discoverParentAppId(parentType, savedParent?.toString()?.isLong() ? savedParent.toString().toLong() : 0L)
+            Integer parentId = parent.id
+            Closure unparent = { ignored ->
+                String left = parent.added ? _naRemoveUnfinished(parentId as Long) : null
+                left ? " Its new parent app ${parentId} could not be removed: ${left}".toString() : ''
+            }
+            if (parent.refused) return [success: false, type: "rm-rule", originalRuleId: savedId,
+                error: "The hub did not install ${parentType}, which the restored app needs: ${parent.refused}${unparent(null)}".toString(), note: "Nothing was restored."]
             _requireUnprotectedAppMutation(parentId, "restore a child app under")
-            ruleId = _rmCreateChildApp(parentId, "hubitat", savedTypeName ?: "Rule-5.1")
+            try { ruleId = _rmCreateChildApp(parentId, "hubitat", savedTypeName ?: "Rule-5.1") }
+            catch (Exception e) { throw new IllegalArgumentException("Restore failed creating ${savedTypeName ?: savedAppType}: ${e.message}${unparent(null)}".toString(), e) }
+            if (parent.added) newParentId = parentId
             try {
                 def firstPage = _rmFetchConfigJson(ruleId)
                 def firstSchema = _rmCollectInputSchema(firstPage?.configPage)
@@ -21506,7 +21556,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 try { _rmForceDeleteApp(ruleId) } catch (Exception ce) {
                     mcpLog("warn", "rm-native", "_rmRestoreFromBackup: orphan cleanup of newly-created app ${ruleId} failed after recreate error (${ce.message}) -- app may be left in an empty-label state; clean up manually via hub_delete_native_app(appId=${ruleId})")
                 }
-                throw new IllegalArgumentException("Restore failed during app recreate (${savedTypeName ?: savedAppType}): ${e.message}")
+                throw new IllegalArgumentException("Restore failed during app recreate (${savedTypeName ?: savedAppType}): ${e.message}${unparent(null)}")
             }
         }
         def savedSchema = _rmCollectInputSchema(snapshot?.configJson?.configPage) ?: [:]
@@ -21567,7 +21617,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 }
             }
             step = "the closing Done"
-            finished = isRm ? _rmSubmitMainPageDone(ruleId) : _rmFinishAppRestore(ruleId, snapshot?.configJson?.app as Map)
+            finished = isRm ? _rmSubmitMainPageDone(ruleId) : _rmFinishAppRestore(ruleId, snapshot?.configJson as Map)
             if (isRm ? finished?.done != true : finished.reason) commitMiss = finished?.reason ?: "the page's Done did not commit"
         } catch (Exception e) {
             mcpLog("error", "rm-native", "restore of rule ${ruleId} from ${fileName} failed during ${step}: ${e.message}")
@@ -21585,7 +21635,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 note: (step == "settings replay"
                     ? "Rule ${ruleId} exists but may have incomplete settings. Inspect with hub_get_app_config(appId=${ruleId}) and compare against hub_get_backup(backupKey) before retrying."
                     : "The settings were replayed but the app's Done did not run, so its subscriptions may still reflect the pre-restore state: press Done in the app, or run ${formCall}, args:{steps:[{kind:\"open\"},{kind:\"submit\",expectPage:\"<returned page>\",activate:\"_action_update|Done|\"}]}, confirm:true).").toString()
-            ]
+            ] + (newParentId != null ? [newParentAppId: newParentId] : [:])
         }
         def out = [
             success: true,
@@ -21601,6 +21651,10 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 + skippedDevices.collect { sd -> [key: sd.key, reason: "device(s) ${sd.ids.join(', ')} no longer exist on the hub; left out of the replay".toString()] },
             note: exists ? "Settings restored in place." : "Rule was deleted; recreated with new id ${ruleId} and replayed settings."
         ]
+        if (newParentId != null) {
+            out.newParentAppId = newParentId
+            out.note = "${out.note} Its parent ${parentType} was gone too, so the hub has a new one, app ${newParentId}.".toString()
+        }
         _rmReportOwnId(out, [settings: own.keySet().toList()], savedId)
         if (!isRm && finished.restored) out.note = "${out.note} Put back from the backup: ${finished.restored.join(' and ')}.".toString()
         if (!isRm && finished.unpaused) {
@@ -24283,7 +24337,7 @@ def toolDeleteNativeApp(args) {
                 mode: force ? "forcedelete" : "delete",
                 backup: backup,
                 note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.roomConfigSkipped ? "hub_restore_backup cannot turn its room on again, because its room settings could not be read (${backup.roomConfigSkipped}): use hub_set_native_app(operation:'config', args:{roomId, config:{enabled:true}}), with the settings hub_get_backup shows." :
-                    backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+                    backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add it again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings from the backup (hub_get_backup shows them)." :
                     noRestore ?:
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
                         (backup.nativeExportSkipped ? " The backup holds the rule's settings but no full copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + (noRestore ? "" : _rmRetentionSuffix(backup))).toString()
@@ -24564,8 +24618,7 @@ private Map _naFailureLabel(Map failed, Map seen) {
 private Object _naComparable(Map field, Object value, boolean written) {
     if (value == null || value == '' || (value instanceof Collection && value.isEmpty())) return null
     if (field.device) return (value instanceof Map ? value.keySet().toList() : (value instanceof List ? value : [value])).collect { it.toString() }.sort()
-    if (written && !field.multiple && !(field.type in ['bool', 'enum', 'mode', 'number', 'decimal', 'time'])) return _nfValue(field, value)
-    try { return _nrComparableSetting(field.type, value) }
+    try { return _nrComparableSetting(field.type, written && !field.multiple ? _nfValue(field, value) : value) }
     catch (Exception unreadable) {
         mcpLog('debug', 'rm-native', "hub_set_native_app read-back: ${field.name} compared as text (${unreadable.message})")
         return value instanceof List ? value.collect { it.toString() }.sort() : value.toString()
@@ -24605,7 +24658,7 @@ private String _naRemoveUnfinished(Long id) {
         _rmForceDeleteApp(id.toInteger())
         if (getAppByAppId(id) != null) failure = 'the app still exists after its force delete'
     } catch (Exception error) { failure = (error.message ?: error.toString()).toString() }
-    if (failure) mcpLog('warn', 'rm-native', "hub_set_native_app create: removing unfinished app ${id} failed: ${failure}")
+    if (failure) mcpLog('warn', 'rm-native', "Removing unfinished app ${id} failed: ${failure}")
     failure
 }
 private Map _naRefusedCreate(String type, Long childId, String message, String guide, String advice = null, String note = null, Map report = [:], String pageError = null) {
@@ -24629,122 +24682,139 @@ private Map _naCreate(Map args) {
     result
 }
 private Map _naCreateChild(Map args, Map found) {
-    String parentType = args.appType, type = args.childType ?: parentType
-    String name = args.name?.toString()?.trim() ?: null
-    String twice = name && args.get('fields') instanceof Map ? ['origLabel', 'name', 'label'].find { args.get('fields').containsKey(it) } : null
-    if (twice) throw new IllegalArgumentException("Pass the label once, as name or as fields.${twice}".toString())
-    Long wantedParent = args.parentId == null ? null : args.parentId.toString().toLong()
-    found.putAll(_discoverParentAppId(parentType, wantedParent, wantedParent != null))
-    Long parentId = found.id as Long
-    _requireUnprotectedAppMutation(parentId, 'create a child app under')
-    String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
-    try { _nfAcquire(parentId) }
-    catch (IllegalStateException busy) { return _naBusy(busy, [appType: type], guide) }
-    Long childId = null
-    boolean createSent = false
-    try {
-        Map child = null
-        Map supplied = new LinkedHashMap(args.get('fields') ?: [:])
+    return { wrapped ->
+        String parentType = args.appType, type = args.childType ?: parentType
+        if (parentType == 'Room Occupancy Lighting Parent') throw new IllegalArgumentException("Room Occupancy Lighting is turned on per room: use operation:'config' with args:{roomId, config:{enabled:true}}. Nothing was created.")
+        String name = args.name?.toString()?.trim() ?: null
+        String twice = name && args.get('fields') instanceof Map ? ['origLabel', 'name', 'label'].find { args.get('fields').containsKey(it) } : null
+        if (twice) throw new IllegalArgumentException("Pass the label once, as name or as fields.${twice}".toString())
+        Long wantedParent = args.parentId == null ? null : args.parentId.toString().toLong()
+        found.putAll(_discoverParentAppId(parentType, wantedParent, wantedParent != null))
+        Long parentId = found.id as Long
+        _requireUnprotectedAppMutation(parentId, 'create a child app under')
+        String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
+        try { _nfAcquire(parentId) }
+        catch (IllegalStateException busy) { return _naBusy(busy, [appType: type], guide) }
+        Long childId = null
+        boolean createSent = false
         try {
-            Map parent = _nfContext(parentId, _nfPage(parentId))
-            List offers = parent.controls.values().findAll { it.kind == 'create_child' }
-            Map create = args.childType || offers.size() != 1 ? offers.find { it.value == args.childType } : offers[0]
-            if (!create) {
-                return [success: false, appType: parentType, error: "The ${parentType} page creates ${offers ? offers*.value.join(', ') + '; pass one as childType' : 'no child apps'}. Nothing was created.".toString(),
-                        note: "Without confirm, create lists the app types the hub can add in appTypes.${guide}".toString()] + (offers ? [childTypes: offers*.value] : [:])
-            }
-            type = create.value
-            Map plan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
-            createSent = true
-            Map made = _nfExecute(parentId, plan)
-            if (made.createdMismatch) {
-                mcpLog('warn', 'rm-native', "hub_set_native_app create of ${type}: ${made.createdMismatch}; left in place")
-                return [success: false, appType: type, appId: made.createdId, error: "${made.createdMismatch}; it was left in place.".toString(),
-                        note: "Inspect app ${made.createdId} with hub_get_app_config(appId=${made.createdId}) before deleting it with hub_delete_native_app.${guide}".toString()]
-            }
-            childId = made.createdId
-            child = _nfContext(childId, _nfPage(childId))
-            if (name) {
-                String labelInput = ['origLabel', 'name', 'label'].find { child.get('fields').containsKey(it) }
-                if (!labelInput) throw new IllegalArgumentException("The first page of a new ${type} renders no label input (origLabel, name or the app's own label), so name cannot be set there; omit name and set the label later with update or form.".toString())
-                supplied.put(labelInput, name)
-            }
-            _nfPrepare(childId, child, supplied, _naDone(child), 'hub_set_native_app')
-        } catch (IllegalArgumentException refused) {
-            if (childId == null) throw refused
-            return _naRefusedCreate(type, childId, refused.message, guide)
-        } catch (Exception failure) {
-            Map masked = _nfFailureLogged(childId, "hub_set_native_app create of ${type} failed before its page was saved".toString(), failure)
-            String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
-            if (childId == null) return [success: false, appType: type, error: masked.error,
-                    note: "Check the ${parentType} app with hub_list_apps before retrying: the hub may have created a child anyway.${guide}${unchecked}".toString()]
-            String cleanup = _naRemoveUnfinished(childId)
-            return [success: false, appType: type, appId: childId, error: masked.error, orphanCleanup: cleanup == null ? 'removed' : "failed: ${cleanup}".toString(),
-                    note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide + unchecked]
-        }
-        Map saved
-        List posted = [], rejected = []
-        Map seen = [:]
-        try { saved = _naSave(childId, child, supplied, null, false, posted, rejected, seen) }
-        catch (IllegalArgumentException refused) {
-            List revealing = supplied.keySet().findAll { child.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
-            return _naRefusedCreate(type, childId, refused.message, guide,
-                "create without ${revealing.join(', ')} and finish it with update or form".toString(), null, _nfDefaultsReport(posted, rejected), seen.pageError)
-        } catch (Exception failure) {
-            Map masked = _nfFailureLogged(childId, "hub_set_native_app create: saving the first page of new app ${childId} failed".toString(), failure)
-            return _naFailureLabel([success: false, partial: true, appType: type, appId: childId, error: masked.error,
-                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + _nfDefaultsReport(posted, rejected)
-        }
-        boolean refusedDone = saved.done && !saved.committed && saved.done != '_action_done|Done|'
-        if (refusedDone) {
-            List asks = []
+            Map child = null
+            Map supplied = new LinkedHashMap(args.get('fields') ?: [:])
             try {
-                Map model = saved.answer?.model?.configPage instanceof Map ? saved.answer.model : _nfPage(childId)
-                asks = _nfContext(childId, model).get('fields').values().findAll { it.required && !it.present && !it.disabled }*.name
-            } catch (Exception unreadable) {
-                _nfFailureLogged(childId, "hub_set_native_app create: reading what the refused page of app ${childId} asks for failed".toString(), unreadable)
+                Map parent = _nfContext(parentId, _nfPage(parentId))
+                List offers = parent.controls.values().findAll { it.kind == 'create_child' }
+                boolean single = !offers && !args.childType && found.added
+                if (found.refused && !single) return [success: false, appType: parentType, error: "The hub did not install ${parentType}: ${found.refused}".toString(), note: "Nothing was created.${guide}".toString()]
+                Map create = args.childType || offers.size() != 1 ? offers.find { it.value == args.childType } : offers[0]
+                if (!create && !single) {
+                    if (!offers && !args.childType) return [success: false, appType: parentType, error: "${parentType} is installed already, as app ${parentId}, and creates no child apps. Nothing was created.".toString(),
+                            note: "Change it with hub_set_native_app(operation:'${parentType == 'Climate scheduler' ? 'config' : 'update'}', appId:${parentId}).${guide}".toString()]
+                    return [success: false, appType: parentType, error: "The ${parentType} page creates ${offers ? offers*.value.join(', ') + '; pass one as childType' : 'no child apps'}. Nothing was created.".toString(),
+                            note: "Without confirm, create lists the app types the hub can add in appTypes.${guide}".toString()] + (offers ? [childTypes: offers*.value] : [:])
+                }
+                Map made = [:]
+                if (single) {
+                    found.added = false
+                    childId = parentId
+                    child = parent
+                } else {
+                    type = create.value
+                    Map plan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
+                    createSent = true
+                    made = _nfExecute(parentId, plan)
+                }
+                if (made.createdMismatch) {
+                    mcpLog('warn', 'rm-native', "hub_set_native_app create of ${type}: ${made.createdMismatch}; left in place")
+                    return [success: false, appType: type, appId: made.createdId, error: "${made.createdMismatch}; it was left in place.".toString(),
+                            note: "Inspect app ${made.createdId} with hub_get_app_config(appId=${made.createdId}) before deleting it with hub_delete_native_app.${guide}".toString()]
+                }
+                if (!single) {
+                    childId = made.createdId
+                    child = _nfContext(childId, _nfPage(childId))
+                }
+                if (name) {
+                    String labelInput = ['origLabel', 'name', 'label'].find { child.get('fields').containsKey(it) }
+                    if (!labelInput) throw new IllegalArgumentException("The first page of a new ${type} renders no label input (origLabel, name or the app's own label), so name cannot be set there; omit name and set the label later with update or form.".toString())
+                    supplied.put(labelInput, name)
+                }
+                _nfPrepare(childId, child, supplied, _naDone(child), 'hub_set_native_app')
+            } catch (IllegalArgumentException refused) {
+                if (childId == null) throw refused
+                return _naRefusedCreate(type, childId, refused.message, guide)
+            } catch (Exception failure) {
+                Map masked = _nfFailureLogged(childId, "hub_set_native_app create of ${type} failed before its page was saved".toString(), failure)
+                String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
+                if (childId == null) return [success: false, appType: type, error: masked.error,
+                        note: "Check the ${parentType} app with hub_list_apps before retrying: the hub may have created a child anyway.${guide}${unchecked}".toString()]
+                String cleanup = _naRemoveUnfinished(childId)
+                return [success: false, appType: type, appId: childId, error: masked.error, orphanCleanup: cleanup == null ? 'removed' : "failed: ${cleanup}".toString(),
+                        note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide + unchecked]
             }
-            return _naRefusedCreate(type, childId, "The hub rendered the first page again instead of accepting its Done, so the app was not installed" +
-                (asks ? "; the page asks for ${asks.join(', ')}" : ''), guide, null,
-                "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected), seen.pageError)
-        }
-        Map written = saved.wrote ? supplied : [:]
-        Map report = _nfDefaultsReport(posted, rejected)
-        Map back
-        try { back = _naReadBack(childId, child, written) }
-        catch (Exception failure) {
-            Map masked = _nfFailureLogged(childId, "hub_set_native_app create: reading back new app ${childId} failed".toString(), failure)
-            return _naFailureLabel([success: false, appType: type, appId: childId, fieldsUnverified: written.keySet().collect { it.toString() }] +
-                   (saved.done && !saved.committed ? [committed: false] : [:]) +
-                   [error: "App ${childId} was saved, but reading it back failed: ${masked.error}".toString(),
-                    note: "Check it with hub_get_app_config(appId=${childId}, includeSettings=true) before changing it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + report
-        }
-        Map result = [success: back.notLanded.isEmpty(), appId: childId, appType: type, label: back.model.app?.label?.toString(),
-                      fieldsApplied: written.keySet().collect { it.toString() } - back.notLanded - back.consumed] + report
-        if (back.consumed) result.fieldsConsumed = back.consumed
-        List notes = [_rmIsRuleAppType('hubitat', type) ?
-            "Created Rule Machine rule ${childId}. Author its triggers and actions with hub_set_rule(operation:'update', ruleId:${childId}, args:{changes:[...]}, confirm:true)." :
-            "Created ${type} app ${childId}. Set more inputs with hub_set_native_app(operation:'update', appId:${childId}, args:{fields:{...}}, confirm:true) or drive its pages with operation:'form'."]
-        if (back.notLanded) {
-            result.fieldsNotLanded = back.notLanded
-            notes << "The hub did not store the value written for ${back.notLanded.join(', ')}; inspect the page with operation:'form' before retrying."
-        }
-        if (back.consumed) notes << _naConsumedNote(back.consumed)
-        _naLabelResult(result, saved, notes, seen)
-        boolean doneSaves = saved.done == '_action_done|Done|' && !saved.committed
-        if (doneSaves) {
-            result.committed = false
-            notes << "Its first page names both a next and a done page, so the hub answered its Done by saving and rendering the page again" +
-                (back.model.app?.installed == true ? '.' : "; the app did not install. Finish it with operation:'form'.")
-        }
-        if (back.model.app?.installed != true) {
-            result.installed = false
-            if (!doneSaves) notes << (!saved.done ? 'Its page renders no Done yet, so the app stays uninstalled until operation:\'form\' completes it.' :
-                'The hub reports the app not installed after its Done; open it with operation:\'form\'.')
-        }
-        result.note = notes.join(' ') + guide
-        return result
-    } finally { _nfForgetApp(parentId, createSent); _nfRelease(parentId) }
+            Map saved
+            List posted = [], rejected = []
+            Map seen = [:]
+            try { saved = _naSave(childId, child, supplied, null, false, posted, rejected, seen) }
+            catch (IllegalArgumentException refused) {
+                List revealing = supplied.keySet().findAll { child.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
+                return _naRefusedCreate(type, childId, refused.message, guide,
+                    "create without ${revealing.join(', ')} and finish it with update or form".toString(), null, _nfDefaultsReport(posted, rejected), seen.pageError)
+            } catch (Exception failure) {
+                Map masked = _nfFailureLogged(childId, "hub_set_native_app create: saving the first page of new app ${childId} failed".toString(), failure)
+                return _naFailureLabel([success: false, partial: true, appType: type, appId: childId, error: masked.error,
+                        note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + _nfDefaultsReport(posted, rejected)
+            }
+            boolean refusedDone = saved.done && !saved.committed && saved.done != '_action_done|Done|'
+            if (refusedDone) {
+                List asks = []
+                try {
+                    Map model = saved.answer?.model?.configPage instanceof Map ? saved.answer.model : _nfPage(childId)
+                    asks = _nfContext(childId, model).get('fields').values().findAll { it.required && !it.present && !it.disabled }*.name
+                } catch (Exception unreadable) {
+                    _nfFailureLogged(childId, "hub_set_native_app create: reading what the refused page of app ${childId} asks for failed".toString(), unreadable)
+                }
+                return _naRefusedCreate(type, childId, "The hub rendered the first page again instead of accepting its Done, so the app was not installed" +
+                    (asks ? "; the page asks for ${asks.join(', ')}" : ''), guide, null,
+                    childId == parentId ? 'Create it again with a value for each in fields.' : "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected), seen.pageError)
+            }
+            Map written = saved.wrote ? supplied : [:]
+            Map report = _nfDefaultsReport(posted, rejected)
+            Map back
+            try { back = _naReadBack(childId, child, written) }
+            catch (Exception failure) {
+                Map masked = _nfFailureLogged(childId, "hub_set_native_app create: reading back new app ${childId} failed".toString(), failure)
+                return _naFailureLabel([success: false, appType: type, appId: childId, fieldsUnverified: written.keySet().collect { it.toString() }] +
+                       (saved.done && !saved.committed ? [committed: false] : [:]) +
+                       [error: "App ${childId} was saved, but reading it back failed: ${masked.error}".toString(),
+                        note: "Check it with hub_get_app_config(appId=${childId}, includeSettings=true) before changing it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + report
+            }
+            Map result = [success: back.notLanded.isEmpty(), appId: childId, appType: type, label: back.model.app?.label?.toString(),
+                          fieldsApplied: written.keySet().collect { it.toString() } - back.notLanded - back.consumed] + report
+            if (back.consumed) result.fieldsConsumed = back.consumed
+            List notes = [_rmIsRuleAppType('hubitat', type) ?
+                "Created Rule Machine rule ${childId}. Author its triggers and actions with hub_set_rule(operation:'update', ruleId:${childId}, args:{changes:[...]}, confirm:true)." :
+                type == 'Climate scheduler' ? "Created ${type} app ${childId}. Change its settings with hub_set_native_app(operation:'config', appId:${childId}, args:{config:{...}}, confirm:true)." :
+                "Created ${type} app ${childId}. Set more inputs with hub_set_native_app(operation:'update', appId:${childId}, args:{fields:{...}}, confirm:true) or drive its pages with operation:'form'."]
+            if (back.notLanded) {
+                result.fieldsNotLanded = back.notLanded
+                notes << "The hub did not store the value written for ${back.notLanded.join(', ')}; inspect the page with operation:'form' before retrying."
+            }
+            if (back.consumed) notes << _naConsumedNote(back.consumed)
+            _naLabelResult(result, saved, notes, seen)
+            boolean doneSaves = saved.done == '_action_done|Done|' && !saved.committed
+            if (doneSaves) {
+                result.committed = false
+                notes << "Its first page names both a next and a done page, so the hub answered its Done by saving and rendering the page again" +
+                    (back.model.app?.installed == true ? '.' : "; the app did not install. Finish it with operation:'form'.")
+            }
+            if (back.model.app?.installed != true) {
+                result.installed = false
+                if (!doneSaves) notes << (!saved.done ? 'Its page renders no Done yet, so the app stays uninstalled until operation:\'form\' completes it.' :
+                    'The hub reports the app not installed after its Done; open it with operation:\'form\'.')
+            }
+            result.note = notes.join(' ') + guide
+            return result
+        } finally { _nfForgetApp(parentId, createSent); _nfRelease(parentId) }
+    }.call(null)
 }
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
 private Map _naDeadButtonRule(Object controller, String event) {
@@ -25116,9 +25186,10 @@ Map _naRoomConfigOfApp(String id, Object status) {
     }.call(null)
 }
 Map _naRoomSettings(Map config) { config.findAll { key, value -> !(key.toString() in ['appId', 'roomId', 'state']) } }
-Map _naRoomConfig(Object roomId, Map config) {
+Map _naRoomConfig(Object roomId, Map asked, boolean whole = false) {
     return { wrapped ->
         String room = _requireRoom(roomId).room.id.toString()
+        Map config = [:] + asked
         List sent = config.keySet().collect { it.toString() }
         if (config.containsKey('enabled') && !(config.enabled instanceof Boolean)) throw new IllegalArgumentException('config.enabled must be true or false. Nothing was changed.')
         List fixed = sent - _naRoomSettings(config).keySet()
@@ -25170,7 +25241,10 @@ Map _naRoomConfig(Object roomId, Map config) {
                 note: "Room Occupancy Lighting is already ${on ? 'on' : 'off'} in room ${room}; nothing was changed.".toString()]
         }
         parents.each { _requireUnprotectedAppMutation(it, 'create a child app under') }
-        List picked = (['selectedLightIds', 'manualPresenceButtons'].collect { config.get(it) } + [config.triggerDevice instanceof Map ? config.triggerDevice.keySet() : []])
+        Closure turnedOff = { Map held, Map kept -> held.findAll { key, value -> !kept.containsKey(key) }.collectEntries { key, value -> [key, false] } }
+        if (whole) before.each { key, value -> if (value instanceof Map && config.get(key) instanceof Map) config.put(key, turnedOff(value, config.get(key)) + config.get(key)) }
+        List picked = (['selectedLightIds', 'manualPresenceButtons'].collect { config.get(it) } +
+            [config.triggerDevice instanceof Map ? config.triggerDevice.findAll { it.value }.keySet() - (before.triggerDevice?.keySet() ?: []) : []])
             .findAll { it instanceof Collection }.flatten().collect { it.toString() }.unique()
         if (picked) {
             Set present = _deviceIdsOnHub(picked)
@@ -25189,6 +25263,7 @@ Map _naRoomConfig(Object roomId, Map config) {
             }
         }
         if (on) base.previousConfig = off ? before : before.findAll { key, value -> config.containsKey(key) }
+            .collectEntries { key, value -> [key, value instanceof Map && config.get(key) instanceof Map ? value + turnedOff(config.get(key), value) : value] }
         List replies = []
         boolean unanswered = false
         Closure send = { Map body ->
@@ -25237,7 +25312,8 @@ Map _naRoomConfig(Object roomId, Map config) {
                 note: "${on && !off && !settingsSent ? 'Nothing was changed.' : 'The change may be saved.'} Call config again with ${unknown ? 'only valid keys' : 'the same arguments'}: it reads what the room holds first.${guide}".toString()]
         } finally { if (on) _nfForgetApp(before.appId, true) }
         if (unknown && after.enabled != true) return base + [error: "${unknown} Room Occupancy Lighting was turned off again in room ${room}.".toString(), note: "Send config again with only valid keys.${guide}".toString()]
-        List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : _naPlainValue(after.get(key)) != _naPlainValue(config.get(key)) || !after.containsKey(key) }
+        Closure held = { now, want -> now instanceof Map && want instanceof Map ? (want ? want.every { id, value -> _naPlainValue(now.get(id)) == _naPlainValue(value) } : !now.any { it.value }) : _naPlainValue(now) == _naPlainValue(want) }
+        List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : !after.containsKey(key) || !held(after.get(key), config.get(key)) }
         String said = replies ? "The save returned: ${replies.join('; ')}.".toString() : null
         Map result = base + [configApplied: sent - lost, config: after]
         if (!lost) settled(null)
@@ -25278,7 +25354,9 @@ update and form save a recovery point first while pre-edit backups are on; group
 
 ### create
 
-operation:"create" with args:{appType,childType?,parentId?,name?,fields?} does what Apps does. appType is a built-in parent app by the hub's own name ("Rule Machine", "Notifications", "Room Lighting"); create without confirm lists the names in appTypes. It opens that app (installing it first when the hub lacks it), presses its page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. A page that creates several kinds of app (Groups and Scenes) needs childType; without it the reply lists them in childTypes. When the hub has several apps of one parent type, parentId chooses one. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed; if removing it fails, the reply names it in appId with the defaults reports of its posts. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written, and, as update does, defaultsPosted and defaultsNotPosted (as counts when the reply is too long). installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType "Rule Machine" makes only an empty rule. An app whose page creates no child apps is refused: add it in the hub's Apps page, then edit it with update or form when it has a classic page. The result names the created type in appType, as the hub does (Rule-5.1).
+operation:"create" with args:{appType,childType?,parentId?,name?,fields?} does what Apps does. appType is a built-in parent app by the hub's own name ("Rule Machine", "Notifications", "Room Lighting"); create without confirm lists the names in appTypes. It opens that app (installing it first when the hub lacks it), presses its page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. A page that creates several kinds of app (Groups and Scenes) needs childType; without it the reply lists them in childTypes. When the hub has several apps of one parent type, parentId chooses one. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed; if removing it fails, the reply names it in appId with the defaults reports of its posts. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written, and, as update does, defaultsPosted and defaultsNotPosted (as counts when the reply is too long). installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType "Rule Machine" makes only an empty rule. childType is refused for an app whose page creates no child apps. The result names the created type in appType, as the hub does (Rule-5.1).
+
+An app that makes no child apps (Preference Manager) is itself what create adds, with name and fields going to its own page; one the hub already holds is refused, and update changes it. Climate scheduler is added the same way, without name or fields, and config changes it. Room Occupancy Lighting is turned on per room with operation:"config".
 
 A Button Rule takes args:{controllerId,buttonNumber,event} and nothing else. It runs the Button Controller's own Add Button, the button number, then that event's Create Button Rule control. The controller needs its button device assigned first. A button number the controller does not offer returns success:false after its page's Cancel, with the controller as before and the recovery point taken before the call rendered anything. The controller seeds the trigger; add the actions with hub_set_rule(operation:"update",ruleId:<returned appId>). defaultsPosted and defaultsNotPosted report the defaults the controller's own page posts sent, on success and failure alike.
 
@@ -25302,11 +25380,11 @@ operation:"set_type" with appId and args:{appTypeId} makes an installed user or 
 
 ### config
 
-operation:"config" writes the settings of two built-in apps whose settings are not on a classic page. args.config holds only the settings to change, each replaced whole; the rest are kept.
+operation:"config" writes the settings of two built-in apps whose settings are not on a classic page. args.config holds only the settings to change, each replaced whole (except a room's triggerDevice, below); the rest are kept.
 
-Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused (ceilingFans is accepted even when absent), and the hub's own check of the values is relayed. configApplied lists what was saved, and previousConfig holds the values it replaced. Add the scheduler itself with hub_create_app(codeAppId), the Climate scheduler id from hub_list_apps(scope='types').
+Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused (ceilingFans is accepted even when absent), and the hub's own check of the values is relayed. configApplied lists what was saved, and previousConfig holds the values it replaced. Add the scheduler itself with operation:"create", appType "Climate scheduler".
 
-Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. Turning it off saves a backup first: hub_restore_backup with backup.backupKey turns it on again in that room with those settings. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. While the room's app is disabled its config reads enabled:false with an appId, and config refuses it: enable it with hub_set_app_disabled first. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too. For both apps, a reply too long to send leaves previousConfig out and its note says so, so read a long config first if you may want it back.
+Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. Turning it off saves a backup first: hub_restore_backup with backup.backupKey turns it on again in that room with those settings. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The hub adds triggerDevice, a map of device id to true, to the devices the room already has: send a device as false to stop using it. previousConfig gives false for each device the change added, so sending it back undoes the change. While the room's app is disabled its config reads enabled:false with an appId, and config refuses it: enable it with hub_set_app_disabled first. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too. For both apps, a reply too long to send leaves previousConfig out and its note says so, so read a long config first if you may want it back.
 
 ### Room Lighting
 
@@ -26417,7 +26495,7 @@ private List _ndBlockIssues(List order, Map actions) {
         else {
             if (action.method == 'getIfThen') blocks << 'if'
             else if (action.method == 'getRepeat') blocks << 'repeat'
-            else if (action.method == 'getWhile' || action.method == 'getRepeatWhile') blocks << 'while'
+            else if (action.method in ['getWhile', 'getRepeatWhile']) blocks << 'while'
             else if (action.method in ['getElse', 'getElseIf']) {
                 if (!blocks || blocks.last() != 'if') issues << 'Native ELSE has no matching IF'
             } else if (action.method == 'getEndIf') {
@@ -35684,11 +35762,8 @@ private Map _discoverParentAppId(String typeName, Long preferredId = null, boole
     Map commit = null
     try { commit = _commitUserAppInstall(newId, null) }
     catch (Exception e) { mcpLog("warn", "rm-native", "${typeName} app ${newId}: its install commit is unverified (${e.message})") }
-    if (commit?.success == false) {
-        throw new IllegalArgumentException("'${typeName}' was added (id=${newId}) but its install commit did not take (app.installed reads false). Open it in Apps, press Done, and retry.".toString())
-    }
     mcpLog("info", "rm-native", "Added the ${typeName} app as ${newId}")
-    [id: newId, added: true]
+    [id: newId, added: true] + (commit?.success == false ? [refused: commit.error.toString()] : [:])
 }
 private List _addableParentTypes(Map catalog) {
     (catalog.types.findAll { it.allowNewInstances != false }*.name + catalog.installed*.type).findAll().unique().sort()
@@ -36287,7 +36362,11 @@ private List _rmDisabledRowIds(Map compiled, String key, List checkErrors) {
     checkErrors << "the rule's ${key} is not a list (${value}), so its disabled rows were not read".toString()
     return null
 }
-private String _rmLabelName(label) {
+private String _rmLabelName(label, settings = null) {
+    if (settings instanceof Map) {
+        String own = ['origLabel', 'name'].collect { settings.get(it)?.toString() }.find { it && _rmLabelCarriesName(label, it) }
+        if (own) return own
+    }
     (label?.toString() ?: '').replaceAll(/(?:\s*<span\b[^>]*>\s*(?:\*BROKEN\*|Paused|Restricted|\((?:Not Installed|Not Set|Stopped|Paused|Required Expression false|Repeating)\))\s*<\/span>)+\s*$/, '')
 }
 Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
@@ -36312,7 +36391,8 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     Map status = null
     try { status = _appStatusRead(appId) }
     catch (Exception statusErr) { checkErrors << "statusJson: ${statusErr.message ?: statusErr.toString()}".toString() }
-    if (marked != null && status != null && !status.appSettingsMalformed) marked.lock = _ruleLockParams(status.appSettings.collectEntries { [(it.name?.toString()): it.value] })
+    Map stored = status == null || status.appSettingsMalformed ? null : status.appSettings.collectEntries { [(it.name?.toString()): it.value] }
+    if (marked != null && stored != null) marked.lock = _ruleLockParams(stored)
     String typeName = installed != null ? installed.appType?.name?.toString() : status?.installedApp?.typeName
     def namespace = installed != null ? installed.appType?.namespace : status?.installedApp?.namespace
     boolean visual = _rmIsVisualRuleType(namespace, typeName)
@@ -36331,7 +36411,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
         else labelPaused = true
         label = label.substring(0, decoration.start()).trim()
     }
-    result.label = label == null ? null : _rmLabelName(label).replaceAll(/<[^>]+>/, "").trim()
+    result.label = label == null ? null : _rmLabelName(label, stored).replaceAll(/<[^>]+>/, "").trim()
     Map compiled = null
     if (ruleType) result.ruleFormat = "rm"
     boolean otherApp = typeName != null && !visual && !ruleType
@@ -37780,7 +37860,7 @@ Rule runtime control surface (hub_list_rules = Read master; hub_call_rule and th
 Native CRUD (also requires the Write master):
 - **hub_set_native_app** — create, update or drive the forms of every classic app other than Rule Machine rules, group a parent's child apps (`group`), move a user app to another user app type (`set_type`), or write the settings of Climate Scheduler and Room Occupancy Lighting (`config`) (see set_native_app_reference). Rule Machine rules use hub_set_rule.
 - **hub_set_app_disabled** — the red-X enable or disable of any app; reversible, and read back after the write. `disabled` must be true or false. An id with no app is refused, and so is disabling the MCP Rule Server app itself, which would cut off every client.
-- **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates a rule or another app type this server can create from backup.backupKey. Any other app, built-in or user, must be added again by hand first; the backup then gives back its settings only. `stateOnly` clears only the app's stored state; read the limits under hub_delete_native_app in builtin_app_tools_crud first.
+- **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates a rule or another app type this server can create from backup.backupKey. Any other app must be added again first, a built-in one with hub_set_native_app create and a user app with hub_create_app; the backup then gives back its settings only. `stateOnly` clears only the app's stored state; read the limits under hub_delete_native_app in builtin_app_tools_crud first.
 - **hub_clone_native_app** — the hub copies the app with its child apps and pause state, so a clone of an active app is active. A copy of a stopped rule starts running: stop it with hub_call_rule(action='stop'). `stageDisabled` disables the clone and its descendants right after the hub creates them, so they can run briefly first; re-enable them with hub_set_app_disabled(disabled=false). Without it, a copied Button Controller's rules react to live button events. When staging does not finish, the result is success:false: `stageFailures` lists the apps that could not be disabled and `stageRemaining` those not reached, each only when there are any. Disable those apps and do not clone again. With no newAppId, neither list names the clone: follow the error.
 - **hub_export_native_app** — the hub's export JSON of the app and its child apps (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
 - **hub_import_native_app** — creates the app from that JSON. The hub chooses the parent. Every device the export names must exist on this hub under the same id: the import is refused otherwise, and an id that belongs to another device here is used as it is. A top-level app the hub holds only once is refused while it is installed. The import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
