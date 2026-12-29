@@ -321,6 +321,57 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         raws.isEmpty()
     }
 
+    @Unroll
+    def 'an app of its own is removed once when its #scenario is refused'() {
+        given:
+        addable([input('logging', 'bool')], [])
+        deleteFails = fails
+
+        when:
+        def result = create([appType: 'Notifications'] + args)
+
+        then:
+        !result.success
+        result.error.contains(message)
+        !result.error.contains('was added to the hub for this')
+        result.appId == (fails ? 40L : null)
+        deleted == (fails ? [] : [40])
+
+        where:
+        scenario                   | args                | fails || message
+        'field'                    | [fields: [nope: 1]] | false || 'nope'
+        'name'                     | [name: 'N']         | false || 'renders no label input'
+        'field, and not removable' | [fields: [nope: 1]] | true  || 'Removing the unfinished app then failed: '
+    }
+
+    def 'a new Climate scheduler is changed with config'() {
+        given:
+        addable([], [], true)
+        pages['/hub2/appsList'].systemAppTypes[0].name = 'Climate scheduler'
+        existing(40L, 'Climate scheduler')
+
+        when:
+        def result = create([appType: 'Climate scheduler'])
+
+        then:
+        result.success
+        result.note.startsWith("Created Climate scheduler app 40. Change its settings with hub_set_native_app(operation:'config', appId:40,")
+    }
+
+    def 'an installed Climate scheduler is changed with config'() {
+        given:
+        pages['/hub2/appsList'] = [apps: [[id: 40, data: [id: 40, name: 'Climate scheduler', type: 'Climate scheduler'], children: []]]]
+        existing(40L, 'Climate scheduler')
+        pages['/installedapp/configure/json/40'] = page(40L, [])
+
+        when:
+        def result = create([appType: 'Climate scheduler'])
+
+        then:
+        !result.success
+        result.note.startsWith("Change it with hub_set_native_app(operation:'config', appId:40).")
+    }
+
     def 'an app of its own whose Done the hub refuses is removed once, and the error names what its page asks for'() {
         given:
         addable([input('logging', 'bool')], [])
@@ -568,6 +619,20 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.fieldsNotLanded == ['logging']
         result.fieldsApplied == ['origLabel']
         result.note.contains('did not store the value written for logging')
+    }
+
+    def 'a text whose markup the page post removes has landed when the hub holds the text without it'() {
+        given:
+        existing(74L, 'Community App')
+        List inputs = [input('note', 'text')]
+        pages['/installedapp/configure/json/74'] = [page(74L, inputs), page(74L, inputs, [settings: [note: 'a b']])]
+
+        when:
+        def result = update(74L, [fields: [note: 'a <i>b</i>']])
+
+        then:
+        result.success
+        posts[0].body['settings[note]'] == 'a b'
     }
 
     def 'a submitOnChange input posts first and the Done goes on the page that post renders, with its new defaults'() {
@@ -3069,6 +3134,34 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         added.success && added.config.triggerDevice == ['7': true, '9': true]
         added.previousConfig == [triggerDevice: ['7': true, '9': false]]
         undone.success && undone.config.triggerDevice == ['7': true, '9': false]
+    }
+
+    def 'a trigger device sent as false is not checked, so a room can be restored after that device was deleted'() {
+        given:
+        roomHub(stores: true)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: true, triggerDevice: ['7': false, '9': true]]])
+
+        then:
+        result.success
+        result.config.triggerDevice['9'] == true
+    }
+
+    def 'an empty triggerDevice changes nothing, so it is reported while the room uses a device'() {
+        given:
+        Map hub = roomHub(on: true, stores: true)
+        hub.config = hub.config + [triggerDevice: ['9': using]]
+
+        when:
+        Map result = run('config', [roomId: 1, config: [triggerDevice: [:]]])
+
+        then:
+        result.success == !using
+        result.configNotLanded == (using ? ['triggerDevice'] : null)
+
+        where:
+        using << [true, false]
     }
 
     def 'a trigger device the hub did not store is reported'() {

@@ -1647,11 +1647,12 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'],
             [element: 'input', name: 'pinCode', type: 'text', title: 'PIN'],
             [element: 'input', name: 'preset', type: 'enum', title: 'Preset', options: [[pw1: 'First'], [pw2: 'Second']]],
+            [element: 'input', name: 'gone', type: 'enum', title: 'No longer offered', options: ['a', 'b']],
             [element: 'input', name: 'lights', type: 'capability.switch', title: 'Lights', multiple: true],
             [element: 'paragraph', description: 'PIN 13 and pw1 set']]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
             userAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
-                               settings: [pw: 'pw1', pinCode: '13', preset: 'pw1', lights: ['13': 'Porch']]])
+                               settings: [pw: 'pw1', pinCode: '13', preset: 'pw1', gone: 'pw1', lights: ['13': 'Porch']]])
         }
 
         when:
@@ -1662,6 +1663,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.page.sections[0].paragraphs == ['PIN ***redacted (password)*** and ***redacted (password)*** set']
         inputs.preset.value == 'pw1'
         inputs.preset.options*.value == ['pw1', 'pw2']
+        inputs.gone.value == '***redacted (password)***'
         inputs.lights.value == ['13']
         inputs.lights.selected == [[value: '13', label: 'Porch']]
     }

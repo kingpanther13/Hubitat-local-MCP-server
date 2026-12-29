@@ -62,7 +62,7 @@ private Map _appClonerLiveApps() {
     live
 }
 
-// Refuses an app the hub does not have in the hub's own words: its status read answers one with the reason as JSON.
+// Refuses an app the hub does not have with the hub's own message: its status read answers 404 with it as JSON.
 private void _appClonerMissing(Integer appId) {
     String says = "it is not in the hub's app list."
     try { hubInternalGet("/installedapp/statusJson/${appId}") } catch (Exception gone) { says = _hubErrorMessage(gone) }
@@ -159,7 +159,7 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
                 caller = handle.id
                 handle.importAppData(groovy.json.JsonOutput.toJson(data))
             }
-            if (said) answer = _appClonerAnswer(said.toString())
+            if (said) answer = _appClonerAnswer(said.toString(), row.parentAppTypeName != null)
         } catch (Exception failed) {
             broken = failed.message ?: failed.toString()
             mcpLogError("rm-native", "hub_${op}_native_app: the hub's import call failed", failed)
@@ -209,15 +209,20 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
     }.call(null)
 }
 
-// The hub's answer to an import, as {app, parent, family}: newAppMap holds the copy under its parent, or by itself when it has none,
-// and newAppList every app of the copy beside that parent, which may be one the hub already had.
-private Map _appClonerAnswer(String json) {
+// The hub's answer to an import, as {app, parent, family}. newAppMap holds the copy under its parent, or at the top when it has none
+// (its child apps are below it then), and newAppList holds every app of the copy, and that parent, which the hub may have had already.
+private Map _appClonerAnswer(String json, boolean hasParent) {
     Map said = new groovy.json.JsonSlurper().parseText(json) as Map
     def top = said.newAppMap?.keySet()?.find { true }
     if (top == null) return null
-    def below = said.newAppMap.get(top).childIds
-    Integer above = below instanceof Map && below ? top as Integer : null
-    Integer app = (above == null ? top : below.keySet().find { true }) as Integer
+    def app = top
+    if (hasParent) {
+        def below = said.newAppMap.get(top).childIds
+        app = below instanceof Map ? below.keySet().find { true } : null
+        if (app == null) return null
+    }
+    Integer above = hasParent ? top as Integer : null
+    app = app as Integer
     [app: app, parent: above, family: [app] + said.newAppList.collect { it as Integer }.findAll { it != app && it != above }]
 }
 
@@ -228,7 +233,7 @@ private String _appClonerLogged(caller, String since) {
         List rows = new groovy.json.JsonSlurper().parseText(hubInternalGet('/logs/past/json', [type: 'app', id: caller], 30)) as List
         Map last = rows.collect { _parseHubLogLine(it?.toString()) }.findAll { it?.hubLocalTime && it.level.equalsIgnoreCase('error') && it.time >= since }.max { it.time }
         return last?.message?.split('\\|', 4)?.last()?.replaceAll(/^(?:[\w.]+Exception: )+/, '')?.replaceAll(/ on line \d+ \(method \w+\)$/, '')
-    } catch (Exception unread) { mcpLog('warn', 'rm-native', "The hub's log of app ${caller} could not be read: ${unread.message}") }
+    } catch (Exception unread) { mcpLog('warn', 'rm-native', "The hub's log of app ${caller} could not be read: ${unread.message}"); return "the reason could not be read from the hub's log" }
     null
 }
 
@@ -1052,7 +1057,7 @@ private void _rmNativeRestoreFlags(Long id, Map savedState) {
     if ((live.paused == true) != (savedState.paused == true)) _nrHandle(id).appButtonHandler('pausRule')
 }
 
-// The live label is the restored name itself, or that name followed only by status spans; the name is the
+// The live label is the name itself, or the name followed only by spans, whatever they say; the name is the
 // boundary, so a span the user put at the end of the name (even one reading "(Stopped)") is never taken for status.
 private boolean _rmLabelCarriesName(label, String name) {
     String live = label?.toString() ?: ''
@@ -1512,7 +1517,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 note: (step == "settings replay"
                     ? "Rule ${ruleId} exists but may have incomplete settings. Inspect with hub_get_app_config(appId=${ruleId}) and compare against hub_get_backup(backupKey) before retrying."
                     : "The settings were replayed but the app's Done did not run, so its subscriptions may still reflect the pre-restore state: press Done in the app, or run ${formCall}, args:{steps:[{kind:\"open\"},{kind:\"submit\",expectPage:\"<returned page>\",activate:\"_action_update|Done|\"}]}, confirm:true).").toString()
-            ]
+            ] + (newParentId != null ? [newParentAppId: newParentId] : [:])
         }
 
         // A skipped BUTTON is nothing lost -- a button input holds no state. A skipped MAP is saved

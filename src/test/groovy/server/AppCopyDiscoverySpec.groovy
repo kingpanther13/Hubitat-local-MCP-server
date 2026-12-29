@@ -98,6 +98,7 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
     def "#era #operation says nothing was created when the hub adds no app"() {
         given:
         hub.creates = [:]
+        hubGet.register('/logs/past/json?type=app&id=100') { params -> '[]' }
 
         when:
         Map result = finish(era, operation, argsFor(operation, [stageDisabled: true]))
@@ -153,7 +154,7 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
             ['logged', ['2001-01-01 00:00:00.000\tERROR\tapp|100|Source Rule|an older error', NOT_FOUND, '2999-01-01 00:00:00.000\tINFO\tapp|100|Source Rule|not an error'],
                 ': App type not found for namespace: hubitat and name: No Such App'],
             ['only an older error', ['2001-01-01 00:00:00.000\tERROR\tapp|100|Source Rule|an older error'], " (type 'Rule-5.1') and logged no reason"],
-            ['unreadable log', null, " (type 'Rule-5.1') and logged no reason"]]].combinations()
+            ['unreadable log', null, ": the reason could not be read from the hub's log"]]].combinations()
     }
 
     private static final String NOT_FOUND = '2998-01-01 00:00:00.000\tERROR\tapp|100|Source Rule|java.lang.Exception: hubitat.exception.NotFoundException: ' +
@@ -173,6 +174,22 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
 
         where:
         [setting, status] << [['name', 'origLabel'], ['', " <span class='text-hubitat-success'>(On)</span>", " <span style='color:red'>(Not Captured)</span> <span>(On)</span>"]].combinations()
+    }
+
+    def "a copied app that has no parent is the new app, not the child app under it"() {
+        given:
+        hub.apps[100].putAll([type: 'Weather Station', parentId: null, single: false])
+        hub.apps[101] = [name: 'Other', type: 'Rule-5.1', parentId: 21]
+        hub.creates = [4250: [name: 'Copy', type: 'Weather Station', parentId: null], 4251: [name: 'Child', type: 'Sensor', parentId: 4250]]
+
+        when:
+        Map result = start('legacy', 'clone', argsFor('clone', [newName: 'Copy', stageDisabled: true]))
+
+        then:
+        result.success && !result.partial
+        result.newAppId == 4250
+        !result.containsKey('newParentAppId')
+        result.stagedDisabled as Set == [4250, 4251] as Set
     }
 
     @Unroll
@@ -276,6 +293,33 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         scenario           | fails
         'import works'     | false
         'the import fails' | true
+    }
+
+    @Unroll
+    def "a parent the hub would not install for the temporary app is removed, and the hub's reason is the error (removable: #removable)"() {
+        given:
+        hub.apps.clear()
+        hub.tree = { JsonOutput.toJson([apps: [], systemAppTypes: [[id: 731, name: 'Rule Machine', namespace: 'hubitat']]]) }
+        hubGet.register('/installedapp/sysAppByIdJson/731') { params -> hub.apps[50] = [name: 'Rule Machine', type: 'Rule Machine', parentId: null]; '{"success":true,"appId":50}' }
+        ['', '/mainPage'].each { page -> hubGet.register("/installedapp/configure/json/50${page}".toString()) { params ->
+            '{"app":{"id":50,"installed":false,"version":1},"configPage":{"name":"mainPage","sections":[]},"settings":{}}' } }
+        hubGet.register('/installedapp/statusJson/50') { params -> '{"appSettings":[],"appState":[]}' }
+        script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{"status":"success"}'] }
+        hub.keepsHelper = !removable
+
+        when:
+        Map result = start('legacy', 'import', argsFor('import'))
+
+        then:
+        !result.success
+        result.error.contains('the hub did not install Rule Machine, which its export and import calls need here: ')
+        result.error.contains('still reads app.installed=false')
+        result.error.contains('App 50 could not be removed: ') == !removable
+        hub.deleted == [50]
+        hub.imports.isEmpty()
+
+        where:
+        removable << [true, false]
     }
 
     @Unroll

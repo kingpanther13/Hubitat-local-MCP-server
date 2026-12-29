@@ -4081,7 +4081,7 @@ def updated() {}
 
     @test("native_apps")
     def test_set_native_app_config_room_occupancy(self) -> None:
-        """Room Occupancy Lighting on a throwaway room: a mistyped key that leaves it off, on, one setting, the refusals, off, failed restores, restored, disabled."""
+        """Room Occupancy Lighting on a throwaway room: a mistyped key that leaves it off, on, one setting, trigger devices added and undone, the refusals, off, failed restores, restored, disabled."""
         parent_type = "Room Occupancy Lighting Parent"
         name = f"{PREFIX}RoomOccupancy"
         for stale in self.client.call_tool("hub_list_rooms").get("rooms", []):
@@ -4117,7 +4117,8 @@ def updated() {}
             first = self.get_test_switch_id()
             listed = self.client.call_tool("hub_list_devices")
             second = next(str(d["id"]) for d in (listed if isinstance(listed, list) else listed["devices"]) if str(d["id"]) != first)
-            self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {first: True}}})
+            one = self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {first: True}}})
+            assert one.get("success") is True and one.get("previousConfig") == {"triggerDevice": {first: False}}, one
             both = self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {second: True}}})
             assert both.get("success") is True and both["config"]["triggerDevice"] == {first: True, second: True}, both
             undone = self._native_app("config", {"roomId": room_id, "config": both["previousConfig"]})
@@ -6682,14 +6683,16 @@ def updated() {}
         # An app that makes no child apps is itself what create makes; one whose Done the hub refuses is removed.
         installed = {r.get("type") for r in self._installed_app_rows()}
         if "Preference Manager" in offered and "Preference Manager" not in installed:
-            single = self._native_app("create", {"appType": "Preference Manager"})
+            single = self._native_app("create", {"appType": "Preference Manager"}, tolerant=True)
             if single.get("appId"):
                 self.created_native_app_ids.append(str(single["appId"]))
             assert single.get("success") is True and single.get("appType") == "Preference Manager", single
             self._delete_native(single["appId"], inline=True)
         if "Comfort Engine" in offered and "Comfort Engine" not in installed:
-            incomplete = self._native_app("create", {"appType": "Comfort Engine"}, refused=True)
-            assert "The new app was removed" in str(incomplete.get("error")), incomplete
+            incomplete = self._native_app("create", {"appType": "Comfort Engine"}, tolerant=True)
+            if incomplete.get("appId"):
+                self.created_native_app_ids.append(str(incomplete["appId"]))
+            assert incomplete.get("success") is False and "The new app was removed" in str(incomplete.get("error")), incomplete
             assert "Comfort Engine" not in {r.get("type") for r in self._installed_app_rows()}, incomplete
         unsettled = self._native_app("create", {"appType": "Groups and Scenes"}, refused=True)
         assert "Scene-1.2" in (unsettled.get("childTypes") or []) and "childType" in str(unsettled.get("error")), unsettled

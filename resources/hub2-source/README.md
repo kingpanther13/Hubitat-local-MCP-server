@@ -767,8 +767,9 @@ pause span to a paused rule of either builder (see "Paused rules" above).
     Dashboard child exports null.
   - `importAppData(<JSON text>)` creates the apps and returns `{newDeviceList, newAppList, newAppMap}` as text.
     `newAppMap` nests the ids: `{"<parent>": {"childIds": {"<copy>": {"grandchildIds": [...]}}}}`, or
-    `{"<copy>": {"childIds": []}}` for a top-level app. `newAppList` holds the copy, its descendants and the parent, also
-    when the parent was already there. An unknown app type answers null, and the reason ("App type not found for
+    `{"<copy>": {"childIds": []}}` for a top-level app, whose child apps go in `childIds` in the shape above: only the
+    export says whether the top id is the copy or its parent. `newAppList` holds the copy, its descendants and the
+    parent, also when the parent was already there. An unknown app type answers null, and the reason ("App type not found for
     namespace: ... and name: ...") goes to the past logs of the app the method was called on. A copy
     goes under the installed top-level app of its parent's type, and the hub creates that parent when there is none. A
     top-level app the hub holds once and already has is left as it is. A child whose parent is itself a child app (a

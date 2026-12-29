@@ -2675,7 +2675,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         terminal.error.contains('newAppId=4250')
         terminal.mrtr.rounds == cap
         disabled == expectedAttempted
-        hub.treeReads == 2
+        hub.treeReads == 1
         hub.imports.size() == 1
         !mrtrRecords()[requestState].containsKey('checkpoint')
 

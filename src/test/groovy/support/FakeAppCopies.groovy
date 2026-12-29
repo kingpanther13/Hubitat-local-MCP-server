@@ -104,7 +104,7 @@ class FakeAppCopies {
     String exportJson(List ids) {
         JsonOutput.toJson([deviceReplacements: devices, appReplacements: ids.collectEntries { id ->
             Map app = apps[id as Integer], parent = apps[app.parentId]
-            [id.toString(), [appTypeName: app.type, appTypeNamespace: 'hubitat', appLabel: app.name, singleInstance: parent == null] +
+            [id.toString(), [appTypeName: app.type, appTypeNamespace: 'hubitat', appLabel: app.name, singleInstance: app.containsKey('single') ? app.single : parent == null] +
                 (parent ? [parentAppInstalledAppId: app.parentId.toString(), parentAppTypeName: parent.type] : [:])]
         }, appData: ids.collectEntries { id -> [id.toString(), [state: [:], subscriptions: [],
             appSettings: (apps[id as Integer].settings ?: [:]).collect { [name: it.key, type: 'text', value: it.value, multiple: false] }]] }])

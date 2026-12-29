@@ -1161,9 +1161,10 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
             if (path.contains('forcedelete')) { removed << (path =~ /(\d+)\/quiet/)[0][1]; return stuck ? [status: 500] : [status: 302, location: '/installedapp/list'] }
             fails ? [status: 500, data: 'no child'] : [status: 302, location: "/installedapp/configure/200"]
         }
-        hubGet.register('/installedapp/configure/json/200') { params -> '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
+        hubGet.register('/installedapp/configure/json/200') { params -> if (breaks == 'page') throw new IOException('page lost'); '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{"status":"success"}'] }
         hubGet.register('/installedapp/statusJson/200') { params -> groovy.json.JsonOutput.toJson([appSettings: [[name: "origLabel", type: "text", value: "r"]]]) }
+        if (breaks == 'replay') script.metaClass._rmUpdateAppSettings = { Integer id, Map st, Map schema -> throw new IOException('replay lost') }
 
         when:
         Map out
@@ -1173,20 +1174,22 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         then:
         out.success == !error
         out.newParentAppId == named
-        !named || out.note.contains("so the hub has a new one, app ${named}.")
+        !named || breaks || out.note.contains("so the hub has a new one, app ${named}.")
         !error || error.every { out.error.contains(it) }
         out.error?.contains('could not be removed') == (error ? stuck : null)
         removed == taken
         rec.replays.isEmpty() == (error != null)
 
         where:
-        scenario                         | there | installs | fails | stuck  || named | taken | error
-        'added'                          | false | true     | false | false  || 88    | []    | null
-        'already there'                  | true  | true     | false | false  || null  | []    | null
-        'refused by the hub'             | false | false    | false | false  || null  | ['88'] | ['which the restored app needs: ', 'app.installed=false']
-        'refused, and not removed'       | false | false    | false | true   || null  | ['88'] | ['Its new parent app 88 could not be removed: ']
-        'the child could not be created' | false | true     | true  | false  || null  | ['88'] | ['no child']
-        'an old parent is kept'          | true  | true     | true  | false  || null  | []    | ['no child']
+        scenario                         | there | installs | fails | stuck | breaks   || named | taken         | error
+        'added'                          | false | true     | false | false | null     || 88    | []            | null
+        'already there'                  | true  | true     | false | false | null     || null  | []            | null
+        'refused by the hub'             | false | false    | false | false | null     || null  | ['88']        | ['which the restored app needs: ', 'app.installed=false']
+        'refused, and not removed'       | false | false    | false | true  | null     || null  | ['88']        | ['Its new parent app 88 could not be removed: ']
+        'the child could not be created' | false | true     | true  | false | null     || null  | ['88']        | ['no child']
+        'an old parent is kept'          | true  | true     | true  | false | null     || null  | []            | ['no child']
+        "the child's page is lost"       | false | true     | false | false | 'page'   || null  | ['200', '88'] | ['Restore failed during app recreate', 'page lost']
+        'the settings replay fails'      | false | true     | false | false | 'replay' || 88    | []            | ['Restore applied partially', 'replay lost']
     }
 
     def "a native restore names the parent app its import added"() {

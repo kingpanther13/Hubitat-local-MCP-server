@@ -1082,6 +1082,15 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         [paused: 'false']                            | false
     }
 
+    def "a Scene's name is read from its name setting, whatever status its label shows"() {
+        given:
+        appType('Scene-1.2')
+        hubGet.register('/installedapp/statusJson/100') { statusJson(100, [:], [typeName: 'Scene-1.2', label: "Movie <span class='text-hubitat-success'>(On)</span>"], [setting('name', 'text', null, 'Movie')]) }
+
+        expect:
+        script._rmCheckRuleHealth(100).label == 'Movie'
+    }
+
     @spock.lang.Unroll
     def "a classic app keeps paused and stopped from its state, with the name decoration as evidence (#label, #state)"() {
         given:

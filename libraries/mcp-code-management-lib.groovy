@@ -638,7 +638,7 @@ private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolea
 // page offers decide: a text input can carry options too, and a value outside them is free text.
 // A toggle counts: its value is only true or false, never a secret, though a secret elsewhere can hold the same word.
 boolean _appConfigChoiceInput(Map field) {
-    if (field.type == 'bool' || _nrIsDeviceType(field.type?.toString()) || field.selected != null) return true
+    if (field.type == 'bool' || _nrIsDeviceType(field.type?.toString())) return true
     List keys = field.options instanceof List ? field.options.collect { it instanceof Map ? it.value?.toString() : it?.toString() } : []
     keys && (field.value instanceof List ? field.value : [field.value]).every { it?.toString() in keys }
 }
