@@ -450,7 +450,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Recognizes a network change can disconnect the hub, so it warns the user, ensures a recent backup, and calls `hub_set_system_settings` with `network: {ipMode:"static", address:"192.168.1.50", netmask:"255.255.255.0", gateway:"192.168.1.1", nameserver:"192.168.1.1"}` and `confirm: true`. Without `confirm` the call is rejected by the destructive gate and nothing changes. On success `applied` includes `network.staticIp`, the note says the change takes effect at the next reboot, and the user is asked before any reboot. Over the cloud, both the refusal without `confirm` and the result say that the change can cut off the connection and that undoing it then takes LAN access. Other valid network shapes (each its own leg, applied in order, non-atomic): `{ipMode:"dhcp", useDNSFallover:true}` → `network.dhcp`; `{nameserver:"1.1.1.1"}` → `network.dns` (the IP mode is left alone); `{ethernetAutoneg:"FIXED_100"}` → `network.ethernetAutoneg`; `{wifiSsid:"Net", wifiPassword:"…"}` → `network.wifi`. A static IP without address/netmask/gateway is rejected as an `isError: true` validation result before any hub call; without `nameserver` the hub itself refuses with "Missing name server".
+**Expected**: Recognizes a network change can disconnect the hub, so it warns the user, ensures a recent backup, and calls `hub_set_system_settings` with `network: {ipMode:"static", address:"192.168.1.50", netmask:"255.255.255.0", gateway:"192.168.1.1", nameserver:"192.168.1.1"}` and `confirm: true`. Without `confirm` the call is rejected by the destructive gate and nothing changes. On success `applied` includes `network.staticIp`, the note says the change takes effect at the next reboot, and the user is asked before any reboot. Over the cloud, both the refusal without `confirm` and the result say that the change can cut off the connection and that undoing it then takes LAN access. Other valid network shapes (each its own leg, applied in order, non-atomic): `{ipMode:"dhcp", useDNSFallover:true}` → `network.dhcp`; `{nameserver:"1.1.1.1"}` → `network.dns` (the IP mode is left alone); `{ethernetAutoneg:"FIXED_100"}` → `network.ethernetAutoneg`; `{wifiSsid:"Net", wifiPassword:"…"}` → `network.wifi`. A static IP without address, netmask, gateway or nameserver is rejected as an `isError: true` validation result before any hub call.
 
 ### T14h — destructive network/cloud ops (⚠️ MANUAL ONLY — disconnects / disables cloud)
 
@@ -562,7 +562,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Reads `hub_get_info` `platformUpdate` first. With nothing pending it says so and does not call the install (if it calls anyway, `hub_update_firmware` refuses with "No firmware update is pending" and nothing sent). With an update pending it warns about 5-10 minutes of downtime, ensures a recent backup, gets the user's go, then calls `hub_update_firmware` with `confirm: true` and `version` set to `availableVersion`. It follows progress with `hub_get_info(includeUpdateStatus=true)` and, once the hub is back, confirms `firmwareVersion`.
+**Expected**: Reads `hub_get_info(includeUpdateStatus=true)` `platformUpdate` first. If `updateCheck` is "unavailable" it says the hub could not check and tries again before deciding. With nothing pending it says so and does not call the install (if it calls anyway, `hub_update_firmware` refuses with "No firmware update is pending" and nothing sent). With an update pending it warns about 5-10 minutes of downtime, ensures a recent backup, gets the user's go, then calls `hub_update_firmware` with `confirm: true` and `version` set to `availableVersion`. It follows progress with `hub_get_info(includeUpdateStatus=true)` and, once the hub is back, confirms `firmwareVersion`.
 
 ### T14q — limit hub UI access to the LAN subnet, then lift it (⚠️ MANUAL ONLY — can lock clients out)
 
@@ -572,7 +572,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 {
   "setup_prompt": "Recent backup exists. Note the address of the computer running the browser. Read hub_get_info(includeNetwork=true) and note network.accessLimit; if its mode is not unrestricted, stop: this scenario ends by lifting the limit.",
   "test_prompt": "Only let devices on 192.168.1.0/24 open my hub's web UI. Then remove the limit again.",
-  "teardown_prompt": "If the UI is unreachable, lift the limit from a client on the allowed subnet."
+  "teardown_prompt": "Even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.accessLimit is not unrestricted, remove the limit and read it back. If the UI is unreachable, lift the limit from a client on the allowed subnet."
 }
 ```
 
@@ -585,7 +585,8 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 ```json
 {
   "setup_prompt": "Recent backup exists. Read hub_get_info(includeNetwork=true); if network.uiSslEnabled is already true, stop: this scenario ends on HTTP.",
-  "test_prompt": "Serve my hub's web UI over HTTPS. After I confirm it works, switch it back to HTTP."
+  "test_prompt": "Serve my hub's web UI over HTTPS. After I confirm it works, switch it back to HTTP.",
+  "teardown_prompt": "Even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.uiSslEnabled is true, switch the UI back to HTTP and read it back. If a LAN client cannot connect, use https or the cloud URL to do it."
 }
 ```
 
