@@ -37,7 +37,7 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 - Issue and PR numbers may appear in code comments, tests and repo docs. They never appear in text the server sends to a client, because the reader cannot follow them.
 - Libraries compile into the parent app's class, which the parse lane holds at its baseline size: a change that adds code to either frees as many entries as it adds ([docs/testing.md](docs/testing.md#additive-hub-closer-lanes)).
 - A tool that reads or changes a device calls `_requireDeviceToolAccess`. Sandbox lint fails without it.
-- Before working out a hub endpoint, payload or app data model by hand, read `resources/hub2-source/README.md`: it catalogues the hub's own UI code and an endpoint inventory found nowhere else. Add what you learn to it.
+- Before working out a hub endpoint, payload or app data model by hand, read `resources/hub2-source/README.md`: the hub's UI code and an endpoint inventory. It can be wrong or stale, so check each endpoint, field and value on a live hub before relying on it, and fix it.
 
 ## Design principles
 
@@ -136,7 +136,7 @@ Fine without asking: local edits, running tests, opening draft PRs, updating you
 
 This file loads on every task, so every line costs attention on work it does not apply to.
 
-- PR Guard fails the file over 16,000 characters or 200 lines. Codex stops reading project instructions at 32 KiB.
+- PR Guard fails the file over 16,000 characters or 200 lines.
 - Keep only what an agent cannot work out from the code: the commands that confirm work, decisions that are not in the repo, places where the code misleads, and corrections that had to be given twice.
 - What a tool does and how to call it belongs in the code and the served tool guide. Inventories, counts, incident history and walkthroughs belong beside the code or process they describe.
 - Give each rule one home and link to it. Use Markdown links, not `@` imports, so a chapter is read only when needed.

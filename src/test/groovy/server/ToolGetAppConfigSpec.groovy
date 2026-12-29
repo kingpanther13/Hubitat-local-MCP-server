@@ -515,8 +515,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def result = script.toolGetAppConfig([appId: 35])
 
         then:
-        result.unsupported == ['Native element: app']
-        !result.controls.any { it.kind == 'create_child' }
+        result.unsupported == [[label: 'app', reason: 'A form cannot drive this page element.']]
+        !allControls(result).any { it.kind == 'create_child' }
     }
 
     def "appType.menu is null when the app type declares no menu"() {
@@ -1083,7 +1083,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         !JsonOutput.toJson(result).contains('QTOK9')
-        result.controls.find { it.name == 'localVars' }.title.contains('?token=***redacted (password)***')
+        allControls(result).find { it.name == 'localVars' }.title.contains('?token=***redacted (password)***')
     }
 
     // Live (C-7): the rule page's locals table also rides in a control's title as HTML, and the page prints it whether
@@ -1109,7 +1109,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         then:
         !text.contains('e2e-cookie-value')
         result.page.sections[0].paragraphs == ['NameTypeValuePrivate BooleanBooleantrue%value%Value0e2eSessionCookieString***redacted (password)***']
-        result.controls.find { it.name == 'localVars' }.title.endsWith('e2eSessionCookieString***redacted (password)***')
+        allControls(result).find { it.name == 'localVars' }.title.endsWith('e2eSessionCookieString***redacted (password)***')
 
         where:
         withStatus << [false, true]
@@ -1125,6 +1125,52 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         script.metaClass._nrState = { Long id -> [:] }
         script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> locals }] as Expando }
         [:]
+    }
+
+    // Live: with Hide access tokens on, the token stayed in the title, which is a key of the buttons map.
+    @spock.lang.Unroll
+    def "an access token in a plain button's title is hidden through dispatch (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.redactAccessTokens = true
+        pageWithLocals(script.buttonLink('1.0.false', 'x', '', 'doAct', 'Send GET to: http://h/api?access_token=TITLETOK9', '15px'), [:])
+
+        when:
+        def response = mcpDriver.callTool('hub_get_app_config', [appId: 35])
+
+        then:
+        mcpDriver.parseInner(response).buttons == ['Send GET to: http://h/api?access_token=***redacted (access token)***': ['1.0.false||doAct']]
+        !response.toString().contains('TITLETOK9')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "includeHtml returns the page's HTML with a stored password and a credential-named local masked (useGateways=#useGateways)"() {
+        given: 'the page prints the password fully escaped, with only some characters escaped, with a letter as a number, and as it is'
+        settingsMap.useGateways = useGateways
+        settingsMap.enableRead = true
+        String secret = "a&b<c\"d'e"
+        String html = "<b onclick=\"x()\">pw a&amp;b&lt;c&quot;d&#39;e and ${secret} and a&amp;b&lt;c\"d'e and a&#x26;&#98;&lt;c\"d'e, local HUNTER2LOCAL</b>"
+        def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'], [element: 'paragraph', description: html]]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections], settings: [pw: secret]])
+        }
+        registerAppStatus([[name: 'paused', value: false]])
+        script.metaClass._nrState = { Long id -> [:] }
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'HUNTER2LOCAL']] }] as Expando }
+
+        when:
+        String kept = mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: 35, includeHtml: true])).page.sections[0].paragraphs[0]
+        String plain = mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: 35])).page.sections[0].paragraphs[0]
+
+        then:
+        kept == '<b onclick="x()">pw ' + (['***redacted (password)***'] * 4).join(' and ') + ', local ***redacted (password)***</b>'
+        !plain.contains('<b') && !plain.contains('HUNTER2LOCAL')
+
+        where:
+        useGateways << [true, false]
     }
 
     // Live: a local named accessToken was masked in hub_get_rule but printed in clear in this page's locals table.
@@ -1589,7 +1635,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.page.name == 'tempPage0'
         result.page.hrefs[0].page == 'tempPage'
         result.page.hrefs[0].title == 'Open ***redacted (password)***'
-        result.controls == null || !JsonOutput.toJson(result.controls*.name).contains('redacted')
+        result.controls == null || !JsonOutput.toJson(allControls(result)*.name).contains('redacted')
 
         where:
         flags << [[:], [includeStatus: true], [includeSettings: true]]
@@ -1606,7 +1652,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         }
 
         when:
-        def control = script.toolGetAppConfig([appId: 35]).controls.find { it.name == 'temperatureSensor' }
+        def control = allControls(script.toolGetAppConfig([appId: 35])).find { it.name == 'temperatureSensor' }
 
         then:
         control.controlId == 'temperatureSensor||'
@@ -4266,12 +4312,12 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         when:
         def result = script.toolGetAppConfig([appId: 35, pageName: 'selectActions'])
-        def buttons = result.controls.findAll { it.kind == 'button' }
+        def buttons = allControls(result).findAll { it.kind == 'button' }
         def named = { String n -> buttons.find { it.name == n } }
 
         then: 'the form engine read the row buttons, keyed by action index (no disable2)'
-        buttons*.name == ['chkBox1', '1.0.false', 'disable1', 'chkBox3', '3.0.false', 'disable3']
-        buttons.every { it.controlId && it.disabled == false && it.submitOnChange == true }
+        buttons*.name as Set == ['chkBox1', '1.0.false', 'disable1', 'chkBox3', '3.0.false', 'disable3'] as Set
+        result.buttons['Select for Copy Action'] == ['chkBox1||', 'chkBox3||']
         named('1.0.false').controlId == '1.0.false||doAct'
 
         and: 'which action is disabled, and the control that re-enables it'
@@ -4283,9 +4329,6 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         and: 'the paragraph lists the disabled row, not the legend shown while an action is disabled'
         result.page.sections[0].paragraphs[0].disabled == ["Log: 'three'"]
         !result.page.sections[0].paragraphs[0].text.contains('[DISABLED]')
-
-        and: 'controls use the form tools public shape'
-        buttons.every { !it.containsKey('stateAttribute') && !it.containsKey('params') }
     }
 
     def "a page with no disabled Rule Machine action has plain paragraphs and every disable<N> reads 'Disable Action'"() {
@@ -4299,7 +4342,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         result.page.sections[0].paragraphs[0] instanceof String
-        result.controls.find { it.name == 'disable1' }.title == 'Disable Action'
+        allControls(result).find { it.name == 'disable1' }.title == 'Disable Action'
     }
 
     def "controls carry an HTML button's title, stateAttribute-keyed controlId and the page's navigation"() {
@@ -4321,9 +4364,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def result = script.toolGetAppConfig([appId: 35])
 
         then:
-        result.controls.find { it.name == '928' } == [name: '928', kind: 'button', title: 'Set Heating Setpoint', disabled: false,
-                                                      submitOnChange: true, controlId: '928||setManHeat']
-        result.controls.find { it.kind == 'navigation' }.controlId == '_action_update|Done|'
+        result.buttons == ['Set Heating Setpoint': ['928||setManHeat']]
+        allControls(result).find { it.kind == 'navigation' }.controlId == '_action_update|Done|'
     }
 
     @spock.lang.Unroll
@@ -4344,7 +4386,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         result.page.sections[0].paragraphs[0].contains("IF (Variable local(0) is ${cmp} 100(T) [TRUE]) THEN")
-        result.controls.find { it.name == '1.0.true' }.title == "IF (Variable local(0) is ${cmp} 100(T) [TRUE]) THEN"
+        allControls(result).find { it.name == '1.0.true' }.title == "IF (Variable local(0) is ${cmp} 100(T) [TRUE]) THEN"
 
         and: 'the direct helper agrees'
         script.stripAppConfigHtml(cond) == "IF (Variable local(0) is ${cmp} 100(T) [TRUE]) THEN"
@@ -4392,7 +4434,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def result = script.toolGetAppConfig([appId: 35])
 
         then:
-        def button = result.controls.find { it.name == 'lvTable' }
+        def button = allControls(result).find { it.name == 'lvTable' }
         button.title == 'NameTypeValuecountNumber5'
         !result.page.sections[0].paragraphs[0].contains('{')
     }
@@ -4520,7 +4562,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def inner = mcpDriver.parseInner(response)
         inner.success == true
         inner.page.sections[0].paragraphs[0].disabled == ["Log: 'three'"]
-        inner.controls.find { it.name == 'disable3' }.title == 'Enable Action'
+        allControls(inner).find { it.name == 'disable3' }.title == 'Enable Action'
 
         where:
         useGateways << [true, false]

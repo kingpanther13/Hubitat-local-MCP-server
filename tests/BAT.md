@@ -2073,7 +2073,7 @@ These operations are too destructive for automated testing. Test manually with e
 |-----------|------|--------------|
 | Reboot hub | `reboot_hub` | 1-3 min downtime, kills automations |
 | Shutdown hub | `shutdown_hub` | Requires physical restart |
-| Z-Wave repair | `zwave_repair` | 5-30 min, devices unresponsive |
+| Z-Wave repair | `zwave_repair` | runs in the background, devices unresponsive |
 | Delete real device | `delete_device` | Permanent, no undo |
 | Install app/driver | `install_app/driver` | Modifies hub code |
 | Update app/driver code | `update_app_code/driver_code` | Modifies production code |

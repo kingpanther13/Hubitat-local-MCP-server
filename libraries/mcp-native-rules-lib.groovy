@@ -991,17 +991,13 @@ void _rmRejectDisabledAppEdit(Integer appId, String opName) {
 
 // Deletes one action row with RM's delAct button (stateAttribute delAct, name = the action index,
 // verified against the live selectActions HTML). RM keeps the remaining indices, gaps included.
-// Refuses before clicking when the index is not in the rule's settings, when a stuck state.editAct
-// would make RM ignore the click, or when removing a structural row would add a block-balance issue
-// (compared as a set diff, so a deletion that only repairs a broken rule is allowed). The click
+// Refuses before clicking when the index is not in the rule's settings, or when a stuck state.editAct
+// would make RM ignore the click. The click
 // returns before the deletion propagates, and RM sometimes drops the first click, so the result is
 // polled up to 5 times (1s, 1.5s, 2s, 3s apart) with one verified re-click after the third check.
-// skipStructuralCheck: the caller has checked the balance of its whole set of removals (each half
-// of an IF/END-IF pair alone would be refused).
-Map _rmDeleteAction(Integer appId, Integer actionIdx, boolean skipStructuralCheck = false) {
-    // One statusJson read serves all three pre-flight checks below.
+Map _rmDeleteAction(Integer appId, Integer actionIdx) {
+    // One statusJson read serves both pre-flight checks below.
     def status = _rmFetchStatusJson(appId)
-    def settingsByName = (status?.appSettings ?: []).collectEntries { [(it?.name?.toString()): it] }
     // Existence check reads SETTINGS, not the compiled action list: a row that
     // was written but never baked exists only here, and refusing to delete it
     // would strand it. The status fetch above is reused.
@@ -1016,52 +1012,6 @@ Map _rmDeleteAction(Integer appId, Integer actionIdx, boolean skipStructuralChec
     def stuckEditAct = editActEntry?.value
     if (stuckEditAct != null) {
         throw new IllegalStateException("removeAction(${actionIdx}) blocked: rule ${appId} has state.editAct=${stuckEditAct} set from a prior interrupted action edit. RM 5.1 silently no-ops delAct clicks until this clears. Recovery options: (a) wait ~60s and retry (RM's stale-state timeout -- UNVERIFIED for this marker: an artificially-set editAct observed live did NOT clear after 5+ minutes); (b) open the rule in the Hubitat UI and finish or cancel the open action editor. Verified live on fw 2.5.1.135: cancelBtn/cancelAct clicks, updateRule, and an in-place hub_restore_backup do NOT clear a stuck editAct (restore-in-place rewrites settings, not app state) -- if (a) and (b) fail, delete the rule, then hub_restore_backup(scope='source', backupKey='<a recent rm-rule snapshot for this rule>', confirm=true), which RECREATES it with fresh state.")
-    }
-    // Structural pre-flight: refuse if the deleted index is a block
-    // opener/closer AND removing it would introduce a new imbalance not
-    // present in the current rule. Set-diff (projected MINUS current)
-    // rather than size-only — size comparison allows damage-shuffling on
-    // already-broken rules (e.g. swapping "Repeat never closed" for
-    // "END-IF closes a Repeat — mismatched" keeps the count flat). The
-    // set diff still allows deletions that strictly improve a broken
-    // rule, because every projected issue is also in current.
-    // Keyed off actSubType ALONE: RM 5.1's UI persists no actType.<N> on
-    // ELSE / ELSE-IF / END-IF / END-REP rows, so also requiring actType would let a
-    // UI-built closer skip the refusal and silently unbalance the rule.
-    def sType = settingsByName["actSubType.${actionIdx}".toString()]?.value?.toString()
-    if (_rmActTypeForStructuralSubType(sType) != null && !skipStructuralCheck) {
-        // Both sides walk the rule's OWN actions. A leftover settings row is not
-        // part of the rule's structure, and the set-diff does not reliably cancel
-        // it out: a stale closer can absorb the imbalance a real deletion creates,
-        // so current and projected both come back clean and the refusal never fires.
-        // One spelling for both structural refusals below.
-        def humanKind = [
-            "getIfThen": "IF",
-            "getElseIf": "ELSE-IF",
-            "getElse": "ELSE",
-            "getEndIf": "END-IF",
-            "getRepeat": "Repeat",
-            "getWhile": "Repeat-While",
-            "getUntil": "Repeat-Until",
-            "getRepeatWhile": "Repeat-While",
-            "getEndRepeat": "END-REP"
-        ][sType] ?: sType
-        def orderedIndices = _rmOrderedActionIndices(appId)
-        if (orderedIndices == null) {
-            // Without the compiled order the only guard left is the whole-settings scan, where a
-            // leftover closer can mask the imbalance this deletion creates -- a structural row
-            // could be deleted past a check that never saw the real block structure. Refuse, as
-            // moveAction and modifyAction do; a non-structural row (above) is unaffected.
-            throw new IllegalStateException("removeAction(${actionIdx}) blocked: action ${actionIdx} is a structural ${humanKind} row and the rule's compiled action order (ruleBuilderJson actionList) is unavailable, so the deletion's effect on block balance cannot be verified -- the settings scan can be masked by leftover rows. Retry once ruleBuilderJson answers (hub_get_rule lists the read failure under health.checkErrors). RM is not touched.")
-        }
-        def currentIssues = _rmStructuralIssuesFromSequence(
-            _rmStructuralSequenceFromSettings(settingsByName, ([] as Set), orderedIndices))
-        def projectedIssues = _rmStructuralIssuesFromSequence(
-            _rmStructuralSequenceFromSettings(settingsByName, ([actionIdx] as Set), orderedIndices))
-        def newIssues = projectedIssues - currentIssues
-        if (newIssues) {
-            throw new IllegalArgumentException("removeAction(${actionIdx}) blocked: action ${actionIdx} is a structural ${humanKind}; removing it would introduce a new structural-balance issue (${newIssues.first()}). Removing either half of a balanced pair alone is refused, so remove both together: one hub_set_rule(operation:'update') batch that deletes both rows (its balance is checked once, after the batch), or the Hubitat UI. RM is not touched.")
-        }
     }
     _rmClickAppButton(appId, actionIdx.toString(), "delAct", "selectActions")
     // Verify the action actually disappeared. RM 5.1 silently no-ops the
@@ -2260,26 +2210,8 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
         try { _rmRemoveTrigger(appId, idx as Integer); removed.triggers << idx }
         catch (Exception e) { failures << "trigger ${idx} (${e.message})".toString() }
     }
-    // Rows go one at a time, last first, so a removal never shifts a row still to go. The per-row
-    // balance refusal would block each half of an extra IF/END-IF pair, so balance is
-    // checked once for the whole set and the per-row check skipped only when the set leaves the
-    // rule no less balanced than it is now.
+    // Rows go one at a time, last first, so a removal never shifts a row still to go.
     def extraActs = acts(live) - acts(snap)
-    boolean setBalanced = false
-    if (extraActs) {
-        try {
-            def ordered = _rmOrderedActionIndices(appId)
-            if (ordered != null) {
-                def byName = (_rmFetchStatusJson(appId)?.appSettings ?: []).collectEntries { [(it?.name?.toString()): it] }
-                def removing = extraActs.collect { it as Integer } as Set
-                def issuesNow = _rmStructuralIssuesFromSequence(_rmStructuralSequenceFromSettings(byName, ([] as Set), ordered))
-                def after = _rmStructuralIssuesFromSequence(_rmStructuralSequenceFromSettings(byName, removing, ordered))
-                setBalanced = (after - issuesNow).isEmpty()
-            }
-        } catch (Exception e) {
-            mcpLog("warn", "rm-native", "restore: block balance check for app ${appId} failed (${e.message}); extra rows are removed one by one under the per-row check")
-        }
-    }
     boolean actionDeleteFailed = false
     extraActs.reverse().each { idx ->
         Map held = [:]
@@ -2289,7 +2221,7 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
                 held = _nmSettingsInventory(appId as Long)
                 binding = _nmTriggerBinding(live.capabstrue, held, idx)
             }
-            _rmDeleteAction(appId, idx as Integer, setBalanced)
+            _rmDeleteAction(appId, idx as Integer)
             removed.actions << idx
         } catch (Exception e) { failures << "action ${idx} (${e.message})".toString(); actionDeleteFailed = true }
         // Also after a delete that did not verify: Rule Machine may have dropped the settings all the same.
@@ -2305,19 +2237,8 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
         }
         if (binding && lost) unbound << "removing action ${idx} also removed the condition of trigger ${idx}, which has the same number, and it could not be put back: ${lost}".toString()
     }
-    // Rows removed as a balanced set without the per-row check: a set left half done can leave an open block.
-    def blockIssues = []
-    if (setBalanced && actionDeleteFailed) {
-        try {
-            def ordered = _rmOrderedActionIndices(appId)
-            if (ordered != null) {
-                def byName = (_rmFetchStatusJson(appId)?.appSettings ?: []).collectEntries { [(it?.name?.toString()): it] }
-                blockIssues = _rmStructuralIssuesFromSequence(_rmStructuralSequenceFromSettings(byName, ([] as Set), ordered))
-            }
-        } catch (Exception e) {
-            mcpLog("warn", "rm-native", "restore: re-checking block balance on app ${appId} failed (${e.message})")
-        }
-    }
+    // A set of removals left half done can leave an open block.
+    List blockIssues = actionDeleteFailed ? _nmBlockNotices(_rmReadRuleState(appId) ?: [:]) : []
     // Conditions any expression uses (the Required Expression or an action's IF) stay.
     def inExpr = ((live.eval instanceof Map) ? (live.eval as Map).values() : []).collectMany { v ->
         (v instanceof List) ? _rmTokenConditionIds(v as List).collect { it.toString() } : []
@@ -2354,6 +2275,8 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
     if (removed.triggers) out.removedTriggers = removed.triggers
     if (removed.actions) out.removedActions = removed.actions
     if (removed.conditions) out.removedConditionIds = removed.conditions
+    String hint = _nmBlockHint(after)
+    if (hint) out.blockHint = hint
     def problems = []
     def missingTrigs = trigs(snap) - trigs(after)
     def missingActs = acts(snap) - acts(after)
@@ -3296,10 +3219,7 @@ private Map _naCreate(Map args) {
     } finally { _nfForgetApp(parentId, createSent); _nfRelease(parentId) }
 }
 
-private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
-
-// The Button Controller's own flow: Add Button, choose the number, then its "Create Button Rule"
-// control for that event, which opens the new rule. Non-private so specs can stand it in.
+// Has the Button Controller make a rule for one button and event. Non-private so specs can stand it in.
 Map _naCreateButtonRule(Map args) {
     Long controllerId = args.controllerId.toString().toLong()
     Integer number = args.buttonNumber as Integer
@@ -3316,66 +3236,34 @@ Map _naCreateButtonRule(Map args) {
     catch (IllegalStateException busy) { return _naBusy(busy, [appType: 'button_rule', controllerId: controllerId], guide) }
     Map backup = null
     boolean attempted = false
-    Long openedId = null
-    List posted = [], rejected = []
+    Closure own = { getChildAppsByParentId(controller.parentAppId as Long).find { it.id?.toString() == controllerId.toString() } }
+    Closure held = { def id = own().getState().childApps?.get("${number}.${event}".toString()); id == null ? null : getAppByAppId(id as Long) }
     try {
-        // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
+        // The controller says which buttons and events its device has, and which of them already hold a rule.
+        def app = own()
+        List numbers = app.getAllButtons()*.toString(), events = app.getAllButtonPushedTypes() - (app.getState().removedActs ?: [])
+        if (!numbers) throw new IllegalArgumentException("Button Controller ${controllerId} has no buttons. Assign its button device first: hub_set_native_app(operation:'update', appId:${controllerId}, args:{fields:{buttonDev:['<device id>']}}, confirm:true).".toString())
+        if (!(number.toString() in numbers) || !(event in events)) throw new IllegalArgumentException("Button Controller ${controllerId} has buttons ${numbers} with events ${events}, not ${wanted}".toString())
+        def existing = held()
+        if (existing != null) throw new IllegalArgumentException("Button ${wanted} on controller ${controllerId} already has rule ${existing.id}".toString())
         backup = _nfBackup(controllerId, controller, null, 'pre-native-create', args.protectedBackupKey?.toString())
-        Map context = _nfContext(controllerId, _nfPage(controllerId))
-        Map setBut = _naSetBut(context, wanted)
-        if (!setBut) {
-            List defined = context.controls.values().findAll { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name.toString().startsWith("${number} ") }*.name
-            if (defined) throw new IllegalArgumentException("Button ${number} on controller ${controllerId} offers no rule to create for ${event}; it offers ${defined}. That event may already have a rule.".toString())
-            Map add = context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'addBut' }
-            if (!add) throw new IllegalArgumentException("Button Controller ${controllerId} renders no Add Button control. Assign its button device first: hub_set_native_app(operation:'update', appId:${controllerId}, args:{fields:{buttonDev:['<device id>']}}, confirm:true).".toString())
-            Map addPlan = _nfPrepare(controllerId, context, [:], add.controlId, 'hub_set_native_app')
-            attempted = true
-            context = _nfContext(controllerId, _nfRun(controllerId, addPlan, posted, rejected).model)
-            List offered = context.get('fields').newBut?.options*.value
-            if (!(number.toString() in offered)) {
-                // The page's own Cancel leaves add-button mode; a fresh render confirms the controller is as before.
-                Map cancel = context.controls.values().find { it.kind == 'button' && it.name == 'cancelBtn' }
-                if (!cancel) throw new IllegalStateException("The Add Button picker does not offer button ${number} and the page renders no Cancel".toString())
-                _nfRun(controllerId, _nfPrepare(controllerId, context, [:], cancel.controlId, 'hub_set_native_app'), posted, rejected)
-                Map after = _nfContext(controllerId, _nfPage(controllerId))
-                String refusal = "The controller's Add Button picker offers buttons ${offered ?: 'none'}, not ${number}; a button already defined is not offered again."
-                if (after.get('fields').containsKey('newBut')) throw new IllegalStateException("${refusal} Its Cancel was pressed, but the controller still renders the Add Button picker".toString())
-                if (!after.controls.values().any { it.kind == 'button' && it.stateAttribute == 'addBut' }) {
-                    throw new IllegalStateException("${refusal} Its Cancel was pressed, but the controller no longer renders its Add Button".toString())
-                }
-                return [success: false, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
-                        error: "${refusal} The controller was left unchanged${posted ? ', apart from the page defaults in defaultsPosted' : ''}.".toString(),
-                        note: "Cancel was pressed; the controller renders as before. Choose a button number the picker offers.${guide}".toString()] + _nfDefaultsReport(posted, rejected)
-            }
-            _nfRun(controllerId, _nfPrepare(controllerId, context, [newBut: [number.toString()]], null, 'hub_set_native_app'), posted, rejected)
-            // The browser reloads the page after the button is chosen; that render carries its rule controls.
-            context = _nfContext(controllerId, _nfPage(controllerId))
-            setBut = _naSetBut(context, wanted)
-            if (!setBut) throw new IllegalStateException("Button ${number} was added, but the controller offers no rule to create for ${event}".toString())
-        }
-        Map rulePlan = _nfPrepare(controllerId, context, [:], setBut.controlId, 'hub_set_native_app')
         attempted = true
-        Map answer = _nfRun(controllerId, rulePlan, posted, rejected)
-        Map opened = answer.navigation ?: _nfNavigation(controllerId, answer.model)
-        Long ruleId = opened?.appId == controllerId ? null : opened?.appId
-        openedId = ruleId
-        def rule = ruleId == null ? null : getAppByAppId(ruleId)
-        if (rule?.parentAppId?.toString() != controllerId.toString() || rule?.appType?.name != _appTypeRegistry().button_rule.appName) {
-            throw new IllegalStateException('The controller did not open a new Button Rule')
-        }
-        return [success: true, appId: ruleId, appType: 'button_rule', label: rule.label?.toString(), controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
-         note: "Created button rule ${ruleId}; the controller seeded its trigger (button ${number} ${event}). Author its actions with hub_set_rule(operation:'update', ruleId:${ruleId}, args:{changes:[...]}, confirm:true); it shows as not installed until it has one.${guide}".toString()] + _nfDefaultsReport(posted, rejected)
+        // The press of its "Create Button Rule" button; the controller adds the button and makes the rule when its page is next drawn.
+        _nfPost('/installedapp/btn', [id: controllerId, name: wanted, stateAttribute: 'setBut', ("settings[${wanted}]".toString()): 'clicked', ("${wanted}.type".toString()): 'button'])
+        _nfPage(controllerId)
+        def rule = held()
+        if (rule?.parentAppId?.toString() != controllerId.toString()) throw new IllegalStateException('The controller did not make a new Button Rule')
+        return [success: true, appId: rule.id as Long, appType: 'button_rule', label: rule.label?.toString(), controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
+         note: "Created button rule ${rule.id}; the controller seeded its trigger (button ${number} ${event}). Author its actions with hub_set_rule(operation:'update', ruleId:${rule.id}, args:{changes:[...]}, confirm:true); it shows as not installed until it has one.${guide}".toString()]
     } catch (Exception failure) {
         if (failure instanceof IllegalArgumentException && !attempted) throw failure
         Map masked = _nfFailureLogged(controllerId, "hub_set_native_app create: button rule under controller ${controllerId} failed".toString(), failure)
         String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
         if (!attempted) return [success: false, appType: 'button_rule', controllerId: controllerId, error: masked.error, backup: backup, note: "Nothing was changed.${guide}${unchecked}".toString()]
         Map partial = [success: false, partial: true, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, error: masked.error, backup: backup]
-        if (openedId != null) partial.openedAppId = openedId
-        partial.note = ("The controller may now hold button ${number} or a new rule" + (openedId != null ? " (it opened app ${openedId})" : '') +
-            ". Open it with hub_set_native_app(operation:'form', appId:${controllerId}, args:{steps:[{kind:'open'}]}, confirm:true) before retrying" +
+        partial.note = ("The controller may now hold button ${number} or a new rule. Open it with hub_set_native_app(operation:'form', appId:${controllerId}, args:{steps:[{kind:'open'}]}, confirm:true) before retrying" +
             (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this call." : '.') + guide + unchecked).toString()
-        return partial + _nfDefaultsReport(posted, rejected)
+        return partial
     } finally { _nfForgetApp(controllerId, attempted); _nfRelease(controllerId) }
 }
 
@@ -3527,7 +3415,7 @@ hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and co
 
 operation:"create" with args:{appType,name?,fields?} does what Apps does: it opens the type's parent app (installing it first when the hub lacks it), presses that page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. appType button_controller requires fields.buttonDev and is refused without it before anything is installed. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed; if removing it fails, the reply names it in appId with the defaults reports of its posts. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written, and, as update does, defaultsPosted and defaultsNotPosted (as counts when the reply is too long). installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType rule_machine makes only an empty rule. Only the appType values listed are created here; another built-in type that discovery lists (Mirror, for one) is added in the hub's Apps page first, then edited with update or form when it has a classic page.
 
-A button_rule takes args:{appType:"button_rule",controllerId,buttonNumber,event} and no name or fields. It runs the Button Controller's own Add Button, the button number, then that event's Create Button Rule control. The controller needs its button device assigned first. A button number the controller does not offer returns success:false after its page's Cancel, with the controller as before and the recovery point taken before the call rendered anything. The controller seeds the trigger; add the actions with hub_set_rule(operation:"update",ruleId:<returned appId>). defaultsPosted and defaultsNotPosted report the defaults the controller's own page posts sent, on success and failure alike.
+A button_rule takes args:{appType:"button_rule",controllerId,buttonNumber,event} and no name or fields. It presses the Button Controller's own Create Button Rule for that button and event. The controller needs its button device assigned first. A button or event the controller does not have, or one that already holds a rule, is refused before anything is written; the error lists the buttons and events. The controller seeds the trigger; add the actions with hub_set_rule(operation:"update",ruleId:<returned appId>).
 
 ### update
 
@@ -3541,5 +3429,5 @@ operation:"form" with args:{steps:[...],optionsFor?,controlsFor?} runs the nativ
 
 ### Room Lighting
 
-The devices are the mainPage input roomDevsL: a list of device IDs, or the {id:label} map hub_get_app_config returns for it. Lighting periods are set on onDevicesPage: schedTypeL picks No Periods, Hub Modes or Time Periods, and Hub Modes reveals modes (required, mode IDs). What each device does in each period is not a setting but buttons on onDevicesPage, kept in the app's state, so update cannot set them. A form open of onDevicesPage returns each of them as a control: its controlId, and a title naming the device and what the button sets, with the current state where the app shows it ("... Will Be Activated" or "... Will Not Be Activated"); the controlId names the device ID and the period, which under Hub Modes is the mode ID (sw%7E<device>%7E<mode>|| is the button that switches whether a device is activated in a mode). Each press flips the setting. When the reply shortens the titles or lists only controlIds, open the page again with the buttons you need, and its Done, named in controlsFor. Run them with form: open onDevicesPage with from:"mainPage", activate the controls, then _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage), activating those exact controlIds. When that open's step has retained:false (and the reply notRetained), the page is not kept between calls (see Native Rule Forms), so send all of those steps in one call; a call holds at most 16 steps, so more than 13 presses go in several calls, each with its own open and both Dones. After an interrupted call, read the page again before pressing: a press that already landed would be undone by pressing it again.'''
+The devices are the mainPage input roomDevsL: a list of device IDs, or the {id:label} map hub_get_app_config returns for it. Lighting periods are set on onDevicesPage: schedTypeL picks No Periods, Hub Modes or Time Periods, and Hub Modes reveals modes (required, mode IDs). What each device does in each period is not a setting but buttons on onDevicesPage, kept in the app's state, so update cannot set them. A form open of onDevicesPage lists each of them in buttons: a title naming the device and what the button sets, with the current state where the app shows it ("... Will Be Activated" or "... Will Not Be Activated"); the controlId names the device ID and the period, which under Hub Modes is the mode ID (sw%7E<device>%7E<mode>|| is the button that switches whether a device is activated in a mode). Each press flips the setting. When the reply shortens the titles or lists only controlIds, open the page again with the buttons you need, and its Done, named in controlsFor. Run them with form: open onDevicesPage with from:"mainPage", activate the controls, then _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage), activating those exact controlIds. When that open's step has retained:false (and the reply notRetained), the page is not kept between calls (see Native Rule Forms), so send all of those steps in one call; a call holds at most 16 steps, so more than 13 presses go in several calls, each with its own open and both Dones. After an interrupted call, read the page again before pressing: a press that already landed would be undone by pressing it again.'''
 }

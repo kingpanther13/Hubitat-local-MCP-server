@@ -108,6 +108,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'runtime throw'        | 'unknown'   | { Map a -> throw new IllegalStateException('hub said no') }            | { it == 'tool threw IllegalStateException' }
         'outcomeUnknown'       | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }         | { it == 'the hub did not confirm the write' }
         'sent, unconfirmed'    | 'unknown'   | { Map a -> [success: true, outcomeUnknown: true, status: 'disarmed'] } | { it == 'the hub did not confirm the write' }
+        'outcome unknown'      | 'unknown'   | { Map a -> [success: false, outcome: 'unknown', error: 'x'] }           | { it == 'the hub did not confirm the write' }
         'state readback error' | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }         | { it?.contains('resulting state failed') }
         'null result'          | 'unknown'   | { Map a -> null }                                                      | { it == 'tool returned no result' }
     }
@@ -139,6 +140,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'validation throw'      | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }
         'runtime throw'         | 'unknown'   | { Map a -> throw new IllegalStateException('hub said no') }
         'outcomeUnknown'        | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }
+        'outcome unknown'       | 'unknown'   | { Map a -> [success: false, outcome: 'unknown', error: 'x'] }
         'state readback error'  | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }
     }
 

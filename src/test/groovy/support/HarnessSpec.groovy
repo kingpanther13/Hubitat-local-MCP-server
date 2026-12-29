@@ -186,6 +186,9 @@ abstract class HarnessSpec extends Specification {
     // captures the current feature instance and reads this field from it.
     protected def mockChildAppForCreate
 
+    // Parsed once per JVM from the vendored main.js.
+    private static Map uiPageRules
+
     def setupSpec() {
         appExecutor = buildAppExecutorMock()
         // build.gradle pins maxParallelForks=1 and Spock's default test
@@ -625,6 +628,23 @@ abstract class HarnessSpec extends Specification {
         // A backup's App Cloner export drives a whole cloner session; specs about it opt in by
         // overriding this.
         target.metaClass._rmNativeExportForBackup = { Integer appId -> [error: "not exported in the test harness"] }
+        // The hub's button functions, answering what a live hub answered.
+        target.metaClass.buttonLink = { String name, String text, String css, String state, String title, String size ->
+            "<div class='form-group'><input type='hidden' name='${name}.type' value='button'></div><div><div class='submitOnChange app-button-link ${css}' title='' onclick='buttonClick(this); return false;' data-stateAttribute='${state}' style='cursor:pointer;font-size:${size}' title='${title}'>${text}</div></div><input type='hidden' name='settings[${name}]' value=''>".toString()
+        }
+        target.metaClass.buttonLinkWithConfirm = { String name, String text, String ask ->
+            "<div class='form-group'><input type='hidden' name='${name}.type' value='button'></div><div><div class='submitOnChange app-button-link' title='' onclick='confirmAppAction(this); return false;' data-confirmation-message=\"${ask}\" style='color:var(--hubitat-link-color, #1A77C9);cursor:pointer;' title=''>${text}</div></div><input type='hidden' name='settings[${name}]' value=''>".toString()
+        }
+        target.metaClass.buttonLinkDisabled = { String text, String label, String title ->
+            "<div><div class='p-disabled' title='${title}' aria-label='${label}' aria-disabled='true'>${text}</div></div>".toString()
+        }
+        // The page rules a live hub's main.js gives (the vendored copy is that file), without a read in every call list.
+        // UiPageRulesSpec covers the read itself.
+        if (target.metaClass.respondsTo(target, '_uiReadPageRules', String)) {
+            if (uiPageRules == null) uiPageRules = target._uiReadPageRules(new File('resources/hub2-source/main.js').getText('UTF-8')) as Map
+            def rules = uiPageRules
+            target.metaClass._uiPageRules = { -> rules }
+        }
         // Replace HubitatAppScript's private factory closures so the
         // script's own concrete addChildApp / getChildApps / getChildAppById
         // route to spec-controlled fixtures. See class javadoc for why
