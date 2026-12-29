@@ -67,28 +67,31 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
     def "#operation picks the new app when the hub created #scenario"() {
         given:
         hub.creates = created
+        if (lost) hub.afterImport = { throw new IOException('Read timed out') }
 
         when:
         Map result = start('legacy', operation, argsFor(operation, newName ? [newName: newName] : [:]))
 
-        then:
+        then: 'the answer of the import names the copy; without one the app list does'
         result.newAppId == expected
-        result.success == (expected != null)
+        result.success == !lost
+        hub.treeReads == (lost ? 2 : 1)
         result.newParentAppId == parent
-        (result.partial == true) == (expected == null || newName != null)
+        (result.partial == true) == (lost || newName != null)
         expected != null || result.error.contains('could not be identified')
         expected != null || result.note.contains("Apps created since it started: ${created.keySet().join(', ')}. Check hub_list_apps")
         expected == null || !newName || result.note.contains("The hub named it 'Source Rule', not 'Copy'")
         hub.imports.size() == 1
 
         where:
-        [operation, [scenario, created, newName, expected, parent]] << [['clone', 'import'], [
-            ['one copy', [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21]], null, 4250, null],
-            ['one copy that kept its old name', [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21]], 'Copy', 4250, null],
-            ['a new parent for it', [4250: [name: 'Rule Machine', type: 'Rule Machine', parentId: null], 4251: [name: 'Source Rule', type: 'Rule-5.1', parentId: 4250]], null, 4251, 4250],
-            ['one copy with a child of its own type', [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21], 4251: [name: 'Child', type: 'Rule-5.1', parentId: 4250]], null, 4250, null],
-            ['another type meanwhile', [4250: [name: 'Other', type: 'Basic Rule-1.0', parentId: 21], 4251: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21]], null, 4251, null],
-            ['two of its type', [4250: [name: 'A', type: 'Rule-5.1', parentId: 21], 4251: [name: 'B', type: 'Rule-5.1', parentId: 21]], null, null, null]]].combinations()
+        [operation, [scenario, created, newName, expected, parent, lost]] << [['clone', 'import'], [
+            ['one copy', [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21]], null, 4250, null, false],
+            ['one copy that kept its old name', [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21]], 'Copy', 4250, null, false],
+            ['a new parent for it', [4250: [name: 'Rule Machine', type: 'Rule Machine', parentId: null], 4251: [name: 'Source Rule', type: 'Rule-5.1', parentId: 4250]], null, 4251, 4250, false],
+            ['a new parent for it, and its answer was lost', [4250: [name: 'Rule Machine', type: 'Rule Machine', parentId: null], 4251: [name: 'Source Rule', type: 'Rule-5.1', parentId: 4250]], null, 4251, 4250, true],
+            ['one copy with a child of its own type', [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21], 4251: [name: 'Child', type: 'Rule-5.1', parentId: 4250]], null, 4250, null, false],
+            ['another type meanwhile', [4250: [name: 'Other', type: 'Basic Rule-1.0', parentId: 21], 4251: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21]], null, 4251, null, true],
+            ['two of its type', [4250: [name: 'A', type: 'Rule-5.1', parentId: 21], 4251: [name: 'B', type: 'Rule-5.1', parentId: 21]], null, null, null, true]]].combinations()
     }
 
     @Unroll
@@ -103,7 +106,7 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         result.success == false
         !result.containsKey('outcomeUnknown')
         result.error.contains('created no app')
-        result.error.contains("Its app type 'Rule-5.1' may not be installed")
+        result.error.endsWith("(type 'Rule-5.1') and logged no reason")
         result.note.startsWith('Nothing was created')
         !result.containsKey('partial')
         !result.containsKey('stagedDisabled')
@@ -133,8 +136,65 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "#era #operation says so when the app list cannot be read after the create"() {
+    def "#operation gives the reason the hub logged when it adds no app: #label"() {
+        given: 'the import answers null, and the hub logs why under the app the call ran from'
+        hub.creates = [:]
+        hubGet.register('/logs/past/json?type=app&id=100') { params -> if (rows == null) throw new IOException('log unavailable'); JsonOutput.toJson(rows) }
+
+        when:
+        Map result = start('legacy', operation, argsFor(operation))
+
+        then:
+        !result.success && !result.containsKey('partial')
+        result.error == "The hub created no app from this ${operation == 'import' ? 'file' : 'export'}${reason}".toString()
+
+        where:
+        [operation, [label, rows, reason]] << [['clone', 'import'], [
+            ['logged', ['2001-01-01 00:00:00.000\tERROR\tapp|100|Source Rule|an older error', NOT_FOUND, '2999-01-01 00:00:00.000\tINFO\tapp|100|Source Rule|not an error'],
+                ': App type not found for namespace: hubitat and name: No Such App'],
+            ['only an older error', ['2001-01-01 00:00:00.000\tERROR\tapp|100|Source Rule|an older error'], " (type 'Rule-5.1') and logged no reason"],
+            ['unreadable log', null, " (type 'Rule-5.1') and logged no reason"]]].combinations()
+    }
+
+    private static final String NOT_FOUND = '2998-01-01 00:00:00.000\tERROR\tapp|100|Source Rule|java.lang.Exception: hubitat.exception.NotFoundException: ' +
+        'App type not found for namespace: hubitat and name: No Such App on line 20474 (method importAppData)'
+
+    @Unroll
+    def "a clone is renamed whatever status the hub shows after the name kept in #setting (#status)"() {
         given:
+        hub.apps[100] = [name: 'Movie' + status, type: 'Scene-1.2', parentId: 21, settings: [(setting): 'Movie', other: 'Movie']]
+
+        when:
+        Map result = start('legacy', 'clone', argsFor('clone', [newName: 'Film']))
+
+        then:
+        result.success && !result.containsKey('partial')
+        hub.imported(100) == [(setting): 'Film', other: 'Movie']
+
+        where:
+        [setting, status] << [['name', 'origLabel'], ['', " <span class='text-hubitat-success'>(On)</span>", " <span style='color:red'>(Not Captured)</span> <span>(On)</span>"]].combinations()
+    }
+
+    @Unroll
+    def "#operation of a missing app gives the hub's own answer"() {
+        given:
+        hubGet.register('/installedapp/statusJson/999') { params -> throw new support.HubHttpException(404, 'Not Found', '{"userMessage":"This app could not be found. Refresh the Apps list and try again."}') }
+
+        when:
+        operation == 'export' ? script.toolExportNativeApp([appId: 999]) : script.toolCloneNativeApp([appId: 999, confirm: true])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == "App 999 not found: This app could not be found. Refresh the Apps list and try again. List the installed apps with hub_list_apps(scope='instances')."
+
+        where:
+        operation << ['clone', 'export']
+    }
+
+    @Unroll
+    def "#era #operation says so when the app list cannot be read after an unanswered create"() {
+        given:
+        hub.afterImport = { throw new IOException('Read timed out') }
         hub.tree = { if (hub.treeReads > 1) throw new IOException('app list unavailable'); hub.treeJson() }
 
         when:

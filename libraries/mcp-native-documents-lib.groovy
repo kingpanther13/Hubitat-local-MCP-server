@@ -56,7 +56,7 @@ private List _ndBlockIssues(List order, Map actions) {
         else {
             if (action.method == 'getIfThen') blocks << 'if'
             else if (action.method == 'getRepeat') blocks << 'repeat'
-            else if (action.method == 'getWhile' || action.method == 'getRepeatWhile') blocks << 'while'
+            else if (action.method in ['getWhile', 'getRepeatWhile']) blocks << 'while'
             else if (action.method in ['getElse', 'getElseIf']) {
                 if (!blocks || blocks.last() != 'if') issues << 'Native ELSE has no matching IF'
             } else if (action.method == 'getEndIf') {

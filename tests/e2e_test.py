@@ -4113,6 +4113,14 @@ def updated() {}
             assert written.get("previousConfig") == {"offDelayMinutes": on["config"].get("offDelayMinutes")}, written
             read = self.client.call_tool("hub_get_app_config", {"appId": app_id})
             assert (read.get("config") or {}).get("appId") == app_id, f"the room app's read carries no config: {read}"
+            # The hub merges triggerDevice, so a second device joins the first and previousConfig turns it off again.
+            first, second = self.get_test_switch_id(), self.get_first_device_id()
+            assert first != second, "the trigger device check needs two devices"
+            self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {first: True}}})
+            both = self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {second: True}}})
+            assert both.get("success") is True and both["config"]["triggerDevice"] == {first: True, second: True}, both
+            undone = self._native_app("config", {"roomId": room_id, "config": both["previousConfig"]})
+            assert undone.get("success") is True and undone["config"]["triggerDevice"] == {first: True, second: False}, undone
             refusal({"roomId": 1}, "Read-only config key: roomId")
             refusal({"bogus": 1}, "Unknown config key: bogus")
             refusal({"enabled": False, "logging": False}, "send it alone")
@@ -6668,6 +6676,20 @@ def updated() {}
                             ({"name": "x"}, "create requires appType"),
                             ({"appType": "Visual Rules Builder", "name": "x"}, "hub_set_visual_rule")):
             self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": wrong, "confirm": True}, said)
+        self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"appType": "Room Occupancy Lighting Parent"}, "confirm": True},
+                                  "use operation:'config'")
+        # An app that makes no child apps is itself what create makes; one whose Done the hub refuses is removed.
+        installed = {r.get("type") for r in self._installed_app_rows()}
+        if "Preference Manager" in offered and "Preference Manager" not in installed:
+            single = self._native_app("create", {"appType": "Preference Manager"})
+            if single.get("appId"):
+                self.created_native_app_ids.append(str(single["appId"]))
+            assert single.get("success") is True and single.get("appType") == "Preference Manager", single
+            self._delete_native(single["appId"], inline=True)
+        if "Comfort Engine" in offered and "Comfort Engine" not in installed:
+            incomplete = self._native_app("create", {"appType": "Comfort Engine"}, refused=True)
+            assert "The new app was removed" in str(incomplete.get("error")), incomplete
+            assert "Comfort Engine" not in {r.get("type") for r in self._installed_app_rows()}, incomplete
         unsettled = self._native_app("create", {"appType": "Groups and Scenes"}, refused=True)
         assert "Scene-1.2" in (unsettled.get("childTypes") or []) and "childType" in str(unsettled.get("error")), unsettled
         cw = self._soft_write(
@@ -8622,7 +8644,8 @@ def updated() {}
                 self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
                 assert states().get(str(source)) is False, "staging a copy disabled its source"
                 # A Scene's label follows its name setting, so newName must reach the setting: opening the page redraws the label.
-                scene = self._native_app("create", {"appType": "Groups and Scenes", "childType": "Scene-1.2", "name": f"{PREFIX}SceneSrc"}).get("appId")
+                scene = self._native_app("create", {"appType": "Groups and Scenes", "childType": "Scene-1.2", "name": f"{PREFIX}SceneSrc",
+                                                    "fields": {"switches": [self.get_test_switch_id()]}}).get("appId")
                 assert scene, "the scene create returned no appId"
                 copies.append(str(scene))
                 self.created_native_app_ids.append(str(scene))
@@ -8631,6 +8654,7 @@ def updated() {}
                 if clone.get("newAppId"):
                     copies.append(str(clone["newAppId"]))
                     self.created_native_app_ids.append(copies[-1])
+                assert "(Not Captured)" in label(scene), f"the scene shows no status after its name: {label(scene)}"
                 assert clone.get("success") is True and f"renamed to '{named}'" in clone["note"], clone
                 label(copies[-1])
                 assert label(copies[-1]).startswith(named), f"the scene's copy went back to its old name: {label(copies[-1])}"
@@ -8670,12 +8694,12 @@ def updated() {}
             for tool, args, expected in (
                     *protected,
                     ("hub_clone_native_app", {"sourceAppId": source, "confirm": True}, "sourceAppId"),
-                    ("hub_clone_native_app", {"appId": missing, "confirm": True}, f"App {missing} not found"),
+                    ("hub_clone_native_app", {"appId": missing, "confirm": True}, f"App {missing} not found: "),
                     ("hub_clone_native_app", {"appId": source, "stageDisabled": "true", "confirm": True},
                      "stageDisabled must be true or false"),
                     ("hub_clone_native_app", {"appId": source, "newName": f"{PREFIX}<b>Markup</b>", "confirm": True},
                      "cannot hold HTML markup"),
-                    ("hub_export_native_app", {"appId": missing}, f"App {missing} not found"),
+                    ("hub_export_native_app", {"appId": missing}, f"App {missing} not found: "),
                     ("hub_export_native_app", {"sourceAppId": source}, "sourceAppId"),
                     ("hub_export_native_app", {"appId": source, "saveAs": "sub/e2e.json"}, "subfolder"),
                     ("hub_import_native_app", {"parentHintAppId": source, "jsonContent": exported["jsonContent"],
@@ -8694,9 +8718,9 @@ def updated() {}
                      "holds 2 separate apps (5, 6)"),
                     ("hub_import_native_app", {"jsonContent": json.dumps({**json.loads(exported["jsonContent"]), "deviceReplacements": {
                         "99999999": {"deviceLabel": "Gone"}}}), "confirm": True}, "does not have: 99999999 (Gone)"),
-                    # An export the hub rejects makes nothing, and the result names the app type it lacks.
+                    # An export the hub rejects makes nothing, and the result gives the reason the hub logged.
                     ("hub_import_native_app", {"jsonContent": exported["jsonContent"].replace("Rule-5.1", "Rule-9.9"), "confirm": True},
-                     "Rule-9.9"),
+                     "App type not found for namespace: hubitat and name: Rule-9.9"),
                     # The hub answers an upload under such a name as done and keeps no file.
                     ("hub_export_native_app", {"appId": source, "saveAs": f"{PREFIX}stage export.json"}, "Invalid file name")):
                 try:

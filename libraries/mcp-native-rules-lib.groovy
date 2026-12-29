@@ -2824,7 +2824,7 @@ def toolDeleteNativeApp(args) {
                 mode: force ? "forcedelete" : "delete",
                 backup: backup,
                 note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.roomConfigSkipped ? "hub_restore_backup cannot turn its room on again, because its room settings could not be read (${backup.roomConfigSkipped}): use hub_set_native_app(operation:'config', args:{roomId, config:{enabled:true}}), with the settings hub_get_backup shows." :
-                    backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+                    backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add it again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings from the backup (hub_get_backup shows them)." :
                     noRestore ?:
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
                         (backup.nativeExportSkipped ? " The backup holds the rule's settings but no full copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + (noRestore ? "" : _rmRetentionSuffix(backup))).toString()
@@ -3175,8 +3175,8 @@ private Map _naFailureLabel(Map failed, Map seen) {
 private Object _naComparable(Map field, Object value, boolean written) {
     if (value == null || value == '' || (value instanceof Collection && value.isEmpty())) return null
     if (field.device) return (value instanceof Map ? value.keySet().toList() : (value instanceof List ? value : [value])).collect { it.toString() }.sort()
-    if (written && !field.multiple && !(field.type in ['bool', 'enum', 'mode', 'number', 'decimal', 'time'])) return _nfValue(field, value)
-    try { return _nrComparableSetting(field.type, value) }
+    // A single value is compared as the page post sends it: text loses its markup there.
+    try { return _nrComparableSetting(field.type, written && !field.multiple ? _nfValue(field, value) : value) }
     catch (Exception unreadable) {
         mcpLog('debug', 'rm-native', "hub_set_native_app read-back: ${field.name} compared as text (${unreadable.message})")
         return value instanceof List ? value.collect { it.toString() }.sort() : value.toString()
@@ -3265,6 +3265,7 @@ private Map _naCreate(Map args) {
 // filled with the parent's id, and added when this call added it.
 private Map _naCreateChild(Map args, Map found) {
     String parentType = args.appType, type = args.childType ?: parentType
+    if (parentType == 'Room Occupancy Lighting Parent') throw new IllegalArgumentException("Room Occupancy Lighting is turned on per room: use operation:'config' with args:{roomId, config:{enabled:true}}. Nothing was created.")
     String name = args.name?.toString()?.trim() ?: null
     String twice = name && args.get('fields') instanceof Map ? ['origLabel', 'name', 'label'].find { args.get('fields').containsKey(it) } : null
     if (twice) throw new IllegalArgumentException("Pass the label once, as name or as fields.${twice}".toString())
@@ -3283,24 +3284,38 @@ private Map _naCreateChild(Map args, Map found) {
         try {
             Map parent = _nfContext(parentId, _nfPage(parentId))
             List offers = parent.controls.values().findAll { it.kind == 'create_child' }
+            // An app that makes no child apps is itself the app asked for, and this call has just added it.
+            boolean single = !offers && !args.childType && found.added
+            if (found.refused && !single) return [success: false, appType: parentType, error: "The hub did not install ${parentType}: ${found.refused}".toString(), note: "Nothing was created.${guide}".toString()]
             Map create = args.childType || offers.size() != 1 ? offers.find { it.value == args.childType } : offers[0]
-            if (!create) {
+            if (!create && !single) {
+                if (!offers && !args.childType) return [success: false, appType: parentType, error: "${parentType} is installed already, as app ${parentId}, and creates no child apps. Nothing was created.".toString(),
+                        note: "Change it with hub_set_native_app(operation:'update', appId:${parentId}).${guide}".toString()]
                 // The parent may have been installed for this call, so the refusal is a result.
                 return [success: false, appType: parentType, error: "The ${parentType} page creates ${offers ? offers*.value.join(', ') + '; pass one as childType' : 'no child apps'}. Nothing was created.".toString(),
                         note: "Without confirm, create lists the app types the hub can add in appTypes.${guide}".toString()] + (offers ? [childTypes: offers*.value] : [:])
             }
-            type = create.value
-            Map plan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
-            createSent = true
-            Map made = _nfExecute(parentId, plan)
+            Map made = [:]
+            if (single) {
+                found.added = false
+                childId = parentId
+                child = parent
+            } else {
+                type = create.value
+                Map plan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
+                createSent = true
+                made = _nfExecute(parentId, plan)
+            }
             if (made.createdMismatch) {
                 // The id is the hub's redirect target, not necessarily an app this call made, so it is reported, never deleted.
                 mcpLog('warn', 'rm-native', "hub_set_native_app create of ${type}: ${made.createdMismatch}; left in place")
                 return [success: false, appType: type, appId: made.createdId, error: "${made.createdMismatch}; it was left in place.".toString(),
                         note: "Inspect app ${made.createdId} with hub_get_app_config(appId=${made.createdId}) before deleting it with hub_delete_native_app.${guide}".toString()]
             }
-            childId = made.createdId
-            child = _nfContext(childId, _nfPage(childId))
+            if (!single) {
+                childId = made.createdId
+                child = _nfContext(childId, _nfPage(childId))
+            }
             if (name) {
                 String labelInput = ['origLabel', 'name', 'label'].find { child.get('fields').containsKey(it) }
                 if (!labelInput) throw new IllegalArgumentException("The first page of a new ${type} renders no label input (origLabel, name or the app's own label), so name cannot be set there; omit name and set the label later with update or form.".toString())
@@ -3347,7 +3362,7 @@ private Map _naCreateChild(Map args, Map found) {
             }
             return _naRefusedCreate(type, childId, "The hub rendered the first page again instead of accepting its Done, so the app was not installed" +
                 (asks ? "; the page asks for ${asks.join(', ')}" : ''), guide, null,
-                "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected), seen.pageError)
+                childId == parentId ? 'Create it again with a value for each in fields.' : "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected), seen.pageError)
         }
         Map written = saved.wrote ? supplied : [:]
         Map report = _nfDefaultsReport(posted, rejected)
@@ -3800,14 +3815,16 @@ Map _naRoomConfigOfApp(String id, Object status) {
     }.call(null)
 }
 
-// A room's config without its read-only keys: what a save may send.
+// What a room's save may send. The hub drops these three without a word and marks them nowhere, so they are named here.
 Map _naRoomSettings(Map config) { config.findAll { key, value -> !(key.toString() in ['appId', 'roomId', 'state']) } }
 
 // Room Occupancy Lighting is kept per room: turning it on makes the room's child app, turning it off deletes that app.
 // The hub can answer an error to a write that landed and drop part of one, so only the config read back counts.
-Map _naRoomConfig(Object roomId, Map config) {
+// whole: config is all the room should hold, so an entry of a map setting it does not name is turned off.
+Map _naRoomConfig(Object roomId, Map asked, boolean whole = false) {
     return { wrapped ->
         String room = _requireRoom(roomId).room.id.toString()
+        Map config = [:] + asked
         List sent = config.keySet().collect { it.toString() }
         if (config.containsKey('enabled') && !(config.enabled instanceof Boolean)) throw new IllegalArgumentException('config.enabled must be true or false. Nothing was changed.')
         List fixed = sent - _naRoomSettings(config).keySet()
@@ -3862,8 +3879,12 @@ Map _naRoomConfig(Object roomId, Map config) {
                 note: "Room Occupancy Lighting is already ${on ? 'on' : 'off'} in room ${room}; nothing was changed.".toString()]
         }
         parents.each { _requireUnprotectedAppMutation(it, 'create a child app under') }
-        // The hub stores the id of a device that does not exist.
-        List picked = (['selectedLightIds', 'manualPresenceButtons'].collect { config.get(it) } + [config.triggerDevice instanceof Map ? config.triggerDevice.keySet() : []])
+        // The hub merges a map setting (triggerDevice) into the one it holds, so an entry goes only when it is sent as false.
+        Closure turnedOff = { Map held, Map kept -> held.findAll { key, value -> !kept.containsKey(key) }.collectEntries { key, value -> [key, false] } }
+        if (whole) before.each { key, value -> if (value instanceof Map && config.get(key) instanceof Map) config.put(key, turnedOff(value, config.get(key)) + config.get(key)) }
+        // The hub stores the id of a device that does not exist. One the room already holds may be gone since, and is left to the caller.
+        List picked = (['selectedLightIds', 'manualPresenceButtons'].collect { config.get(it) } +
+            [config.triggerDevice instanceof Map ? config.triggerDevice.keySet() - (before.triggerDevice?.keySet() ?: []) : []])
             .findAll { it instanceof Collection }.flatten().collect { it.toString() }.unique()
         if (picked) {
             Set present = _deviceIdsOnHub(picked)
@@ -3884,6 +3905,7 @@ Map _naRoomConfig(Object roomId, Map config) {
         }
         // The values this call replaces; turning the room off deletes them all.
         if (on) base.previousConfig = off ? before : before.findAll { key, value -> config.containsKey(key) }
+            .collectEntries { key, value -> [key, value instanceof Map && config.get(key) instanceof Map ? value + turnedOff(config.get(key), value) : value] }
         List replies = []
         boolean unanswered = false
         Closure send = { Map body ->
@@ -3935,7 +3957,8 @@ Map _naRoomConfig(Object roomId, Map config) {
                 note: "${on && !off && !settingsSent ? 'Nothing was changed.' : 'The change may be saved.'} Call config again with ${unknown ? 'only valid keys' : 'the same arguments'}: it reads what the room holds first.${guide}".toString()]
         } finally { if (on) _nfForgetApp(before.appId, true) }
         if (unknown && after.enabled != true) return base + [error: "${unknown} Room Occupancy Lighting was turned off again in room ${room}.".toString(), note: "Send config again with only valid keys.${guide}".toString()]
-        List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : _naPlainValue(after.get(key)) != _naPlainValue(config.get(key)) || !after.containsKey(key) }
+        Closure held = { now, want -> now instanceof Map && want instanceof Map ? want.every { id, value -> _naPlainValue(now.get(id)) == _naPlainValue(value) } : _naPlainValue(now) == _naPlainValue(want) }
+        List lost = sent.findAll { key -> key == 'enabled' ? (after.enabled == true) != config.enabled : !after.containsKey(key) || !held(after.get(key), config.get(key)) }
         String said = replies ? "The save returned: ${replies.join('; ')}.".toString() : null
         Map result = base + [configApplied: sent - lost, config: after]
         if (!lost) settled(null)
@@ -3991,6 +4014,8 @@ update and form save a recovery point first while pre-edit backups are on; group
 
 operation:"create" with args:{appType,childType?,parentId?,name?,fields?} does what Apps does. appType is a built-in parent app by the hub's own name ("Rule Machine", "Notifications", "Room Lighting"); create without confirm lists the names in appTypes. It opens that app (installing it first when the hub lacks it), presses its page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. A page that creates several kinds of app (Groups and Scenes) needs childType; without it the reply lists them in childTypes. When the hub has several apps of one parent type, parentId chooses one. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed; if removing it fails, the reply names it in appId with the defaults reports of its posts. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written, and, as update does, defaultsPosted and defaultsNotPosted (as counts when the reply is too long). installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType "Rule Machine" makes only an empty rule. An app whose page creates no child apps is refused: add it in the hub's Apps page, then edit it with update or form when it has a classic page. The result names the created type in appType, as the hub does (Rule-5.1).
 
+An app that makes no child apps (Preference Manager, Climate scheduler) is itself what create adds, with name and fields going to its own page; one the hub already holds is refused, and update changes it. Room Occupancy Lighting is turned on per room with operation:"config".
+
 A Button Rule takes args:{controllerId,buttonNumber,event} and nothing else. It runs the Button Controller's own Add Button, the button number, then that event's Create Button Rule control. The controller needs its button device assigned first. A button number the controller does not offer returns success:false after its page's Cancel, with the controller as before and the recovery point taken before the call rendered anything. The controller seeds the trigger; add the actions with hub_set_rule(operation:"update",ruleId:<returned appId>). defaultsPosted and defaultsNotPosted report the defaults the controller's own page posts sent, on success and failure alike.
 
 ### update
@@ -4013,11 +4038,11 @@ operation:"set_type" with appId and args:{appTypeId} makes an installed user or 
 
 ### config
 
-operation:"config" writes the settings of two built-in apps whose settings are not on a classic page. args.config holds only the settings to change, each replaced whole; the rest are kept.
+operation:"config" writes the settings of two built-in apps whose settings are not on a classic page. args.config holds only the settings to change, each replaced whole (except a room's triggerDevice, below); the rest are kept.
 
 Climate Scheduler: pass appId. hub_get_app_config(appId) returns config, the whole document, and configStatus, what it is doing now. To change one area, send the full areas list with that change. A key the document does not have is refused (ceilingFans is accepted even when absent), and the hub's own check of the values is relayed. configApplied lists what was saved, and previousConfig holds the values it replaced. Add the scheduler itself with hub_create_app(codeAppId), the Climate scheduler id from hub_list_apps(scope='types').
 
-Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. Turning it off saves a backup first: hub_restore_backup with backup.backupKey turns it on again in that room with those settings. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. While the room's app is disabled its config reads enabled:false with an appId, and config refuses it: enable it with hub_set_app_disabled first. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too. For both apps, a reply too long to send leaves previousConfig out and its note says so, so read a long config first if you may want it back.
+Room Occupancy Lighting: pass args.roomId (from hub_list_rooms) and no appId. config:{enabled:true} turns it on in that room, which creates its app; config:{enabled:false}, sent alone, turns it off and deletes that app with its settings, so it also needs hub_delete_native_app to be allowed; previousConfig in the result is what it held, or, after a change, the values it replaced. Turning it off saves a backup first: hub_restore_backup with backup.backupKey turns it on again in that room with those settings. The other settings (selectedLightIds or offDelayMinutes, for example) exist only while it is on: send them with enabled:true, or once it is on. The hub adds triggerDevice, a map of device id to true, to the devices the room already has: send a device as false to stop using it. previousConfig gives false for each device the change added, so sending it back undoes the change. While the room's app is disabled its config reads enabled:false with an appId, and config refuses it: enable it with hub_set_app_disabled first. The result's config is what the room holds after the write and names them all; its appId, roomId and state are read-only, so leave them out of what you send. A device id the hub does not have is refused; targetLevel is a percent from 1 to 100, which the hub does not check. The hub can store only part of a change, so configNotLanded with success:false names what it did not keep; hub_get_app_config on the room's app shows config too. For both apps, a reply too long to send leaves previousConfig out and its note says so, so read a long config first if you may want it back.
 
 ### Room Lighting
 

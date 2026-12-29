@@ -105,7 +105,6 @@
  "libraries/mcp-code-management-lib.groovy": {
   "_appConfigStateEntries | /\\d{1,6}:\\d{1,9}:-?\\d{1,10}/": "arg",
   "_appStateRedactionNote | it.name?.toString() in ['accessToken', 'clientTokens']": "arg",
-  "_appConfigChoiceInput | type in ['enum', 'mode', 'menu', 'bool']": "copies-hub",
   "_appConfigDisabledRows | /(?i)Disabled (?:Action|Trigger)s?/": "reads-hub",
   "_appConfigDisabledRows | /(?is)<span\\s+(?:style=['\"]\\s*color:\\s*red;?\\s*['\"]|class=['\"]text-hubitat-danger['\"])\\s*>\\s*<i>(.*?)<\\/i>\\s*<\\/span>/": "reads-hub",
   "_appConfigDisplayMasked | (key in ['id', 'controlId', 'name', 'type', 'kind', 'page', 'stateAttribute', 'endpoint', 'namespace']": "arg",
@@ -303,6 +302,7 @@
  },
  "libraries/mcp-native-documents-lib.groovy": {
   "_ndBlockIssues | (action.method in ['getElse', 'getElseIf']": "copies-hub",
+  "_ndBlockIssues | (action.method in ['getWhile', 'getRepeatWhile']": "copies-hub",
   "_ndPreflight | !(it.part in ['action', 'terminator']": "arg",
   "_ndPreflight | (change.part in ['action', 'terminator']": "arg",
   "_ndPreflight | (change.part in ['condition', 'trigger']": "arg",
@@ -381,8 +381,7 @@
  },
  "libraries/mcp-native-rules-lib.groovy": {
   "_collectLiveApps | /[1-9][0-9]*/": "arg",
-  "_naComparable | !(field.type in ['bool', 'enum', 'mode', 'number', 'decimal', 'time']": "copies-hub",
-  "_naRoomSettings | !(key.toString() in ['appId', 'roomId', 'state']": "arg",
+  "_naRoomSettings | !(key.toString() in ['appId', 'roomId', 'state']": "copies-hub",
   "_naFailureLabel | k in ['fieldsNotLanded', 'labelRestored']": "arg",
   "_naSave | k in ['labelRestored', 'labelLost']": "arg",
   "_naValidateUpdate | /[A-Za-z_][A-Za-z0-9_.-]*/": "arg",

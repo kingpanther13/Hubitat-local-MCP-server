@@ -10207,7 +10207,8 @@ private Map _parentAppCatalog() {
 
 /**
  * The installed parent app of the named built-in type, as [id, added], installed first when the hub
- * has none (added: true), as the Apps page does. preferredId picks among several of the type; without it several are
+ * has none (added: true), as the Apps page does. refused: why the hub did not install the app it added, which the
+ * caller finishes or removes. preferredId picks among several of the type; without it several are
  * refused, and one that is not installed takes the first. exact: an app other than preferredId is refused, before anything is installed.
  */
 private Map _discoverParentAppId(String typeName, Long preferredId = null, boolean exact = false) {
@@ -10233,11 +10234,8 @@ private Map _discoverParentAppId(String typeName, Long preferredId = null, boole
     Map commit = null
     try { commit = _commitUserAppInstall(newId, null) }
     catch (Exception e) { mcpLog("warn", "rm-native", "${typeName} app ${newId}: its install commit is unverified (${e.message})") }
-    if (commit?.success == false) {
-        throw new IllegalArgumentException("'${typeName}' was added (id=${newId}) but its install commit did not take (app.installed reads false). Open it in Apps, press Done, and retry.".toString())
-    }
     mcpLog("info", "rm-native", "Added the ${typeName} app as ${newId}")
-    [id: newId, added: true]
+    [id: newId, added: true] + (commit?.success == false ? [refused: commit.error.toString()] : [:])
 }
 
 private List _addableParentTypes(Map catalog) {
@@ -11301,8 +11299,13 @@ private List _rmDisabledRowIds(Map compiled, String key, List checkErrors) {
 
 // RM's fixAppLabel derives the label from origLabel plus HTML status spans ((Stopped), (Paused), *BROKEN*, ...),
 // sometimes well after the state changes; the user only ever sets origLabel. A Basic Rule's span reads Paused, unbracketed, and an app limited to modes or times shows Restricted. Only trailing status spans go, styled or
-// classed; a span the user put in the name stays.
-private String _rmLabelName(label) {
+// classed; a span the user put in the name stays. An app that keeps its name in a setting (origLabel, or name in a Group or Scene)
+// is read from there, whatever status follows it; the list is for the others, whose name the hub returns only with the status in it.
+private String _rmLabelName(label, settings = null) {
+    if (settings instanceof Map) {
+        String own = ['origLabel', 'name'].collect { settings.get(it)?.toString() }.find { it && _rmLabelCarriesName(label, it) }
+        if (own) return own
+    }
     (label?.toString() ?: '').replaceAll(/(?:\s*<span\b[^>]*>\s*(?:\*BROKEN\*|Paused|Restricted|\((?:Not Installed|Not Set|Stopped|Paused|Required Expression false|Repeating)\))\s*<\/span>)+\s*$/, '')
 }
 
@@ -11344,7 +11347,8 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     try { status = _appStatusRead(appId) }
     catch (Exception statusErr) { checkErrors << "statusJson: ${statusErr.message ?: statusErr.toString()}".toString() }
     // The lock-code parameters the same settings name, so a document read masks its rows without reading them again.
-    if (marked != null && status != null && !status.appSettingsMalformed) marked.lock = _ruleLockParams(status.appSettings.collectEntries { [(it.name?.toString()): it.value] })
+    Map stored = status == null || status.appSettingsMalformed ? null : status.appSettings.collectEntries { [(it.name?.toString()): it.value] }
+    if (marked != null && stored != null) marked.lock = _ruleLockParams(stored)
     String typeName = installed != null ? installed.appType?.name?.toString() : status?.installedApp?.typeName
     def namespace = installed != null ? installed.appType?.namespace : status?.installedApp?.namespace
     boolean visual = _rmIsVisualRuleType(namespace, typeName)
@@ -11368,7 +11372,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     }
     // Every status span then goes (*BROKEN*, (Not Installed), (Required Expression false), (Repeating), and any
     // (Paused) or (Stopped) the loop above left), so the label is the rule's name.
-    result.label = label == null ? null : _rmLabelName(label).replaceAll(/<[^>]+>/, "").trim()
+    result.label = label == null ? null : _rmLabelName(label, stored).replaceAll(/<[^>]+>/, "").trim()
     Map compiled = null
     if (ruleType) result.ruleFormat = "rm"
     // Other apps with a type have no compiled state to read. Held in a local: a comparison chain in the if

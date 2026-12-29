@@ -803,7 +803,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.success == false
         out.error.contains("is not one this server can create")
         out.error.contains("BAT555 Stateful Wizard")
-        out.note.contains("reinstall a user app from its code")
+        out.note.contains("a user app with hub_create_app")
         created.isEmpty()
 
         where:
@@ -1142,6 +1142,88 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.passwordsToReenter == ['apiKey']
         !out.containsKey('passwordsKept')
         rec.replays == [[tstate1: "on"]]
+    }
+
+    @spock.lang.Unroll
+    def "a settings-replay recreate names the parent app it had to add (#scenario)"() {
+        given: 'a hub that adds the missing parent as app 88, or already has it as app 21'
+        def rec = nativeStubs()
+        appGone()
+        def removed = [], added = false
+        if (!there) hubGet.register('/hub2/appsList') { params -> groovy.json.JsonOutput.toJson(added ? [apps: [[data: [id: 88, type: 'Rule Machine'], children: []]]] :
+            [apps: [], systemAppTypes: [[id: 731, name: 'Rule Machine', namespace: 'hubitat']]]) }
+        hubGet.register('/installedapp/sysAppByIdJson/731') { params -> added = true; '{"success":true,"appId":88}' }
+        ['', '/mainPage'].each { page -> hubGet.register("/installedapp/configure/json/88${page}".toString()) { params ->
+            groovy.json.JsonOutput.toJson([app: [id: 88, installed: installs, version: 1], configPage: [name: 'mainPage', sections: []], settings: [:]]) } }
+        hubGet.register('/installedapp/statusJson/88') { params -> '{"appSettings":[],"appState":[]}' }
+        script.metaClass.getAppByAppId = { Long id -> null }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
+            if (path.contains('forcedelete')) { removed << (path =~ /(\d+)\/quiet/)[0][1]; return stuck ? [status: 500] : [status: 302, location: '/installedapp/list'] }
+            fails ? [status: 500, data: 'no child'] : [status: 302, location: "/installedapp/configure/200"]
+        }
+        hubGet.register('/installedapp/configure/json/200') { params -> '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
+        script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{"status":"success"}'] }
+        hubGet.register('/installedapp/statusJson/200') { params -> groovy.json.JsonOutput.toJson([appSettings: [[name: "origLabel", type: "text", value: "r"]]]) }
+
+        when:
+        Map out
+        try { out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: null), true) }
+        catch (IllegalArgumentException refused) { out = [success: false, error: refused.message] }
+
+        then:
+        out.success == !error
+        out.newParentAppId == named
+        !named || out.note.contains("so the hub has a new one, app ${named}.")
+        !error || error.every { out.error.contains(it) }
+        out.error?.contains('could not be removed') == (error ? stuck : null)
+        removed == taken
+        rec.replays.isEmpty() == (error != null)
+
+        where:
+        scenario                         | there | installs | fails | stuck  || named | taken | error
+        'added'                          | false | true     | false | false  || 88    | []    | null
+        'already there'                  | true  | true     | false | false  || null  | []    | null
+        'refused by the hub'             | false | false    | false | false  || null  | ['88'] | ['which the restored app needs: ', 'app.installed=false']
+        'refused, and not removed'       | false | false    | false | true   || null  | ['88'] | ['Its new parent app 88 could not be removed: ']
+        'the child could not be created' | false | true     | true  | false  || null  | ['88'] | ['no child']
+        'an old parent is kept'          | true  | true     | true  | false  || null  | []    | ['no child']
+    }
+
+    def "a native restore names the parent app its import added"() {
+        given:
+        nativeStubs(importResult: [success: true, newAppId: 200, newParentAppId: 88, stagedDisabled: [200]])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+
+        then:
+        out.success && out.newParentAppId == 88
+        out.note.contains('Its parent app was gone too, so the hub has a new one, app 88.')
+    }
+
+    @spock.lang.Unroll
+    def "an in-place restore compares the name without the status the hub shows after it (now #now)"() {
+        given: 'a Scene keeps its name in its name setting, and its label also says what state it is in'
+        nativeStubs()
+        def saves = []
+        script.metaClass._rmClearSettingsNotInBackup = { Integer id, Map kept, Collection keep = [] -> [] }
+        hubGet.register('/installedapp/configure/json/100') { params ->
+            groovy.json.JsonOutput.toJson(appPage([label: "Movie${now}".toString()]) + [settings: [name: 'Movie']])
+        }
+        script.metaClass._naSave = { Long id, Map context, Map supplied, String from, boolean existing, List ok, List refused, Map seen -> saves << supplied; [committed: true] }
+        def snapshot = communitySnapshot()
+        snapshot.configJson.app.label = "Movie <span class='text-hubitat-success'>(On)</span>"
+        snapshot.configJson.settings = [name: 'Movie']
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
+
+        then:
+        out.success && !out.partial
+        saves == [[:]]
+
+        where:
+        now << ['', " <span class='text-hubitat-warning'>(Not Set)</span>"]
     }
 
     def "by default a native backup restores in place"() {

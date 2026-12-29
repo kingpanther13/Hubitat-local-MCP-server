@@ -210,13 +210,12 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'a child app'          | null      | null | [[data: [id: 5, type: 'Other'], children: [[data: [id: 88, type: 'Rule Machine']]]]]
     }
 
-    def "_discoverParentAppId raises a clear IAE when the bootstrapped parent's install commit does not take (app.installed reads false)"() {
+    def "_discoverParentAppId names why the hub did not install the parent it added (app.installed reads false)"() {
         given:
         // PENDING parent that gets committed via Done, but the post-commit
         // confirmation read (_commitUserAppInstall re-reads configure/json and
-        // checks app.installed) comes back false -- an inert shell. The discovery
-        // must surface that loudly rather than returning an id whose createchild
-        // would hit a dead parent. configure/json/88 reports installed:false so
+        // checks app.installed) comes back false -- an inert shell. The caller learns
+        // the id and the reason, so it can remove the app. configure/json/88 reports installed:false so
         // _commitUserAppInstall returns success:false.
         boolean created = false
         hubGet.register('/hub2/appsList') { params ->
@@ -240,12 +239,12 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         }
 
         when:
-        script._discoverParentAppId("Button Controllers")
+        Map found = script._discoverParentAppId("Button Controllers")
 
-        then: "the install-pending parent whose commit didn't take is surfaced loudly (app.installed reads false)"
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains("commit did not take")
-        ex.message.contains("app.installed reads false")
+        then:
+        found.id == 88
+        found.added
+        found.refused.contains("app.installed=false")
     }
 
     def "_discoverParentAppId still returns the parent when its install commit threw"() {
@@ -2135,8 +2134,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.stageRemaining == remaining
         ok ? result.note.contains('Staged inactive') : result.error.contains('do NOT re-issue')
 
-        and: "the tree is read once before the copy and once after"
-        hub.treeReads == 2
+        and: "the hub's answer names the copy and every app below it, so the app list is read only before the copy"
+        hub.treeReads == 1
 
         where:
         scenario                                               | refuses | overBudget || ok    | staged             | remaining
@@ -2434,7 +2433,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             [[:], "backupKey='k'", true],
             [[inPlaceOnly: true], "backupKey='k'", true],
             [[inPlaceOnly: true, nativeExportSkipped: 'export failed'], 'no full copy (export failed)', true],
-            [[settingsOnly: true], 'add the app again (a built-in app with Add Built-In App, a user app from its code)', false],
+            [[settingsOnly: true], "add it again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app)", false],
             [[rollbackScope: 'This backup cannot restore rule 100: the rule had no document.'], 'cannot restore rule 100', false]]].combinations()
     }
 

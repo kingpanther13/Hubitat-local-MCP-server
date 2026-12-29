@@ -236,16 +236,17 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         !result.success
-        result.error == "The Notifications page creates ${made}. Nothing was created.".toString()
+        result.error == "${made}. Nothing was created.".toString()
         result.childTypes == types
         raws.isEmpty()
         posts.isEmpty()
 
         where:
         offers                     | childType  || made                                                 | types
-        ['Notifier Plus']          | 'Notifier' || 'Notifier Plus; pass one as childType'               | ['Notifier Plus']
-        ['Group-2.1', 'Scene-1.2'] | null       || 'Group-2.1, Scene-1.2; pass one as childType'        | ['Group-2.1', 'Scene-1.2']
-        []                         | null       || 'no child apps'                                      | null
+        ['Notifier Plus']          | 'Notifier' || 'The Notifications page creates Notifier Plus; pass one as childType'        | ['Notifier Plus']
+        ['Group-2.1', 'Scene-1.2'] | null       || 'The Notifications page creates Group-2.1, Scene-1.2; pass one as childType' | ['Group-2.1', 'Scene-1.2']
+        []                         | null       || 'Notifications is installed already, as app 40, and creates no child apps'  | null
+        []                         | 'Notifier' || 'The Notifications page creates no child apps'                               | null
     }
 
     def 'childType picks among the apps a parent page creates'() {
@@ -274,7 +275,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         deleteFails = fails
 
         when:
-        def result = create([appType: 'Notifications', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'] + (offers ? [:] : [childType: 'Notifier']))
 
         then:
         !result.success
@@ -287,6 +288,80 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         []         | false || [40]    | 'Notifications was added to the hub for this, and removed again.'
         []         | true  || []      | 'Notifications was added to the hub for this as app 40 and could not be removed: '
         ['A', 'B'] | false || [40]    | 'Notifications was added to the hub for this, and removed again.'
+    }
+
+    // The hub adds Notifications (type 7) as app 40, whose first page renders these inputs and create controls.
+    // The hub takes the first Done with a 200, but the app reads installed only when installed is true.
+    private void addable(List inputs, List offers, boolean installed = false) {
+        pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
+        pages['/installedapp/sysAppByIdJson/7'] = [success: true, appId: 40]
+        script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{}'] }
+        script.metaClass.getChildAppsByParentId = { Object id -> [] }
+        existing(40L, 'Notifications')
+        Map first = page(40L, inputs + offers.collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 40L] }, [installed: installed])
+        pages['/installedapp/configure/json/40/mainPage'] = first
+        pages['/installedapp/configure/json/40'] = [first, first]
+    }
+
+    def 'an app that makes no child apps is itself what create makes, with its name and fields set'() {
+        given: 'the hub does not install it before its fields are filled'
+        addable(notifierInputs(), [])
+        pages['/installedapp/configure/json/40'] << page(40L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N', logging: 'true']])
+
+        when:
+        def result = create([appType: 'Notifications', name: 'N', fields: [logging: true]])
+
+        then:
+        result.success
+        result.appId == 40L
+        result.appType == 'Notifications'
+        result.fieldsApplied == ['logging', 'origLabel']
+        posts*.body*._action_update == ['Done']
+        deleted.isEmpty()
+        raws.isEmpty()
+    }
+
+    def 'an app of its own whose Done the hub refuses is removed once, and the error names what its page asks for'() {
+        given:
+        addable([input('logging', 'bool')], [])
+        replies['/installedapp/update/json'] = [page(40L, notifierInputs())]
+
+        when:
+        def result = create([appType: 'Notifications'])
+
+        then:
+        !result.success
+        result.error.contains('the page asks for origLabel')
+        result.error.contains('The new app was removed, so no Notifications was created')
+        result.note.startsWith('Create it again with a value for each in fields.')
+        !result.error.contains('was added to the hub for this')
+        deleted == [40]
+    }
+
+    def 'a parent the hub did not install is removed, and the hub\'s reason is the error'() {
+        given:
+        addable([], ['Notifier'])
+
+        when:
+        def result = create([appType: 'Notifications', name: 'N'])
+
+        then:
+        !result.success
+        result.error == 'The hub did not install Notifications: Done POST returned 200 but the instance still reads app.installed=false -- ' +
+            'the commit did not take (inert shell). Notifications was added to the hub for this, and removed again.'
+        deleted == [40]
+        raws.size() == 1
+    }
+
+    def 'the parent of the room lighting apps is not created by itself'() {
+        when:
+        create([appType: 'Room Occupancy Lighting Parent'])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains("use operation:'config' with args:{roomId, config:{enabled:true}}")
+        gets.isEmpty()
+        raws.isEmpty()
     }
 
     @Unroll
@@ -2919,7 +2994,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             if (body.enabled != true && opts.stuck) return [success: false, message: 'busy']
             if (body.enabled != true) { hub.config = [:]; on = on + [appId: 26]; return [success: true, message: '', config: [:]] }
             boolean keeps = opts.stores == true || (opts.stores == 'rendered' && hub.rendered)
-            hub.config = (hub.config ?: on) + (keeps ? body : [:])
+            // The hub merges triggerDevice into the one it holds, and drops an entry sent as null.
+            Map triggers = (((hub.config ?: on).triggerDevice ?: [:]) + (body.triggerDevice ?: [:])).findAll { it.value != null }
+            hub.config = (hub.config ?: on) + (keeps ? body + [triggerDevice: triggers] : [:])
             keeps ? [success: true, message: '', config: hub.config] : new HubHttpException(500, 'java.lang.StackOverflowError')
         }
         hubPosts(['/app/roomOccupancyLighting/1/config': hub.post])
@@ -2977,6 +3054,47 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         where:
         config << [[selectedLightIds: [9, 999999]], [manualPresenceButtons: [999999]], [triggerDevice: ['999999': true]]]
+    }
+
+    def 'a trigger device is added to those the room has, and sending previousConfig back turns it off again'() {
+        given: 'device 7, which the room uses, is gone from the hub'
+        Map hub = roomHub(on: true, stores: true)
+        hub.config = hub.config + [triggerDevice: ['7': true]]
+
+        when:
+        Map added = run('config', [roomId: 1, config: [triggerDevice: ['9': true]]])
+        Map undone = run('config', [roomId: 1, config: added.previousConfig])
+
+        then:
+        added.success && added.config.triggerDevice == ['7': true, '9': true]
+        added.previousConfig == [triggerDevice: ['7': true, '9': false]]
+        undone.success && undone.config.triggerDevice == ['7': true, '9': false]
+    }
+
+    def 'a trigger device the hub did not store is reported'() {
+        given:
+        roomHub(on: true)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [triggerDevice: ['9': true]]])
+
+        then:
+        !result.success && result.configNotLanded == ['triggerDevice']
+    }
+
+    def 'a restore over a room that is on turns off the trigger devices the backup does not have'() {
+        given:
+        settingsMap.enableWrite = true
+        Map hub = roomHub(on: true, stores: true)
+        hub.config = hub.config + [triggerDevice: ['7': true, '9': true]]
+
+        when:
+        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting',
+            roomConfig: [roomId: 1, enabled: true, triggerDevice: ['9': true]]], true)
+
+        then:
+        back.success
+        hub.config.triggerDevice == ['7': false, '9': true]
     }
 
     def 'an unreadable device list stops the write'() {

@@ -634,12 +634,13 @@ private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolea
     node instanceof CharSequence ? _ruleSecretsMasked(node, mask) : node
 }
 
-// An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. The type
-// decides: a text or number input can carry options too, and its value is free text.
+// An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. The options the
+// page offers decide: a text input can carry options too, and a value outside them is free text.
 // A toggle counts: its value is only true or false, never a secret, though a secret elsewhere can hold the same word.
 boolean _appConfigChoiceInput(Map field) {
-    String type = field.type?.toString()
-    type in ['enum', 'mode', 'menu', 'bool'] || _nrIsDeviceType(type) || field.selected != null
+    if (field.type == 'bool' || _nrIsDeviceType(field.type?.toString()) || field.selected != null) return true
+    List keys = field.options instanceof List ? field.options.collect { it instanceof Map ? it.value?.toString() : it?.toString() } : []
+    keys && (field.value instanceof List ? field.value : [field.value]).every { it?.toString() in keys }
 }
 
 // The text values (minLength characters or more) that masking replaced, each -> its marker: raw beside its masked copy,
@@ -1274,7 +1275,7 @@ private Map _commitUserAppInstall(Integer instanceId, String pageName) {
     if (installedConfirmed == false) {
         return [
             success: false,
-            error: "Done POST returned ${st} but the instance still reads app.installed=false -- the commit did not take (inert shell). Delete via hub_delete_native_app(appId:${instanceId}, confirm:true) and retry.",
+            error: "Done POST returned ${st} but the instance still reads app.installed=false -- the commit did not take (inert shell).",
             scheduledJobCount: 0,
             eventSubscriptionCount: 0
         ]

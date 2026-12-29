@@ -765,7 +765,11 @@ pause span to a paused rule of either builder (see "Paused rules" above).
   - `exportAppData([<Long ids>])` returns plain JSON text `{deviceReplacements, appReplacements, appData}`, each keyed by
     id, or null for an app that does not exist. It exports exactly the ids it is given, so name the child apps too. A
     Dashboard child exports null.
-  - `importAppData(<JSON text>)` creates the apps and returns `{newDeviceList, newAppList, newAppMap}` as text. A copy
+  - `importAppData(<JSON text>)` creates the apps and returns `{newDeviceList, newAppList, newAppMap}` as text.
+    `newAppMap` nests the ids: `{"<parent>": {"childIds": {"<copy>": {"grandchildIds": [...]}}}}`, or
+    `{"<copy>": {"childIds": []}}` for a top-level app. `newAppList` holds the copy, its descendants and the parent, also
+    when the parent was already there. An unknown app type answers null, and the reason ("App type not found for
+    namespace: ... and name: ...") goes to the past logs of the app the method was called on. A copy
     goes under the installed top-level app of its parent's type, and the hub creates that parent when there is none. A
     top-level app the hub holds once and already has is left as it is. A child whose parent is itself a child app (a
     Button Rule) comes back under a new controller that belongs to nothing. A text that holds several separate apps
@@ -781,6 +785,15 @@ pause span to a paused rule of either builder (see "Paused rules" above).
   `app` elements with `namespace` and `appName` (Rule Machine `Rule-5.1`, Groups and Scenes several).
 - `GET /installedapp/deleteState/<id>` empties an app's stored state, keeps its settings and answers
   `state deleted`. An unknown id also answers HTTP 200, with another text.
+- Read on platform 2.5.3.161, 2026-12-29:
+  - `GET /installedapp/statusJson/<id>` for an app that does not exist answers HTTP 404 with `{"userMessage": "This app
+    could not be found. Refresh the Apps list and try again."}`.
+  - A room's Occupancy Lighting config merges `triggerDevice`: `true` and `false` are stored, `null` removes the device,
+    `{}` changes nothing. `selectedLightIds` is replaced whole. `appId`, `roomId`, `state` and an unknown key are ignored:
+    the save answers `success:true`.
+  - A form page gives every input without a description the text "Click to set", with nothing that marks it as a placeholder.
+  - A text input stores what is posted as it is: tags, a bare `<` and `&lt;` are neither escaped nor stripped.
+  - A Scene's label carries its status, `(On)`, `(Not Set)` or `(Not Captured)`, in a `span`; its `name` setting does not.
 - App Cloner export: when the source app's label holds an apostrophe, the form refresh after
   `exportRuleButton` carries a `fileName` text input ("File name for download") instead of
   `filecontent`. Submitting `settings[fileName]` on page `main` returns the export. Rule Machine's

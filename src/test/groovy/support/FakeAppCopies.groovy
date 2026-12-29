@@ -78,10 +78,22 @@ class FakeAppCopies {
             Map data = new JsonSlurper().parseText(json) as Map
             imports << data
             onImport.call()
-            Map row = data.appReplacements.values().first() as Map
-            apps.putAll(creates != null ? creates : [(COPY): [name: row.appLabel, type: row.appTypeName, parentId: 21]])
+            Map row = data.appReplacements.values().find { !data.appReplacements.containsKey(it.parentAppInstalledAppId?.toString()) } as Map
+            Map<Integer, Map> added = creates != null ? creates : [(COPY): [name: row.appLabel, type: row.appTypeName, parentId: 21]]
+            apps.putAll(added)
             afterImport.call()
-            '{"newDeviceList":[],"newAppList":[],"newAppMap":{}}'
+            Integer copy = added.find { id, app -> app.type == row.appTypeName && added[app.parentId]?.type != row.appTypeName }?.key
+            copy == null ? null : answerFor(copy)
+        }
+
+        /** The live answer: the copy under its parent in newAppMap, or by itself, and in newAppList both and every app below. */
+        private String answerFor(Integer copy) {
+            Closure children = { Integer id -> apps.findAll { it.value.parentId == id }.keySet().toList() }
+            Integer parent = apps[copy].parentId
+            List below = children(copy), family = [copy] + below + below.collectMany { children(it) }
+            JsonOutput.toJson([newDeviceList: [], newAppList: family + (parent == null ? [] : [parent]), newAppMap: parent == null ?
+                [(copy.toString()): [childIds: below ? below.collectEntries { [it.toString(), [grandchildIds: []]] } : []]] :
+                [(parent.toString()): [childIds: [(copy.toString()): [grandchildIds: below*.toString()]]]]])
         }
     }
 
