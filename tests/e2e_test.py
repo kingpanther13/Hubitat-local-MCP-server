@@ -2453,9 +2453,10 @@ class TestRunner:
                 # extra run just to learn why a test failed.
                 if "504" in es:
                     self._capture_504_context(name, exc, datetime.now(UTC))
-                print(f"    FULL-FAILURE {name} (failure op {self._last_op_str(exc)}): {exc}")
+                shown = es or repr(exc)  # a StopIteration has no text of its own
+                print(f"    FULL-FAILURE {name} (failure op {self._last_op_str(exc)}): {shown}")
                 self._record(name, group, "fail",
-                             message=f"[{self._last_op_str(exc)}] {exc}"[:200], duration=elapsed)
+                             message=f"[{self._last_op_str(exc)}] {shown}"[:200], duration=elapsed)
                 return
 
     def _create_variable(self, name: str, var_type: str = "String",
@@ -7940,6 +7941,8 @@ def updated() {}
                     native_change("terminator", subtype="endIf")]}, "confirm": True},
                 "button rule condition")
             assert guarded.get("success") is True and guarded["results"][0]["result"]["id"] == "1", guarded
+            if ephemeral_lane():  # while the rule has an IF
+                self._check_button_controller_copies(controller_id, rule_id, device_id)
             # The rule is RM-wire-format: the action authored via hub_set_rule and the document's native health
             # below show it renders (not the broken orphan a bare createchild produces).
             acted = self._write_once("hub_manage_rule_machine", "hub_set_rule",
@@ -7965,7 +7968,6 @@ def updated() {}
             listed_rules = self.client.call_tool("hub_list_rules", {})
             assert str(rule_id) not in {str(r.get("id")) for r in listed_rules.get("rules") or []}, listed_rules
             if ephemeral_lane():
-                self._check_button_controller_copies(controller_id, rule_id)
                 rule_id = self._check_button_rule_comes_back(controller_id, rule_id)
             # A press that makes a child app names it: the controller's own Create Button Rule button.
             ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
@@ -8103,7 +8105,7 @@ def updated() {}
             f"a success:false result arrived without isError: {result}"
         return result
 
-    def _check_button_controller_copies(self, controller_id: Any, rule_id: Any) -> None:
+    def _check_button_controller_copies(self, controller_id: Any, rule_id: Any, button_id: Any) -> None:
         """A Button Rule is refused on its own, and copied with its controller. A clone staged disabled, its state clear
         and its restore name the rule under it; an unfinished expression keeps an imported rule from being cleared."""
         for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
@@ -8123,7 +8125,7 @@ def updated() {}
         guard = next(row["rule"] for row in rule_state["actions"].values() if row.get("rule") is not None)
         rule_state["eval"][str(guard)].append("AND")
         # A device id that has another name here may be another device, so the import names it.
-        button_id = next(iter(exported["deviceReplacements"]))
+        button_id = str(button_id)
         exported["deviceReplacements"][button_id]["deviceLabel"] = "E2E other hub's button"
         made: list[str] = []
 
