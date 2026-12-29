@@ -174,55 +174,49 @@ def instance_snapshot(transport, v3):
     return kept
 
 
-def code_versions(transport, v3):
-    """The code versions of everything a deployment writes: both apps and every mcp library."""
+def code_saved_at(transport, v3):
+    """When each package app was last saved, from the app code list. Reading the source or the
+    libraries instead can outlast the cloud relay's 10 seconds."""
     answer = transport.call(v3, "hub_list_apps", {"scope": "types"})
     types = answer.get("apps")
     if not isinstance(types, list) or not types:
         raise Unreadable(f"Cannot read the app code list: {answer.get('error') or answer.get('note')}")
-    versions = {}
+    saved = {}
     for name in PACKAGE_APPS:
-        ids = [item.get("id") for item in types
-               if isinstance(item, dict) and item.get("namespace") == "mcp" and item.get("name") == name]
-        if len(ids) != 1:
-            raise HubError(f"Expected one {name} code class, found {len(ids)}")
-        head = transport.call(v3, "hub_get_source", {
-            "type": "app", "id": str(ids[0]), "offset": 0, "length": 1, "noSave": True,
-        })
-        if head.get("success") is not True:
-            raise Unreadable(f"Cannot read the {name} code version: {head.get('error')}")
-        versions[name] = (head.get("version"), head.get("totalLength"))
-    listing = transport.call(v3, "hub_list_libraries", {})
-    libraries = listing.get("libraries")
-    if not isinstance(libraries, list) or listing.get("source") != "hub_api":
-        raise Unreadable(f"Cannot read the library list: {listing.get('error') or listing.get('note')}")
-    versions["libraries"] = sorted((str(item.get("name")), str(item.get("version"))) for item in libraries
-                                   if isinstance(item, dict) and item.get("namespace") == "mcp")
-    return versions
+        found = [item for item in types
+                 if isinstance(item, dict) and item.get("namespace") == "mcp" and item.get("name") == name]
+        if len(found) != 1:
+            raise HubError(f"Expected one {name} code class, found {len(found)}")
+        if not found[0].get("lastModified"):
+            raise Unreadable(f"The app code list has no save time for {name}")
+        saved[name] = found[0]["lastModified"]
+    return saved
 
 
 def wait_until_settled(transport, v3, *, samples=3, interval=15, attempts=40):
-    """A save or bundle import still running bumps a code version when it lands; require a quiet stretch."""
-    quiet, last = 0, None
+    """A save still running changes the app's save time when it lands; require a quiet stretch."""
+    quiet, last, failure = 0, None, None
     for _ in range(attempts):
         try:
-            current = code_versions(transport, v3)
-        except OSError:
-            quiet, last = 0, None
+            current = code_saved_at(transport, v3)
+        except OSError as error:
+            quiet, last, failure = 0, None, error
         else:
             quiet = quiet + 1 if current == last else 1
-            last = current
+            last, failure = current, None
             if quiet >= samples:
                 return
         time.sleep(interval)
-    raise HubError("The package code versions kept changing; a hub write is still in flight")
+    if failure:
+        raise HubError(f"Could not check that the package code is at rest: {failure}")
+    raise HubError("The package code kept changing; a hub write is still in flight")
 
 
 def clear_hold(transport, v3, *, interval=15, attempts=80, settle=wait_until_settled):
     """Release whatever deployment hold is in place. Returns the status it cleared, or None.
 
     A hold is abandoned only once its worker has stopped (or v3 reports it stale) and the package
-    code versions have been quiet.
+    code has been quiet.
     """
     held = None
     for _ in range(attempts):
