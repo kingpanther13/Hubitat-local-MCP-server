@@ -25861,7 +25861,10 @@ void _nmCloserFits(Long ruleId, String subtype, List order, Map actions) {
         _nrStatePatch(ruleId, [actionList: order, actions: actions])
         _nrHandle(ruleId).getInsertContext('N')
         now = _nrState(ruleId)
-    } finally { _nrStatePatch(ruleId, kept, (_nrState(ruleId).keySet() - kept.keySet()) as List) }
+    } finally {
+        Map after = _nrState(ruleId)
+        _nrStatePatch(ruleId, kept.findAll { key, value -> after.get(key) != value }, (after.keySet() - kept.keySet()) as List)
+    }
     boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = now.inRepeat == true || now.nestedInIf || now.inIf == true
     if (subtype in ['endRep', 'getUntil'] ? repeat : (open && !repeat)) return
     throw new IllegalArgumentException("${subtype} does not fit here: ${!open ? 'Rule Machine has no IF or repeat open at the end of the actions' : 'the innermost block Rule Machine has open is ' + (repeat ? 'a repeat, which takes endRep or getUntil' : 'an IF, which takes else or endIf')}".toString())
