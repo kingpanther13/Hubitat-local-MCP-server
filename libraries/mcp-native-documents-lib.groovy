@@ -679,9 +679,9 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         def structuralIssues = _ndExpressionIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
         // An open block is saved, as in the rule editor, and reported.
         // Of several deletes the last one speaks for the rule: deleting an IF and then its END-IF warns only in between.
-        // Rule Machine gives that warning once, so it stands only while a row is still without its block: a later change can mend it.
+        // Rule Machine gives that warning once, and only about an IF, so it stands only while a row is still without its IF: a later change can mend it.
         List warned = outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] }
-        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState) ? warned : [])
+        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState)?.contains('no open IF') ? warned : [])
         // A row marked now but not before the write fails it (broken() can stay false for one); one already marked may stay or be
         // repaired. A restore rebuild (no baseline, not created) is verified against its recovery state instead.
         List marked = before != null ? before.rows : (created ? [] : null)

@@ -3276,7 +3276,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script.metaClass._nmDeleteRow = { Long id, String part, Object row ->
             boolean warned = answers.remove(0)
             nativeState.actionList = left
-            nativeState.actions = left.collectEntries { [(it): [method: 'getEndIf']] }
+            nativeState.actions = left.collectEntries { [(it): [method: it == '7' ? 'getEndRepeat' : 'getEndIf']] }
             [success: true, part: part, id: row.toString()] + (warned ? [warnings: ['*** malformed IF-THEN-ENDIF ***']] : [:])
         }
         nativeState.actionList = ['1', '3', '5']
@@ -3292,6 +3292,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         'IF first, then its END-IF'  | [true, false]  | []    | null
         'a row is still left over'   | [false, true]  | ['5'] | ['*** malformed IF-THEN-ENDIF ***']
         'no row is left over at the end' | [false, true] | [] | null
+        'only an END-REP is left over' | [false, true] | ['7'] | null
     }
 
     def 'two edits of the same wait in one batch keep its event count'() {
