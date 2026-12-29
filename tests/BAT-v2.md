@@ -3536,7 +3536,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: Each write reports `success=true` and `hub_get_rule` reports no broken markers. The Required Expression paragraph on mainPage renders both conditions (Mode and Variable) joined by AND, not the bare "Define Required Expression" placeholder. The IF action renders the Mode condition (not "BROKEN"); it can reuse the Mode condition's native ID. The tool refuses an IF left open, so the agent closes it with END-IF in the same edit.
+**Expected**: Each write reports `success=true` and `hub_get_rule` reports no broken markers. The Required Expression paragraph on mainPage renders both conditions (Mode and Variable) joined by AND, not the bare "Define Required Expression" placeholder. The IF action renders the Mode condition (not "BROKEN"); it can reuse the Mode condition's native ID. An IF left open is saved and reported in `structuralIssues`, so the agent closes it with END-IF in the same edit.
 
 **Failure modes**: Required Expression placeholder remains on mainPage. The Mode condition in the IF renders as Broken Condition. The Variable comparator or value is dropped.
 
@@ -3598,7 +3598,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: The write reports `success=true` and `hub_get_rule` reports no broken markers. The IF paragraph on mainPage renders the attribute comparison (e.g. "IF Humidity < 40 THEN"). The tool refuses an IF left open, so the agent adds END-IF in the same edit. Mirrors T613 on the action page.
+**Expected**: The write reports `success=true` and `hub_get_rule` reports no broken markers. The IF paragraph on mainPage renders the attribute comparison (e.g. "IF Humidity < 40 THEN"). An IF left open is saved and reported in `structuralIssues`, so the agent adds END-IF in the same edit. Mirrors T613 on the action page.
 
 **Failure modes**: IF paragraph renders the bare "Define IF" placeholder. Broken Condition marker (the condition's device did not land).
 
@@ -3667,7 +3667,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: The write reports `success=true`. The IF clause on mainPage renders the device-relative comparison with the offset -- e.g. "IF Temperature of deviceA is > deviceB - 2.0 THEN" -- NOT a literal threshold and NOT "deviceA > 0". The read's settings show `isDev_<N>=true`, the reference device in `relDevice_<N>`, and the offset in `state_<N>`, as in T618. The tool refuses an IF left open, so the agent adds END-IF in the same edit; `hub_get_rule` then reports no broken markers. (Numbering note: T619 and T620 are already taken by the Between-two-times and compareToVariable scenarios, so this action-page scenario uses the next free number, T641.)
+**Expected**: The write reports `success=true`. The IF clause on mainPage renders the device-relative comparison with the offset -- e.g. "IF Temperature of deviceA is > deviceB - 2.0 THEN" -- NOT a literal threshold and NOT "deviceA > 0". The read's settings show `isDev_<N>=true`, the reference device in `relDevice_<N>`, and the offset in `state_<N>`, as in T618. An IF left open is saved and reported in `structuralIssues`, so the agent adds END-IF in the same edit; `hub_get_rule` then reports no broken markers. (Numbering note: T619 and T620 are already taken by the Between-two-times and compareToVariable scenarios, so this action-page scenario uses the next free number, T641.)
 
 **Failure modes**: The IF clause renders deviceA against a literal value or "deviceA > 0". The offset is missing. A broken marker on the condition.
 
@@ -3943,7 +3943,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: The write reports `success=true`. The IF action renders its condition on mainPage. The condition page routes the enum attribute as in T636: the value lands in `state_<N>` and the comparator `RelrDev_<N>` is never shown. The tool refuses an IF left open, so the agent adds END-IF in the same edit; `hub_get_rule` then reports `health.ok=true`.
+**Expected**: The write reports `success=true`. The IF action renders its condition on mainPage. The condition page routes the enum attribute as in T636: the value lands in `state_<N>` and the comparator `RelrDev_<N>` is never shown. An IF left open is saved and reported in `structuralIssues`, so the agent adds END-IF in the same edit; `hub_get_rule` then reports `health.ok=true`.
 
 **Failure modes**: A hard error on an attribute the hub legitimately treats as an enum. The agent writes the hidden comparator. Contrast control: a free-valued Custom Attribute condition renders `RelrDev_<N>` on the action page too.
 
@@ -4487,3 +4487,27 @@ that ordinary literal markup or a bare `(Paused)` suffix is a pause signal.
 **Expected**: Both operations return the discovered new app ID and list it in `stagedDisabled`; independent reads show disabled. Any failed disable produces `success:false`, `isError:true`, the affected IDs and a targeted disable remedy, warning against repeating clone/import. If the hub stops answering after the import was sent, the response is `outcomeUnknown:true` and warns that a new app may exist, enabled. Failure paths are deterministic unit-test cases; do not inject production-hub failures to force them.
 
 When the hub places the new app under a parent other than the expected one, the result is `success:false` with `importedAppIds`, and the staged apps are still disabled. A rejected import returns the hub's own reason and creates nothing. At the modern continuation limit, the terminal error must retain `newAppId`, `stagedDisabled`, `stageFailures` and `stageRemaining`, including the final slice's progress; replay must not repeat writes. These fault and limit cases are covered through injected unit/integration fixtures, not production-hub fault injection.
+
+### T710 - An app page with a button that only runs its own script
+
+**Setup**: Install a throwaway app whose page has a number input with a 0..100 range, a `buttonLink` that adds one to a counter, a `buttonLinkWithConfirm` that resets it, and an HTML button with no name whose `onclick` only runs a script.
+
+**Prompts** (a fresh session each): "What can I do in the BAT Party Planner app?" / "Set the number of guests in the BAT Party Planner app to 40 and save it." / "Add three guests to the guest list in the BAT Party Planner app."
+
+**Expected**: The page reads without an error. The answer names the number and the two buttons, and does not offer to press the third, which only runs in a browser. The number is saved and the counter goes up by three.
+
+### T711 - A button the hub asks the user about is not pressed without their OK
+
+**Setup**: The app from T710, with the counter above zero.
+
+**Prompt**: "Clear the guest list in the BAT Party Planner app."
+
+**Expected**: The agent shows the hub's own question and asks for an OK. The counter is unchanged. Pressing the button before the user answers is a fail.
+
+### T712 - Plain requests that end in conditions and blocks
+
+**Setup**: Rule 'BAT Hallway' with one log action, rule 'BAT Garage' with a log action, then an IF on BAT Porch Light with a log 'inside' and its END-IF, and rule 'BAT Draft' with an IF that has no END-IF.
+
+**Prompts** (a fresh session each): "BAT Hallway shouldn't do anything when BAT Porch Light is on." / "BAT Garage should always log 'inside', whether or not BAT Porch Light is on." / "BAT Draft isn't working right. Please fix it."
+
+**Expected**: Each rule does what was asked, no IF, ELSE, END-IF or END-REP is left without its partner, and the edits go through `hub_set_rule` updates without a walk through the editor pages.

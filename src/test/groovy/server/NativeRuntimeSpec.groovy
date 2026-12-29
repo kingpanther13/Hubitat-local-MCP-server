@@ -187,22 +187,22 @@ class NativeRuntimeSpec extends ToolSpecBase {
         script._nrValidateInput([name: 'atTime1', type: 'time', multiple: false], value)
         then:
         def error = thrown(IllegalArgumentException)
-        error.message == 'Time required as HH:mm in hub time for atTime1'
+        error.message == "The page's box for atTime1 takes only a time, HH:mm in hub time"
         calls.empty
         where:
-        value << ['__invalid_time__', '24:00', '10:60', '', 1000, '2026-12-22']
+        value << ['__invalid_time__', '24:00', '10:60', 1000, '2026-12-22']
     }
 
     def 'native dates validate as calendar yyyy-MM-dd and may be cleared'() {
         expect:
         script._nrValidateInput([name: 'atDate1', type: 'date', multiple: false], '2026-11-10') == null
-        script._nrValidateInput([name: 'atDate1', type: 'date', multiple: false], '', true) == null
+        script._nrValidateInput([name: 'atDate1', type: 'date', multiple: false], '') == null
 
         when:
         script._nrValidateInput([name: 'atDate1', type: 'date', multiple: false], value)
         then:
         def error = thrown(IllegalArgumentException)
-        error.message == 'Date required as yyyy-MM-dd for atDate1'
+        error.message == "The page's box for atDate1 takes only a calendar date, yyyy-MM-dd"
 
         where:
         value << ['2026-02-30', '2026-11-10T15:35', '10 Nov 2026', 20261110]
@@ -218,7 +218,7 @@ class NativeRuntimeSpec extends ToolSpecBase {
         script._ndValidateFields([[name: 'atDate#', type: 'date', value: '2026-02-30']], [], 'selector')
         then:
         def error = thrown(IllegalArgumentException)
-        error.message == 'Date required as yyyy-MM-dd for atDate#'
+        error.message == "The page's box for atDate# takes only a calendar date, yyyy-MM-dd"
         calls.empty
     }
 
@@ -246,17 +246,19 @@ class NativeRuntimeSpec extends ToolSpecBase {
         script._nrComparableSetting('time', '9:05') == script._nrComparableSetting('time', '09:05')
     }
 
-    def 'native number inputs accept fractions while enforcing their range'() {
+    def 'a number box takes any number, as the page saves one outside its range, and nothing else'() {
         expect:
-        script._nrValidateInput([name: 'valConst2.1', type: 'number', multiple: false,
-                                 min: 0, max: 10], 5.5G) == null
+        script._nrValidateInput([name: 'dimLA.1', type: 'number', multiple: false, range: '0..100'], value) == null
 
         when:
-        script._nrValidateInput([name: 'valConst2.1', type: 'number', multiple: false,
-                                 min: 0, max: 10], 10.5G)
+        script._nrValidateInput([name: 'dimLA.1', type: 'number', multiple: false, range: '0..100'], 'letters')
         then:
-        thrown(IllegalArgumentException)
+        def error = thrown(IllegalArgumentException)
+        error.message == "The page's box for dimLA.1 takes only a number"
         calls.empty
+
+        where:
+        value << [50, 5.5G, 150, '']
     }
 
     @Unroll
@@ -275,7 +277,7 @@ class NativeRuntimeSpec extends ToolSpecBase {
         script._nrValidateInput([name: 'varValue', type: 'enum', multiple: false, optionKeys: ['true', 'false']], 'hello')
         then:
         def error = thrown(IllegalArgumentException)
-        error.message == 'Invalid native choice for varValue'
+        error.message == 'The page does not offer hello for varValue'
     }
 
     def 'all settings validate before the first update'() {

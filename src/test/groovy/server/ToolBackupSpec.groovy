@@ -24,6 +24,7 @@ class ToolBackupSpec extends ToolSpecBase {
 
     def setupSpec() {
         appExecutor.asynchttpGet(*_) >> { args -> triggers << args[1] }
+        appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
     }
 
     def setup() {

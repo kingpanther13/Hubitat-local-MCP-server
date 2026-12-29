@@ -36,6 +36,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     Closure httpPostHandler = null
 
     def setupSpec() {
+        appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
         appExecutor.getApp() >> new support.TestChildApp(id: 1L, label: 'MCP')
         appExecutor.asynchttpGet(*_) >> { args -> asyncCalls << [cb: args[0], params: args[1]] }
         appExecutor.pauseExecution(_) >> null

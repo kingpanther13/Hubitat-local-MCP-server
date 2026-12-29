@@ -199,19 +199,6 @@ Map _nrPage(Long ruleId, String page, Map params = [:]) {
     [verificationNeeded: true, result: result]
 }
 
-private List _nrChoiceKeys(Object options) {
-    // Shared native descriptor checks. Callers retain their own admission and wire encoding.
-    if (options instanceof Map) return options.keySet().collect { it.toString() }.unique()
-    if (!(options instanceof List)) return null
-    List keys = []
-    for (Object option in options) {
-        if (option instanceof Map) keys.addAll(option.keySet().collect { it.toString() })
-        else if (option instanceof String || option instanceof Number || option instanceof Boolean) keys << option.toString()
-        else return null
-    }
-    keys.unique()
-}
-
 private List _nrDeviceChoices(Map field) {
     def raw = hubInternalGet('/device/listJson', [capability: field.capability ?: field.type])
     def devices = raw instanceof List ? raw : new groovy.json.JsonSlurper().parseText(raw?.toString() ?: '')
@@ -221,43 +208,37 @@ private List _nrDeviceChoices(Map field) {
     devices.findAll { device -> device instanceof Map && device.id && !(device.id.toString() in excluded) }
 }
 
-private void _nrValidateScalar(Map field, Object value, boolean allowClear = false) {
-    if (field.type == 'bool' && !(value instanceof Boolean)) throw new IllegalArgumentException("Boolean required for ${field.name}")
-    if (field.type == 'time' && !(allowClear && value == '')) {
-        String clock = ''
-        try { clock = _nrClock(value) } catch (Exception ignored) { }
-        if (!clock) throw new IllegalArgumentException("Time required as HH:mm in hub time for ${field.name}")
-    }
-    if (field.type in ['number', 'decimal'] && !(allowClear && value.toString() == '') && !value.toString().isBigDecimal()) throw new IllegalArgumentException("Numeric value required for ${field.name}")
-    // A date input yields only a calendar date as yyyy-MM-dd, or nothing.
-    if (field.type == 'date' && !(allowClear && value == '')) {
-        boolean valid = value instanceof String && value ==~ /\d{4}-\d{2}-\d{2}/
-        try { valid = valid && Date.parse('yyyy-MM-dd', value).format('yyyy-MM-dd') == value }
-        catch (Exception ignored) { valid = false }
-        if (!valid) throw new IllegalArgumentException("Date required as yyyy-MM-dd for ${field.name}")
-    }
+private List _nrChoiceKeys(Object options) {
+    if (options instanceof Map) return options.keySet().collect { it.toString() }
+    options instanceof List ? options.collectMany { it instanceof Map ? it.keySet().collect { key -> key.toString() } : [it.toString()] } : null
 }
 
-private void _nrValidateInput(Map field, Object value, boolean allowClear = false) {
+// Refuses what the page's own control cannot hold: the hub's template says how the page draws the type (_uiPageRules),
+// the page itself what it offers. An empty value clears any control. Limits are not checked here: the page saves a number
+// outside them, and stops it only when it navigates (_uiNavigationViolations).
+private void _nrValidateInput(Map field, Object value) {
     if (value == null) throw new IllegalArgumentException("Use an empty string or list to clear ${field.name}")
     if (field.multiple != (value instanceof List)) throw new IllegalArgumentException("Incorrect cardinality for ${field.name}")
     List values = value instanceof List ? value : [value]
     if (values.any { !(it instanceof String || it instanceof Number || it instanceof Boolean) }) throw new IllegalArgumentException("Scalar values are required for ${field.name}")
-    if (field.required && (!values || values.any { it.toString() == '' })) throw new IllegalArgumentException("Required field: ${field.name}")
-    boolean device = _nrIsDeviceType(field.type)
-    // Only a choice input is held to its options: Rule Machine leaves a Boolean's true/false ones on a number or text input.
-    boolean choice = field.type in ['enum', 'mode', 'menu']
-    List options = device ? _nrDeviceChoices(field).collect { it.id.toString() } : (!choice ? null : (field.containsKey('optionKeys') ? field.optionKeys : _nrChoiceKeys(field.options)))
-    if ((device || choice) && options == null) throw new IllegalArgumentException("Native choices are unavailable for ${field.name}")
-    if (options != null && values.any { !(allowClear && it.toString() == '') && !(it.toString() in options) }) throw new IllegalArgumentException("Invalid native choice for ${field.name}")
-    _nrValidateScalar(field, value, allowClear)
-    boolean clearing = allowClear && value.toString() == ''
-    if (field.type in ['number', 'decimal'] && !clearing) {
-        BigDecimal number = value.toString().toBigDecimal()
-        List range = field.range?.toString()?.split(/\.\./)?.toList() ?: []
-        def minimum = field.min != null ? field.min : (range.size() == 2 ? range.get(0) : null)
-        def maximum = field.max != null ? field.max : (range.size() == 2 ? range.get(1) : null)
-        if (minimum?.toString()?.isBigDecimal() && number < minimum.toString().toBigDecimal()) throw new IllegalArgumentException("Below minimum for ${field.name}")
-        if (maximum?.toString()?.isBigDecimal() && number > maximum.toString().toBigDecimal()) throw new IllegalArgumentException("Above maximum for ${field.name}")
-    }
+    List given = values*.toString().findAll { it != '' }
+    if (!given) return
+    List options = null
+    if (_nrIsDeviceType(field.type)) options = _nrDeviceChoices(field).collect { it.id.toString() }
+    else if (_uiDraws(field.type, 'options')) options = (field.containsKey('optionKeys') ? field.optionKeys : _nrChoiceKeys(field.options)) ?: []
+    List unknown = options == null ? [] : given - options
+    if (unknown) throw new IllegalArgumentException("The page does not offer ${unknown.join(', ')} for ${field.name}")
+    values.each { _nrValidateScalar(field, it) }
+}
+
+// What a page's switch, number, time or date box can hold; an empty value clears it.
+private void _nrValidateScalar(Map field, Object value) {
+    String text = value?.toString()
+    if (!text) return
+    String takes = null
+    if (field.type == 'bool') takes = value instanceof Boolean ? null : 'only true or false'
+    else if (_uiPageRules().numbers?.get(field.type)) takes = text.isBigDecimal() ? null : 'only a number'
+    else if (field.type == 'time') { try { _nrClock(value) } catch (Exception ignored) { takes = 'only a time, HH:mm in hub time' } }
+    else if (field.type == 'date') { try { java.time.LocalDate.parse(text) } catch (Exception ignored) { takes = 'only a calendar date, yyyy-MM-dd' } }
+    if (takes) throw new IllegalArgumentException("The page's box for ${field.name} takes ${takes}")
 }
