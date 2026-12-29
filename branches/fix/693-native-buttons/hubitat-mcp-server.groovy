@@ -21117,6 +21117,9 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
         (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
         (copyDisabled ? stopLater : "")).toString()
+    def saved = models.get(savedId.toString())
+    String blockHint = saved?.state instanceof Map ? _nmBlockHint(saved.state) : null
+    if (blockHint) out.note = "${out.note} ${blockHint}".toString()
     _rmUnfinishedNoted(out, unfinished)
     _rmReportPasswords(out, snapshot, newId)
     return out
@@ -21482,7 +21485,7 @@ private Map _rmButtonRuleResult(controllerId, Map made, Map restored) {
         out.remove('backup')
         out.remove('ruleId')
         if (out.success == true) return out + [ruleId: made.appId, recreated: true,
-            note: "The Button Rule was deleted; Button Controller ${controllerId} made it again as app ${made.appId}, an exact copy of the backup. Update anything that referenced the old id.".toString()]
+            note: "The Button Rule was deleted; Button Controller ${controllerId} made it again as app ${made.appId}, an exact copy of the backup. Update anything that referenced the old id.${out.note ? ' ' + out.note : ''}".toString()]
         try {
             _rmForceDeleteApp(made.appId as Integer)
             return out + [partial: false, note: "The new rule was removed again, so the hub is as it was before this call."]
@@ -25191,8 +25194,8 @@ private void _nrValidateScalar(Map field, Object value) {
     else if (field.type == 'date') { try { java.time.LocalDate.parse(text) } catch (Exception ignored) { takes = 'only a calendar date, yyyy-MM-dd' } }
     if (takes) throw new IllegalArgumentException("The page's box for ${field.name} takes ${takes}")
 }
-@groovy.transform.Field static final Map NM_BLOCK_OPENS = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat', getUntil: 'repeat']
-@groovy.transform.Field static final Map NM_BLOCK_ROWS = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat']]
+@groovy.transform.Field static final Map NM_BLOCK_OPENS = [getIfThen: 'IF', getRepeat: 'repeat', getWhile: 'repeat']
+@groovy.transform.Field static final Map NM_BLOCK_ROWS = [getElse: ['ELSE', 'IF'], getElseIf: ['ELSE-IF', 'IF'], getEndIf: ['END-IF', 'IF'], getEndRepeat: ['END-REP', 'repeat'], getUntil: ['Until', 'repeat']]
 private String _nmId(Object value, boolean allowZero = false) {
     if (!_nmCanonicalId(value) || value.toString().toInteger() < (allowZero ? 0 : 1)) throw new IllegalArgumentException("A ${allowZero ? 'native row ID of 0 or more' : 'positive native row ID'} is required, written as a plain number with no sign or leading zero".toString())
     value.toString()
@@ -25280,7 +25283,7 @@ private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object pag
             Map validation = _nmValidateInputs(page, batch ?: pending)
             if (!batch || validation.success != true) return [success: false, partial: true, error: validation.error ?: 'Native inputs are not exposed; no authoring progress is possible', fieldErrors: validation.fieldErrors]
             Map written = _nrWriteSettings(ruleId, batch)
-            if (written.success != true) return [success: false, partial: true, error: 'Native input persistence failed', settings: written]
+            if (written.success != true) return [success: false, partial: true, error: "Rule Machine did not keep ${written.rejected?.join(', ') ?: 'the values'} as sent".toString(), settings: written]
             pending.removeAll(batch)
             page = render.call()
         }
@@ -25593,14 +25596,14 @@ private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSetti
     _nmRejectEdit(ruleId, id, baseline, savedSettings, fields, keys,
         [firstR: expressionIds.unique(), waitNdx: [".${id}".toString()], waitDone: [".${id}".toString()]], cancel, failure)
 }
-private String _nmIncomplete(Long ruleId, Object page, String id) {
+private String _nmIncomplete(Long ruleId, Object page, String id, String done = 'hasAll') {
     return { wrapped ->
         Map inputs = [:]
         _nmCollectInputs(page, inputs)
-        if (inputs.containsKey('hasAll')) return null
+        if (inputs.containsKey(done)) return null
         Map stored = _nmSettingsInventory(ruleId)
         List empty = inputs.findAll { name, input -> name ==~ /[A-Za-z]+_?${id}/ && !(input.type in ['bool', 'button']) && !stored.get(name)?.value?.toString() && !stored.get(name)?.deviceList }.keySet().toList()
-        "Rule Machine does not offer Done for this row, so it is incomplete${empty ? "; without a value: ${empty.join(', ')}" : ''}".toString()
+        "Rule Machine does not offer Done for this row, so it is incomplete${empty ? "; without a value: ${empty.collect { "${it} (${inputs.get(it).type})" }.join(', ')}" : ''}".toString()
     }.call(null)
 }
 Map _nmUpsertCondition(Long ruleId, boolean trigger, Map row) {
@@ -25658,6 +25661,7 @@ Map _nmUpsertAction(Long ruleId, Map row) {
         if (row == null || row.keySet().any { !(it in ['id', 'type', 'subtype', 'fields', 'expression', 'events', 'condition']) } || !(row.type instanceof String) || !row.type.trim() || !(row.subtype instanceof String) || !row.subtype.trim()) throw new IllegalArgumentException('Action type, subtype and typed fields are required')
         boolean waitEvents = row.subtype == 'getWaitEvents'
         boolean waitRule = row.subtype == 'getWaitRule'
+        boolean ownDone = waitRule || row.subtype == 'getUntil'
         if (row.subtype.toString().toLowerCase().contains('wait') && !waitEvents && !waitRule) throw new IllegalArgumentException('Unsupported native wait action')
         if (waitEvents) {
             if (!(row.events instanceof List) || row.events.empty || row.events.size() > 16) throw new IllegalArgumentException('Wait actions require between one and sixteen events')
@@ -25724,6 +25728,7 @@ Map _nmUpsertAction(Long ruleId, Map row) {
             Map inputValidation = _nmWriteExposed(ruleId, waitRule ? settings.take(2) : settings.findAll { !(it.name in freed) }, settings.take(2).collect { it.name }, render.call(), render,
                 row.subtype == 'getDefinedAction' ? { List pending -> _nmOpenParameter(ruleId, id, pending, savedSettings, render) } : null)
             if (inputValidation.success != true) return reject.call(inputValidation)
+            def drawn = inputValidation.page
             if (row.subtype == 'getDefinedAction') {
                 _nmCloseParameter(ruleId, render)
                 String empty = _nmEmptyParameter(ruleId, id, fields)
@@ -25746,14 +25751,14 @@ Map _nmUpsertAction(Long ruleId, Map row) {
                     if (durationInputs.success != true) return reject.call(durationInputs)
                 }
                 _nrHandle(ruleId).appButtonHandler('hasRule')
-                _nrHandle(ruleId).doActPage()
-                if (waitRule) _nrHandle(ruleId).doActPage()
+                drawn = _nrHandle(ruleId).doActPage()
+                if (ownDone) _nrHandle(ruleId).doActPage()
             }
             if (waitRule && fields && !row.containsKey('expression')) {
                 Map durationInputs = _nmWriteExposed(ruleId, fields, [], render.call(), render)
                 if (durationInputs.success != true) return reject.call(durationInputs)
             }
-            if (!(waitRule && row.containsKey('expression'))) {
+            if (!(ownDone && row.containsKey('expression'))) {
                 _nrHandle(ruleId).appButtonHandler('actionDone')
                 _nrHandle(ruleId).doActPage()
             }
@@ -25769,7 +25774,7 @@ Map _nmUpsertAction(Long ruleId, Map row) {
             boolean conditionVerified = conditionId == null || (action instanceof Map && action.cond?.toString() == conditionId)
             Map echoed = _nrSettings(ruleId, settings.collect { it.name })
             boolean persisted = settings.every { echoed.get(it.name)?.type?.toString() == it.type && _nrComparableSetting(it.type, echoed.get(it.name)?.value) == _nrComparableSetting(it.type, it.value) }
-            if (!(listed && ordered && compiled && persisted && expressionVerified && waitsVerified && conditionVerified)) return reject.call([error: 'Native action compilation or input verification failed', settingsVerified: persisted, expressionVerified: expressionVerified, waitsVerified: waitsVerified, conditionVerified: conditionVerified])
+            if (!(listed && ordered && compiled && persisted && expressionVerified && waitsVerified && conditionVerified)) return reject.call([error: (compiled ? null : _nmIncomplete(ruleId, drawn, "\\.${id}", 'actionDone')) ?: 'Native action compilation or input verification failed', settingsVerified: persisted, expressionVerified: expressionVerified, waitsVerified: waitsVerified, conditionVerified: conditionVerified])
             if (_nmActionLabel(ruleId, id) != null) {
                 Map rejected = reject.call([:])
                 rejected.error = rejected.rolledBack == true ?
@@ -25887,7 +25892,7 @@ String _nmBlockHint(Map nativeState) {
         List row = rows.get(method)
         if (!row) return
         if (!open || open.last() != row[1]) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
-        if (method.startsWith('getEnd') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
+        if ((method.startsWith('getEnd') || method == 'getUntil') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
     }
     stray ? "Hint: ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
 }
@@ -26056,7 +26061,7 @@ private void _nmWriteActionOrder(Long ruleId, List actionList) {
     _nrPage(ruleId, _nrRulePages(ruleId).actions)
     _nrHandle(ruleId).markIfs()
 }
-@groovy.transform.Field static final List ND_EXPRESSION_SUBTYPES = ['getIfThen', 'getElseIf', 'getWhile', 'getWaitRule']
+@groovy.transform.Field static final List ND_EXPRESSION_SUBTYPES = ['getIfThen', 'getElseIf', 'getWhile', 'getUntil', 'getWaitRule']
 @groovy.transform.Field static final Map ND_TERMINATOR_METHODS = [endIf: 'getEndIf', 'else': 'getElse', endRep: 'getEndRepeat']
 @groovy.transform.Field static final Map ND_CHANGE_KEYS = [condition: ['id', 'capability', 'fields'], trigger: ['id', 'capability', 'fields'],
     action: ['id', 'type', 'subtype', 'fields', 'expression', 'events', 'condition'], expression: ['id', 'tokens'],
@@ -26295,7 +26300,7 @@ private void _ndValidateChange(Object change) {
         if (change.part == 'action') {
             if (!(value.type instanceof String) || !value.type.trim() || !(value.subtype instanceof String) || !value.subtype.trim() || (value.subtype.toLowerCase().contains('wait') && !(value.subtype in ['getWaitEvents', 'getWaitRule']))) throw new IllegalArgumentException('A supported native action type and subtype are required')
             _ndValidateFields(value.get('fields'), ['actType.1', 'actSubType.1'], 'Action selectors must not be repeated')
-            if (value.containsKey('expression') && (!(value.expression instanceof List) || !value.expression || !(value.subtype in ND_EXPRESSION_SUBTYPES))) throw new IllegalArgumentException('Invalid action expression')
+            if (value.containsKey('expression') && (!(value.expression instanceof List) || !value.expression || !(value.subtype in ND_EXPRESSION_SUBTYPES))) throw new IllegalArgumentException("Invalid action expression: send the token list itself, such as expression:[\"2\",\"AND\",\"3\"], on ${ND_EXPRESSION_SUBTYPES.join(', ')} only".toString())
             if (!value.containsKey('id') && value.subtype in ND_EXPRESSION_SUBTYPES && !value.containsKey('expression')) throw new IllegalArgumentException('New expression actions require expression tokens')
             if (value.containsKey('condition')) {
                 _nmId(value.condition)
@@ -26436,7 +26441,7 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
             }
             List named = change.part in ['expression', 'required'] ? value.tokens :
                 (change.part == 'action' ? (value.expression instanceof List ? value.expression : []) + (value.containsKey('condition') ? [value.condition] : []) : [])
-            named.findAll { it != null && it.toString().isInteger() }.each { token -> _ndKnownRow(rows.condition, token.toString(), 'Expression references an unknown condition') }
+            named.findAll { it != null && it.toString().isInteger() }.each { token -> _ndKnownRow(rows.condition, token.toString(), "Expression references an unknown condition: ${token}. Triggers and conditions share one count of IDs; the conditions here are ${((rows.condition.ids + rows.condition.predicted) - rows.condition.deleted).join(', ') ?: 'none'}".toString()) }
             def gone = named.find { it?.toString() in emptied }
             if (gone != null) throw new IllegalArgumentException("${change.part == 'action' ? 'Action' : 'Expression'} names condition ${gone}, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition ${gone} a device first (earlier in the same batch works)".toString())
             def kept = change.part == 'action' && value.containsKey('id') ? projectedActions.get(value.id.toString()) : null
@@ -26461,13 +26466,15 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                     } else locals.remove(value.name)
                 }
             }
-            boolean opened = changes.take(index).any {
+            String kind = value.subtype in ['endRep', 'getUntil'] ? 'repeat' : 'IF'
+            boolean closer = change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))
+            boolean opened = closer && changes.take(index).any {
                 def row = it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null
-                it.part in ['terminator', 'order'] || (it.part == 'action' && it.value.type in ['condActs', 'repeatActs']) ||
+                it.part == 'order' || (it.part == 'action' && NM_BLOCK_OPENS.get(it.value.subtype) == kind) ||
                     (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
             }
-            if (change.part == 'terminator' && !opened && before.get(value.subtype == 'endRep' ? 'inRepeat' : 'inIf') != true) {
-                throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${value.subtype == 'endRep' ? 'repeat' : 'IF'} open at the end of the actions".toString())
+            if (closer && !opened && before.get(kind == 'repeat' ? 'inRepeat' : 'inIf') != true) {
+                throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${kind} open at the end of the actions".toString())
             }
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {
@@ -26605,7 +26612,8 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         def health = _ndRuleHealth(id)
         Map renderedState = _nrState(id) + (health instanceof Map ? health : [:])
         def structuralIssues = _ndExpressionIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
-        List blockNotices = _nmBlockNotices(renderedState) + (outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] })
+        List warned = outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] }
+        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState) ? warned : [])
         List marked = before != null ? before.rows : (created ? [] : null)
         List added = marked == null ? [] : _ndMarkedNow(id).rows.findAll { row -> !marked.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
         if (added) structuralIssues << "The write adds rows Rule Machine marks broken: ${added.join('; ')}".toString()
@@ -26946,16 +26954,16 @@ For large rules, read one section with args:{sections:["settings"],cursor:"",lim
 Writes require confirm=true and a recent hub backup. Automatic pre-edit recovery is enabled by default: an update captures one recovery point for its whole changes batch, and a rule form captures one before its first render and reuses it through that workflow. Recovery metadata is returned as backup, including after partial failure; capture failure stops the requested edit. Rule Machine parent creation/navigation has no existing child configuration to recover; opening the child starts its own protected workflow. hub_set_rule(operation:"update",ruleId,args:{changes:[...]},confirm:true) applies changes in order. hub_set_rule(operation:"create",args:{parentId,name,changes:[...]},confirm:true) creates a Rule-5.1 child under native Rule Machine; parentId is the installed Rule Machine app's id, which hub_list_apps(scope:"instances") lists. A failed creation can leave a native child: inspect returned ruleId and parent before retrying. A partial update can leave preceding changes committed; inspect before resubmitting. An update first reads the same health and, before any backup or write, refuses a rule that is already broken (its own broken() check), naming each marked row by kind and native id (trigger 2), or a rule whose broken flag, compiled state or marked rows cannot be read, with checkErrors saying why: repair broken rows with operation:"form" or in the Hubitat UI. A rule whose page marks rows without being broken (a condition whose device was deleted) is updated: brokenRowsBefore lists the rows marked before the write, and the write fails only if it adds a newly marked row, so it can also repair them. An expression or action that names a condition whose device is gone, or an action edit that keeps its simple condition on one (sent without condition), is refused before any backup. An action change whose action comes back marked or with no label is refused and rolled back, even when it was marked before: its results entry reads {part:"action",result:{success:false,rolledBack:true}}. An action left gated on a marked condition turns the rule's own broken() check true, so move the action to another condition, or repair or delete that condition, first. If that rollback does not verify (result.rolledBack:false in that entry, and the update reads partial:true), read the rule and repair it, or restore the pre-edit backup if one was returned. After a check that follows the writes fails, every change is on the rule: do not send them again, read the rule and repair it or restore the backup.
 
 Each change is {part,value}. Supported parts:
-- condition or trigger: {id?,capability,fields:[{name,type,value}]}. A row Rule Machine's page offers no Done for is refused as incomplete, naming its inputs that hold no value; so is a new wait event.
-- action: {id?,type,subtype,fields:[{name,type,value}],expression?,events?,condition?}. condition is an existing native condition ID for a Simple Conditional Action; Rule Machine's own list decides which action types can have one (Exit Rule and Delay can). An edit (with id) keeps the action's type and subtype, also for an action added earlier in the same batch; one that changes either is refused before any backup or write, and so is any edit of a row with no stored type (ELSE, END-IF, END-REP, or an ELSE-IF saved by Rule Machine's page). To change them, delete the action and add the new one without id; it is appended last, so move it with order in a later call (order cannot follow new actions in the same batch). On an active rule, pause it first with hub_call_rule(action:'pause') and resume it after the order call, so the new action cannot run outside its block in between.
+- condition or trigger: {id?,capability,fields:[{name,type,value}]}. A row Rule Machine's page offers no Done for is refused as incomplete, naming its inputs that hold no value; so are an action and a new wait event. New triggers and conditions take their IDs from one count, in the order sent: after one trigger in a new rule, the first condition is 2.
+- action: {id?,type,subtype,fields:[{name,type,value}],expression?:["2","AND","3"],events?,condition?}. expression is the token list itself. condition is an existing native condition ID for a Simple Conditional Action; Rule Machine's own list decides which action types can have one (Exit Rule and Delay can). An edit (with id) keeps the action's type and subtype, also for an action added earlier in the same batch; one that changes either is refused before any backup or write, and so is any edit of a row with no stored type (ELSE, END-IF, END-REP, or an ELSE-IF saved by Rule Machine's page). To change them, delete the action and add the new one without id; it is appended last, so move it with order in a later call (order cannot follow new actions in the same batch). On an active rule, pause it first with hub_call_rule(action:'pause') and resume it after the order call, so the new action cannot run outside its block in between.
 - expression: {id,tokens}, id 1 or more; required: {tokens} sets the Required Expression (expression 0, which an expression change refuses). Switched on but left empty, Rule Machine runs the rule as if it had none, and updates are accepted. One left unfinished in the editor keeps the rule from running. An update to a rule with an unfinished expression, the Required Expression or an action's, is refused before any backup or write unless its batch rewrites it (the Required Expression ahead of any action change; an action's expression by its id, anywhere), edits that action with a whole new expression, or deletes the action; the backup that repair takes holds the unfinished rule, so hub_restore_backup refuses it while the rule exists.
 - getWaitEvents actions accept events:[{capability,fields}] (1 through 16 native event rows); an edit preserves the event count. Duration fields remain native typed fields.
-- getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF, Repeat While (repeatActs getWhile, closed by an endRep terminator) and Wait for Expression actions require expression tokens.
+- getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF, Repeat While (repeatActs getWhile, closed by an endRep terminator), Repeat Until (repeatActs getUntil, which closes the open repeat itself) and Wait for Expression actions require expression tokens.
 - Fields take Rule Machine's stored values, which for some flags are the inverse of what the page shows: Set Private Boolean pvTF.# false sets it True and true sets it False; pause/resume pR.# false pauses and true resumes. Read the rule's page with hub_get_app_config to confirm the wording.
 - Run Custom Action (modeActs getDefinedAction) parameters are cpType1.# (number, decimal or string) with cpVal1.# (text), then cpType2.#, cpVal2.# and so on. For a hub variable, send cpType1.# number or decimal with uVar1.#:true and xVar1.# (its name) instead of cpVal1.#; a string parameter takes no variable. cpVal1.# alone, or with a new cpType1.#, goes back to a value. Number a new action's parameters from 1 without gaps. An edit keeps every parameter it does not name, also when it changes the command, and uses the stored numbers, which start at 2 for some actions made in Rule Machine's page; a parameter it adds takes the next number, 1 when the action has none. To delete a parameter, open the action with operation:"form" and submit its number in delParam.
 - A Certain Time trigger's atTime# keeps only the time of day, so it runs every day whatever date the value carries. For one date, add date#:true and atDate#:"yyyy-MM-dd" (trigger capability "Certain Time (and optional date)").
 - variable: {operation:create|set|delete,name,type?,value?}. Rule Machine decides which names it takes. Create types: integer,bigdecimal,boolean,string,datetime. DateTime uses native ISO text, e.g. 2026-01-01T12:30:00.000-0500; native date-only/time-only sentinels are accepted.
-- terminator: {subtype:endIf|else|endRep}, taken only while Rule Machine's Actions page offers it: the innermost open block is closed first, and an IF takes one ELSE. A rule whose blocks are unfinished is saved, as the rule editor does, and the result's structuralIssues gives what Rule Machine says: an IF or repeat still open, or its own warning when a delete leaves an END-IF without its IF. It says nothing about a leftover ELSE or END-REP, or about blocks that an order change crosses; a hint of this server's in note names those rows. Finish or remove a broken block before relying on the rule.
+- terminator: {subtype:endIf|else|endRep}, closing the innermost open block first; an IF takes one ELSE. A rule with an unfinished block is saved, as in the rule editor: structuralIssues and note in the result say what is left open or left over.
 - delete: {part:action|condition|trigger,id}; a condition still in use (Rule Machine lists it, a ticked Conditional Trigger, the Required Expression, an IF or wait expression or a conditional action uses it) must be detached first. Detaching and deleting can share a batch. Delete actions this way, not with Rule Machine's own delete button through operation:"form": that button also removes the isCondTrig and condTrig fields, the condition, of the trigger with the action's number, and only this change puts them back.
 - order: {ids:[native action IDs]}; a complete exact permutation is required.
 - A Button Rule takes conditions and actions like any rule. Its trigger 1 is its own button, which an update refuses to edit or delete, and it has no Required Expression (use an IF action). Its first condition is also number 1.
@@ -27046,7 +27054,7 @@ private Map _nfButtonMarks() {
     String drawn = buttonLink('@name@', '@text@', '@class@', '@state@', '@title@', '@size@')
     String asked = buttonLinkWithConfirm('@name@', '@text@', '@ask@')
     int name = drawn.indexOf('@name@'), text = drawn.indexOf('@text@')
-    Closure click = { String html -> int call = html.indexOf('(this)'); html.substring(html.lastIndexOf("'", call) + 1, call + 6) }
+    Closure click = { String html -> int call = html.indexOf('(this)'); html.substring(html.lastIndexOf(' ', call) + 1, call + 6) }
     [named: drawn.substring(name + 6, drawn.indexOf('>', name) + 1), end: drawn.substring(drawn.lastIndexOf('<'), drawn.lastIndexOf('@name@')),
      tagEnd: drawn.substring(text - 2, text), click: click(drawn), askClick: click(asked),
      state: _nfMarkBefore(drawn, '@state@'), title: _nfMarkBefore(drawn, '@title@'), ask: _nfMarkBefore(asked, '@ask@'),
@@ -27055,6 +27063,10 @@ private Map _nfButtonMarks() {
 private String _nfMarkBefore(String drawn, String placeholder) {
     String before = drawn.substring(0, drawn.indexOf(placeholder))
     before.substring(before.lastIndexOf(' ') + 1)
+}
+private int _nfMarkAt(String html, String mark) {
+    int at = html.indexOf(mark)
+    at < 0 ? html.indexOf(mark.replace("'", '"')) : at
 }
 private String _nfMarked(String tag, String mark) {
     int at = tag.lastIndexOf(mark)
@@ -27072,9 +27084,10 @@ private void _nfHtml(String html, Map controls, List unsupported) {
         String drawn = html.substring(at + marks.named.length(), next < 0 ? html.length() : next)
         int end = drawn.indexOf("${marks.end}${name}]".toString())
         if (end >= 0) drawn = drawn.substring(0, end)
-        boolean asks = drawn.contains(marks.askClick)
-        if (name && end >= 0 && (asks || drawn.contains(marks.click))) {
-            int tagEnd = drawn.indexOf(marks.tagEnd, drawn.indexOf(asks ? marks.askClick : marks.click))
+        int asked = _nfMarkAt(drawn, marks.askClick), click = asked < 0 ? _nfMarkAt(drawn, marks.click) : asked
+        boolean asks = asked >= 0
+        if (name && end >= 0 && click >= 0) {
+            int tagEnd = drawn.indexOf(marks.tagEnd, click)
             String tag = tagEnd < 0 ? drawn : drawn.substring(0, tagEnd)
             Map control = [name: _nfEntities(name), kind: 'button', title: _nfMarked(tag, marks.label) ?: _nfMarked(tag, marks.title) ?: _nfText(drawn), stateAttribute: _nfMarked(tag, marks.state), disabled: false, submitOnChange: tag.contains('submitOnChange')]
             if (asks) control.confirmation = _nfMarked(tag, marks.ask) ?: 'Are you sure?'
