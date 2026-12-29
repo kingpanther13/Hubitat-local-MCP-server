@@ -139,14 +139,13 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
 
     // ---- Item 3: hub_get_radio_details includeTopology -------------------
 
-    def "includeTopology adds the Z-Wave mesh route map"() {
+    def "includeTopology adds the Z-Wave mesh route map and no HTML route table"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/zwaveDetails/json') { params -> JsonOutput.toJson([enabled: true]) }
         hubGet.register('/hub/zwave/getChildAndRouteInfoJson') { params ->
             JsonOutput.toJson([nodes: [[id: 0, name: "Hubitat"]], connectors: [[source: "01", target: "06"]]])
         }
-        hubGet.register('/hub/zwaveTopology') { params -> "01: 06 07" }
 
         when:
         def result = script.toolGetZwaveDetails([includeTopology: true])
@@ -154,7 +153,8 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         then:
         result.topology != null
         result.topology.routes.nodes[0].name == "Hubitat"
-        result.topology.zwaveTopologyTable == "01: 06 07"
+        !result.topology.containsKey("zwaveTopologyTable")
+        !hubGet.calls.any { it.path == '/hub/zwaveTopology' }
     }
 
     def "omitting includeTopology leaves topology absent"() {
@@ -275,7 +275,7 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
     }
 
-    def "includeTopology on Zigbee hits the zigbee route endpoint and omits the Z-Wave-only table"() {
+    def "includeTopology on Zigbee hits the zigbee route endpoint"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/zigbeeDetails/json') { params -> JsonOutput.toJson([enabled: true]) }
@@ -289,7 +289,6 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         then:
         result.topology.endpoint.contains("zigbee")
         result.topology.routes != null
-        !result.topology.containsKey("zwaveTopologyTable")
     }
 
     def "hub_set_app_disabled reports a structured error when the POST throws"() {
@@ -372,7 +371,6 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         hubPage([[id: 1, label: "A"]])
         hubGet.register('/hub/zwaveDetails/json') { params -> JsonOutput.toJson([enabled: true]) }
         hubGet.register('/hub/zwave/getChildAndRouteInfoJson') { params -> JsonOutput.toJson([nodes: [], connectors: []]) }
-        hubGet.register('/hub/zwaveTopology') { params -> "table" }
 
         when:
         def devs = script.executeTool("hub_list_devices", [scope: "all"])

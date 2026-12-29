@@ -114,7 +114,7 @@ Read gateways (`hub_read_*`, every sub-tool read-only):
 |---------|-------|--------|
 | `hub_read_apps_code` | 9 | List apps/drivers/libraries/bundles, get source, backups (list/get), app config inspection with linked pages, HPM package state (read-only) |
 | `hub_read_devices` | 5 | List/get devices (with an optional attribute wait), device events, compatible-device catalog search, Hub Mesh read incl. available device/variable links (read-only) |
-| `hub_read_diagnostics` | 6 | Logs page tabs (log history, stats, cloud calls, events, jobs, hub actions) and the MCP log, metrics, memory history, device health, radio details (zwave/zigbee), captured states (read-only) |
+| `hub_read_diagnostics` | 6 | Logs page tabs (log history, stats, cloud calls, events, jobs, hub actions) and the MCP log, metrics, memory history, device health, radio details (Z-Wave/Zigbee/Matter/Thread), captured states (read-only) |
 | `hub_read_files` | 2 | File Manager list + read (read-only) |
 | `hub_read_rooms` | 2 | Room list + one room by id (read-only) |
 | `hub_read_rules` | 5 | Custom-engine rule get/test, native rule list, rule read (health, document, local variables), Visual Rules Builder rule read (read-only; `hub_list_rules` lists Visual Rules too) |
@@ -132,9 +132,9 @@ Manage gateways (`hub_manage_*`, contain at least one write):
 | `hub_manage_code` | 10 | Install/update apps+drivers+libraries, install/delete/export HPM-style bundles (delete optionally with the code it delivered), delete item (app/driver/library) (write) |
 | `hub_manage_devices` | 10 | Device command/swap/replace/create/update (writes, incl. Hub Mesh device link/unlink) + list/get devices (with an optional attribute wait), events, Hub Mesh (reads) |
 | `hub_manage_logs` | 3 | Logs page and MCP log read, delete (MCP log, past logs, one scheduled job or every job of one app or device, app or device runtime statistics), MCP log level |
-| `hub_manage_diagnostics` | 7 | Diagnostics, state capture/delete, radio details (zwave/zigbee), memory history, metrics, GC |
+| `hub_manage_diagnostics` | 7 | Diagnostics, state capture/delete, radio details (Z-Wave/Zigbee/Matter/Thread), memory history, metrics, GC |
 | `hub_manage_files` | 4 | File Manager CRUD |
-| `hub_manage_radio` | 6 | Z-Wave/Zigbee/Matter radio admin — radio details, configure (`hub_set_zwave`/`hub_set_zigbee`), and radio ops incl. Z-Wave network repair (`hub_call_zwave`/`hub_call_zigbee`/`hub_call_matter`); destructive radio ops are in `hub_manage_destructive_ops` |
+| `hub_manage_radio` | 6 | Z-Wave/Zigbee/Matter/Thread radio admin — radio details, configure (`hub_set_zwave`/`hub_set_zigbee`), and radio ops incl. Z-Wave network repair (`hub_call_zwave`/`hub_call_zigbee`; Matter and Thread both in `hub_call_matter`); destructive radio ops are in `hub_manage_destructive_ops` |
 | `hub_manage_native_rules_and_apps` | 11 | Rule Machine read/create/update/forms through `hub_set_rule`; create, field updates, native forms and child-app groups for every other classic app, app type changes for user apps, and config for Climate Scheduler and Room Occupancy Lighting through `hub_set_native_app`; runtime control, disable/delete/clone/export/import and rule health. |
 | `hub_manage_rule_machine` | 8 | Native Rule Machine read/create/update/forms through `hub_set_rule` + rule list/run/stop/pause + private boolean + rule read + native-app deletion (Visual Rules included) + Visual Rules Builder get/set. |
 | `hub_manage_mcp` | 1 | Developer Mode self-administration — update MCP rule app's own settings, including the device-access scope `selectedDevices` (allowlist-gated; requires `enableDeveloperMode`) |
@@ -580,8 +580,8 @@ These are undocumented endpoints on the Hubitat hub at `http://127.0.0.1:8080`:
 | `/hub/advanced/blinkLED` | Fires the hub's identify-LED sequence (blue → red → green) once. Returns the literal text `true`. Single GET, no body, self-resetting. Surfaced via the opt-in `identifyHub` flag on `hub_get_info` and `hub_get_device_health`. |
 | `/hub2/userAppTypes` | Apps Code definitions (JSON array: id, name, namespace). Each entry is a code definition, NOT a running instance -- child-app templates appear here even with zero active instances. Distinct from the `userAppTypes[]` key embedded in `/hub2/appsList` (app types with their `menu` tab). Used by `hub_list_apps` and `hub_list_hpm_packages` (includeDrift=true; orphan-app detection). |
 | `/hub2/userDeviceTypes` | Drivers Code definitions (JSON array: id, name, namespace, capabilities, lastModified, usedBy[]). Despite the name, this is the Drivers Code registry (code definitions, not device instances). Used by `hub_list_drivers` and `hub_list_hpm_packages` (includeDrift=true; orphan-driver detection). Note: hub uses `userDeviceTypes` for the driver registry while apps use `userAppTypes` -- the naming asymmetry is a hub convention, not an error. |
-| `/hub2/zwaveInfo` | Z-Wave radio details (JSON) |
-| `/hub2/zigbeeInfo` | Zigbee radio details (JSON) |
+| `/hub/zwaveDetails/json` | Z-Wave radio details (JSON) |
+| `/hub/zigbeeDetails/json` | Zigbee radio details (JSON) |
 | `/app/ajax/code` with query `id=<id>` | App source code (JSON: id, name, version, source, status; an unknown id answers nulls) |
 | `/driver/ajax/code` with query `id=<id>` | Driver source code (JSON: id, version, source, status; an unknown id answers HTTP 500) |
 | `/hub2/userLibraries` | Installed user libraries (JSON array: id, version, name, namespace, author, description, usedByAppTypes, usedByDeviceTypes, lastModified; `source` is always null) |
