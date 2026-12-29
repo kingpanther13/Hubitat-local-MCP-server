@@ -17092,6 +17092,31 @@ def updated() {}
                 assert back.get("success") is True, f"restoring the selected set did not succeed: {back}"
         assert _authorized_ids() == original, "device-access scope was not restored after the empty-scope check"
 
+        # A deleted device stays in the stored input, where the Troubleshooting Center lists it as a
+        # missing selection; the next scope write drops it. The created device joins the selection, and
+        # the rewrite puts back the selected set saved above.
+        def _missing_ids() -> set[str]:
+            tc = self._call_health_probe({"includeTroubleshooting": True}).get("troubleshootingCenter") or {}
+            return {m.split("(device #", 1)[1].split(")", 1)[0]
+                    for f in tc.get("appFindings") or [] if f.get("findingType") == "missingDevices"
+                    for m in (str(x.get("value")) for x in f.get("metrics") or []) if "(device #" in m}
+        type_id = str(next(d for d in self._driver_catalog("all", "virtual switch")
+                           if d.get("name") == "Virtual Switch" and d.get("bucket") != "user").get("id"))
+        made = self.client.call_tool("hub_manage_devices", {
+            "tool": "hub_create_device", "args": {"deviceTypeId": type_id, "label": f"{PREFIX}ScopeMissing", "confirm": True}})
+        doomed = str(made.get("deviceId") or "")
+        assert made.get("success") is True and doomed, f"creating the device to delete failed: {made}"
+        gone = self.client.call_tool("hub_manage_destructive_ops", {
+            "tool": "hub_delete_device", "args": {"deviceId": doomed, "confirm": True, "acknowledgeAppsUsing": True}})
+        assert gone.get("success") is True, f"deleting the created device failed: {gone}"
+        assert doomed in _missing_ids(), f"the hub did not keep deleted device {doomed} as a missing selection"
+        rewrite = _scope("replace", selected, allow_empty=not selected)
+        assert rewrite.get("success") is True, f"rewriting the scope did not succeed: {rewrite}"
+        assert doomed in ((rewrite.get("selectedDevices") or {}).get("removedMissing") or []), \
+            f"the rewrite did not list deleted device {doomed} in removedMissing: {rewrite}"
+        assert doomed not in _missing_ids(), f"a scope write left deleted device {doomed} in the stored input"
+        assert _authorized_ids() == original, "device-access scope changed after the missing-device rewrite"
+
     @test("developer_mode")
     def test_bypass_device_allowlist_reaches_unlisted_device(self) -> None:
         """Deny native access before writes, then exercise bypass on a provisioned owned fixture. The

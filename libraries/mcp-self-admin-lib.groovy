@@ -93,6 +93,9 @@ def toolUpdateMcpSettings(args) {
         // the SAME type with a List value. Ids are the String form the hub accepts. Done here (in the
         // apply phase) rather than inside the validate helper so no write happens until every
         // validation passed. The "applied" audit for this is deferred to AFTER the scalar loop below.
+        // The hub keeps a deleted device in the stored input (Troubleshooting Center lists it as a
+        // missing selection) and updateSetting leaves it there; clearing the input first drops it.
+        app.removeSetting("selectedDevices")
         app.updateSetting("selectedDevices", [type: "capability.*", value: deviceScopeResult.resultIds])
     }
 
@@ -150,8 +153,10 @@ def toolUpdateMcpSettings(args) {
             authorizedDeviceIds: deviceScopeResult.authorizedDeviceIds,
             authorizedCount: deviceScopeResult.authorizedCount,
             added: deviceScopeResult.added,
-            removed: deviceScopeResult.removed
+            removed: deviceScopeResult.removed,
+            removedMissing: deviceScopeResult.removedMissing
         ]
+        if (deviceScopeResult.missingWarning) result.selectedDevices.warning = deviceScopeResult.missingWarning
         result.message = result.message + " " + deviceScopeResult.message
     }
     return result
@@ -341,6 +346,16 @@ private Map _validateMcpDeviceScope(scopeValue) {
 
     def added = (resultSet - currentSet) as List
     def removed = (currentSet - resultSet) as List
+    // Deleted devices the hub still keeps in the input; settings.selectedDevices hides them and the write drops them.
+    def removedMissing = []
+    String missingWarning = null
+    try {
+        def page = new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/configure/json/${app.id}") ?: "{}")
+        removedMissing = (page?.missingDeviceSelections ?: []).findAll { it?.inputName == "selectedDevices" && it?.deviceId != null }
+            .collect { it.deviceId.toString() }.unique()
+    } catch (Exception e) {
+        missingWarning = "The app page could not be read to list the deleted devices this write drops from the setting (${e.message}). They are dropped all the same.".toString()
+    }
 
     // Proper singular/plural for the human-readable message (1 device vs 2 devices).
     def dw = { n -> n == 1 ? "device" : "devices" }
@@ -352,7 +367,9 @@ private Map _validateMcpDeviceScope(scopeValue) {
         authorizedCount: resultIds.size(),
         added: added,
         removed: removed,
-        message: "MCP device-access scope updated (mode=${mode}): ${resultIds.size()} ${dw(resultIds.size())} authorized, ${added.size()} ${dw(added.size())} added, ${removed.size()} ${dw(removed.size())} removed. Device visibility changed -- MCP clients may need to reconnect to refresh which devices are exposed."
+        removedMissing: removedMissing,
+        missingWarning: missingWarning,
+        message: "MCP device-access scope updated (mode=${mode}): ${resultIds.size()} ${dw(resultIds.size())} authorized, ${added.size()} ${dw(added.size())} added, ${removed.size()} ${dw(removed.size())} removed${removedMissing ? ", ${removedMissing.size()} deleted ${dw(removedMissing.size())} cleared from the setting" : ""}. Device visibility changed -- MCP clients may need to reconnect to refresh which devices are exposed."
     ]
 }
 

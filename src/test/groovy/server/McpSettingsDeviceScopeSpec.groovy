@@ -43,10 +43,13 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         // Validation assertions isolate settings writes from the one-time installation migration.
         atomicStateMap.protectedAppsPolicy = [ids: [sharedAppStub.id.toString()]]
         settingsMap.protectedAppIds = [sharedAppStub.id.toString()]
+        // The app page the scope write reads for deleted devices the hub keeps in the setting.
+        hubGet.register('/installedapp/configure/json/1') { JsonOutput.toJson([missingDeviceSelections: null]) }
     }
 
     def cleanup() {
         sharedAppStub.settingsStore.clear()
+        sharedAppStub.settingWrites.clear()
     }
 
     private TestDevice dev(id) {
@@ -249,6 +252,61 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         result.selectedDevices.authorizedDeviceIds == []
         result.selectedDevices.removed == []
         sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: []]
+    }
+
+    def "a scope write clears the input first, so the deleted devices the hub keeps in it are dropped"() {
+        given: 'updateSetting alone leaves a deleted device in the stored input'
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+
+        when:
+        def result = setScopeStructured([mode: 'add', ids: ['81']])
+
+        then:
+        result.success == true
+        sharedAppStub.settingWrites == [['removeSetting', 'selectedDevices'], ['updateSetting', 'selectedDevices']]
+        sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['80', '81']]
+    }
+
+    def "the deleted devices the hub keeps in the setting are listed in removedMissing"() {
+        given: 'the app page lists two missing selections on this input and one on another'
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+        hubGet.register('/installedapp/configure/json/1') {
+            JsonOutput.toJson([missingDeviceSelections: [
+                [deviceId: '354', inputName: 'selectedDevices', displayName: 'Gone A'],
+                [deviceId: '355', inputName: 'selectedDevices', displayName: 'Gone B'],
+                [deviceId: '356', inputName: 'otherInput', displayName: 'Elsewhere']]])
+        }
+
+        when:
+        def result = setScopeStructured([mode: 'add', ids: ['81']])
+
+        then:
+        result.success == true
+        result.selectedDevices.removedMissing == ['354', '355']
+        result.selectedDevices.removed == []
+        !result.selectedDevices.containsKey('warning')
+        result.message.contains('2 deleted devices cleared from the setting')
+    }
+
+    def "an unreadable app page still writes the scope and says the deleted devices were not listed"() {
+        given:
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+        hubGet.register('/installedapp/configure/json/1') { throw new RuntimeException('HTTP 500') }
+
+        when:
+        def result = setScopeStructured([mode: 'add', ids: ['81']])
+
+        then:
+        result.success == true
+        result.selectedDevices.removedMissing == []
+        result.selectedDevices.warning.contains('could not be read to list the deleted devices')
+        sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['80', '81']]
     }
 
     def "allowEmpty:true bypasses the lockout guard and writes an empty set"() {
