@@ -91,6 +91,8 @@ abstract class HarnessSpec extends Specification {
     protected static final java.util.concurrent.atomic.AtomicReference PAUSE_EXECUTION_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
     // Optional sendLocationEvent seam, for the same reason: a spec assigns a closure taking the event Map.
     protected static final java.util.concurrent.atomic.AtomicReference SEND_LOCATION_EVENT_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
+    // Optional getLocationEventsSince seam: a closure taking the argument list and returning events, newest first.
+    protected static final java.util.concurrent.atomic.AtomicReference LOCATION_EVENTS_SINCE_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
     // One holder per scheduling API: the closure sees only the argument list, so a
     // single shared holder would let a runIn override swallow runInMillis schedules
     // (and vice versa) and a delay-unit regression would pass unnoticed.
@@ -188,6 +190,10 @@ abstract class HarnessSpec extends Specification {
         mock.pauseExecution(_) >> { args ->
             def ov = PAUSE_EXECUTION_OVERRIDE.get()
             if (ov != null) ov.call(args[0] as Long)
+        }
+        mock.getLocationEventsSince(*_) >> { args ->
+            def ov = LOCATION_EVENTS_SINCE_OVERRIDE.get()
+            return ov != null ? ov.call(args as List) : []
         }
         mock.sendLocationEvent(_) >> { args ->
             def ov = SEND_LOCATION_EVENT_OVERRIDE.get()
@@ -349,6 +355,7 @@ abstract class HarnessSpec extends Specification {
         NOW_OVERRIDE.set(null)
         PAUSE_EXECUTION_OVERRIDE.set(null)
         SEND_LOCATION_EVENT_OVERRIDE.set(null)
+        LOCATION_EVENTS_SINCE_OVERRIDE.set(null)
         RUN_IN_OVERRIDE.set(null)
         RUN_IN_MILLIS_OVERRIDE.set(null)
         // Drop per-test metaClass writes from previous features before
@@ -428,6 +435,7 @@ abstract class HarnessSpec extends Specification {
         NOW_OVERRIDE.set(null)
         PAUSE_EXECUTION_OVERRIDE.set(null)
         SEND_LOCATION_EVENT_OVERRIDE.set(null)
+        LOCATION_EVENTS_SINCE_OVERRIDE.set(null)
         RUN_IN_OVERRIDE.set(null)
         RUN_IN_MILLIS_OVERRIDE.set(null)
     }

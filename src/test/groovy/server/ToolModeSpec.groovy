@@ -14,9 +14,9 @@ import spock.lang.Shared
  *   toolSetHsm          -> hub_set_hsm
  *
  * location.modes / location.mode / location.hsmStatus are served by a shared TestLocation; the
- * /modes/*, /location/mode/update, /logs/eventsJson, /hub2/appsList and /installedapp/statusJson HTTP surface is
+ * /modes/*, /location/mode/update, /hub2/appsList and /installedapp/statusJson HTTP surface is
  * stubbed via hubGet.register (GETs) and script.metaClass.hubInternalPostJson (POSTs), the HSM link via
- * script.metaClass.hubInternalGetRaw; sendLocationEvent via SEND_LOCATION_EVENT_OVERRIDE.
+ * script.metaClass.hubInternalGetRaw; sendLocationEvent via SEND_LOCATION_EVENT_OVERRIDE and getLocationEventsSince via LOCATION_EVENTS_SINCE_OVERRIDE.
  */
 class ToolModeSpec extends ToolSpecBase {
 
@@ -108,6 +108,16 @@ class ToolModeSpec extends ToolSpecBase {
         !result.error.contains('<')
         result.error.contains('500')
         result.note.contains('hub_set_mode_manager(conditions)')
+    }
+
+    // The hub's content type decides, not the text: only an HTML page is left out of the error.
+    def "hub_list_modes shows a plain hub error that starts with <"() {
+        given:
+        hubGet.register('/modes/json') { params -> throw new HubHttpException(500, 'Server Error', '<mode 3> is not valid') }
+        hubGet.register('/modes/easyModeManager/json') { params -> '{}' }
+
+        expect:
+        script.toolGetModes().error.contains('<mode 3> is not valid')
     }
 
     def "hub_list_modes returns currentModeId, legacyAppId and per-mode conditions from the hub's payload"() {
@@ -1458,6 +1468,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         sharedLocation.hsmStatus = 'disarmed'
+        stubHsmState([rulesArmed: true, childAlerting: true, alertingRules: ['Patio']])
         recordAlertQuery([[name: 'hsmAlert', value: 'rule', descriptionText: 'x', date: ALERT_DATE]])
 
         when:
@@ -1466,6 +1477,8 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         inner.status == 'disarmed'
         inner.lastAlert.value == 'rule'
+        inner.rulesArmed == true
+        inner.activeAlert == [type: 'Rule', rules: ['Patio']]
 
         where:
         useGateways << [true, false]
@@ -1507,6 +1520,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         sharedLocation.hsmStatus = before
+        stubHsmState([rulesArmed: cmd == 'disarm', allDisarmed: cmd == 'disarmAll'])
         def events = recordHsmEvents { after }
 
         when:
@@ -1514,6 +1528,7 @@ class ToolModeSpec extends ToolSpecBase {
 
         then:
         events == [[name: 'hsmSetArm', value: cmd]]
+        !result.containsKey('outcomeUnknown')
         result.subMap(['success', 'armCommand', 'previousStatus', 'status']) == [success: true, armCommand: cmd, previousStatus: before, status: after]
         (result.note?.contains('not armed yet') ?: false) == after.startsWith('arming')
 
@@ -1629,6 +1644,7 @@ class ToolModeSpec extends ToolSpecBase {
         'armRules'     | 'disarmed'    | [rulesArmed: false]                       | [rulesArmed: true]                      | null          | null    | null                 | 'none was armed'
         'armAll'       | 'allDisarmed' | [rulesArmed: false, allDisarmed: true]    | [rulesArmed: true, allDisarmed: false]  | null          | true    | 'smoke and water'    | 'smoke and water stay off'
         'armAll'       | 'disarmed'    | [rulesArmed: false]                       | [rulesArmed: true]                      | null          | null    | null                 | 'none was armed'
+        'armAll'       | 'allDisarmed' | [rulesArmed: false, hasSmokeWater: false] | [rulesArmed: true]                      | null          | null    | null                 | 'no smoke or water sensors'
         'disarmRules'  | 'armedAway'   | [rulesArmed: true]                        | [rulesArmed: false]                     | null          | null    | null                 | 'rules were armed'
         'cancelAlerts' | 'armedAway'   | [alerting: true]                          | [alerting: false]                       | null          | null    | null                 | 'an alert'
         'cancelAlerts' | 'armedAway'   | [delayedAlerts: true]                     | [delayedAlerts: false]                  | null          | null    | null                 | 'an alert delay'
@@ -1655,10 +1671,12 @@ class ToolModeSpec extends ToolSpecBase {
         cmd            | status        | before                                  | error                      | alert
         'disarm'       | 'disarmed'    | [alerting: true, which: 'Water']        | 'an alert is still active' | 'Water'
         'cancelAlerts' | 'disarmed'    | [alerting: true, which: 'Water']        | 'an alert is still active' | 'Water'
-        'armRules'     | 'disarmed'    | [rulesArmed: false]                     | 'its rules read disarmed'  | null
-        'armAll'       | 'allDisarmed' | [rulesArmed: false]                     | 'its rules read disarmed'  | null
-        'disarmRules'  | 'disarmed'    | [rulesArmed: true]                      | 'its rules read armed'     | null
-        'disarmAll'    | 'allDisarmed' | [rulesArmed: true, allDisarmed: false]  | 'its rules read armed'     | null
+        'armRules'     | 'disarmed'    | [rulesArmed: false]                     | 'rulesArmed is false'      | null
+        'armAll'       | 'allDisarmed' | [rulesArmed: false]                     | 'rulesArmed is false'      | null
+        'disarmRules'  | 'disarmed'    | [rulesArmed: true]                      | 'rulesArmed is true'       | null
+        'disarmRules'  | 'disarmed'    | [rulesArmed: true, alerting: true, which: 'Water'] | 'rulesArmed is true' | 'Water'
+        'disarmAll'    | 'allDisarmed' | [rulesArmed: false, allDisarmed: false] | 'allDisarmed is false'     | null
+        'disarmAll'    | 'allDisarmed' | [rulesArmed: true, allDisarmed: true]   | 'rulesArmed is true'       | null
         'disarm'       | 'allDisarmed' | [:]                                     | "not disarmed"             | null
     }
 
@@ -1679,6 +1697,74 @@ class ToolModeSpec extends ToolSpecBase {
 
         where:
         cmd << ['armRules', 'armAll']
+    }
+
+    def "hub_set_hsm #cmd says so when HSM's state could be read only after sending"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        stubHsmApp()
+        def events = recordHsmEvents { null }
+        hubGet.register('/installedapp/statusJson/27') { params -> if (!events) throw new HubHttpException(500, 'Error', '{"message":"the state is busy"}'); hsmState([rulesArmed: true]) }
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        result.success == true
+        result.outcomeUnknown == unknown
+        result.note.contains('before could not be read (the state is busy)')
+
+        where:
+        cmd        | unknown
+        'armRules' | true
+        'disarm'   | null
+    }
+
+    def "hub_set_hsm #cmd reaches its status but is not confirmed when HSM's state cannot be read"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'armedAway'
+        stubHsmApp()
+        hubGet.register('/installedapp/statusJson/27') { params -> throw new HubHttpException(500, 'Error', '{"message":"the state is busy"}') }
+        recordHsmEvents { status }
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        result.success == true
+        result.status == status
+        result.outcomeUnknown == true
+        result.note.contains("HSM reports '${status}'")
+
+        where:
+        cmd         | status
+        'disarm'    | 'disarmed'
+        'disarmAll' | 'allDisarmed'
+    }
+
+    // An alert that is not a new refusal does not explain why the arm command did not land.
+    def "hub_set_hsm does not blame #label for an arm command that did not land"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        Map alert = [alerting: true, which: which, alertDevice: 'Sink', alertValue: 'wet']
+        recordHsmEventsWithState(alert, alert)
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'armAway'])
+
+        then:
+        result.success == false
+        result.outcomeUnknown == true
+        result.error.startsWith("HSM reports 'disarmed' after armAway")
+        result.activeAlert.type == which
+
+        where:
+        label                   | which
+        'a water alert'         | 'Water'
+        'an earlier refusal'    | 'Arming'
     }
 
     def "hub_set_hsm #cmd is not confirmed when neither the status nor HSM's state can show it"() {
@@ -1870,7 +1956,7 @@ class ToolModeSpec extends ToolSpecBase {
         events == [[name: 'hsmSetArm', value: 'armHome']]
         result.success == false
         result.outcomeUnknown == true
-        result.note.contains("could not be read (${why})")
+        result.note.contains("could not be checked (${why})")
 
         where:
         label                      | location                                               | state               | why

@@ -1322,7 +1322,7 @@ private Map _hsmState(String hsmId) {
             if (all.alerting != true) alert.pending = true
         }
         if (all.childAlerting) alert = (alert ?: [type: "Rule"]) + [rules: all.alertingRules]
-        return [sensors: all, rulesArmed: all.rulesArmed, allDisarmed: all.allDisarmed, activeAlert: alert]
+        return [raw: all, rulesArmed: all.rulesArmed, allDisarmed: all.allDisarmed, activeAlert: alert]
     }.call(null)
 }
 
@@ -1487,7 +1487,7 @@ def toolSetHsm(args) {
             // HSM ignores an arm command for a mode with no sensors chosen. Its state describes each mode's sensors in
             // hasAway, hasHome and hasNight: an empty text is a mode that is not set up.
             String mode = cmd.substring(3)
-            def sensors = before?.sensors?.get("has" + mode)
+            def sensors = before?.raw?.get("has" + mode)
             if (before && sensors == null) unread = "its state has no has${mode} value"
             else if (before && !sensors.toString().trim()) {
                 return [success: false, armCommand: cmd, previousStatus: previous, status: previous,
@@ -1506,7 +1506,7 @@ def toolSetHsm(args) {
             status = location.hsmStatus
             if (armsIntrusion) return targets.contains(status)
             after = readState()
-            if (after == null) return (targets == null || already) ? null : targets.contains(status)
+            if (after == null) return (targets == null || targets.contains(status)) ? null : false
             if (cmd == "disarm") return targets.contains(status) && !after.activeAlert
             if (cmd == "disarmAll") return targets.contains(status) && after.allDisarmed == true && after.rulesArmed == false
             if (cmd == "disarmRules") return after.rulesArmed == false
@@ -1515,7 +1515,8 @@ def toolSetHsm(args) {
         }
         // HSM applies the command asynchronously: the armed status shows within about 2 s, its state within about 3 s.
         def ok = landed()
-        for (int i = 0; ok == false && i < (armsIntrusion ? 8 : 16); i++) {
+        long giveUp = now() + 20000  // a state read can take 10 s to time out
+        for (int i = 0; ok == false && i < (armsIntrusion ? 8 : 16) && now() < giveUp; i++) {
             pauseExecution(250)
             ok = landed()
         }
@@ -1524,29 +1525,33 @@ def toolSetHsm(args) {
         def notes = []
         if (ok == false) {
             // With Arming Alerts set up, HSM answers an arm command it refuses with an alert that names the open sensor.
-            def refusal = armsIntrusion ? readState()?.activeAlert : null
-            if (refusal?.type == "Arming") {
-                result.activeAlert = refusal
+            if (armsIntrusion) after = readState()
+            def refusal = armsIntrusion ? after?.activeAlert : null
+            if (refusal) result.activeAlert = refusal
+            // The same alert from before the command may be the reason for an earlier refusal.
+            if (refusal?.type == "Arming" && refusal != before?.activeAlert) {
                 result.error = "HSM refused ${cmd}: ${refusal.device} is ${refusal.value}.".toString()
-                notes << "Close it, or have HSM bypass it, and send ${cmd} again. The refusal is an active HSM alert, which cancelAlerts ends. See hub_get_tool_guide(section='hub_admin_write_modes')."
+                notes << "Clear that sensor and send ${cmd} again. The refusal is an active HSM alert, which cancelAlerts ends. See hub_get_tool_guide(section='hub_admin_write_modes')."
             } else {
                 result.outcomeUnknown = true
                 result.error = (targets != null && !targets.contains(status) ? "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}." :
-                    "HSM's state does not show that ${cmd} took effect: ${after?.activeAlert ? "an alert is still active" : "its rules read ${after?.rulesArmed ? "armed" : "disarmed"}"}.").toString()
-                notes << "HSM may have refused the command or still be working on it. ${unchecked ? "HSM's own state could not be read (${unchecked}) before sending. " : ""}Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."
+                    "HSM's state does not show that ${cmd} took effect: ${cmd == "disarm" || cmd == "cancelAlerts" ? "an alert is still active" : "rulesArmed is ${after?.rulesArmed}${cmd == "disarmAll" ? " and allDisarmed is ${after?.allDisarmed}" : ""}"}.").toString()
+                notes << "HSM may have refused the command or still be working on it. ${(unread ?: unchecked) ? "HSM's own state could not be checked (${unread ?: unchecked}). " : ""}Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."
             }
         } else if (ok == null) {
             result.outcomeUnknown = true
-            notes << "${cmd} was sent. HSM's own state could not be read (${unread}), so it is not confirmed; check hub_get_hsm_status."
+            notes << "${cmd} was sent and HSM reports '${status}', but HSM's own state could not be read (${unread}), so its alerts and rules are not confirmed; check hub_get_hsm_status."
         } else {
             if (status.toString().startsWith("arming")) notes << exitDelay
             if (!armsIntrusion && cmd.startsWith("arm") && before?.rulesArmed != false) {
                 result.outcomeUnknown = true
-                notes << "${cmd} was sent. HSM shows only that at least one rule is armed, which was so before, so it is not confirmed for every rule; check the HSM app in the hub UI."
+                notes << "${cmd} was sent. HSM shows only that at least one rule is armed, ${before ? "which was so before" : "and what it was before could not be read (${unchecked})"}, so it is not confirmed for every rule; check the HSM app in the hub UI."
             }
-            if (cmd == "disarm" && before?.rulesArmed == false) notes << "No HSM rule was armed, so disarm also armed every HSM rule there is. Send disarmRules to disarm them again."
         }
-        if (cmd == "armAll" && ok != false && status == "allDisarmed") {
+        if (cmd == "disarm" && ok != false && before?.rulesArmed != true) {
+            notes << "${before ? "No HSM rule was armed, so" : "Whether an HSM rule was armed before could not be read (${unchecked}). If none was,"} disarm also arms the HSM rules, if there are any. Send disarmRules to disarm them again."
+        }
+        if (cmd == "armAll" && ok != false && status == "allDisarmed" && before?.raw?.hasSmokeWater != false) {
             result.partial = true
             notes << "HSM keeps smoke and water monitoring off after disarmAll until disarm is sent."
         }
@@ -1870,7 +1875,7 @@ When both are passed and the manager selection fails, the conditions are not app
 
 ### hub_get_hsm_status
 
-Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`) `rulesArmed`, `activeAlert` and `lastAlert`. `rulesArmed` is true when at least one HSM rule is armed. `activeAlert` is the alert going on now, or null: `type` (`Intrusion`, `Water`, `Arming` for an arm command HSM refused, or `Rule`), the `device` and its `value`, and for HSM rules their names in `rules` (rules that alert at the same moment may not all be listed). `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `stateError` in place of the two means HSM's own state could not be read. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` can be `intrusion`, `intrusion-delay` (an alert delay started), `arming` (HSM refused to arm because a sensor was open), `water`, `rule` or `cancel` (the alert was cancelled). Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
+Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`), `rulesArmed`, `activeAlert` and `lastAlert`. `rulesArmed` is true when at least one HSM rule is armed. `activeAlert` is the alert going on now, or null: `type` (`Intrusion`, `Water`, `Arming` for an arm command HSM refused, or `Rule`), the `device` and its `value`, and for HSM rules their names in `rules` (rules that alert at the same moment may not all be listed). `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `stateError` in place of the two means HSM's own state could not be read. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` can be `intrusion`, `intrusion-delay` (an alert delay started), `arming` (HSM refused to arm because a sensor was open), `water`, `rule` or `cancel` (the alert was cancelled). Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
 
 ### hub_set_hsm
 
@@ -1919,7 +1924,7 @@ def _getAllToolDefinitions_partSystem() {
                     action: [type: "string", enum: ["create", "rename", "delete", "activate"], description: "Which mode operation to perform."],
                     name: [type: "string", description: "The mode's new name[[FLAT_TRIM]] (create, rename)[[/FLAT_TRIM]]."],
                     mode: [type: "string", description: "Target: id or name[[FLAT_TRIM]] (from hub_list_modes), for rename/delete/activate[[/FLAT_TRIM]]."],
-                    icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon. A rename without it keeps the icon."],
+                    icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon. A rename without it keeps the icon; \"\" clears it."],
                     confirm: [type: "boolean", description: "true + a backup <24h, for delete[[FLAT_TRIM]] (hub_create_backup): it breaks every app and rule that uses the mode[[/FLAT_TRIM]]."],
                     args: [type: "object"]
                 ],
