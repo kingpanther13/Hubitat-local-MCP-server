@@ -501,7 +501,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
 
         then:
         result.platformUpdate.installStatus == 'unavailable'
-        !result.platformUpdate.containsKey('updateCheck')
+        result.platformUpdate.updateCheck == 'unavailable'
         !hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' }
     }
 

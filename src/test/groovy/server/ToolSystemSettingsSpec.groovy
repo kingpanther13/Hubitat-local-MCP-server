@@ -1410,7 +1410,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "accessLimit unrestricted sends empty entries, and the hub's JSON reply is read #as"() {
+    def "accessLimit unrestricted sends empty entries, and the hub's JSON reply is read #form"() {
         given:
         enableWrite()
         stubAccessForm { body -> [status: 200, data: reply] }
@@ -1424,7 +1424,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         !result.note.contains('access list')
 
         where:
-        as                                 | reply
+        form                               | reply
         'as text'                          | '{"success":true}'
         'already parsed by the HTTP layer' | [success: true]
     }
