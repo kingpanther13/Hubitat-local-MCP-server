@@ -2377,6 +2377,7 @@ class TestRunner:
                                  message=f"re-run after {retry_reason} blocked: deferred variables not cleared: {exc}"[:200],
                                  duration=time.monotonic() - t0)
                     return
+            made = len(self.created_dashboard_ids) if method_name in self.RETRY_ONCE_TESTS else 0
             try:
                 method()
                 elapsed = time.monotonic() - t0
@@ -2429,7 +2430,9 @@ class TestRunner:
                     self._settle_before_504_retry(name)
                     self._capture_504_context(name, exc, failed_at)
                     continue
-                if attempt == 1 and method_name in self.RETRY_ONCE_TESTS and isinstance(exc, AssertionError):
+                # Only once its dashboard is known to exist: a create with an unknown outcome is not sent again.
+                if (attempt == 1 and method_name in self.RETRY_ONCE_TESTS and isinstance(exc, AssertionError)
+                        and len(self.created_dashboard_ids) > made):
                     retry_reason = "a failed check"
                     print(f"    [RETRY] {name} failed a check -- re-running the test once: {exc}")
                     continue

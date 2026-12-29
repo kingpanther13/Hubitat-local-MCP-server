@@ -196,7 +196,8 @@ def tunnel_binary(box):
 
 
 def github(method, path, body=None):
-    api = urllib.request.Request(f'https://api.github.com/repos/{os.environ["GITHUB_REPOSITORY"]}/{path}', method=method,
+    where = path if path == 'graphql' else f'repos/{os.environ["GITHUB_REPOSITORY"]}/{path}'.rstrip('/')
+    api = urllib.request.Request('https://api.github.com/' + where, method=method,
                                  data=json.dumps(body).encode() if body else None,
                                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'})
     with urllib.request.urlopen(api, timeout=30) as response:
@@ -224,25 +225,30 @@ def found(path):
             raise
 
 
+EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'  # git's own id for a tree with no files
+SWAP = 'mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }'
+
+
 def claim(number):
     """Take a tunnel by creating its ref, which only one job can do. The ref names this run, so one that a killed job
-    left behind is free again once that run is over."""
+    left behind is free again once that run is over. GitHub then swaps it only if it is still the one read here."""
     ref, owner = f'{TAKEN}{number}', f'{os.environ["GITHUB_RUN_ID"]}/{os.environ["GITHUB_RUN_ATTEMPT"]}'
-    tag = github('POST', 'git/tags', {'tag': f'tunnel-{number}', 'message': owner, 'object': os.environ['GITHUB_SHA'], 'type': 'commit'})
-    for _ in range(2):
-        try:
-            github('POST', 'git/refs', {'ref': ref, 'sha': tag['sha']})
-            return True
-        except urllib.error.HTTPError as error:
-            if error.code != 422:
-                raise
-        taken = found(ref.replace('refs/', 'git/ref/', 1))
-        if taken:
-            run, _, attempt = github('GET', 'git/tags/' + taken['object']['sha'])['message'].strip().partition('/')
-            if (found(f'actions/runs/{run}/attempts/{attempt}') or {'status': 'completed'})['status'] != 'completed':
-                return False
-            github('DELETE', f'git/{ref}')
-    return False
+    mine = github('POST', 'git/commits', {'message': owner, 'tree': EMPTY_TREE, 'parents': []})['sha']
+    try:
+        github('POST', 'git/refs', {'ref': ref, 'sha': mine})
+        return True
+    except urllib.error.HTTPError as error:
+        if error.code != 422:
+            raise
+    taken = found(ref.replace('refs/', 'git/ref/', 1))
+    if not taken:
+        return False
+    left = taken['object']['sha']
+    run, _, attempt = github('GET', 'git/commits/' + left)['message'].strip().partition('/')
+    if (found(f'actions/runs/{run}/attempts/{attempt}') or {'status': 'completed'})['status'] != 'completed':
+        return False
+    swap = {'repositoryId': github('GET', '')['node_id'], 'refUpdates': [{'name': ref, 'beforeOid': left, 'afterOid': mine, 'force': True}]}
+    return not github('POST', 'graphql', {'query': SWAP, 'variables': {'input': swap}}).get('errors')
 
 
 def release(box):

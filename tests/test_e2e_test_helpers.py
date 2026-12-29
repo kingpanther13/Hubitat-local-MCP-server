@@ -3963,19 +3963,22 @@ def test_run_one_sets_pre_edit_backups_per_test_for_any_caller(monkeypatch):
     assert writes[-2:] == [True, False]
 
 
-@pytest.mark.parametrize("name, error, failures, attempts, status", [
-    ("test_listed", AssertionError, 1, 2, "pass"),
-    ("test_listed", AssertionError, 2, 2, "fail"),     # a second failure stands
-    ("test_listed", ValueError, 1, 1, "fail"),         # a crash is not a failed check
-    ("test_not_listed", AssertionError, 1, 1, "fail"),
+@pytest.mark.parametrize("name, error, created, failures, attempts, status", [
+    ("test_listed", AssertionError, True, 1, 2, "pass"),
+    ("test_listed", AssertionError, True, 2, 2, "fail"),     # a second failure stands
+    ("test_listed", AssertionError, False, 1, 1, "fail"),    # the create itself is never sent twice
+    ("test_listed", ValueError, True, 1, 1, "fail"),         # a crash is not a failed check
+    ("test_not_listed", AssertionError, True, 1, 1, "fail"),
 ])
-def test_only_a_listed_test_gets_one_rerun_after_a_failed_check(monkeypatch, capsys, name, error, failures, attempts, status):
+def test_only_a_listed_test_gets_one_rerun_after_a_failed_check(monkeypatch, capsys, name, error, created, failures, attempts, status):
     runner = et.TestRunner(SimpleNamespace(call_tool=lambda *a: {}, _last_op=None))
     monkeypatch.setattr(et.TestRunner, "RETRY_ONCE_TESTS", frozenset({"test_listed"}))
     ran = []
 
     def body():
         ran.append(1)
+        if created:
+            runner.created_dashboard_ids.append(str(len(ran)))
         if len(ran) <= failures:
             raise error("the save was lost")
 

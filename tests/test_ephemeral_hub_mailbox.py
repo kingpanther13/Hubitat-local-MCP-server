@@ -53,20 +53,28 @@ def test_every_part_of_the_tunnel_secret_is_hidden_from_the_log():
 
 
 class GitHub:
-    """The refs, tags and runs of a repository, as much of them as taking a tunnel needs."""
+    """The refs, commits and runs of a repository, as much of them as taking a tunnel needs."""
     def __init__(self, runs):
-        self.refs, self.tags, self.runs = {}, {}, runs
+        self.refs, self.commits, self.runs = {}, {}, runs
 
     def __call__(self, method, path, body=None):
         def refuse(code):
             raise mailbox.urllib.error.HTTPError(path, code, "", {}, None)
-        if path == "git/tags":
-            self.tags[str(len(self.tags))] = body["message"] + "\n"
-            return {"sha": str(len(self.tags) - 1)}
+        if path == "":
+            return {"node_id": "repo"}
+        if path == "graphql":
+            [update] = body["variables"]["input"]["refUpdates"]
+            if self.refs.get(update["name"]) != update["beforeOid"]:
+                return {"errors": [{"message": "Something went wrong"}]}
+            self.refs[update["name"]] = update["afterOid"]
+            return {"data": {}}
+        if path == "git/commits":
+            self.commits[str(len(self.commits))] = body["message"]
+            return {"sha": str(len(self.commits) - 1)}
         if path == "git/refs":
             return refuse(422) if body["ref"] in self.refs else self.refs.update({body["ref"]: body["sha"]})
-        if path.startswith("git/tags/"):
-            return {"message": self.tags[path.rpartition("/")[2]]}
+        if path.startswith("git/commits/"):
+            return {"message": self.commits[path.rpartition("/")[2]]}
         if path.startswith("actions/"):
             return {"status": self.runs[path]} if path in self.runs else refuse(404)
         name = path.replace("git/ref/", "refs/").replace("git/refs/", "refs/")
@@ -91,6 +99,21 @@ def test_a_tunnel_has_one_job_at_a_time(monkeypatch, tmp_path):
     assert claim("1") and not claim("3")   # so what it left behind is free
     github.runs["actions/runs/1/attempts/1"] = "completed"
     assert claim("3")                      # a killed job's tunnel is free once its run is over
+
+    # Two jobs find the same tunnel left behind: job 5 takes it after job 4 has read who left it.
+    github.runs |= {"actions/runs/3/attempts/1": "completed", "actions/runs/5/attempts/1": "in_progress"}
+    found, won = mailbox.found, []
+
+    def meanwhile(path):
+        answer = found(path)
+        if path == "actions/runs/3/attempts/1" and not won:
+            won.append(None)
+            won[0] = claim("5")
+        return answer
+
+    monkeypatch.setattr(mailbox, "found", meanwhile)
+    assert not claim("4") and won == [True]
+    assert github.commits[github.refs[mailbox.TAKEN + "3"]] == "5/1"
 
 
 def _run(*arguments, box, check=True):
