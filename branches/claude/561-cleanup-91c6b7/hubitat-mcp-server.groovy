@@ -5373,10 +5373,11 @@ private String _bugReportScrubSecrets(String text) {
                 if (rowSpan != null) spans << rowSpan
             } else if (name in ["value", "currentValue"]) {
                 def q = quoted(pos, true)
-                for (def cand : q ? [q] : [loose ? mapSpan(key.start(), pos) : null, matchAt(atom, pos) ? [pos, atom.end()] : null]) {
+                int atomEnd = q ? -1 : runEnd(atom, pos)
+                for (def cand : q ? [q] : [loose ? mapSpan(key.start(), pos) : null, atomEnd < 0 ? null : [pos, atomEnd]]) {
                     row = cand == null ? null : json && matchAt(rowName, cand[1]) ? rowName : loose && matchAt(looseName, cand[1]) ? looseName : null
                     if (row != null && secret(row.group(1))) {
-                        int cut = q ? -1 : src.lastIndexOf(",", row.start(1))
+                        int cut = q || !loose ? -1 : src.lastIndexOf(",", row.start(1))
                         span = cut > cand[1] ? [cand[0], cut] : cand
                         break
                     }
