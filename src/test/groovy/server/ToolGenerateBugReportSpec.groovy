@@ -2799,6 +2799,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '[name:pin, value:1234]) after'                                  | '[name:pin, value:<redacted>]) after'
         // Only the row's own bracket closes it, so a } in a [ ] row (or a ] in a { } row) is part of the value.
         '[name:wifiPassword, value:correct} horse] after'                | '[name:wifiPassword, value:<redacted>] after'
+        '[name:wifiPassword, value:correct[ bracket] horse] after'      | '[name:wifiPassword, value:<redacted>] after'
+        '{name:wifiPassword, value:correct{ bracket} horse} after'      | '{name:wifiPassword, value:<redacted>} after'
+        '[value:correct[ bracket] horse, name:wifiPassword] after'      | '[value:<redacted>, name:wifiPassword] after'
+        // A loose row's value is not quoted, so a quote that closes before the entry ends is part of it.
+        "[name:wifiPassword, value:'correct' horse] after"              | '[name:wifiPassword, value:<redacted>] after'
+        "[value:'correct' horse, name:wifiPassword] after"              | '[value:<redacted>, name:wifiPassword] after'
         '[value:correct} horse, name:wifiPassword] after'                | '[value:<redacted>, name:wifiPassword] after'
         "{'name':'wifiKey','value':ab] cd} after"                        | "{'name':'wifiKey','value':<redacted>} after"
         '[label:Kitchen } sensor, value:correct} horse, name:wifiPassword]' | '[label:Kitchen } sensor, value:<redacted>, name:wifiPassword]'

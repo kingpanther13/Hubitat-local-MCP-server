@@ -1014,8 +1014,13 @@ private String _bugReportScrubSecrets(String text) {
         def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
         def looseName = src =~ /\G${looseGap}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
         String entryEnd = /,(?![ \t]*+'?+[\w.-]++'?+[ \t]*+:)/
-        def mapValue = src =~ /\G(?:[^,\]}\r\n]|[\]}](?![\s,\])}]|\z)|${entryEnd})++/
-        Map mapValues = ["[": src =~ /\G(?:[^,\]\r\n]|\](?![\s,\])}]|\z)|${entryEnd})++/, "{": src =~ /\G(?:[^,}\r\n]|\}(?![\s,\])}]|\z)|${entryEnd})++/]
+        // A bracket pair inside the value (correct[ bracket] horse) is crossed whole, so its closer does not end the row.
+        String inner = /\[[^\[\]{}\r\n]{0,64}+\]|\{[^\[\]{}\r\n]{0,64}+\}/
+        def mapValue = src =~ /\G(?:${inner}|[^,\]}\r\n]|[\]}](?![\s,\])}]|\z)|${entryEnd})++/
+        Map mapValues = ["[": src =~ /\G(?:${inner}|[^,\]\r\n]|\](?![\s,\])}]|\z)|${entryEnd})++/, "{": src =~ /\G(?:${inner}|[^,}\r\n]|\}(?![\s,\])}]|\z)|${entryEnd})++/]
+        // A loose row's value runs to its entry's end, so a quote that closes before it (value:'correct' horse) is part of it.
+        def closesEntry = src =~ /\G\\*+['"][ \t]*+(?:[,\]}]|\z)/
+        def looseQuoted = { int from -> def q = quoted(from, true); q && matchAt(closesEntry, q[1]) ? q : null }
         // The bracket that opens the row holding `at`, crossing lists inside it; null when none is near.
         // A closer of the other kind (Kitchen } sensor in a [ ] row) is text, not a list.
         def opener = { int at ->
@@ -1063,12 +1068,12 @@ private String _bugReportScrubSecrets(String text) {
             boolean loose = !key.group(2).contains('"')
             def row = name != "name" ? null : json && matchAt(rowValue, pos) ? rowValue : loose && matchAt(looseValue, pos) ? looseValue : null
             if (row != null && secret(row.group(1))) {
-                def rowSpan = row.is(rowValue) ? valueSpan(row.group(1), row.end(), ":", true) : quoted(row.end(), true) ?: mapSpan(key.start(), row.end())
+                def rowSpan = row.is(rowValue) ? valueSpan(row.group(1), row.end(), ":", true) : looseQuoted(row.end()) ?: mapSpan(key.start(), row.end())
                 if (rowSpan != null) spans << rowSpan
             } else if (name in ["value", "currentValue"]) {
                 // A loose value may hold a comma, so the shorter reading is tried too, and all up to the row's name is hidden.
                 // A JSON value that is not quoted is a number or a word, which holds none.
-                def q = quoted(pos, true)
+                def q = loose ? looseQuoted(pos) : quoted(pos, true)
                 int atomEnd = q ? -1 : runEnd(atom, pos)
                 for (def cand : q ? [q] : [loose ? mapSpan(key.start(), pos) : null, atomEnd < 0 ? null : [pos, atomEnd]]) {
                     row = cand == null ? null : json && matchAt(rowName, cand[1]) ? rowName : loose && matchAt(looseName, cand[1]) ? looseName : null
