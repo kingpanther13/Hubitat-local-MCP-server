@@ -29,17 +29,12 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     private static final String OPEN_MARKER = '[[FLAT_TRIM]]'
     private static final String CLOSE_MARKER = '[[/FLAT_TRIM]]'
 
-    // Deliberately leaves Developer Mode OFF: the [FLOOR, BUDGET] calibration below
-    // is for the default catalog a normal hub serves. The wider dev-mode-on surface
-    // (adds hub_update_package) gets its own hard-cap + leak guard further down.
-    private void enableEveryToggle() {
-        settingsMap.enableCustomRuleEngine = true
-    }
-
+    // The [FLOOR, BUDGET] calibration is for the default catalog a normal hub serves: Developer Mode
+    // off and the legacy rule engine hidden. The wider dev-mode-on surface (adds hub_update_package)
+    // gets its own hard-cap + leak guard further down.
     def "flat-mode tools/list full-catalog size sits between the floor and budget"() {
-        given: 'every feature toggle on so the flat catalog is at its widest'
+        given:
         settingsMap.useGateways = false
-        enableEveryToggle()
 
         when:
         // tools/list now returns the full catalog in a single response (pagination
@@ -72,7 +67,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     def "flat-mode tools/list catalog does not leak [[FLAT_TRIM]] tokens"() {
         given:
         settingsMap.useGateways = false
-        enableEveryToggle()
 
         when:
         // One build, both assertions: a second getToolDefinitions() call would let the named
@@ -112,7 +106,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         // emit; over the hard cap, flat+dev clients get -32603 and ZERO tools.
         given:
         settingsMap.useGateways = false
-        enableEveryToggle()
         settingsMap.enableDeveloperMode = true
 
         when:
@@ -133,7 +126,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
 
     def "the flat #tool text keeps its warning and drops only detail the guide has"() {
         given:
-        enableEveryToggle()
         settingsMap.enableDeveloperMode = true
         settingsMap.useGateways = false
 
@@ -157,7 +149,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     def "gateway-mode tools/list catalog does not leak [[FLAT_TRIM]] tokens"() {
         given: 'gateway-mode entries are short prose + sub-tool summaries (no markers expected today, but pin this anyway)'
         settingsMap.useGateways = true
-        enableEveryToggle()
 
         when:
         def catalogJson = JsonOutput.toJson(script.getToolDefinitions())
@@ -169,7 +160,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
 
     def "a wholly trimmed parameter description ships no key in flat mode and its text in gateway mode"() {
         given:
-        enableEveryToggle()
         settingsMap.useGateways = false
 
         when:
@@ -187,7 +177,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
 
     def "native document definitions remain lean in both public catalogs"() {
         given:
-        enableEveryToggle()
         settingsMap.useGateways = false
         when:
         def flat = script.getToolDefinitions().find { it.name == 'hub_set_rule' }
@@ -205,8 +194,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     }
 
     def "retired authoring tools have no catalog aliases in flat or gateway mode"() {
-        given:
-        enableEveryToggle()
         expect:
         !script.getAllToolDefinitions().any { it.name in ['hub_get_rule_document', 'hub_create_rule_document', 'hub_update_rule_document', 'hub_call_app_form'] }
         !script.getGatewayConfig().values().any { it.tools.any { name -> name in ['hub_get_rule_document', 'hub_create_rule_document', 'hub_update_rule_document', 'hub_call_app_form'] } }
@@ -308,9 +295,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     }
 
     def "hub_search_tools BM25 corpus contains no marker tokens in any top-level description"() {
-        given:
-        enableEveryToggle()
-
         when:
         def corpus = script.buildToolSearchCorpus()
 
@@ -407,7 +391,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
 
     def "hub_list_devices carries no deferred prose: flat and gateway modes serve the same compact definition"() {
         given:
-        enableEveryToggle()
         settingsMap.useGateways = false
         def flat = script.getToolDefinitions().find { it.name == 'hub_list_devices' }
         def gateway = script.applyDescriptionTransform(script.getAllToolDefinitions(), false).find { it.name == 'hub_list_devices' }
@@ -477,7 +460,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         // accident -- pin it so a future edit that either (a) surfaces a flat pointer or (b) drops the
         // gateway pointer trips CI and gets a deliberate re-decision.
         given:
-        enableEveryToggle()
         settingsMap.enableDeveloperMode = true
 
         when: 'the flat-mode (dropContent=true) description, the gateway-mode render, and the raw authored def'
