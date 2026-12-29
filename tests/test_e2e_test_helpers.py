@@ -3963,6 +3963,30 @@ def test_run_one_sets_pre_edit_backups_per_test_for_any_caller(monkeypatch):
     assert writes[-2:] == [True, False]
 
 
+@pytest.mark.parametrize("name, error, failures, attempts, status", [
+    ("test_listed", AssertionError, 1, 2, "pass"),
+    ("test_listed", AssertionError, 2, 2, "fail"),     # a second failure stands
+    ("test_listed", ValueError, 1, 1, "fail"),         # a crash is not a failed check
+    ("test_not_listed", AssertionError, 1, 1, "fail"),
+])
+def test_only_a_listed_test_gets_one_rerun_after_a_failed_check(monkeypatch, capsys, name, error, failures, attempts, status):
+    runner = et.TestRunner(SimpleNamespace(call_tool=lambda *a: {}, _last_op=None))
+    monkeypatch.setattr(et.TestRunner, "RETRY_ONCE_TESTS", frozenset({"test_listed"}))
+    ran = []
+
+    def body():
+        ran.append(1)
+        if len(ran) <= failures:
+            raise error("the save was lost")
+
+    monkeypatch.setattr(runner, name, body, raising=False)
+    runner._run_one_attempts("dashboards", name, name)
+    assert len(ran) == attempts and [r["status"] for r in runner.results] == [status]
+    assert ("[RETRY]" in capsys.readouterr().out) == (attempts == 2)  # the first failure stays in the log
+    assert runner._soft_passes == (["dashboards/test_listed: passed on retry after a failed check"] if status == "pass" else [])
+    assert all(callable(getattr(et.TestRunner, listed, None)) for listed in ("test_dashboard_legacy_lifecycle",))
+
+
 def test_backup_proving_tests_run_next_to_each_other():
     rows = [("g", name, name) for name in ("a", "p1", "b", "p2", "c")]
     moved = et._backup_tests_together(rows, frozenset({"p1", "p2"}))
