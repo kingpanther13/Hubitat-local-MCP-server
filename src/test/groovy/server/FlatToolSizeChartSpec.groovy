@@ -10,8 +10,8 @@ import support.ToolSpecBase
  *
  * Reuses the exact measurement the size tripwires use (UpdateNativeAppSchemaTrimSpec /
  * HandleMcpRequestDispatchSpec): script.getToolDefinitions() with useGateways=false,
- * then JsonOutput.toJson(tool) UTF-8 byte length. Widest catalog = every feature
- * toggle on (custom rule engine + developer mode) so every flat tool appears.
+ * then JsonOutput.toJson(tool) UTF-8 byte length. Widest catalog = developer
+ * mode on; the legacy rule engine stays hidden, its default.
  *
  * Pure diagnostic: writes build/flat-tool-size-chart.md and prints a summary.
  * The only assertion is that the catalog is non-empty.
@@ -22,9 +22,8 @@ class FlatToolSizeChartSpec extends ToolSpecBase {
     private static String pct(int part, int whole) { whole == 0 ? '0.0%' : String.format('%.1f%%', (part * 100.0d) / whole) }
 
     def "emit flat-mode per-tool size chart (issue #296 step 1)"() {
-        given: 'the widest flat catalog: gateways off, every feature toggle on'
+        given: 'the widest flat catalog: gateways off, developer mode on'
         settingsMap.useGateways = false
-        settingsMap.enableCustomRuleEngine = true
         settingsMap.enableDeveloperMode = true
 
         when: 'widest flat catalog (dev mode ON -> includes hub_update_package)'
@@ -59,7 +58,7 @@ class FlatToolSizeChartSpec extends ToolSpecBase {
         StringBuilder sb = new StringBuilder()
         sb << "# Flat-mode tool size chart (issue #296 step 1)\n\n"
         sb << "Measurement: getToolDefinitions() with useGateways=false; JsonOutput.toJson(tool) UTF-8 bytes.\n\n"
-        sb << "- Flat catalog (widest: custom engine + developer mode ON): **${catalogBytes} B** across **${tools.size()} tools**\n"
+        sb << "- Flat catalog (widest: developer mode ON): **${catalogBytes} B** across **${tools.size()} tools**\n"
         sb << "- Wrapped as {tools:[...]} (what the hub cap measures): **${wrappedBytes} B**\n"
         sb << "- Budget-comparable catalog (developer mode OFF, the 122k tripwire config): **${catalogBytesDevOff} B** across **${toolsDevOff.size()} tools**\n"
         sb << "- Hub hard cap: 124,000 B (wrapped). Budget tripwire: 122,000 B. Floor: 100,000 B.\n"
