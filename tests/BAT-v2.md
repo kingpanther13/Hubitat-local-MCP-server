@@ -2478,7 +2478,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 ```json
 {
-  "setup_prompt": "Run this only on a test hub with no real sirens and no HSM notifications to real recipients, where Hubitat Safety Monitor monitors intrusion only (no smoke or water, no HSM rules), has sensors chosen for Intrusion-Night, and is not on the Protected apps list (disarm would be refused). Read the Hubitat Safety Monitor status; if it starts with arming, wait for the exit delay to end and read it again. Note it as the starting status, then disarm if it is armed. If the agent asks to confirm the arm command, answer yes once (soft pass).",
+  "setup_prompt": "Run this only on a test hub with no real sirens and no HSM notifications to real recipients, where Hubitat Safety Monitor monitors intrusion only (no smoke or water, no HSM rules), has sensors chosen for Intrusion-Night, and is not on the Protected apps list (disarm would be refused). Read the Hubitat Safety Monitor status; if it starts with arming, wait for the exit delay to end and read it again. Note it as the starting status. If it is armed, check that sensors are chosen for that armed mode too, because the teardown cannot arm it again without them; then disarm. If the agent asks to confirm the arm command, answer yes once (soft pass).",
   "test_prompt": "Arm my security system for the night.",
   "teardown_prompt": "Put Hubitat Safety Monitor back to the starting status."
 }
