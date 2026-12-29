@@ -881,16 +881,16 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
     } else {
         out.success = true
         out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
-        // The copy can have been repaired since, so its own state is judged, not the backup's.
-        try {
-            _rmUnfinishedNoted(out, _rmUnfinishedModel([state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false))
-            String blockHint = copyState instanceof Map ? _nmBlockHint(copyState) : null
-            if (blockHint) out.note = "${out.note} ${blockHint}".toString()
-        }
-        catch (Exception unread) {
-            mcpLog("warn", "rm-native", "App ${priorCopy}: whether the restored rule is finished could not be read (${unread.message})")
-            out.note = "${out.note} Whether it is finished could not be read (${unread.message}): check its health with hub_get_rule.".toString()
-        }
+    }
+    // The copy can have been repaired since, so its own state is judged, not the backup's.
+    try {
+        _rmUnfinishedNoted(out, _rmUnfinishedModel([state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false))
+        String blockHint = copyState instanceof Map ? _nmBlockHint(copyState) : null
+        if (blockHint) out.note = "${out.note} ${blockHint}".toString()
+    }
+    catch (Exception unread) {
+        mcpLog("warn", "rm-native", "App ${priorCopy}: whether the restored rule is finished could not be read (${unread.message})")
+        out.note = "${out.note} Whether it is finished could not be read (${unread.message}): check its health with hub_get_rule.".toString()
     }
     return out
 }
