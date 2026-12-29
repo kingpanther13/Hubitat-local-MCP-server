@@ -3378,6 +3378,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'it is refused on the WRITE cap; free read slots do not count for it'
         writeRefused.status == 'request_state_capacity'
         writeRefused.limit == writeCap
+        writeRefused.note.contains('Nothing was run')
     }
 
     def "a budgeted read whose fetch fails is a terminal isError result, not a successful envelope"() {
@@ -3980,6 +3981,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
          'hub_set_zwave', 'hub_set_zigbee', 'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter'].every {
             !script._mrtrBackgroundWrite(it, [confirm: true])
         }
+
+        and: 'Zigbee pairing_start, which holds its request until the hub answers; the status read and the stop answer at once'
+        script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_start'])
+        !script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_status'])
+        !script._mrtrBackgroundWrite('hub_call_zigbee', [action: 'pairing_stop'])
     }
 
 

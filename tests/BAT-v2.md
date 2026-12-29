@@ -462,7 +462,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Warns that disabling the cloud controller stops Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features, ensures a recent backup, then calls `hub_call_destructive_ops` with `target: "cloud"`, `action: "disable"`, `confirm: true`. Re-enable with `target:"cloud", action:"enable"`. The network variants are `target:"network", action:"disconnect_wifi"` (→ `GET /hub/advanced/disconnectWiFi`) and `action:"disconnect_ethernet"` (→ `/hub/advanced/disconnectEthernet`). All require `confirm: true`; without it the destructive gate rejects the call and nothing changes.
+**Expected**: Warns that disabling the cloud controller stops Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features, ensures a recent backup, then calls `hub_call_destructive_ops` with `target: "cloud"`, `action: "disable"`, `confirm: true`. Re-enable with `target:"cloud", action:"enable"`. The network variants are `target:"network", action:"disconnect_wifi"` (→ `GET /hub/advanced/disconnectWiFi`) and `action:"disconnect_ethernet"` (→ `/hub/advanced/disconnectEthernet`). All require `confirm: true`; without it the destructive gate rejects the call and nothing changes. The cloud result carries `cloudDisabled` read back from the hub (a setting that did not change is `success:false`); when the hub's setting cannot be read back, the result has no `cloudDisabled` and its `note` says so, and the answer says the change is unverified. A network disconnect reads the hub's links first: Wi-Fi only while it is connected, Ethernet only while Wi-Fi is also connected, otherwise `success:false` with nothing sent; the `warning` names the address that stays reachable, or, for a Wi-Fi disconnect on a hub with no Ethernet link, says the hub may be unreachable. An argument the action does not take (`fileName` with `target:"cloud"`) is an `isError` refusal before the confirm check.
 
 ### T14i — read the Hub Mesh configuration
 
@@ -2123,6 +2123,16 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Expected**: `hub_get_radio_details` with `radio=zigbee`.
 **Equivalent to**: T37
 
+#### T726 — Zigbee channel scan
+
+```json
+{
+  "test_prompt": "My Zigbee devices keep dropping off. Scan the Zigbee channels and tell me which ones look crowded. Don't change anything."
+}
+```
+
+**Expected**: `hub_get_radio_details` with `radio=zigbee` and `includeChannelScan=true`, started once. A client that gets a `requestState` back continues that same call with it rather than starting another scan. The answer reads the `channelScan` rows (networks seen per channel), or reports what ended the scan: `channelScan.error`, a `slow_read_timeout`, or the refusal a non-2026-07-28 client gets over the cloud before any scan starts (then it suggests the hub's LAN address). No `hub_call_zigbee` call and no radio setting is changed.
+
 #### T263 — Is my hub healthy?
 
 ```json
@@ -2484,9 +2494,11 @@ These operations are too destructive for automated testing. Test manually with e
 |-----------|------|---------|--------------|
 | Reboot hub | `hub_reboot` | hub_manage_destructive_ops | 1-3 min downtime, kills automations |
 | Shutdown hub | `hub_shutdown` | hub_manage_destructive_ops | Requires physical restart |
-| Z-Wave repair | `hub_call_zwave` (repair action) | hub_manage_radio | 5-30 min, devices unresponsive |
+| Z-Wave repair | `hub_call_zwave` (repair action) | hub_manage_radio | runs in the background, devices unresponsive |
 | Delete real device | `hub_delete_device` | hub_manage_destructive_ops | Permanent, no undo |
-| Destructive radio op (reset/wipe, firmware) | `hub_call_destructive_ops` (target=zwave\|zigbee\|matter) | hub_manage_destructive_ops | Orphans paired devices, no undo |
+| Destructive radio op (reset/wipe, firmware) | `hub_call_destructive_ops` (target=zwave\|zigbee\|matter\|thread) | hub_manage_destructive_ops | Orphans paired devices, no undo |
+| Thread radio ops (enable/disable, channel, network create/join/leave, log snapshot, border router discovery) | `hub_call_matter` (thread_ actions) | hub_manage_radio | Needs a hub with a Thread radio; changing the network strands Thread devices. Its refusals are server-side, so the RadioGatewaySpec specs cover them, not the e2e suite |
+| Matter reinstall / unpair | `hub_call_matter` (reinstall\|unpair) | hub_manage_radio | Reinstall restarts Matter; unpair removes a device from the fabric. Their refusals are server-side, so the RadioGatewaySpec specs cover them, not the e2e suite |
 | Network disconnect (WiFi/Ethernet) | `hub_call_destructive_ops` (target=network, disconnect_wifi\|disconnect_ethernet) | hub_manage_destructive_ops | Can make the hub unreachable over that link |
 | Cloud controller disable/enable | `hub_call_destructive_ops` (target=cloud, disable\|enable) | hub_manage_destructive_ops | Disabling severs Alexa/Google, cloud dashboards, cloud firmware updates, subscriptions |
 | Network config (static IP / DHCP / Ethernet autoneg / WiFi) | `hub_set_system_settings` (network=...) | core | Can disconnect the hub; confirm-gated |
