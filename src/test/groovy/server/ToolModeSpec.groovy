@@ -1375,7 +1375,7 @@ class ToolModeSpec extends ToolSpecBase {
     def "hub_get_hsm_status still returns the status when the event history is #label"() {
         given:
         sharedLocation.hsmStatus = 'disarmed'
-        hubGet.register('/logs/eventsJson') { params -> if (body == null) throw new RuntimeException('Read timed out'); body }
+        hubGet.register('/logs/eventsJson') { params -> if (body == null) throw new HubHttpException(500, 'Error', '{"message":"the events are busy"}'); body }
 
         when:
         def result = script.toolGetHsmStatus()
@@ -1385,6 +1385,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.lastAlert == null
         result.containsKey('lastAlert') != failed
         (result.lastAlertError != null) == failed
+        body != null || result.lastAlertError.contains('the events are busy')
 
         where:
         label             | body           | failed
@@ -1616,7 +1617,7 @@ class ToolModeSpec extends ToolSpecBase {
         sharedLocation.hsmStatus = 'disarmed'
         atomicStateMap.protectedAppsPolicy = [ids: ['27']]
         stubHsmApp(location)
-        if (appsListFails) hubGet.register('/hub2/appsList') { params -> throw new RuntimeException('Read timed out') }
+        if (appsListFails) hubGet.register('/hub2/appsList') { params -> throw new HubHttpException(500, 'Error', '{"message":"the app list is busy"}') }
         def events = recordHsmEvents { null }
 
         when:
@@ -1625,7 +1626,7 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('Nothing was sent')
-        result.error.contains(appsListFails ? 'Read timed out' : 'HSM was not found')
+        result.error.contains(appsListFails ? 'the app list is busy' : 'HSM was not found')
         !result.containsKey('outcomeUnknown')
         events.empty
 
