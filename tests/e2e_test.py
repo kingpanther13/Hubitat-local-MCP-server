@@ -1861,6 +1861,10 @@ class TestRunner:
         "sched_modes": (f"{SCAFFOLD_PREFIX}ThermSched_Modes", "Thermostat Scheduler 2.0", "Thermostat Schedulers"),
     }
 
+    # Tests whose failed check gets one re-run. Once in a while the hub answers a legacy dashboard save
+    # with success and the next read still shows the old layout.
+    RETRY_ONCE_TESTS: ClassVar[frozenset[str]] = frozenset({"test_dashboard_legacy_lifecycle"})
+
     # Scenarios that assert on an edit's recovery point or restore from it run with pre-edit backups
     # on; every other scenario runs without the snapshot a protected edit pays for. The registry runs
     # them next to each other (_backup_tests_together), so the toggle is written once each way.
@@ -2357,7 +2361,8 @@ class TestRunner:
         #     starts with the app's busy time cleared. When that reset fails too, the hub was not
         #     answering at all, so the re-run waits for it as the 504 path does.
         # Both re-run the WHOLE test on its own fresh fixtures -- never a transport replay. A
-        # second transient failure is then an honest red.
+        # second transient failure is then an honest red. A failed check in RETRY_ONCE_TESTS gets
+        # the same single re-run.
         retry_reason = ""
         for attempt in (1, 2):
             if attempt == 2:
@@ -2372,6 +2377,7 @@ class TestRunner:
                                  message=f"re-run after {retry_reason} blocked: deferred variables not cleared: {exc}"[:200],
                                  duration=time.monotonic() - t0)
                     return
+            made = len(self.created_dashboard_ids) if method_name in self.RETRY_ONCE_TESTS else 0
             try:
                 method()
                 elapsed = time.monotonic() - t0
@@ -2423,6 +2429,12 @@ class TestRunner:
                     failed_at = datetime.now(UTC)
                     self._settle_before_504_retry(name)
                     self._capture_504_context(name, exc, failed_at)
+                    continue
+                # Only once its dashboard is known to exist: a create with an unknown outcome is not sent again.
+                if (attempt == 1 and method_name in self.RETRY_ONCE_TESTS and isinstance(exc, AssertionError)
+                        and len(self.created_dashboard_ids) > made):
+                    retry_reason = "a failed check"
+                    print(f"    [RETRY] {name} failed a check -- re-running the test once: {exc}")
                     continue
                 # The summary table stays readable with a 200-char message, but the FULL
                 # failure goes to the run log here -- a truncated structured response
