@@ -1043,7 +1043,7 @@ def toolManageMode(args) {
                     def current = _modesJson()
                     def saved = current instanceof Map ? current.modes.find { it?.id?.toString() == mode.id.toString() } : null
                     if (saved == null) {
-                        return [success: false, action: "rename", error: "${current instanceof Map ? "The hub's mode list (/modes/json) does not have mode ${mode.id}." : current} Nothing was changed.".toString(),
+                        return [success: false, action: "rename", error: "${current instanceof Map ? "The hub's mode list (/modes/json) does not have mode ${mode.id}" : current}. Nothing was changed.".toString(),
                                 note: "A rename without 'icon' first reads the mode's saved icon, because the hub would erase it. Retry after a few seconds, or pass 'icon'. See hub_get_tool_guide(section='hub_admin_write_modes')."]
                     }
                     if (saved.icon) body.icon = saved.icon

@@ -303,8 +303,7 @@ class ToolModeSpec extends ToolSpecBase {
         posted.size() == 1
         withIcon.success == true
         result.success == false
-        result.error.contains(why)
-        result.error.contains('Nothing was changed')
+        result.error.endsWith("${why}. Nothing was changed.")
         result.note.contains("pass 'icon'")
         !result.containsKey('outcomeUnknown')
 
