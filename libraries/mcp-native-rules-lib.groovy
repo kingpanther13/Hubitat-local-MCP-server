@@ -3264,143 +3264,146 @@ private Map _naCreate(Map args) {
 // What the browser does from Apps: the parent's create control, the new app's first page, then its Done. found is
 // filled with the parent's id, and added when this call added it.
 private Map _naCreateChild(Map args, Map found) {
-    String parentType = args.appType, type = args.childType ?: parentType
-    if (parentType == 'Room Occupancy Lighting Parent') throw new IllegalArgumentException("Room Occupancy Lighting is turned on per room: use operation:'config' with args:{roomId, config:{enabled:true}}. Nothing was created.")
-    String name = args.name?.toString()?.trim() ?: null
-    String twice = name && args.get('fields') instanceof Map ? ['origLabel', 'name', 'label'].find { args.get('fields').containsKey(it) } : null
-    if (twice) throw new IllegalArgumentException("Pass the label once, as name or as fields.${twice}".toString())
-    Long wantedParent = args.parentId == null ? null : args.parentId.toString().toLong()
-    found.putAll(_discoverParentAppId(parentType, wantedParent, wantedParent != null))
-    Long parentId = found.id as Long
-    _requireUnprotectedAppMutation(parentId, 'create a child app under')
-    String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
-    try { _nfAcquire(parentId) }
-    catch (IllegalStateException busy) { return _naBusy(busy, [appType: type], guide) }
-    Long childId = null
-    boolean createSent = false
-    try {
-        Map child = null
-        Map supplied = new LinkedHashMap(args.get('fields') ?: [:])
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        String parentType = args.appType, type = args.childType ?: parentType
+        if (parentType == 'Room Occupancy Lighting Parent') throw new IllegalArgumentException("Room Occupancy Lighting is turned on per room: use operation:'config' with args:{roomId, config:{enabled:true}}. Nothing was created.")
+        String name = args.name?.toString()?.trim() ?: null
+        String twice = name && args.get('fields') instanceof Map ? ['origLabel', 'name', 'label'].find { args.get('fields').containsKey(it) } : null
+        if (twice) throw new IllegalArgumentException("Pass the label once, as name or as fields.${twice}".toString())
+        Long wantedParent = args.parentId == null ? null : args.parentId.toString().toLong()
+        found.putAll(_discoverParentAppId(parentType, wantedParent, wantedParent != null))
+        Long parentId = found.id as Long
+        _requireUnprotectedAppMutation(parentId, 'create a child app under')
+        String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
+        try { _nfAcquire(parentId) }
+        catch (IllegalStateException busy) { return _naBusy(busy, [appType: type], guide) }
+        Long childId = null
+        boolean createSent = false
         try {
-            Map parent = _nfContext(parentId, _nfPage(parentId))
-            List offers = parent.controls.values().findAll { it.kind == 'create_child' }
-            // An app that makes no child apps is itself the app asked for, and this call has just added it.
-            boolean single = !offers && !args.childType && found.added
-            if (found.refused && !single) return [success: false, appType: parentType, error: "The hub did not install ${parentType}: ${found.refused}".toString(), note: "Nothing was created.${guide}".toString()]
-            Map create = args.childType || offers.size() != 1 ? offers.find { it.value == args.childType } : offers[0]
-            if (!create && !single) {
-                if (!offers && !args.childType) return [success: false, appType: parentType, error: "${parentType} is installed already, as app ${parentId}, and creates no child apps. Nothing was created.".toString(),
-                        note: "Change it with hub_set_native_app(operation:'update', appId:${parentId}).${guide}".toString()]
-                // The parent may have been installed for this call, so the refusal is a result.
-                return [success: false, appType: parentType, error: "The ${parentType} page creates ${offers ? offers*.value.join(', ') + '; pass one as childType' : 'no child apps'}. Nothing was created.".toString(),
-                        note: "Without confirm, create lists the app types the hub can add in appTypes.${guide}".toString()] + (offers ? [childTypes: offers*.value] : [:])
-            }
-            Map made = [:]
-            if (single) {
-                found.added = false
-                childId = parentId
-                child = parent
-            } else {
-                type = create.value
-                Map plan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
-                createSent = true
-                made = _nfExecute(parentId, plan)
-            }
-            if (made.createdMismatch) {
-                // The id is the hub's redirect target, not necessarily an app this call made, so it is reported, never deleted.
-                mcpLog('warn', 'rm-native', "hub_set_native_app create of ${type}: ${made.createdMismatch}; left in place")
-                return [success: false, appType: type, appId: made.createdId, error: "${made.createdMismatch}; it was left in place.".toString(),
-                        note: "Inspect app ${made.createdId} with hub_get_app_config(appId=${made.createdId}) before deleting it with hub_delete_native_app.${guide}".toString()]
-            }
-            if (!single) {
-                childId = made.createdId
-                child = _nfContext(childId, _nfPage(childId))
-            }
-            if (name) {
-                String labelInput = ['origLabel', 'name', 'label'].find { child.get('fields').containsKey(it) }
-                if (!labelInput) throw new IllegalArgumentException("The first page of a new ${type} renders no label input (origLabel, name or the app's own label), so name cannot be set there; omit name and set the label later with update or form.".toString())
-                supplied.put(labelInput, name)
-            }
-            _nfPrepare(childId, child, supplied, _naDone(child), 'hub_set_native_app')
-        } catch (IllegalArgumentException refused) {
-            if (childId == null) throw refused
-            return _naRefusedCreate(type, childId, refused.message, guide)
-        } catch (Exception failure) {
-            // A page's error text can quote a stored value; with no child yet, only URL secrets are masked.
-            Map masked = _nfFailureLogged(childId, "hub_set_native_app create of ${type} failed before its page was saved".toString(), failure)
-            String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
-            if (childId == null) return [success: false, appType: type, error: masked.error,
-                    note: "Check the ${parentType} app with hub_list_apps before retrying: the hub may have created a child anyway.${guide}${unchecked}".toString()]
-            String cleanup = _naRemoveUnfinished(childId)
-            return [success: false, appType: type, appId: childId, error: masked.error, orphanCleanup: cleanup == null ? 'removed' : "failed: ${cleanup}".toString(),
-                    note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide + unchecked]
-        }
-        Map saved
-        List posted = [], rejected = []
-        Map seen = [:]
-        try { saved = _naSave(childId, child, supplied, null, false, posted, rejected, seen) }
-        catch (IllegalArgumentException refused) {
-            // Only an input the first post revealed can be refused here: that post saved the page, but
-            // the Done never ran, so the app is removed like any other refused create.
-            List revealing = supplied.keySet().findAll { child.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
-            return _naRefusedCreate(type, childId, refused.message, guide,
-                "create without ${revealing.join(', ')} and finish it with update or form".toString(), null, _nfDefaultsReport(posted, rejected), seen.pageError)
-        } catch (Exception failure) {
-            Map masked = _nfFailureLogged(childId, "hub_set_native_app create: saving the first page of new app ${childId} failed".toString(), failure)
-            return _naFailureLabel([success: false, partial: true, appType: type, appId: childId, error: masked.error,
-                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + _nfDefaultsReport(posted, rejected)
-        }
-        boolean refusedDone = saved.done && !saved.committed && saved.done != '_action_done|Done|'
-        if (refusedDone) {
-            // The hub answered the Done with a page instead of a location, so the app did not install.
-            List asks = []
+            Map child = null
+            Map supplied = new LinkedHashMap(args.get('fields') ?: [:])
             try {
-                Map model = saved.answer?.model?.configPage instanceof Map ? saved.answer.model : _nfPage(childId)
-                asks = _nfContext(childId, model).get('fields').values().findAll { it.required && !it.present && !it.disabled }*.name
-            } catch (Exception unreadable) {
-                _nfFailureLogged(childId, "hub_set_native_app create: reading what the refused page of app ${childId} asks for failed".toString(), unreadable)
+                Map parent = _nfContext(parentId, _nfPage(parentId))
+                List offers = parent.controls.values().findAll { it.kind == 'create_child' }
+                // An app that makes no child apps is itself the app asked for, and this call has just added it.
+                boolean single = !offers && !args.childType && found.added
+                if (found.refused && !single) return [success: false, appType: parentType, error: "The hub did not install ${parentType}: ${found.refused}".toString(), note: "Nothing was created.${guide}".toString()]
+                Map create = args.childType || offers.size() != 1 ? offers.find { it.value == args.childType } : offers[0]
+                if (!create && !single) {
+                    if (!offers && !args.childType) return [success: false, appType: parentType, error: "${parentType} is installed already, as app ${parentId}, and creates no child apps. Nothing was created.".toString(),
+                            note: "Change it with hub_set_native_app(operation:'update', appId:${parentId}).${guide}".toString()]
+                    // The parent may have been installed for this call, so the refusal is a result.
+                    return [success: false, appType: parentType, error: "The ${parentType} page creates ${offers ? offers*.value.join(', ') + '; pass one as childType' : 'no child apps'}. Nothing was created.".toString(),
+                            note: "Without confirm, create lists the app types the hub can add in appTypes.${guide}".toString()] + (offers ? [childTypes: offers*.value] : [:])
+                }
+                Map made = [:]
+                if (single) {
+                    found.added = false
+                    childId = parentId
+                    child = parent
+                } else {
+                    type = create.value
+                    Map plan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
+                    createSent = true
+                    made = _nfExecute(parentId, plan)
+                }
+                if (made.createdMismatch) {
+                    // The id is the hub's redirect target, not necessarily an app this call made, so it is reported, never deleted.
+                    mcpLog('warn', 'rm-native', "hub_set_native_app create of ${type}: ${made.createdMismatch}; left in place")
+                    return [success: false, appType: type, appId: made.createdId, error: "${made.createdMismatch}; it was left in place.".toString(),
+                            note: "Inspect app ${made.createdId} with hub_get_app_config(appId=${made.createdId}) before deleting it with hub_delete_native_app.${guide}".toString()]
+                }
+                if (!single) {
+                    childId = made.createdId
+                    child = _nfContext(childId, _nfPage(childId))
+                }
+                if (name) {
+                    String labelInput = ['origLabel', 'name', 'label'].find { child.get('fields').containsKey(it) }
+                    if (!labelInput) throw new IllegalArgumentException("The first page of a new ${type} renders no label input (origLabel, name or the app's own label), so name cannot be set there; omit name and set the label later with update or form.".toString())
+                    supplied.put(labelInput, name)
+                }
+                _nfPrepare(childId, child, supplied, _naDone(child), 'hub_set_native_app')
+            } catch (IllegalArgumentException refused) {
+                if (childId == null) throw refused
+                return _naRefusedCreate(type, childId, refused.message, guide)
+            } catch (Exception failure) {
+                // A page's error text can quote a stored value; with no child yet, only URL secrets are masked.
+                Map masked = _nfFailureLogged(childId, "hub_set_native_app create of ${type} failed before its page was saved".toString(), failure)
+                String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
+                if (childId == null) return [success: false, appType: type, error: masked.error,
+                        note: "Check the ${parentType} app with hub_list_apps before retrying: the hub may have created a child anyway.${guide}${unchecked}".toString()]
+                String cleanup = _naRemoveUnfinished(childId)
+                return [success: false, appType: type, appId: childId, error: masked.error, orphanCleanup: cleanup == null ? 'removed' : "failed: ${cleanup}".toString(),
+                        note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide + unchecked]
             }
-            return _naRefusedCreate(type, childId, "The hub rendered the first page again instead of accepting its Done, so the app was not installed" +
-                (asks ? "; the page asks for ${asks.join(', ')}" : ''), guide, null,
-                childId == parentId ? 'Create it again with a value for each in fields.' : "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected), seen.pageError)
-        }
-        Map written = saved.wrote ? supplied : [:]
-        Map report = _nfDefaultsReport(posted, rejected)
-        Map back
-        try { back = _naReadBack(childId, child, written) }
-        catch (Exception failure) {
-            Map masked = _nfFailureLogged(childId, "hub_set_native_app create: reading back new app ${childId} failed".toString(), failure)
-            return _naFailureLabel([success: false, appType: type, appId: childId, fieldsUnverified: written.keySet().collect { it.toString() }] +
-                   (saved.done && !saved.committed ? [committed: false] : [:]) +
-                   [error: "App ${childId} was saved, but reading it back failed: ${masked.error}".toString(),
-                    note: "Check it with hub_get_app_config(appId=${childId}, includeSettings=true) before changing it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + report
-        }
-        Map result = [success: back.notLanded.isEmpty(), appId: childId, appType: type, label: back.model.app?.label?.toString(),
-                      fieldsApplied: written.keySet().collect { it.toString() } - back.notLanded - back.consumed] + report
-        if (back.consumed) result.fieldsConsumed = back.consumed
-        List notes = [_rmIsRuleAppType('hubitat', type) ?
-            "Created Rule Machine rule ${childId}. Author its triggers and actions with hub_set_rule(operation:'update', ruleId:${childId}, args:{changes:[...]}, confirm:true)." :
-            "Created ${type} app ${childId}. Set more inputs with hub_set_native_app(operation:'update', appId:${childId}, args:{fields:{...}}, confirm:true) or drive its pages with operation:'form'."]
-        if (back.notLanded) {
-            result.fieldsNotLanded = back.notLanded
-            notes << "The hub did not store the value written for ${back.notLanded.join(', ')}; inspect the page with operation:'form' before retrying."
-        }
-        if (back.consumed) notes << _naConsumedNote(back.consumed)
-        _naLabelResult(result, saved, notes, seen)
-        boolean doneSaves = saved.done == '_action_done|Done|' && !saved.committed
-        if (doneSaves) {
-            result.committed = false
-            notes << "Its first page names both a next and a done page, so the hub answered its Done by saving and rendering the page again" +
-                (back.model.app?.installed == true ? '.' : "; the app did not install. Finish it with operation:'form'.")
-        }
-        if (back.model.app?.installed != true) {
-            result.installed = false
-            if (!doneSaves) notes << (!saved.done ? 'Its page renders no Done yet, so the app stays uninstalled until operation:\'form\' completes it.' :
-                'The hub reports the app not installed after its Done; open it with operation:\'form\'.')
-        }
-        result.note = notes.join(' ') + guide
-        return result
-    } finally { _nfForgetApp(parentId, createSent); _nfRelease(parentId) }
+            Map saved
+            List posted = [], rejected = []
+            Map seen = [:]
+            try { saved = _naSave(childId, child, supplied, null, false, posted, rejected, seen) }
+            catch (IllegalArgumentException refused) {
+                // Only an input the first post revealed can be refused here: that post saved the page, but
+                // the Done never ran, so the app is removed like any other refused create.
+                List revealing = supplied.keySet().findAll { child.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
+                return _naRefusedCreate(type, childId, refused.message, guide,
+                    "create without ${revealing.join(', ')} and finish it with update or form".toString(), null, _nfDefaultsReport(posted, rejected), seen.pageError)
+            } catch (Exception failure) {
+                Map masked = _nfFailureLogged(childId, "hub_set_native_app create: saving the first page of new app ${childId} failed".toString(), failure)
+                return _naFailureLabel([success: false, partial: true, appType: type, appId: childId, error: masked.error,
+                        note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + _nfDefaultsReport(posted, rejected)
+            }
+            boolean refusedDone = saved.done && !saved.committed && saved.done != '_action_done|Done|'
+            if (refusedDone) {
+                // The hub answered the Done with a page instead of a location, so the app did not install.
+                List asks = []
+                try {
+                    Map model = saved.answer?.model?.configPage instanceof Map ? saved.answer.model : _nfPage(childId)
+                    asks = _nfContext(childId, model).get('fields').values().findAll { it.required && !it.present && !it.disabled }*.name
+                } catch (Exception unreadable) {
+                    _nfFailureLogged(childId, "hub_set_native_app create: reading what the refused page of app ${childId} asks for failed".toString(), unreadable)
+                }
+                return _naRefusedCreate(type, childId, "The hub rendered the first page again instead of accepting its Done, so the app was not installed" +
+                    (asks ? "; the page asks for ${asks.join(', ')}" : ''), guide, null,
+                    childId == parentId ? 'Create it again with a value for each in fields.' : "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected), seen.pageError)
+            }
+            Map written = saved.wrote ? supplied : [:]
+            Map report = _nfDefaultsReport(posted, rejected)
+            Map back
+            try { back = _naReadBack(childId, child, written) }
+            catch (Exception failure) {
+                Map masked = _nfFailureLogged(childId, "hub_set_native_app create: reading back new app ${childId} failed".toString(), failure)
+                return _naFailureLabel([success: false, appType: type, appId: childId, fieldsUnverified: written.keySet().collect { it.toString() }] +
+                       (saved.done && !saved.committed ? [committed: false] : [:]) +
+                       [error: "App ${childId} was saved, but reading it back failed: ${masked.error}".toString(),
+                        note: "Check it with hub_get_app_config(appId=${childId}, includeSettings=true) before changing it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + report
+            }
+            Map result = [success: back.notLanded.isEmpty(), appId: childId, appType: type, label: back.model.app?.label?.toString(),
+                          fieldsApplied: written.keySet().collect { it.toString() } - back.notLanded - back.consumed] + report
+            if (back.consumed) result.fieldsConsumed = back.consumed
+            List notes = [_rmIsRuleAppType('hubitat', type) ?
+                "Created Rule Machine rule ${childId}. Author its triggers and actions with hub_set_rule(operation:'update', ruleId:${childId}, args:{changes:[...]}, confirm:true)." :
+                "Created ${type} app ${childId}. Set more inputs with hub_set_native_app(operation:'update', appId:${childId}, args:{fields:{...}}, confirm:true) or drive its pages with operation:'form'."]
+            if (back.notLanded) {
+                result.fieldsNotLanded = back.notLanded
+                notes << "The hub did not store the value written for ${back.notLanded.join(', ')}; inspect the page with operation:'form' before retrying."
+            }
+            if (back.consumed) notes << _naConsumedNote(back.consumed)
+            _naLabelResult(result, saved, notes, seen)
+            boolean doneSaves = saved.done == '_action_done|Done|' && !saved.committed
+            if (doneSaves) {
+                result.committed = false
+                notes << "Its first page names both a next and a done page, so the hub answered its Done by saving and rendering the page again" +
+                    (back.model.app?.installed == true ? '.' : "; the app did not install. Finish it with operation:'form'.")
+            }
+            if (back.model.app?.installed != true) {
+                result.installed = false
+                if (!doneSaves) notes << (!saved.done ? 'Its page renders no Done yet, so the app stays uninstalled until operation:\'form\' completes it.' :
+                    'The hub reports the app not installed after its Done; open it with operation:\'form\'.')
+            }
+            result.note = notes.join(' ') + guide
+            return result
+        } finally { _nfForgetApp(parentId, createSent); _nfRelease(parentId) }
+    }.call(null)
 }
 
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }

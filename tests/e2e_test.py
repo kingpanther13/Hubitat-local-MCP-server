@@ -4114,8 +4114,9 @@ def updated() {}
             read = self.client.call_tool("hub_get_app_config", {"appId": app_id})
             assert (read.get("config") or {}).get("appId") == app_id, f"the room app's read carries no config: {read}"
             # The hub merges triggerDevice, so a second device joins the first and previousConfig turns it off again.
-            first, second = self.get_test_switch_id(), self.get_first_device_id()
-            assert first != second, "the trigger device check needs two devices"
+            first = self.get_test_switch_id()
+            listed = self.client.call_tool("hub_list_devices")
+            second = next(str(d["id"]) for d in (listed if isinstance(listed, list) else listed["devices"]) if str(d["id"]) != first)
             self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {first: True}}})
             both = self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {second: True}}})
             assert both.get("success") is True and both["config"]["triggerDevice"] == {first: True, second: True}, both
