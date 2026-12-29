@@ -3288,8 +3288,9 @@ class TestRunner:
                                   "No app with id 999999999 is installed")
 
         # Location mode also carries the hub's own events (reboots, low memory, startup), each row
-        # tagged with its kind; the hub events read must not fail.
-        loc = self.client.call_tool("hub_list_device_events", {"hoursBack": 168, "limit": 50})
+        # tagged with its kind; the hub events read must not fail. A few rows are enough: a busy hub's
+        # location events can be large, and 50 of them have gone over the response cap.
+        loc = self.client.call_tool("hub_list_device_events", {"hoursBack": 168, "limit": 10})
         assert isinstance(loc, dict) and loc.get("source") == "location" and "hubEventsError" not in loc, \
             f"location events must include the hub events: {loc}"
         assert all(e.get("kind") in ("location", "hub") for e in loc.get("events") or []), \
