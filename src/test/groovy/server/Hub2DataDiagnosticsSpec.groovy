@@ -458,7 +458,7 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         "staticGateway": "192.168.1.1",
         "staticSubnetMask": "255.255.255.0",
         "staticNameServers": "208.67.222.222, 208.67.220.220",
-        "lanAutoneg": false,
+        "lanAutoneg": "FIXED_100",
         "wifiDriversInstalled": true,
         "hasEthernet": true,
         "hasWiFi": true,
@@ -508,7 +508,7 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         net.staticGateway == '192.168.1.1'
         net.staticSubnetMask == '255.255.255.0'
         net.useDNSFallover == true
-        net.ethernetAutoneg == false
+        net.ethernetAutoneg == 'FIXED_100'
         net.hasEthernet == true
         net.hasWiFi == true
         net.wifiDriversInstalled == true

@@ -196,7 +196,7 @@ def toolGetHubInfo(args = null) {
     try { info.platformHardwareId = hub?.hardwareID } catch (Exception e) { info.platformHardwareId = null }
     info.model = _hubHardwareModel(details)
     try { info.firmwareVersion = hub?.firmwareVersionString } catch (Exception e) { info.firmwareVersion = "unavailable" }
-    // The Zigbee channel is in hubData (Read master) and hub_get_radio_details; zwaveVersion is
+    // The Zigbee channel is in hubData and hub_get_radio_details; zwaveVersion is
     // included only where the Hub object provides it.
     try { def zv = hub?.zwaveVersion; if (zv != null) info.zwaveVersion = zv } catch (Exception e) { }
     try { info.zigbeeId = hub?.zigbeeId } catch (Exception e) { info.zigbeeId = "unavailable" }
@@ -326,8 +326,10 @@ def toolGetHubInfo(args = null) {
         }
         update.installStatus = read("/hub/cloud/checkUpdateStatus") ?: "unavailable"
         // The cloud check hub_update_firmware acts on. Like the Settings page, not asked while an install runs,
-        // nor when the hub does not say. Capped at 5 s: offline, the hub takes 10 s to answer, longer than the relay waits.
-        if (read("/hub/cloud/firmwareStorage")?.busy == false) {
+        // nor when the hub does not say ("unavailable"). Capped at 5 s: offline, the hub takes 10 s to answer, longer than the relay waits.
+        def busy = read("/hub/cloud/firmwareStorage")?.busy
+        if (!(busy instanceof Boolean)) update.updateCheck = "unavailable"
+        if (busy == false) {
             def check = null
             try { check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 5)) } catch (Exception e) {
                 check = [parseError: e.message]
@@ -503,7 +505,7 @@ def toolSetSystemSettings(args) {
             dns = _readHubNetworkSettings()
             if (!dns.success || !(dns.useDNSFallover instanceof Boolean) || dns.ipMode == "unknown") {
                 return [success: false, error: "Could not read the hub's current DNS settings, which this change would overwrite. ${dns.error ?: 'The hub left out its IP mode or DNS fallback.'}",
-                        applied: [], note: "Nothing was changed. Retry, or name both network.nameserver and network.useDNSFallover with ipMode 'dhcp'."]
+                        applied: [], note: "Nothing was changed. Retry" + (net.ipMode ? ", or name both network.nameserver and network.useDNSFallover." : " in a minute, or change DNS in the hub UI (Settings > Network).")]
             }
         }
 
@@ -588,9 +590,8 @@ def toolSetSystemSettings(args) {
             }
         }
 
-        // Network config -- each present piece is its own GET (Settings -> Network page). Applied in order;
-        // a sub-op failure short-circuits and returns the structured error with `applied` carrying what
-        // already committed (these are independent GETs, NOT one atomic POST -- partial-apply is possible).
+        // Network config -- each present piece is its own request (Settings -> Network page), applied in order;
+        // a failure stops the rest, and `applied` lists what already took effect.
         if (args.containsKey("network")) {
             def netResult = _applyNetworkConfig(args.network, applied, dns)
             networkSent = !(netResult?.remove("refused") && !applied.any { it.startsWith("network.") })
@@ -647,6 +648,8 @@ private void _validateAccessLimit(al) {
     if (!(al instanceof Map)) throw new IllegalArgumentException(usage)
     def unknown = al.keySet().findAll { !(it in ["mode", "entries"]) }
     if (unknown) throw new IllegalArgumentException("accessLimit has unknown key(s) ${unknown.join(', ')}. ${usage}")
+    // The hub drops these entries, opens the UI to everyone and answers success.
+    if (al.mode == "unrestricted" && al.entries) throw new IllegalArgumentException("accessLimit.entries cannot be used with mode 'unrestricted', which lets every address in. ${usage}")
 }
 
 // POST /hub/advanced/limitAccessJson the way the Settings > Network page does (form mode + newline-joined
@@ -757,8 +760,8 @@ private _validateNetworkArgs(network) {
             throw new IllegalArgumentException("network.ipMode must be 'dhcp' or 'static', got: ${network.ipMode}")
         }
         if (mode == "static") {
-            def missing = ["address", "netmask", "gateway"].findAll { !network.get(it) }
-            if (missing) throw new IllegalArgumentException("network.ipMode='static' requires ${missing.join(', ')} (address, netmask, gateway are all required for a static IP).")
+            def missing = ["address", "netmask", "gateway", "nameserver"].findAll { !network.get(it) }
+            if (missing) throw new IllegalArgumentException("network.ipMode='static' requires ${missing.join(', ')} (address, netmask, gateway and nameserver are all required for a static IP).")
         }
     }
     ["wifiSsid", "ethernetAutoneg"].each { f ->
@@ -788,7 +791,7 @@ private Map _applyNetworkConfig(Map network, List applied, Map dns) {
     def fallover = network.containsKey("useDNSFallover") ? "${network.useDNSFallover}".equalsIgnoreCase("true") : dns?.useDNSFallover
     if (network.ipMode?.toString() == "static") {
         legs << [name: "network.staticIp", keys: ["ipMode"], what: "apply network IP mode 'static'", path: "/hub/advanced/switchToStaticIp",
-                 query: [address: network.address, netmask: network.netmask, gateway: network.gateway, nameserver: (network.nameserver ?: '')]]
+                 query: [address: network.address, netmask: network.netmask, gateway: network.gateway, nameserver: network.nameserver]]
     } else if (network.containsKey("ipMode")) {
         legs << [name: "network.dhcp", keys: ["ipMode"], what: "apply network IP mode 'dhcp'", path: "/hub/advanced/switchToDhcp",
                  query: [nameserver: network.containsKey("nameserver") ? network.nameserver : dns.dhcpNameServers.join(", "), useDNSFallover: fallover]]
@@ -817,7 +820,7 @@ private Map _applyNetworkConfig(Map network, List applied, Map dns) {
                 refused = reply instanceof Map && reply.success != true
                 if (!(reply instanceof Map) || refused) failure = reply instanceof Map && reply.message ? reply.message : "no success in the hub's reply"
             } else {
-                failure = hubInternalGet(leg.path, leg.query)?.toString()?.trim()?.take(200)
+                failure = hubInternalGet(leg.path, leg.query)?.toString()?.trim()
                 if (failure == leg.ok) failure = null
                 refused = failure as boolean
             }
@@ -827,10 +830,12 @@ private Map _applyNetworkConfig(Map network, List applied, Map dns) {
         }
         if (failure) {
             if (network.wifiPassword) failure = failure.replace(network.wifiPassword.toString(), "***")
+            failure = failure.take(200)
             def missing = legs.drop(legs.indexOf(leg)).collectMany { it.get("keys") }.collect { "network." + it }.join(", ")
             return [success: false, error: "Failed to ${leg.what}: ${failure}", applied: applied, refused: refused,
                     note: (applied ? "Already applied: ${applied}. " : "") + "Not applied: ${missing}" +
-                          (refused ? "; the hub refused the change." : " (the failed change may still have landed). Check hub_get_info(includeNetwork=true) before retrying.")]
+                          (refused ? "; the hub refused the change." : " (the failed change may still have landed). Check hub_get_info(includeNetwork=true) before retrying." +
+                              (leg.get("keys") == ["ipMode"] ? " If the IP mode changed, it takes effect at the next reboot." : ""))]
         }
         applied << leg.name
         return null
@@ -1375,7 +1380,7 @@ def toolGetHsmStatus() {
 }
 
 // READ the hub's current network configuration -- the `network` block hub_get_info(includeNetwork=true)
-// folds in, and the read counterpart of hub_set_system_settings(network:...). Reads GET
+// folds in; hub_set_system_settings also reads it, to fill in the DNS values a call leaves out. Reads GET
 // /hub2/networkConfiguration (the JSON the Settings -> Network page loads via
 // reloadNetworkConfiguration()/processNetworkConfiguration(); field names RE'd from
 // resources/hub2-source/vue-hub2-network-settings.min.js, see that folder's README endpoint inventory). SECURITY: the
@@ -1390,14 +1395,14 @@ private Map _readHubNetworkSettings() {
     try {
         raw = hubInternalGet("/hub2/networkConfiguration")
     } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration request failed: ${e.message}")
+        mcpLog("warn", "server", "/hub2/networkConfiguration request failed: ${e.message}")
         return [success: false,
                 error: "Could not read network configuration (/hub2/networkConfiguration): ${e.message}",
                 note: "The endpoint was unreachable; verify the hub responds. " +
                       "See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     if (!raw?.trim()) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration returned an empty body")
+        mcpLog("warn", "server", "/hub2/networkConfiguration returned an empty body")
         return [success: false,
                 error: "The /hub2/networkConfiguration response was empty.",
                 note: "The hub may be busy or mid-reboot; retry shortly. " +
@@ -1407,14 +1412,14 @@ private Map _readHubNetworkSettings() {
     try {
         parsed = new groovy.json.JsonSlurper().parseText(raw)
     } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration body did not parse as JSON: ${e.message}")
+        mcpLog("warn", "server", "/hub2/networkConfiguration body did not parse as JSON: ${e.message}")
         return [success: false,
                 error: "The /hub2/networkConfiguration response did not parse as JSON: ${e.message}",
                 note: "The hub returned a non-JSON body (transient error or a changed response shape); retry. " +
                       "See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     if (!(parsed instanceof Map)) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration parsed to a non-object shape")
+        mcpLog("warn", "server", "/hub2/networkConfiguration parsed to a non-object shape")
         return [success: false,
                 error: "Unexpected /hub2/networkConfiguration response; it parsed as JSON but not as an object.",
                 note: "The endpoint returned an unrecognized shape. See hub_get_tool_guide(section='hub_admin_settings')."]
@@ -1427,7 +1432,7 @@ private Map _readHubNetworkSettings() {
                      "lanAutoneg", "hasEthernet", "hasWiFi", "wifiNetwork", "wifiDriversInstalled",
                      "restartBonjourOnSchedule", "hubVersion"]
     if (!knownKeys.any { parsed.containsKey(it) }) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration had none of the expected network keys")
+        mcpLog("warn", "server", "/hub2/networkConfiguration had none of the expected network keys")
         return [success: false,
                 error: "The /hub2/networkConfiguration response carried none of the expected network fields.",
                 note: "The hub returned an empty or unexpected object (transient error or a changed response shape); retry. See hub_get_tool_guide(section='hub_admin_settings')."]
@@ -1821,7 +1826,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **`mcpLogEntries`** counts the MCP log history only once it is loaded (`hub_get_logs(mode='mcp')` loads it); before that it is null.
 
-**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While the hub's `/hub/cloud/firmwareStorage` says no update is in progress (`busy` false), it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails or takes over 5 seconds; call again then, and if it repeats, check the hub's internet connection. A hub without internet can also answer NO_UPDATE_AVAILABLE. Once it answers, `available` and `availableVersion` follow it: true only for a version newer than the running one.
+**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While the hub's `/hub/cloud/firmwareStorage` says no update is in progress (`busy` false), it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails, takes over 5 seconds or the hub does not say whether it is busy; call again then, and if it repeats, check the hub's internet connection. A hub without internet can also answer NO_UPDATE_AVAILABLE. Once it answers, `available` and `availableVersion` follow it: true only for a version newer than the running one.
 
 **`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
 
@@ -1844,7 +1849,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **SECURITY:** the Wi-Fi password is NEVER returned — only the SSID (`wifiSsid`). The `network` block is an explicit field allowlist, so a `psk`-like key is dropped even if a future firmware returns one. When the endpoint is unreadable, or its body is empty or not JSON, `network` is a structured `{success:false, error, note}` block, not a throw.
 
-**Location and identity data:** the result always holds the hub name, mdnsName, local IP, time zone, coordinates, zip code and hub data. With the Read master off the whole call is refused.
+**Location and identity data:** the result holds the hub name, mdnsName (when readable), local IP, time zone, coordinates, zip code and hub data. With the Read master off the whole call is refused.
 
 ### hub_set_system_settings
 
@@ -1872,7 +1877,7 @@ Set hub-GLOBAL settings: hub name, time zone, location (latitude/longitude), zip
 - `ipMode='static'` requires `address` + `netmask` + `gateway` + `nameserver`.
 - `ipMode='dhcp'` takes `nameserver` and `useDNSFallover` (the hub's well-known DNS services as a fallback); whichever is left out keeps its current value.
 - An IP-mode change takes effect at the next reboot (`hub_reboot`); until then the hub answers on its current address, although `hub_get_info` already shows the new mode. Ask the user before rebooting.
-- `nameserver` and/or `useDNSFallover` without `ipMode` change DNS only and leave the IP mode alone (applied as `network.dns`). `nameserver` sets the list of the mode the hub is in; what is left out keeps its current value.
+- `nameserver` and/or `useDNSFallover` without `ipMode` change DNS only and leave the IP mode alone (applied as `network.dns`). The hub uses the fallback only with DHCP. `nameserver` sets the list of the mode the hub is in; what is left out keeps its current value.
 - `nameserver` is one string, addresses separated by commas; `''` clears the DHCP list.
 - `ethernetAutoneg` sets the Ethernet mode by the hub's own name: `AUTONEG`, `FIXED_100` or `FIXED_10`. The hub refuses any other value and lists the valid ones.
 - When the hub refuses a change, the result is a failure with the hub's own text. `address`, `netmask` and `gateway` are refused without `ipMode='static'`, and `useDNSFallover` with it.
@@ -2063,7 +2068,7 @@ PRE-FLIGHT: 1) Ensure backup <24h old 2) Tell user it won't restart automaticall
         ],
         [
             name: "hub_update_firmware",
-            description: """⚠️ DESTRUCTIVE: Install the hub's pending firmware update. The hub downloads and installs it, then REBOOTS ITSELF (5-10 min of full downtime).[[FLAT_TRIM]] Refused, with nothing sent, when no update is pending, it would be a downgrade, or an install is already running. Progress: hub_get_info(includeUpdateStatus=true).
+            description: """⚠️ DESTRUCTIVE: Install the hub's pending firmware update. The hub downloads and installs it, then REBOOTS ITSELF (5-10 min of full downtime).[[FLAT_TRIM]] Refused, with nothing sent, when no update is pending, it would be a downgrade, an install is already running, or the hub says it cannot update (e.g. low disk space). Progress: hub_get_info(includeUpdateStatus=true).
 
 PRE-FLIGHT: 1) Backup <24h 2) Read the pending version from hub_get_info platformUpdate 3) Tell the user about the downtime and get explicit confirmation 4) confirm=true[[/FLAT_TRIM]]""",
             inputSchema: [

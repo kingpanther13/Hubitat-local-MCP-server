@@ -274,7 +274,7 @@ Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_stat
 | `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app) + update its per-mode conditions |
 | `hub_get_hsm_status` | Get Home Security Monitor status |
 | `hub_set_hsm` | Change HSM arm mode |
-| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, TTS voice, time and date format, mDNS name, admin-UI dark mode, scheduled Bonjour restart, network config (static IP / DHCP / Ethernet autoneg / WiFi), UI access limits and UI HTTPS; also dismisses a hub alert. A timeZone change needs no reboot, though the hub's settings page recommends one; a network change can disconnect the hub, and access limits or HTTPS can cut off browsers and LAN clients; all four need `confirm` |
+| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, TTS voice, time and date format, mDNS name, admin-UI dark mode, scheduled Bonjour restart, network config (static IP / DHCP / DNS / Ethernet mode / WiFi), UI access limits and UI HTTPS; also dismisses a hub alert. A timeZone change needs no reboot, though the hub's settings page recommends one; a network change can disconnect the hub, and access limits or HTTPS can cut off browsers and LAN clients; all four need `confirm` |
 
 </details>
 

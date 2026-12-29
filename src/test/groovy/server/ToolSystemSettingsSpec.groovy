@@ -921,7 +921,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         result.error.contains("Could not read the hub's current DNS settings")
         result.error.contains(text)
         result.applied == []
-        result.note.startsWith('Nothing was changed.')
+        result.note == 'Nothing was changed. Retry' + (net.ipMode ? ', or name both network.nameserver and network.useDNSFallover.' : ' in a minute, or change DNS in the hub UI (Settings > Network).')
         posted.isEmpty()
         forms.isEmpty()
         !hubGet.calls.any { it.path.startsWith('/hub/advanced/') }
@@ -988,6 +988,44 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         cloud << [true, false]
     }
 
+    @spock.lang.Unroll
+    def "the cloud warning stays when part of the network change landed or may have landed: #why"() {
+        given:
+        enableWrite()
+        script.metaClass._isCloudRequest = { -> true }
+        hubGet.register('/hub/advanced/switchToDhcp') { params -> if (why == 'no answer') throw new RuntimeException('Read timed out'); '' }
+        hubGet.register('/hub/advanced/setWiFiNetworkInfo') { params -> 'no such network' }
+        stubAccessForm { body -> [status: 200, data: '{"success":false,"message":"Choose an access mode."}'] }
+
+        when:
+        def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', nameserver: '', useDNSFallover: true]] + more + [confirm: true])
+
+        then:
+        result.success == false
+        result.applied == applied
+        result.note.contains('undoing it then takes LAN access')
+        result.note.contains('at the next reboot')
+
+        where:
+        why                      | more                                                                                           | applied
+        'a later leg refused'    | [network: [ipMode: 'dhcp', nameserver: '', useDNSFallover: true, wifiSsid: 'x']]                | ['network.dhcp']
+        'no answer'              | [:]                                                                                            | []
+        'the access limit fails' | [accessLimit: [mode: 'all']]                                                                   | ['network.dhcp']
+    }
+
+    def "a Wi-Fi password in the hub's refusal is masked before the text is cut"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/advanced/setWiFiNetworkInfo') { params -> 'x' * 195 + 'secret123' }
+
+        when:
+        def result = script.toolSetSystemSettings([network: [wifiSsid: 'MyNet', wifiPassword: 'secret123'], confirm: true])
+
+        then:
+        result.success == false
+        result.error.endsWith('x***')
+    }
+
     def "network WiFi fires GET /hub/advanced/setWiFiNetworkInfo with ssid+psk (psk = wifiPassword)"() {
         given:
         enableWrite()
@@ -1033,7 +1071,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "network static IP missing #missing is rejected (-> isError validation result) before any hub call"() {
         given:
         enableWrite()
-        def net = [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1']
+        def net = [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', nameserver: '1.1.1.1']
         net.remove(missing)
 
         when:
@@ -1045,7 +1083,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         hubGet.calls.every { !it.path.startsWith('/hub/advanced/') }
 
         where:
-        missing << ['address', 'netmask', 'gateway']
+        missing << ['address', 'netmask', 'gateway', 'nameserver']
     }
 
     def "network with an invalid ipMode is rejected (-> isError validation result)"() {
@@ -1183,7 +1221,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
 
         where:
         leg      | path                                | first      | net
-        'static' | '/hub/advanced/switchToStaticIp'    | 'ipMode'   | [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', wifiSsid: 'x']
+        'static' | '/hub/advanced/switchToStaticIp'    | 'ipMode'   | [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', nameserver: '1.1.1.1', wifiSsid: 'x']
         'DHCP'   | '/hub/advanced/switchToDhcp'        | 'ipMode'   | [ipMode: 'dhcp', wifiSsid: 'x']
         'Wi-Fi'  | '/hub/advanced/setWiFiNetworkInfo'  | 'wifiSsid' | [wifiSsid: 'x']
     }
@@ -1206,7 +1244,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         [ipMode: 'dhcp', address: '192.168.1.50']                                                                          | 'network.address'
         [ethernetAutoneg: 'AUTONEG', netmask: '255.255.255.0', gateway: '192.168.1.1']                                          | 'network.netmask, network.gateway'
         [wifiSsid: 'x', address: '192.168.1.50']                                                                           | 'network.address'
-        [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', useDNSFallover: true] | 'network.useDNSFallover'
+        [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', nameserver: '1.1.1.1', useDNSFallover: true] | 'network.useDNSFallover'
         [ethernetAutoneg: 'AUTONEG', wifiSsid: '']                                                                              | 'network.wifiSsid must be a non-empty string'
         [ipMode: 'dhcp', wifiSsid: ' ']                                                                                    | 'network.wifiSsid must be a non-empty string'
         [wifiSsid: [a: 1]]                                                                                                 | 'network.wifiSsid must be a non-empty string'
@@ -1425,6 +1463,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         'not an object'              | 'subnets'                                 | 'accessLimit must be {mode, entries}'
         'with an unknown key'        | [mode: 'subnets', entris: ['10.0.0.0/8']] | 'unknown key(s) entris'
         'unknown key before missing' | [entris: ['10.0.0.0/8']]                  | 'unknown key(s) entris'
+        'entries with unrestricted'  | [mode: 'unrestricted', entries: ['10.0.0.1']] | "entries cannot be used with mode 'unrestricted'"
     }
 
     @spock.lang.Unroll
@@ -1446,8 +1485,8 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         [entries: ['10.0.0.1']]                        | 'Choose an access mode.'                  | [mode: '', entries: '10.0.0.1']
         [mode: 'all']                                  | 'Choose an access mode.'                  | [mode: 'all', entries: '']
         [mode: 'addresses']                            | 'Enter between 1 and 256 allowed entries.' | [mode: 'addresses', entries: '']
-        [mode: 'addresses', entries: '10.0.0.1']       | 'refused'                                 | [mode: 'addresses', entries: '10.0.0.1']
-        [mode: 'unrestricted', entries: ['10.0.0.1', 7]] | 'refused'                               | [mode: 'unrestricted', entries: '10.0.0.1\n7']
+        [mode: 'addresses', entries: 'banana']         | 'Invalid IPv4 address: banana'            | [mode: 'addresses', entries: 'banana']
+        [mode: 'addresses', entries: ['banana', 7]]    | 'Invalid IPv4 address: banana'            | [mode: 'addresses', entries: 'banana\n7']
     }
 
     @spock.lang.Unroll

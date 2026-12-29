@@ -362,7 +362,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         ['ttsVoice', 'timeFormat', 'dateFormat', 'mdnsName'].every { !result.containsKey(it) }
     }
 
-    def "getHubInfo includeUpdateStatus adds the hub's install status, asks for no update check when the hub does not say whether it is busy, and is not read by default"() {
+    def "getHubInfo includeUpdateStatus adds the hub's install status, asks for no update check while the hub is busy or does not say, and is not read by default"() {
         given:
         sharedLocation.hub = new TestHub()
         hubGet.register('/hub/cloud/checkUpdateStatus') { params -> body }
@@ -380,14 +380,15 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
 
         then:
         result.platformUpdate.installStatus == expected
-        !result.platformUpdate.containsKey('updateCheck')
+        result.platformUpdate.updateCheck == check
+        result.platformUpdate.containsKey('updateCheck') == (check != null)
         !hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' }
 
         where:
-        body                                             | storage              | expected
-        '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}' | '{"busy":true}'      | [status: 'DOWNLOAD_IN_PROGRESS', percent: 40]
-        'UPDATING'                                       | '{"canUpdate":true}' | 'unavailable'
-        ''                                               | '<html>login</html>' | 'unavailable'
+        body                                             | storage              | check         | expected
+        '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}' | '{"busy":true}'      | null          | [status: 'DOWNLOAD_IN_PROGRESS', percent: 40]
+        'UPDATING'                                       | '{"canUpdate":true}' | 'unavailable' | 'unavailable'
+        ''                                               | '<html>login</html>' | 'unavailable' | 'unavailable'
     }
 
     @spock.lang.Unroll

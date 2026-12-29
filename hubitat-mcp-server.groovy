@@ -12240,7 +12240,7 @@ Use this to check the security-system state or to confirm a change made via hub_
 
 ### hub_update_firmware
 
-Does what the hub's Settings > Check for Updates page does: reads the install status (`/hub/cloud/checkUpdateStatus`), runs the cloud check (`/hub/cloud/checkForUpdate`), then starts the install of that version on this hub only (`/hub/cloud/updatePlatform`). Refused with nothing sent when an install is already running, no update is pending, the offered version is not newer, or `version` was given and differs from the pending one.
+Does what the hub's Settings > Check for Updates page does: asks the hub whether it is busy and can update (`/hub/cloud/firmwareStorage`), runs the cloud check (`/hub/cloud/checkForUpdate`), then starts the install of that version on this hub only (`/hub/cloud/updatePlatform`). Refused with nothing sent when an install is already running, the hub says it cannot update (for example, its disk space is low), no update is pending, the offered version is not newer, or `version` was given and differs from the pending one.
 
 A success returns `version`, plus `releaseNotesUrl` and `beta` when the update check gives them. Follow progress with `hub_get_info(includeUpdateStatus=true)`; it goes dark during the reboot, then confirm the new `firmwareVersion` with `hub_get_info`.
 

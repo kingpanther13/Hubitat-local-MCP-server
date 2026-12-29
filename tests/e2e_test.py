@@ -14333,7 +14333,7 @@ def updated() {}
         if status["status"] in ("IDLE", "RUNNING_LATEST"):
             check = with_status["platformUpdate"].get("updateCheck")
             assert check == "unavailable" or (isinstance(check, dict) and check.get("status") and "accountEmails" not in check), \
-                "includeUpdateStatus must return the hub's update check without the account emails"
+                f"an idle hub must give its update check, without the account emails: {check if isinstance(check, str) else sorted(check or [])}"
             if check != "unavailable" and (check["status"] == "NO_UPDATE_AVAILABLE" or "upgrade" in check):
                 newer = check["status"] == "UPDATE_AVAILABLE" and str(check["upgrade"]).lower() == "true"
                 assert with_status["platformUpdate"].get("available") is newer, \
@@ -14948,6 +14948,8 @@ def updated() {}
             ({"zipCode": {"a": 1}, "latitude": 999}, "zipCode must be a string"),
             ({"hubName": "   "}, "hubName must be a non-empty string"),
             ({"accessLimit": {"mode": "subnets", "subnet": "10.0.0.0/8"}}, "accessLimit has unknown key(s) subnet"),
+            ({"accessLimit": {"mode": "unrestricted", "entries": ["192.0.2.1"]}}, "entries cannot be used with mode 'unrestricted'"),
+            ({"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0", "gateway": "192.0.2.1"}}, "requires nameserver"),
             ({"uiSsl": "yes"}, "uiSsl must be true or false"),
             ({"uiSsl": net["uiSslEnabled"]}, "confirm"),
             ({"restartBonjour": "yes"}, "restartBonjour must be true or false"),
@@ -14962,7 +14964,7 @@ def updated() {}
             ({"network": {"ipMode": "dhcp", "address": "192.0.2.1"}},
              "network.address cannot be used with network.ipMode='dhcp'"),
             ({"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0",
-                          "gateway": "192.0.2.1", "useDNSFallover": True}},
+                          "gateway": "192.0.2.1", "nameserver": "192.0.2.1", "useDNSFallover": True}},
              "network.useDNSFallover cannot be used with network.ipMode='static'"),
             ({"network": {"ethernetAutoneg": "AUTONEG", "wifiSsid": ""}}, "network.wifiSsid must be a non-empty string"),
             ({"network": {"ethernetAutoneg": "AUTONEG", "address": "192.0.2.1"}},
@@ -14999,7 +15001,6 @@ def updated() {}
         cur_tz = before.get("timeZone")
 
         # 1 -- every readable settable non-tz field, set back to its CURRENT value in ONE atomic POST.
-        # (include each only when set)
         roundtrip: dict = {}
         if before.get("temperatureScale") in ("F", "C"):
             roundtrip["temperatureScale"] = before["temperatureScale"]
@@ -15091,13 +15092,22 @@ def updated() {}
         # So does a bad Ethernet mode, which the hub answers with HTTP 200 and the modes it takes.
         self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": "e2e-no-such-mode"}, "confirm": True},
                                   "valid modes are")
-        # A DNS-only save that keeps the current fallback: applied, and nothing else about the network moves.
+        # A DNS-only save flips the fallback and nothing else about the network; the hub refuses a bad address.
         dns_keys = ("ipMode", "dhcpNameServers", "staticNameServers", "useDNSFallover", "ethernetAutoneg")
-        saved = _set_call({"network": {"useDNSFallover": net["useDNSFallover"]}, "confirm": True}, "DNS save of the current values")
-        assert saved.get("success") is True and saved.get("applied") == ["network.dns"], f"DNS save failed: {saved}"
+        dns_before = {k: net.get(k) for k in dns_keys}
+        fallback = net["useDNSFallover"]
+        dns_restore = {"useDNSFallover": fallback, "nameserver": ", ".join(net[f"{net['ipMode']}NameServers"])}
+        try:
+            saved = _set_call({"network": {"useDNSFallover": not fallback}, "confirm": True}, "DNS fallback flip")
+            assert saved.get("success") is True and saved.get("applied") == ["network.dns"], f"DNS save failed: {saved}"
+            assert ("undoing it then takes LAN access" in saved["note"]) is self.client.is_cloud, f"cloud warning wrong for this connection: {saved}"
+            after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+            assert {k: after.get(k) for k in dns_keys} == {**dns_before, "useDNSFallover": not fallback}, f"DNS save read back wrong: {after}"
+            self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True}, "banana")
+        finally:
+            _set_call({"network": dns_restore, "confirm": True}, "DNS restore")
         after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
-        assert {k: after.get(k) for k in dns_keys} == {k: net.get(k) for k in dns_keys}, f"the DNS save changed the network: {after}"
-        self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True}, "banana")
+        assert {k: after.get(k) for k in dns_keys} == dns_before, f"DNS settings not restored: {after}"
         if ephemeral_lane():
             self._settings_refusal_variants(fmt, net)
         # A value checked against the hub's own list. It carries confirm, so it is the list check that refuses.
@@ -15319,14 +15329,14 @@ def updated() {}
             self._expect_tool_refusal("hub_update_firmware", {"version": " ", "confirm": False},
                                       "version must be a firmware version string")
         # A version no pending update can carry: refused with nothing sent whatever the hub's state
-        # (install running, nothing pending, a downgrade offered, or a different pending version),
+        # (install running, low disk space, nothing pending, a downgrade offered, or a different pending version),
         # so this never installs firmware on the e2e hub.
         try:
             result = self.client.call_tool("hub_update_firmware", {"confirm": True, "version": "0.0.0.0"})
         except McpToolError as exc:
             text = str(exc)
             assert "SAFETY CHECK" not in text, f"the e2e hub has no recent backup, so the refusal was not reached: {text}"
-            assert any(s in text for s in ("may already be running", "No firmware update is pending", "gave no usable answer",
+            assert any(s in text for s in ("firmware update is already in progress", "cannot install an update now", "No firmware update is pending", "gave no usable answer",
                                            "not newer than the running firmware", "not the requested 0.0.0.0")), \
                 f"hub_update_firmware refused for an unexpected reason: {text}"
         else:
