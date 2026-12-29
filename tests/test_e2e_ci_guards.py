@@ -516,7 +516,7 @@ def test_ephemeral_pr_code_runs_only_under_pull_request():
     request, e2e = jobs["request-hub"], jobs["e2e"]
     assert "github.event_name != 'pull_request'" in request
     # Only the request job writes: the ref through which the hub host finds the request.
-    assert EPHEMERAL.count("contents: write") == 1 and "      contents: write   # the request ref, refs/ci-runner/*\n" in request
+    assert EPHEMERAL.count("contents: write") == 1 and "      contents: write   # the request and tunnel refs, refs/ci-runner*\n" in request
     assert "ephemeral_hub_mailbox.py" not in e2e
     assert "secrets." not in e2e and "environment:" not in EPHEMERAL and "allow-unsafe-pr-checkout" not in EPHEMERAL
     for gated in [request, e2e]:
@@ -566,6 +566,8 @@ def test_ephemeral_jvm_hub_comes_from_the_host_and_falls_back_to_the_provider():
         assert "steps.results.outputs.passed == ''\n" in steps[provider] and "always()" not in steps[provider] and "cancelled()" not in steps[provider]
         # The host's key reaches the two steps that ask; the request ends whatever happened, a cancel included, before the provider starts.
         assert request.count("EPHEMERAL_HUB_KEY: ${{ secrets.EPHEMERAL_HUB_KEY }}") == 2 and all("secrets.EPHEMERAL_HUB_KEY }}" in steps[name] for name in order[:2])
+        assert request.count("secrets.EPHEMERAL_HUB_TUNNELS") == 1 and "EPHEMERAL_HUB_TUNNELS: ${{ secrets.EPHEMERAL_HUB_TUNNELS }}" in steps[order[0]]
+        assert "        run: |\n          bash .github/scripts/request_ephemeral_hub.sh hide\n" in steps[order[0]]  # before anything that could print a part
         assert "always()" in steps["End the request"] and "steps.ask.outcome != 'skipped'" in steps["End the request"]
     assert "matrix.kind == 'jvm'" in dict(re.findall(r"      - name: (.*)\n((?:(?!      - ).*\n)*)", _jobs(EPHEMERAL)[1]["request-hub"]))["Ask for a hub"]
     e2e = _jobs(EPHEMERAL)[1]["e2e"]
@@ -607,7 +609,7 @@ def test_ephemeral_request_workflow_never_runs_pr_code():
     assert "ref:" not in REQUEST and "allow-unsafe-pr-checkout" not in REQUEST
     assert "python tests/" not in REQUEST and "pip install" not in REQUEST and "cache" not in REQUEST
     assert "contents: write" in jobs["publish"]
-    assert "      contents: write   # the request ref, refs/ci-runner/*\n" in jobs["request-hub"] and "contents: write" not in jobs["gate"]
+    assert "      contents: write   # the request and tunnel refs, refs/ci-runner*\n" in jobs["request-hub"] and "contents: write" not in jobs["gate"]
     assert jobs["request-hub"].count("secrets.PRIVATE_CI_TOKEN") == 3  # the provider dispatch, its verdict and its cancel
     # The trusted verdict is posted from base code out of the host's own answer or the provider run's conclusion.
     assert "request_ephemeral_hub.sh verdict" in jobs["request-hub"] and "statuses: write" in jobs["request-hub"]

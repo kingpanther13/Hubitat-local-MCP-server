@@ -21,6 +21,10 @@ on:
   # books the single shared test hub for an hour of e2e.
   workflow_dispatch:
   pull_request:
+  # Only a run on main may save the Gradle cache. Without one, every PR run downloads all its
+  # dependencies again, and Maven Central refuses some of them with a 429.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
