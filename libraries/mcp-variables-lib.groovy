@@ -148,9 +148,8 @@ def toolGetVariable(args) {
     }
 
     if (found == null && _legacyEngineShown()) {
-        String key = _ruleVarKey(args.name, name)
-        def ruleVar = state.ruleVariables?.get(key)
-        if (ruleVar != null) found = [name: key, value: ruleVar, source: "rule_engine"]
+        def ruleVar = state.ruleVariables?.get(name)
+        if (ruleVar != null) found = [name: name, value: ruleVar, source: "rule_engine"]
     }
 
     // A failed hub read is not an absent variable: "not found" would send the caller to create one that exists.
@@ -166,11 +165,6 @@ def toolGetVariable(args) {
     if (includeDependents && found.source == "hub") _attachHubVarDependents(found, name)
     if (includeHistory && found.source == "hub") _attachHubVarHistory(found, name)
     return found
-}
-
-// A rule_engine variable stored before names were trimmed keeps its spaces, and only its exact name reaches it.
-private String _ruleVarKey(given, String name) {
-    _legacyEngineShown() && state.ruleVariables?.containsKey(given?.toString()) ? given.toString() : name
 }
 
 // The variable:<name> location events, read by the same code as hub_list_device_events over its default
@@ -1367,7 +1361,7 @@ def toolSetVariable(Map args) {
             }
         }
 
-        def result = hasValue ? _setVariableValueLeg(name, args.value, args.name) : [success: true, name: name, source: "hub"]
+        def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
         if (result.success != true) return result
 
         if (hasMeshShared) {
@@ -1441,7 +1435,7 @@ def toolSetVariable(Map args) {
 // Value-write leg. An existing hub variable is written only as a hub variable: a write the hub refuses
 // is a failure, never a silent rule_engine copy. Any other name is refused, or, while the legacy engine is
 // shown, keeps the rule_engine fallback that engine reads.
-private Map _setVariableValueLeg(String name, value, given) {
+private Map _setVariableValueLeg(String name, value) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
         mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
@@ -1462,7 +1456,6 @@ private Map _setVariableValueLeg(String name, value, given) {
     } catch (Exception e) {
         mcpLog("debug", "hub-vars", "setGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
     }
-    name = _ruleVarKey(given, name)
     if (!state.ruleVariables) state.ruleVariables = [:]
     state.ruleVariables.put(name, value)
     return [success: true, name: name, value: value, source: "rule_engine"]
@@ -1593,8 +1586,6 @@ def toolDeleteHubVariable(args) {
         requireDestructiveConfirm(args?.confirm)
         def varName = args?.name?.toString()?.trim()
         if (!varName) throw new IllegalArgumentException("name is required")
-        // Before the hub lookup, so deleting a leftover 'x ' never deletes the hub variable x.
-        varName = _ruleVarKey(args.name, varName)
         def force = args?.force == true
 
         // Hub variables and rule_engine variables are separate stores: a hub variable is deleted through the

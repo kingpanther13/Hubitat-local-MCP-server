@@ -20560,18 +20560,12 @@ def main() -> None:
     print("LAN time budget: lanBudgetMs=6000 for the suite (matches the cloud relay's)\n")
 
     # Credential masking ON (its default) for the run, so a run that stopped inside the one test that
-    # turns it off cannot fail the next run's masking assertions.
+    # turns it off cannot fail the next run's masking assertions. Token masking OFF (its default): left
+    # on by a stopped run, it would make every later rule export unusable for import.
     _mask_res = client.call_tool("hub_manage_mcp", {
         "tool": "hub_update_mcp_settings",
         "args": {"settings": {"redactCredentials": True, "redactAccessTokens": False}, "confirm": True}})
-    assert _mask_res.get("success") is True, f"could not pin redactCredentials ON for the run: {_mask_res}"
-
-    # Token masking OFF (its default) for the run: a run that stopped while a test had it on would
-    # leave every later rule export unusable for import.
-    _token_res = client.call_tool("hub_manage_mcp", {
-        "tool": "hub_update_mcp_settings",
-        "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})
-    assert _token_res.get("success") is True, f"could not pin redactAccessTokens OFF for the run: {_token_res}"
+    assert _mask_res.get("success") is True, f"could not pin the masking settings for the run: {_mask_res}"
 
     _grps = [s.strip() for s in args.groups.split(",") if s.strip()] if args.groups else None
     _tsts = [s.strip() for s in args.tests.split(",") if s.strip()] if args.tests else None

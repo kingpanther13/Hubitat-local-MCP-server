@@ -3254,6 +3254,24 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         jsonPosts.isEmpty()
     }
 
+    def 'a deleted room app is not created again from a backup without its room settings'() {
+        given:
+        Map hub = roomHub(stores: true)
+        pages.remove('/installedapp/configure/json/25')
+        apps[24L] = [id: 24L, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting Parent']]
+
+        when:
+        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting',
+            configJson: [app: [id: 25, parentAppId: 24, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting']], settings: [offDelayMinutes: 7]]], true)
+
+        then:
+        back.success == false
+        back.error == 'App 25 no longer exists and this backup does not hold its room settings, so it cannot recreate it. Nothing was created.'
+        back.note.contains("operation:'config'")
+        hub.config == [:]
+        jsonPosts.isEmpty()
+    }
+
     @Unroll
     def 'a room whose settings cannot be backed up is not turned off: #label'() {
         given:

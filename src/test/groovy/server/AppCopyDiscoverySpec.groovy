@@ -329,6 +329,22 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         'mine'    || false
     }
 
+    def "a protected parent is found when the file escapes the ® of its type name"() {
+        given: 'the hub writes each backslash of an export as two'
+        hub.apps[21] = [name: 'Hubitat\u00ae Dashboard', type: 'Hubitat\u00ae Dashboard', parentId: null]
+        atomicStateMap.protectedAppsPolicy = [ids: ['21']]
+        String file = FakeAppCopies.exportOf(7, 'Porch', [appTypeName: 'Dashboard', parentAppTypeName: 'Hubitat(R) Dashboard']).replace('(R)', '\\\\u00ae')
+
+        when:
+        finish('legacy', 'import', [jsonContent: file, confirm: true])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('App 21 is protected')
+        hub.imports.isEmpty()
+    }
+
+    @Unroll
     def "an import is renamed by its label input, not by an unrelated input called name (#stored)"() {
         given:
         hub.apps[100].settings = [name: stored]
