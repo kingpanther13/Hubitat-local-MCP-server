@@ -17,7 +17,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         calls = []
         script.metaClass._rmRemoveTrigger = { Integer appId, Integer idx -> calls << "trigger ${idx}".toString(); [success: true] }
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip = false -> calls << "action ${idx}".toString(); [success: true] }
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx -> calls << "action ${idx}".toString(); [success: true] }
         script.metaClass._rmDeleteExpressionConditions = { Integer appId, Collection ids -> calls << "conditions ${ids}".toString(); ids as List }
         script.metaClass._rmClickAppButton = { Integer appId, String btn, String attr = null, String page = null, Map cache = null -> calls << btn; [status: 200] }
         // A settings-replay restore finishes with the app's page Done.
@@ -148,15 +148,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.removedActions == ["2"]
     }
 
-    def "an extra IF/END-IF pair is removed as a set, past the per-row balance refusal"() {
+    def "an extra IF/END-IF pair is removed, last row first"() {
         given: "rows 2 (IF) and 3 (END-IF) were added after the backup"
-        def flags = []
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> flags << [idx, skip]; [success: true] }
-        hubGet.register('/installedapp/statusJson/100') { params ->
-            groovy.json.JsonOutput.toJson([appSettings: [[name: "actSubType.1", value: "getLogMsg"],
-                                                        [name: "actSubType.2", value: "getIfThen"],
-                                                        [name: "actSubType.3", value: "getEndIf"]], appState: []])
-        }
         script.metaClass._rmOrderedActionIndices = { Integer appId -> [1, 2, 3] }
         def snap = snapshotState(actionList: ["1"])
         liveStates([[actionList: ["1", "2", "3"]], [actionList: ["1"]]])
@@ -166,7 +159,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         out.structureRestored == true
-        flags == [[3, true], [2, true]]
+        calls.findAll { it.startsWith('action') } == ['action 3', 'action 2']
     }
 
     @spock.lang.Unroll
@@ -177,7 +170,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         and: 'the delete stays pending, so the next render of the Actions page drops them again (live)'
         Integer pending = null
         Closure drop = { if (pending == 2) stored.clear() }
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> pending = idx; drop(); if (fails && idx == 2) throw new IllegalStateException('relay 504'); [success: true] }
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx -> pending = idx; drop(); if (fails && idx == 2) throw new IllegalStateException('relay 504'); [success: true] }
         Closure actionsPage = { params -> drop(); pending = null; '{"app":{"id":100},"configPage":{"name":"selectActions"},"settings":{}}' }
         hubGet.register('/installedapp/configure/json/100/selectActions', actionsPage)
         List written = []
@@ -233,51 +226,22 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         shared << [true, false]
     }
 
-    def "a balanced set removed part way names the open block"() {
+    def "a set removed part way reports the block Rule Machine shows open"() {
         given: "rows 2 (IF) and 3 (END-IF) are extra, and the IF's delete fails after the END-IF went"
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip ->
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx ->
             if (idx == 2) throw new IllegalStateException("click not accepted")
             [success: true]
         }
-        def settings = [[name: "actSubType.1", value: "getLogMsg"], [name: "actSubType.2", value: "getIfThen"], [name: "actSubType.3", value: "getEndIf"]]
-        hubGet.register('/installedapp/statusJson/100') { params -> groovy.json.JsonOutput.toJson([appSettings: settings, appState: []]) }
-        def orders = [[1, 2, 3], [1, 2]]
-        script.metaClass._rmOrderedActionIndices = { Integer appId -> orders.size() > 1 ? orders.remove(0) : orders[0] }
         def snap = snapshotState(actionList: ["1"])
-        liveStates([[actionList: ["1", "2", "3"]], [actionList: ["1", "2"]]])
+        liveStates([[actionList: ["1", "2", "3"]], [actionList: ["1", "2"], inIf: true]])
 
         when:
         def out = script._rmReconcileRuleStructure(100, snap)
 
         then:
         out.structureRestored == false
-        out.structuralIssues
+        out.structuralIssues.any { it.contains('needs END-IF') }
         out.structureError.contains("unbalanced")
-    }
-
-    def "a set of extra rows that would unbalance the rule keeps the per-row refusal"() {
-        given: "only the END-IF (row 3) is extra; its IF (row 2) is in the backup"
-        def flags = []
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip ->
-            flags << [idx, skip]
-            if (!skip) throw new IllegalArgumentException("removing it would introduce a new structural-balance issue")
-            [success: true]
-        }
-        hubGet.register('/installedapp/statusJson/100') { params ->
-            groovy.json.JsonOutput.toJson([appSettings: [[name: "actSubType.2", value: "getIfThen"],
-                                                        [name: "actSubType.3", value: "getEndIf"]], appState: []])
-        }
-        script.metaClass._rmOrderedActionIndices = { Integer appId -> [2, 3] }
-        def snap = snapshotState(actionList: ["2"])
-        liveStates([[actionList: ["2", "3"]]])
-
-        when:
-        def out = script._rmReconcileRuleStructure(100, snap)
-
-        then:
-        flags == [[3, false]]
-        out.structureRestored == false
-        out.extraRemaining == [actions: ["3"]]
     }
 
     def "a condition the live expression uses is never removed, even when the backup's pool lacks its id"() {
@@ -325,9 +289,9 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
     def "an extra action RM refuses to remove is reported, never as restored"() {
         given:
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip = false ->
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx ->
             calls << "action ${idx}".toString()
-            throw new IllegalArgumentException("removeAction(${idx}) blocked: removing it would introduce a new structural-balance issue. RM is not touched.")
+            throw new IllegalStateException("removeAction(${idx}) blocked: rule ${appId} has state.editAct=1. RM is not touched.")
         }
         def snap = snapshotState(actionList: ["1"], capabsfalse: [:])
         liveStates([[actionList: ["1", "2"], capabsfalse: [:]]])
@@ -557,6 +521,25 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         return rec
     }
 
+    def "a restore through the App Cloner hints at a row left without its block"() {
+        given:
+        nativeStubs()
+        String export = '{"deviceReplacements":{},"appReplacements":{"100":{"appLabel":"r"}},"appData":{"100":{"state":{"actionList":["1"],"actions":{"1":{"method":"getEndRepeat"}}},"appSettings":[]}}}'
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: export), false)
+
+        then:
+        out.success == true
+        out.restoredVia == "nativeImport"
+        out.note.contains("action 1 (END-REP) has no open repeat")
+    }
+
+    def "a Button Rule made again keeps the hint its replay gave"() {
+        expect:
+        script._rmButtonRuleResult('28', [appId: 43], [success: true, note: 'Hint: action 3']).note.endsWith('Update anything that referenced the old id. Hint: action 3')
+    }
+
     def "a backup with an App Cloner export restores as an exact new app and the old rule is deleted"() {
         given:
         def rec = nativeStubs()
@@ -665,6 +648,46 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
         rec.deletes.isEmpty()
         rec.replays == [[tstate1: "on"]]
+    }
+
+    def "an in-place replay of a backup with an open IF says the block is still open"() {
+        given:
+        nativeStubs()
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"],
+            nativeSnapshot(statusJson: [appSettings: [[name: "tstate1", type: "enum"]], appState: [[name: "inIf", value: true]]]), true)
+
+        then:
+        out.restoredVia == "settingsReplay"
+        out.structuralIssues == ['Rule Machine shows an IF block still open: it needs END-IF']
+        out.note.contains('repair what structuralIssues lists')
+    }
+
+    def "an in-place replay keeps what the live rule shows beside the backup's open block, and hints at a leftover row in its note"() {
+        given:
+        nativeStubs()
+        script.metaClass._rmReconcileRuleStructure = { Integer id, Map snap ->
+            [structureRestored: false, structureError: 'x', structuralIssues: ['Rule Machine shows a repeat still open: it needs END-REP'], blockHint: 'Hint: action 3']
+        }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"],
+            nativeSnapshot(statusJson: [appSettings: [[name: "tstate1", type: "enum"]], appState: [[name: "inIf", value: true]]]), true)
+
+        then:
+        out.structuralIssues == ['Rule Machine shows a repeat still open: it needs END-REP', 'Rule Machine shows an IF block still open: it needs END-IF']
+        out.note.contains('Hint: action 3')
+        !out.containsKey('blockHint')
+    }
+
+    def "removing an IF the backup lacks hints at the END-IF it leaves"() {
+        given:
+        def snap = snapshotState(actionList: ["2"])
+        liveStates([[actionList: ["1", "2"]], [actionList: ["2"], actions: ['2': [method: 'getEndIf']]]])
+
+        expect:
+        script._rmReconcileRuleStructure(100, snap).blockHint.contains('action 2 (END-IF)')
     }
 
     def "an in-place replay of a password-redacted backup never posts the password and reports it from the live app: #label"() {
@@ -941,7 +964,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     def "a retry while the old rule still exists says the backed-up rule was stopped"() {
         given:
         def rec = nativeStubs()
-        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"]}' }
+        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"],"actions":{"1":{"method":"getElse"}}}' }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200, restoredKeepStopped: true], nativeSnapshot(), false)
@@ -950,6 +973,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.success == false
         out.error.contains("still exists")
         out.note.contains("once app 200 is enabled, stop it with hub_call_rule(action='stop')")
+        !out.note.contains('has no open IF')
         rec.imports.isEmpty()
     }
 
@@ -1060,6 +1084,27 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         where:
         tokens << [["4"], []]
+    }
+
+    def "a retry hints at a row the copy an earlier restore made still has without its block (stopped when backed up, started since: #started)"() {
+        given:
+        nativeStubs()
+        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"],"actions":{"1":{"method":"getElse"}},"capabsfalse":{},"eval":{}}' }
+        hubGet.register('/installedapp/settings/200') { params -> '{"settings":[]}' }
+        hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[]}]}' }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200, restoredKeepStopped: started], nativeSnapshot())
+
+        then:
+        out.success == !started && out.alreadyRestored == true
+        out.note.contains("If app 200 should not run") == started
+        out.note.contains("action 1 (ELSE) has no open IF")
+        !out.containsKey("structuralIssues")
+
+        where:
+        started << [false, true]
     }
 
     def "a retry says the copy an earlier restore made is still unfinished"() {

@@ -444,7 +444,7 @@ def toolGetAppConfig(args) {
                     pageHrefs << link
                 } else if (element == 'paragraph') {
                     def rawHtml = (b.description ?: b.title)?.toString()
-                    def text = _appConfigShownText(rawHtml)
+                    def text = args?.includeHtml == true ? rawHtml : _appConfigShownText(rawHtml)
                     if (!text) continue
                     List disabled = rmHasDisabled ? _appConfigDisabledRows(rawHtml) : []
                     paragraphs << (disabled ? [text: text, disabled: disabled] : text)
@@ -575,10 +575,20 @@ def toolGetAppConfig(args) {
         // App Status types every setting, so once read it settles what the page could not.
         if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
+        // Kept HTML can write any character of a value as an entity, so the spellings this page uses are hidden as well.
+        if (args?.includeHtml == true && result.page instanceof Map) {
+            String html = (result.page.sections ?: []).collectMany { it.paragraphs ?: [] }.collect { it instanceof Map ? it.text : it }.join('\n')
+            Map spelled = [:]
+            hidden.each { text, marker ->
+                def written = (html =~ _appConfigHtmlSpellings(text.toString()))
+                while (text && written.find()) spelled.put(written.group(), marker)
+            }
+            hidden.putAll(spelled)
+        }
         // Everything but the parts already masked and the server's own notes, whose words a hidden value can equal.
         if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
 
-        return result
+        return _nfGroupButtons(result)
     }.call(null)
 }
 
@@ -750,6 +760,15 @@ private List _appConfigDisabledRows(Object html) {
         if (row && !(row ==~ /(?i)Disabled (?:Action|Trigger)s?/)) disabled << row
     }
     return disabled
+}
+
+// A pattern for a text as HTML can write it: each character as it is, or as a named or numbered entity.
+private String _appConfigHtmlSpellings(String text) {
+    Map names = ['&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos']
+    text.collect { String mark ->
+        int code = mark.codePointAt(0)
+        "(?:${java.util.regex.Pattern.quote(mark)}|&#0*${code};|&#[xX]0*(?i:${Integer.toHexString(code)});${names.containsKey(mark) ? '|&' + names.get(mark) + ';' : ''})"
+    }.join('')
 }
 
 // The page's text without HTML, or null for the placeholder it prints under an input or link that holds nothing.
@@ -2850,13 +2869,14 @@ A transport drop can lose the response while the hub still commits this write; v
         // Hub Admin App Configuration Read (grouped with installed-apps peers)
         [
             name: "hub_get_app_config",
-            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
+            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. buttons ({title: [controlIds]}) and controls list what can be pressed, by the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
             inputSchema: [
                 type: "object",
                 properties: [
                     appId: [type: "string", description: "Installed-app ID (decimal). From hub_list_apps (scope='instances'), hub_list_rules, or the numeric id in the Hubitat UI URL (/installedapp/configure/<id>)."],
                     pageName: [type: "string", description: "The page to read instead of the default page: a page.hrefs[].page name from a page of this app already read."],
                     includeSettings: [type: "boolean", description: "Include the raw app-internal settings key-value map (default false). Set true only for power-user inspection.", default: false],
+                    includeHtml: [type: "boolean", description: "Return each paragraph's HTML as the hub sends it instead of its text (default false). Use it when unsupported lists a button that needs a browser: the page's script shows which input it fills, and that input can be submitted directly.", default: false],
                     includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a credential-named URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true.", default: false],
                     summary: [type: "boolean", description: "Fast identity-only read: returns the thin app record (id, name, type, disabled, user) and the type's namespace, no config page; pageName/includeSettings ignored.", default: false]
                 ],
