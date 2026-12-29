@@ -632,7 +632,7 @@ class NativeFormsSpec extends ToolSpecBase {
         settingsMap.redactAccessTokens = true
         Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit'], fields: [], unsupported: [], oversizedNote: 'N',
-            messages: ['access_token=x ' * 2000], controls: (0..<300).collect { [controlId: "c${it}||".toString(), title: 'T' * 60] }]
+            messages: ['access_token=x ' * 2000], controls: (0..<300).collect { [controlId: "c${it}||".toString(), title: 'T' * 60, kind: 'href'] }]
         expect:
         script._toolResultEnvelopeBytes(result) < script._responseSizeLimitBytes() - 2048
         when:

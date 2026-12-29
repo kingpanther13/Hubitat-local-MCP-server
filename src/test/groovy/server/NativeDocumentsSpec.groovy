@@ -3238,15 +3238,15 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'a new rule whose closer does not fit is removed again'() {
         given:
         nativeState.clear()
-        List removed = []
-        script.metaClass._rmForceDeleteApp = { Integer id -> removed << id; [:] }
+        List asked = []
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean retry = false -> asked << path; [status: 302, location: '/installedapp/configure/42'] }
         when:
         def result = script.toolCreateRuleDocument([parentId: 28, name: 'Crossed', confirm: true, changes: [[part: 'action', value: [type: 'repeatActs', subtype: 'getRepeat', fields: []]],
             [part: 'terminator', value: [subtype: 'endIf']]]])
         then:
         !result.success && !result.partial && !result.ruleId
         result.error == 'changes[1]: endIf does not fit here: the innermost block Rule Machine has open is a repeat, which takes endRep or getUntil'
-        removed == [42]
+        asked == ['/installedapp/createchild/hubitat/Rule-5.1/parent/28', '/installedapp/forcedelete/42/quiet']
         !('action' in events)
     }
 
