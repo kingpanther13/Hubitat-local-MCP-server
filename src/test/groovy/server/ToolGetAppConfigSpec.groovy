@@ -1789,6 +1789,17 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         script.toolGetAppConfig([appId: 35] + args)
     }
 
+    def "stateKeys returns the stored entry when the names it does not find would fill the response"() {
+        when:
+        def result = stateRead([[name: 'present', value: 'ok']], [stateKeys: ['present'] + (1..1600).collect { "missing${it}".padRight(64, 'x') }])
+
+        then:
+        result.appState == [[name: 'present', value: 'ok']]
+        result.stateKeysNotFound.size() == 100
+        result.stateKeysNotFoundTotal == 1600
+        script._responseFitsSizeLimits(result, 0)
+    }
+
     def "stateKeys reads the named entries alone, masked, and names the ones the app does not store"() {
         when:
         def result = stateRead([[name: 'small', value: [a: 1]], [name: 'mqttPassword', value: 'hunter22secret'], [name: 'other', value: 'no']], [stateKeys: ['mqttPassword', 'small', 'nope']])

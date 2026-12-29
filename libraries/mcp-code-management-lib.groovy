@@ -776,7 +776,8 @@ private Map _appConfigStateEntries(Integer appId, Object requested, Object curso
         if (!stored) return [success: false, error: "The app's stored state has no entry named ${absent.take(20).join(', ')}".toString(), note: _appConfigNote('Read the names with includeStatus=true and summary=true'), appId: appId]
         if (at[0] >= rows.size()) throw new IllegalArgumentException("cursor is past the last of the requested entries; start again without cursor")
         Map result = [success: true, appId: appId, appLabel: status.installedApp.label, appState: []]
-        if (absent) result.stateKeysNotFound = absent
+        if (absent) result.stateKeysNotFound = absent.take(100)
+        if (absent.size() > 100) result.stateKeysNotFoundTotal = absent.size()
         String redaction = _appStateRedactionNote(stored)
         if (redaction) result.statusRedactionNote = redaction
         int budget = _responseSizeLimitBytes() - 1024
