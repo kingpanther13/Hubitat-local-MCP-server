@@ -10471,10 +10471,11 @@ def updated() {}
         # The thermostat apps' first page renders no label input and needs its thermostat for the
         # Done, so they are created with create_fields and labelled by their last configure step.
         create_args = {"appType": parent_type, "childType": app_type} | ({"fields": create_fields} if create_fields else {"name": label})
+        before = {str(r["id"]) for r in self._installed_app_rows(includeHidden=True)}
         created = self.client.call_tool_result("hub_set_native_app", {"operation": "create", "args": create_args, "confirm": True})
-        # A refused create names the app too when the hub would not remove it.
+        # A failed create can name the app it left, or another app the hub answered with: only a new one is deleted below.
         app_id = created.get("appId")
-        assert app_id, created
+        assert app_id and str(app_id) not in before, created
         try:
             assert created.get("success") is True and created.get("appType") == app_type, created
             for step in configure:

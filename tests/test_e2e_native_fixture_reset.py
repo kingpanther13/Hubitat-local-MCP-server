@@ -1,4 +1,4 @@
-"""Permanent cleanup must observe state even after an accepted no-op command."""
+"""Permanent fixtures: a reset observes state even after an accepted no-op command, and a failed create deletes only its own app."""
 
 from types import SimpleNamespace
 
@@ -42,3 +42,20 @@ def test_permanent_cleanup_counts_noop_resets_and_attempts_every_device(scenario
         attribute, value = expected[row["deviceId"]]
         assert row.get("waitFor", {}).get("attribute") == attribute
         assert row["waitFor"]["expectedValue"] == value
+
+
+@pytest.mark.parametrize(("app_id", "deleted"), [(77, [77]), (12, [])], ids=["new app", "app that was there before"])
+def test_failed_fixture_create_deletes_only_an_app_that_is_new(app_id, deleted):
+    calls = []
+
+    def call_tool(name, args):
+        calls.append((name, args["appId"]))
+        return {"success": True}
+
+    failed = {"success": False, "appType": "Scene-1.2", "appId": app_id, "error": "the create failed"}
+    runner = et.TestRunner(SimpleNamespace(call_tool=call_tool, call_tool_result=lambda name, args: failed))
+    # Hidden system apps count as apps that were there before.
+    runner._installed_app_rows = lambda **args: [{"id": 12, "name": "Hub's own app"}] if args.get("includeHidden") else []
+    with pytest.raises(AssertionError):
+        runner._ensure_builtin_app_fixture([], "scene", [])
+    assert calls == [("hub_delete_native_app", i) for i in deleted]
