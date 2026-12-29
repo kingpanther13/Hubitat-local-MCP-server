@@ -27558,9 +27558,9 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
         def budget = _responseSizeLimitBytes() - 2048
         Closure fits = { Map reply -> _toolResultEnvelopeBytes(reply) <= budget }
         if (fits(result)) return result
-        Map grouped = shape == 0 ? null : _nfGroupButtons(new LinkedHashMap(result))
-        if (grouped && fits(grouped)) return grouped
         known = true
+        Map grouped = shape == 0 ? [:] : _nfGroupButtons(new LinkedHashMap(result))
+        if (grouped.buttons && fits(grouped)) return grouped
         if (shape == 0) {
             Map base = _nfCountDefaults(result)
             Map error = base.error == null ? [:] : [error: _cutTextMiddle(base.error, 3000, 500, 500, null)]
