@@ -40,8 +40,7 @@ class Hub:
         self.start_replies = []
         self.release_replies = []
         self.instances = [{"id": 38, "parentId": None, "type": "MCP Rule Server", "disabled": False}]
-        self.versions = [7]
-        self.library_versions = [3]
+        self.saved = [27]
 
     def probe(self, url):
         self.calls.append((url, "probe"))
@@ -76,16 +75,11 @@ class Hub:
         if name == "hub_get_info":
             return {"watchdogVersion": "3.2", "packageDeployment": self.held, **self.info}
         if name == "hub_list_apps":
-            return {"apps": [{"id": 178, "namespace": "mcp", "name": "MCP Rule Server"},
-                             {"id": 179, "namespace": "mcp", "name": "MCP Rule"}]}
-        if name == "hub_get_source":
-            version = self.versions.pop(0) if len(self.versions) > 1 else self.versions[0]
-            return {"success": True, "version": version, "totalLength": 100}
-        if name == "hub_list_libraries":
-            version = self.library_versions.pop(0) if len(self.library_versions) > 1 else self.library_versions[0]
-            return {"source": "hub_api", "libraries": [
-                {"id": "12", "name": "Example", "namespace": "mcp", "version": version},
-                {"id": "40", "name": "Unrelated", "namespace": "other", "version": 1}]}
+            second = self.saved.pop(0) if len(self.saved) > 1 else self.saved[0]
+            return {"apps": [{"id": 178, "namespace": "mcp", "name": "MCP Rule Server",
+                              "lastModified": f"2026-12-29T01:51:{second:02}+0000"},
+                             {"id": 179, "namespace": "mcp", "name": "MCP Rule",
+                              "lastModified": "2026-12-29T01:48:40+0000"}]}
         raise AssertionError(name)
 
     def count(self, name):
@@ -293,7 +287,9 @@ def test_clear_hold_abandons_a_resting_or_dead_operation_after_writes_settle(mod
     hub.held = held
     assert module.clear_hold(hub, "watchdog", interval=0)["requestId"] == "old"
     assert hub.held is None
-    assert hub.count("hub_get_source") >= 6
+    assert hub.count("hub_list_apps") == 3
+    # Too slow for the cloud relay on the test hub.
+    assert hub.count("hub_get_source") == hub.count("hub_list_libraries") == 0
 
 
 def test_clear_hold_waits_for_a_live_worker_and_never_abandons_it(module):
@@ -304,16 +300,16 @@ def test_clear_hold_waits_for_a_live_worker_and_never_abandons_it(module):
     assert hub.count("hub_set_package_deployment") == 0
 
 
-def test_settling_requires_a_quiet_stretch_after_the_last_version_change(module):
+def test_settling_requires_a_quiet_stretch_after_the_last_save(module):
     hub = Hub()
-    hub.versions = [7, 7, 8, 8, 8, 8, 8, 8, 8]
+    hub.saved = [7, 7, 8, 8, 8]
     module.wait_until_settled(hub, "watchdog", samples=3, interval=0)
-    assert hub.count("hub_get_source") >= 8
+    assert hub.count("hub_list_apps") == 5
 
 
-def test_settling_gives_up_while_versions_keep_moving(module):
+def test_settling_gives_up_while_saves_keep_landing(module):
     hub = Hub()
-    hub.versions = list(range(100))
+    hub.saved = list(range(60))
     with pytest.raises(module.HubError, match="still in flight"):
         module.wait_until_settled(hub, "watchdog", samples=3, interval=0, attempts=5)
 
@@ -949,14 +945,13 @@ def answering(hub, tool, replies):
     queue = list(replies)
 
     def call(url, name, args):
-        if name == tool and queue:
-            hub.calls.append((url, name))
-            reply = queue.pop(0)
-            if isinstance(reply, Exception):
-                raise reply
-            if reply is not None:
-                return reply
-        return original(url, name, args)
+        reply = queue.pop(0) if name == tool and queue else None
+        if reply is None:
+            return original(url, name, args)
+        hub.calls.append((url, name))
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
     hub.call = call
 
@@ -984,21 +979,28 @@ def test_an_unreadable_instance_list_names_the_hubs_reason(module):
         module.instance_snapshot(hub, "watchdog")
 
 
-@pytest.mark.parametrize("tool,reply", [
-    ("hub_get_source", {"success": False, "error": "Empty response from hub"}),
-    ("hub_list_apps", {"apps": [], "note": "Empty response from hub API"}),
-    ("hub_list_libraries", {"libraries": [], "count": 0}),
-], ids=["source", "app-list", "library-list"])
-def test_settling_resamples_after_a_read_the_hub_could_not_serve(module, tool, reply):
+UNREADABLE_APP_LISTS = [
+    ({"apps": [], "note": "Empty response from hub API"}, "Empty response from hub API"),
+    ({"apps": [{"id": 178, "namespace": "mcp", "name": "MCP Rule Server"},
+               {"id": 179, "namespace": "mcp", "name": "MCP Rule"}]}, "no save time for MCP Rule"),
+    (OSError("Endpoint did not return a usable response"), "did not return a usable response"),
+]
+
+
+@pytest.mark.parametrize("reply,reason", UNREADABLE_APP_LISTS, ids=["empty", "no-save-time", "no-answer"])
+def test_settling_resamples_after_a_read_the_hub_could_not_serve(module, reply, reason):
     hub = Hub()
-    answering(hub, tool, [reply])
+    answering(hub, "hub_list_apps", [None, None, reply])
     module.wait_until_settled(hub, "watchdog", samples=3, interval=0)
+    assert hub.count("hub_list_apps") == 6
 
 
-def test_settling_gives_up_while_a_library_version_keeps_moving(module):
+@pytest.mark.parametrize("good_reads", [0, 2], ids=["every-read", "one-between-good-ones"])
+@pytest.mark.parametrize("reply,reason", UNREADABLE_APP_LISTS, ids=["empty", "no-save-time", "no-answer"])
+def test_settling_names_the_failed_read_instead_of_a_write_in_flight(module, reply, reason, good_reads):
     hub = Hub()
-    hub.library_versions = list(range(100))
-    with pytest.raises(module.HubError, match="still in flight"):
+    answering(hub, "hub_list_apps", [None] * good_reads + [reply] * (1 if good_reads else 5))
+    with pytest.raises(module.HubError, match=f"at rest: .*{reason}"):
         module.wait_until_settled(hub, "watchdog", samples=3, interval=0, attempts=5)
 
 
