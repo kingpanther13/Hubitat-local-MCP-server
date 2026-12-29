@@ -634,16 +634,16 @@ class NativeModelSpec extends ToolSpecBase {
         asked.unique() == ['N']
         where:
         rows                          | fields                                                                                | fits
-        'log'                         | [:]                                                                                   | []
-        'IF'                          | [inIf: true, nestedInIf: [null], nestedElse: [null]]                                  | ['else', 'endIf']
-        'IF, ELSE'                    | [inIf: true, hasElse: true, nestedInIf: [null], nestedElse: [null]]                   | ['endIf']
-        'Repeat'                      | [inRepeat: true]                                                                      | ['endRep', 'getUntil']
-        'IF, Repeat'                  | [inIf: true, inRepeat: true, nestedInIf: [null], nestedElse: [null]]                  | ['endRep', 'getUntil']
-        'IF, ELSE, Repeat'            | [inIf: true, inRepeat: true, hasElse: true, nestedInIf: [null], nestedElse: [null]]   | ['endRep', 'getUntil']
-        'Repeat, IF'                  | [inIf: true, inRepeat: true, nestedRepIf: [null], nestedElse: [null]]                 | ['else', 'endIf']
-        'Repeat, IF, ELSE'            | [inIf: true, inRepeat: true, hasElse: true, nestedRepIf: [null], nestedElse: [null]]  | ['endIf']
-        'IF, Repeat, IF'              | [inIf: true, inRepeat: true, nestedInIf: [null], nestedRepIf: [true], nestedElse: [null, null]] | ['else', 'endIf']
-        'Repeat, IF, IF, END-IF'      | [inIf: true, inRepeat: true, nestedRepIf: [null], nestedElse: [null, null]]           | ['else', 'endIf']
+        'log'                                | [nestedInIf: [], nestedRepIf: []]                                  | []
+        'IF'                                 | [inIf: true, nestedInIf: [null], nestedRepIf: []]                  | ['else', 'endIf']
+        'IF, IF, END-IF'                     | [nestedInIf: [null], nestedRepIf: [], inIf: true]                  | ['else', 'endIf']
+        'Repeat'                             | [inRepeat: true, nestedInIf: [], nestedRepIf: []]                  | ['endRep', 'getUntil']
+        'IF, Repeat'                         | [inRepeat: true, inRepIf: true, nestedInIf: [null], nestedRepIf: []] | ['endRep', 'getUntil']
+        'Repeat, IF'                         | [inIf: true, inRepeat: true, nestedInIf: [], nestedRepIf: [null]]  | ['else', 'endIf']
+        'Repeat, IF, IF, END-IF'             | [inRepeat: true, inRepIf: true, nestedInIf: [], nestedRepIf: [null]] | ['else', 'endIf']
+        'Repeat, IF, IF, END-IF, END-IF'     | [inRepeat: true, nestedInIf: [], nestedRepIf: []]                  | ['endRep', 'getUntil']
+        'IF, Repeat, IF, IF, END-IF'         | [inRepeat: true, inRepIf: true, nestedInIf: [null], nestedRepIf: [true]] | ['else', 'endIf']
+        'IF, Repeat, END-REP'                | [inIf: true, nestedInIf: [null], nestedRepIf: []]                  | ['else', 'endIf']
     }
 
     def 'an action write (#row) starts without what an editor left open keeps in the rule state'() {
@@ -1960,7 +1960,7 @@ class NativeModelSpec extends ToolSpecBase {
         (hint == null) == named.empty
         named.every { hint.contains(it) }
         hint == null || hint.startsWith('Hint: action')
-        hint == null || hint.count('has no open') == named.size()
+        hint == null || hint.count('action ') == named.size()
         where:
         label                       | methods                                                                  | named
         'balanced blocks'           | ['getIfThen', 'getRepeat', 'getEndRepeat', 'getElse', 'getEndIf']         | []
@@ -1971,6 +1971,7 @@ class NativeModelSpec extends ToolSpecBase {
         'an IF and repeat crossed'  | ['getIfThen', 'getRepeat', 'getEndIf', 'getEndRepeat']                    | ['action 3 (END-IF)']
         'a repeat closed by Until'  | ['getIfThen', 'getRepeat', 'getUntil', 'getElse', 'getEndIf']             | []
         'an Until with no repeat'   | ['getIfThen', 'getUntil', 'getEndIf']                                    | ['action 2 (Until)']
+        'a second ELSE'             | ['getIfThen', 'getElse', 'getIfThen', 'getElse', 'getEndIf', 'getElse', 'getEndIf'] | ['action 6 (ELSE) is a second ELSE']
         'no actions'                | []                                                                       | []
     }
 

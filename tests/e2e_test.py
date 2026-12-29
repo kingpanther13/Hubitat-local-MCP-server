@@ -8558,6 +8558,15 @@ def updated() {}
                                                    native_log("else"), native_change("terminator", subtype="endIf"),
                                                    native_change("terminator", subtype="endRep")])
                 assert not inside.get("structuralIssues") and "note" not in inside, inside
+                # Two IFs inside a repeat: the outer one still closes after the inner one, in a later call too. A second
+                # ELSE in one IF is saved, as Rule Machine does, and hinted at.
+                self._rm_update(copy_id, [nested[2], nested[1], nested[1], native_log("inner"), native_change("terminator", subtype="endIf")])
+                twice = self._rm_update(copy_id, [native_change("terminator", subtype="else"), native_change("terminator", subtype="else")])
+                assert "is a second ELSE in its IF" in twice["note"], twice
+                second = self._rm_ids_in_order(copy_id)[-1]
+                finished = self._rm_update(copy_id, [native_delete("action", second), native_change("terminator", subtype="endIf"),
+                                                     native_change("terminator", subtype="endRep")])
+                assert not finished.get("structuralIssues") and "note" not in finished, finished
                 rows = self._rm_ids_in_order(copy_id)
                 moved = self._rm_update(copy_id, [native_change("order", ids=[*[r for r in rows if r != rows[0]], rows[0]])])
                 assert any("END-IF" in issue for issue in moved["structuralIssues"]), moved

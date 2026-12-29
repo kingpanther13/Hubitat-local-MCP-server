@@ -730,10 +730,11 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
 void _nmCloserFits(Long ruleId, String subtype) {
     _nrHandle(ruleId).getInsertContext('N')
     Map now = _nrState(ruleId)
-    // nestedRepIf holds the IFs open inside the open repeat.
-    boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = repeat || now.inIf == true
-    if (subtype in ['endRep', 'getUntil'] ? repeat : (open && !repeat && !(subtype == 'else' && now.hasElse == true))) return
-    throw new IllegalArgumentException("${subtype} does not fit here: ${!open ? 'Rule Machine has no IF or repeat open at the end of the actions' : 'the innermost block Rule Machine has open is ' + (repeat ? 'a repeat, which takes endRep or getUntil' : (now.hasElse == true ? 'an IF with its ELSE, which takes endIf' : 'an IF, which takes else or endIf'))}".toString())
+    // Its lists hold the IFs open inside the open repeat and outside it. inIf alone is not enough: an END-IF inside a
+    // repeat clears it with an outer IF still open.
+    boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = now.inRepeat == true || now.nestedInIf || now.inIf == true
+    if (subtype in ['endRep', 'getUntil'] ? repeat : (open && !repeat)) return
+    throw new IllegalArgumentException("${subtype} does not fit here: ${!open ? 'Rule Machine has no IF or repeat open at the end of the actions' : 'the innermost block Rule Machine has open is ' + (repeat ? 'a repeat, which takes endRep or getUntil' : 'an IF, which takes else or endIf')}".toString())
 }
 
 Map _nmAddTerminator(Long ruleId, String subtype) {
@@ -773,8 +774,8 @@ List _nmBlockNotices(Map nativeState, Object page = null) {
     notices.unique()
 }
 
-// The server's own hint for a note, never a refusal: the rows that continue or close a block no earlier row opened,
-// which Rule Machine does not mark. Null when there are none.
+// The server's own hint for a note, never a refusal: the rows that continue or close a block no earlier row opened, and
+// a second ELSE in one IF, which Rule Machine does not mark. Null when there are none.
 String _nmBlockHint(Map nativeState) {
     Map opens = NM_BLOCK_OPENS, rows = NM_BLOCK_ROWS
     List open = [], stray = []
@@ -784,9 +785,14 @@ String _nmBlockHint(Map nativeState) {
         if (opens.containsKey(method)) open << opens.get(method)
         List row = rows.get(method)
         if (!row) return
-        if (!open || open.last() != row[1]) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
+        if (!open || !open.last().startsWith(row[1])) stray << "action ${id} (${row[0]}) has no open ${row[1]} right before it".toString()
+        else if (method == 'getElse') {
+            if (open.last() != row[1]) stray << "action ${id} (ELSE) is a second ELSE in its IF".toString()
+            open.set(open.size() - 1, 'IF with its ELSE')
+        }
         // The block it does close, when another one crosses it.
-        if ((method.startsWith('getEnd') || method == 'getUntil') && open.contains(row[1])) open.remove(open.lastIndexOf(row[1]))
+        int closed = method.startsWith('getEnd') || method == 'getUntil' ? open.findLastIndexOf { it.startsWith(row[1]) } : -1
+        if (closed >= 0) open.remove(closed)
     }
     stray ? "Hint: ${stray.join('; ')}. Check that the actions still run as meant, and delete or move the row if not.".toString() : null
 }
