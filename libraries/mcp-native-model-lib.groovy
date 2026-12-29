@@ -736,7 +736,11 @@ void _nmCloserFits(Long ruleId, String subtype, List order, Map actions) {
         _nrStatePatch(ruleId, [actionList: order, actions: actions])
         _nrHandle(ruleId).getInsertContext('N')
         now = _nrState(ruleId)
-    } finally { _nrStatePatch(ruleId, kept, (_nrState(ruleId).keySet() - kept.keySet()) as List) }
+    } finally {
+        // Only what this changed goes back, so anything the rule saved meanwhile stays.
+        Map after = _nrState(ruleId)
+        _nrStatePatch(ruleId, kept.findAll { key, value -> after.get(key) != value }, (after.keySet() - kept.keySet()) as List)
+    }
     // Its lists hold the IFs open inside the open repeat and outside it. inIf alone is not enough: an END-IF inside a
     // repeat clears it with an outer IF still open.
     boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = now.inRepeat == true || now.nestedInIf || now.inIf == true

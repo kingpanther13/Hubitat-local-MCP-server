@@ -7458,14 +7458,6 @@ def updated() {}
             assert any(c.get("title") == "Add Button" for c in form_controls(ctrl_form)) and \
                 not any(f.get("name") == "newBut" for f in ctrl_form.get("fields") or []), \
                 f"the controller should render its Add Button and no picker after the refusal: {ctrl_form}"
-            # A press that makes a child app names it: the controller's own Create Button Rule button.
-            assert rule_id in [c["appId"] for c in ctrl_form["childApps"]], ctrl_form
-            create = next(c for c in form_controls(ctrl_form) if str(c["controlId"]).endswith("||setBut"))
-            pressed = self._native_app_form(controller_id, self._native_app_step(ctrl_form, None, create))
-            assert pressed.get("createdAppId"), f"the press made no child, or did not name it: {pressed}"
-            self.created_native_app_ids.append(str(pressed["createdAppId"]))
-            assert pressed["createdAppId"] in [c["appId"] for c in pressed["childApps"]], pressed
-            self._delete_native(pressed["createdAppId"])
 
             # The button is trigger 1, yet Rule Machine numbers the first condition 1 as well. A new Button Rule
             # takes one, with an IF that uses it. What it refuses is in NativeDocumentsSpec.
@@ -7507,6 +7499,15 @@ def updated() {}
             if ephemeral_lane():
                 self._check_button_controller_copies(controller_id, rule_id)
                 rule_id = self._check_button_rule_comes_back(controller_id, rule_id)
+            # A press that makes a child app names it: the controller's own Create Button Rule button.
+            ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
+            assert str(rule_id) in [str(c["appId"]) for c in ctrl_form["childApps"]], ctrl_form
+            create = next(c for c in form_controls(ctrl_form) if str(c["controlId"]).endswith("||setBut"))
+            pressed = self._native_app_form(controller_id, self._native_app_step(ctrl_form, None, create))
+            assert pressed.get("createdAppId"), f"the press made no child, or did not name it: {pressed}"
+            self.created_native_app_ids.append(str(pressed["createdAppId"]))
+            assert pressed["createdAppId"] in [c["appId"] for c in pressed["childApps"]], pressed
+            self._delete_native(pressed["createdAppId"], inline=True)
             # The hub deletes an app's children with it, so a plain delete is refused by naming them, and a
             # forced one says what went with it.
             refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(controller_id), "confirm": True})
