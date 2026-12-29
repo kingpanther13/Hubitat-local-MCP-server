@@ -2,6 +2,7 @@
 import base64
 import gzip
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -31,10 +32,108 @@ def test_only_the_same_key_and_purpose_open_a_sealed_message():
         mailbox.seal("short", "pointer", {})
 
 
-def test_requests_go_to_tunnel_names_only():
-    for address in ("https://example.com/", "https://trycloudflare.com.example.com/", "http://a.trycloudflare.com/", "https://192.168.1.1/"):
-        with pytest.raises(OSError, match="not a tunnel address"):
-            mailbox.call(address)
+def test_the_tunnel_credentials_never_travel_unencrypted():
+    with pytest.raises(OSError, match="not a tunnel address"):
+        mailbox.call("http://box-1.example.com/")
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+def test_every_part_of_the_tunnel_secret_is_hidden_from_the_log():
+    pool = {"port": 1, "client_id": "id-x", "client_secret": "secret-x", "slots": [{"host": "box-1.example.com", "token": "token-1"}, {"host": "box-2.example.com", "token": "token-2"}]}
+
+    def hide(value):
+        return subprocess.run(["bash", str(SCRIPT.with_name("request_ephemeral_hub.sh")), "hide"], env=os.environ | {"EPHEMERAL_HUB_TUNNELS": value},
+                              capture_output=True, text=True, check=False)
+
+    result = hide(json.dumps(pool))
+    assert result.returncode == 0 and all(line.startswith("::add-mask::") for line in result.stdout.splitlines())
+    hidden = {line.removeprefix("::add-mask::") for line in result.stdout.splitlines()}
+    assert hidden == {"id-x", "secret-x", "token-1", "token-2", "box-1.example.com", "box-2.example.com", "box-1", "box-2", "example.com"}
+    broken = hide("token-1 is not JSON")
+    assert broken.returncode == 1 and "token-1" not in broken.stdout + broken.stderr
+
+
+class GitHub:
+    """The refs, commits and runs of a repository, as much of them as taking a tunnel needs."""
+    def __init__(self, runs):
+        self.refs, self.commits, self.runs = {}, {}, runs
+
+    def __call__(self, method, path, body=None):
+        def refuse(code):
+            raise mailbox.urllib.error.HTTPError(path, code, "", {}, None)
+        if path == "":
+            return {"node_id": "repo"}
+        if path == "graphql":
+            [update] = body["variables"]["input"]["refUpdates"]
+            if self.refs.get(update["name"]) != update["beforeOid"]:
+                return {"errors": [{"message": "Something went wrong"}]}
+            self.refs[update["name"]] = update["afterOid"]
+            return {"data": {}}
+        if path == "git/commits":
+            self.commits[str(len(self.commits))] = body["message"]
+            return {"sha": str(len(self.commits) - 1)}
+        if path == "git/refs":
+            return refuse(422) if body["ref"] in self.refs else self.refs.update({body["ref"]: body["sha"]})
+        if path.startswith("git/commits/"):
+            return {"message": self.commits[path.rpartition("/")[2]]}
+        if path.startswith("actions/"):
+            return {"status": self.runs[path]} if path in self.runs else refuse(404)
+        name = path.replace("git/ref/", "refs/").replace("git/refs/", "refs/")
+        if name not in self.refs:
+            return refuse(404)
+        return self.refs.pop(name) and None if method == "DELETE" else {"object": {"sha": self.refs[name]}}
+
+
+def test_a_tunnel_has_one_job_at_a_time(monkeypatch, tmp_path):
+    github = GitHub({"actions/runs/1/attempts/1": "in_progress"})
+    monkeypatch.setattr(mailbox, "github", github)
+
+    def claim(run):
+        for name, value in (("GITHUB_RUN_ID", run), ("GITHUB_RUN_ATTEMPT", "1"), ("GITHUB_SHA", "a" * 40)):
+            monkeypatch.setenv(name, value)
+        return mailbox.claim(3)
+
+    assert claim("1") and not claim("2")
+    (tmp_path / "taken").write_text("3")
+    mailbox.release(tmp_path)
+    assert claim("2")                      # given back; run 2 is one GitHub no longer knows
+    assert claim("1") and not claim("3")   # so what it left behind is free
+    github.runs["actions/runs/1/attempts/1"] = "completed"
+    assert claim("3")                      # a killed job's tunnel is free once its run is over
+
+    # Two jobs find the same tunnel left behind: job 5 takes it after job 4 has read who left it.
+    github.runs |= {"actions/runs/3/attempts/1": "completed", "actions/runs/5/attempts/1": "in_progress"}
+    found, won = mailbox.found, []
+
+    def meanwhile(path):
+        answer = found(path)
+        if path == "actions/runs/3/attempts/1" and not won:
+            won.append(None)
+            won[0] = claim("5")
+        return answer
+
+    monkeypatch.setattr(mailbox, "found", meanwhile)
+    assert not claim("4") and won == [True]
+    assert github.commits[github.refs[mailbox.TAKEN + "3"]] == "5/1"
+
+
+def test_a_request_is_withdrawn_while_tunnels_are_taken(monkeypatch, tmp_path):
+    mine, old = f"{int(time.time())}-mine", "1000000000-old"
+    refs = {mailbox.REFS + mine, mailbox.REFS + old, mailbox.TAKEN + "3"}
+
+    def urlopen(request, timeout):
+        path = request.full_url.removeprefix("https://api.github.com/repos/o/r/git/")
+        if request.method == "DELETE":
+            refs.remove(path)
+            return io.BytesIO(b"")
+        return io.BytesIO(json.dumps([{"ref": ref} for ref in sorted(refs) if ref.startswith(path.replace("matching-refs/", "refs/"))]).encode())
+
+    monkeypatch.setattr(mailbox.urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    (tmp_path / "ref").write_text(mine)
+    mailbox.withdraw(tmp_path)
+    assert refs == {mailbox.TAKEN + "3"}
 
 
 def _run(*arguments, box, check=True):
