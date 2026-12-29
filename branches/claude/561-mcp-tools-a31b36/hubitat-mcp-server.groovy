@@ -19538,6 +19538,7 @@ def toolUpdateMcpSettings(args) {
     mcpLog("warn", "developer-mode", "hub_update_mcp_settings: attempted=${updates}")
     if (hasDeviceScope) {
         mcpLog("warn", "developer-mode", "hub_update_mcp_settings selectedDevices: attempted mode=${deviceScopeResult.mode} resulting=${deviceScopeResult.resultIds} added=${deviceScopeResult.added} removed=${deviceScopeResult.removed}")
+        app.removeSetting("selectedDevices")
         app.updateSetting("selectedDevices", [type: "capability.*", value: deviceScopeResult.resultIds])
     }
     updates.each { key, value ->
@@ -19572,8 +19573,10 @@ def toolUpdateMcpSettings(args) {
             authorizedDeviceIds: deviceScopeResult.authorizedDeviceIds,
             authorizedCount: deviceScopeResult.authorizedCount,
             added: deviceScopeResult.added,
-            removed: deviceScopeResult.removed
+            removed: deviceScopeResult.removed,
+            removedMissing: deviceScopeResult.removedMissing
         ]
+        if (deviceScopeResult.missingWarning) result.selectedDevices.warning = deviceScopeResult.missingWarning
         result.message = result.message + " " + deviceScopeResult.message
     }
     return result
@@ -19702,11 +19705,20 @@ private Map _validateMcpDeviceScope(scopeValue) {
         case "remove":  resultIds = currentIds.findAll { !requestedIds.contains(it) }; break
     }
     def resultSet = resultIds as Set
-    if (resultSet.isEmpty() && !allowEmpty) {
+    if (resultSet.isEmpty() && !currentSet.isEmpty() && !allowEmpty) {
         throw new IllegalArgumentException("Refusing to empty the MCP device-access scope: the resulting set is empty, which blinds the MCP server to every selected device. Pass selectedDevices.allowEmpty:true to confirm you intend to clear the scope.")
     }
     def added = (resultSet - currentSet) as List
     def removed = (currentSet - resultSet) as List
+    def removedMissing = []
+    String missingWarning = null
+    try {
+        def page = new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/configure/json/${app.id}") ?: "{}")
+        removedMissing = (page?.missingDeviceSelections ?: []).findAll { it?.inputName == "selectedDevices" && it?.deviceId != null }
+            .collect { it.deviceId.toString() }.unique()
+    } catch (Exception e) {
+        missingWarning = "The app page could not be read to list the deleted devices this write drops from the setting (${e.message}). They are dropped all the same.".toString()
+    }
     def dw = { n -> n == 1 ? "device" : "devices" }
     return [
         success: true,
@@ -19716,7 +19728,9 @@ private Map _validateMcpDeviceScope(scopeValue) {
         authorizedCount: resultIds.size(),
         added: added,
         removed: removed,
-        message: "MCP device-access scope updated (mode=${mode}): ${resultIds.size()} ${dw(resultIds.size())} authorized, ${added.size()} ${dw(added.size())} added, ${removed.size()} ${dw(removed.size())} removed. Device visibility changed -- MCP clients may need to reconnect to refresh which devices are exposed."
+        removedMissing: removedMissing,
+        missingWarning: missingWarning,
+        message: "MCP device-access scope updated (mode=${mode}): ${resultIds.size()} ${dw(resultIds.size())} authorized, ${added.size()} ${dw(added.size())} added, ${removed.size()} ${dw(removed.size())} removed${removedMissing ? ", ${removedMissing.size()} deleted ${dw(removedMissing.size())} cleared from the setting" : ""}. Device visibility changed -- MCP clients may need to reconnect to refresh which devices are exposed."
     ]
 }
 private Set _mcpSettingsBlocked() {
@@ -36939,7 +36953,7 @@ Poll install progress with `statusOnly=true` (`status` is IDLE when none is runn
 - `add` unions `ids` with the current set (safest for "grant one device" -- no need to re-enumerate the whole list).
 - `remove` subtracts `ids`.
 
-For replace/add every id is validated against the full hub device list (discover ids via `hub_list_devices(scope='all')`, each carries an `mcpAuthorized` flag) -- one unknown id rejects the whole batch and nothing is written; `remove` does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty the scope unless `allowEmpty:true`.
+For replace/add every id is validated against the full hub device list (discover ids via `hub_list_devices(scope='all')`, each carries an `mcpAuthorized` flag) -- one unknown id rejects the whole batch and nothing is written; `remove` does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty a scope that has devices unless `allowEmpty:true`. A deleted device is not in the scope the tool reads, or in `removed`. Every scope write also clears the deleted devices the hub still keeps in the setting and lists them in `removedMissing`.
 
 If the hub's Devices page cannot be read while validating a `replace` or `add`, the call returns an error and nothing is written; retry later. An empty scope still leaves MCP-managed virtual devices reachable. On success the response carries `selectedDevices: {mode, authorizedDeviceIds, authorizedCount, added, removed}`.
 
