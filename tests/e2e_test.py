@@ -13433,7 +13433,7 @@ def updated() {}
         if isinstance(mm, dict):
             assert {"selected", "appId", "legacyAppId", "easyModeManagerAppId"} <= set(mm.keys()), \
                 f"modeManager block missing keys: {mm}"
-            assert "easyConditions" in mm or mm.get("easyConditionsUnavailable") is True, \
+            assert "easyConditions" in mm or mm.get("easyConditionsUnavailable"), \
                 f"modeManager has neither easyConditions nor easyConditionsUnavailable: {mm}"
 
         # HSM leg: read the status; never arm a real hub from e2e. When HSM is installed, send the
@@ -14007,7 +14007,7 @@ def updated() {}
             if "easyConditions" in mm:
                 assert isinstance(mm["easyConditions"], dict), f"easyConditions not an object: {mm}"
             else:
-                assert mm.get("easyConditionsUnavailable") is True, f"easyConditions missing without the flag: {mm}"
+                assert mm.get("easyConditionsUnavailable"), f"easyConditions missing without the flag: {mm}"
 
             # PORTION 2 -- rename (by name) WITH a new icon, read back the new name + icon
             print("    [MODE PORTION 2] rename (by name) + icon read-back")
@@ -14023,7 +14023,10 @@ def updated() {}
             print("    [MODE PORTION 3] numeric-id resolution + case-insensitive activate")
             rn2 = _mode_call("hub_manage_mode", {"action": "rename", "mode": created_id, "name": renamed2}, "rename by numeric id")
             assert rn2.get("success") is True, f"rename by numeric id ({created_id}) failed: {rn2}"
-            assert renamed2 in _mode_names(), "rename-by-id did not persist"
+            after = _mode_call("hub_list_modes", {}, "list modes (after rename by id)").get("modes") or []
+            ren = next((m for m in after if m.get("name") == renamed2), None)
+            assert ren, f"rename-by-id did not persist: {after}"
+            assert ren.get("icon") == "fa-sun", f"a rename without an icon erased the saved one: {ren}"
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": created_id}, "activate by numeric id")
             assert act.get("success") is True and act.get("newMode") == renamed2, f"activate by numeric id failed: {act}"
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": renamed2.lower()}, "activate (case-insensitive)")

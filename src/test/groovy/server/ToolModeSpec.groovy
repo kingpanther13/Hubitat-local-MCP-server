@@ -39,6 +39,7 @@ class ToolModeSpec extends ToolSpecBase {
 
     private void seedModes() {
         sharedLocation.modes = [[id: 1, name: 'Day'], [id: 2, name: 'Night'], [id: 3, name: 'Away']]
+        hubGet.register('/modes/json') { params -> '{"modes":[{"id":1,"name":"Day"},{"id":2,"name":"Night"},{"id":3,"name":"Away"}],"currentModeId":1}' }
     }
 
     // ---------- hub_list_modes (extended) ----------
@@ -74,7 +75,7 @@ class ToolModeSpec extends ToolSpecBase {
 
     def "hub_list_modes returns success:false and asks for a retry when /modes/json is unreadable"() {
         given:
-        seedModes()   // /modes/json unregistered -> hubInternalGet throws
+        hubGet.register('/modes/json') { params -> throw new RuntimeException('status code: 500') }
 
         when:
         def result = script.toolGetModes()
@@ -85,7 +86,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.note.contains('retry')
         !result.containsKey('modes')
         !result.containsKey('easyConditions')
-        result.easyConditionsUnavailable == true
+        result.easyConditionsUnavailable.contains('/modes/easyModeManager/json')
         result.note.contains('do not send conditions until a retry returns them')
     }
 
@@ -130,14 +131,14 @@ class ToolModeSpec extends ToolSpecBase {
         def result = script.toolGetModes()
 
         then:
-        result.modeManager.easyConditionsUnavailable == true
+        result.modeManager.easyConditionsUnavailable == why
         !result.modeManager.containsKey('easyConditions')
 
         where:
-        label           | body
-        'no reply'      | null
-        'an empty body' | ''
-        'a list'        | '[]'
+        label           | body | why
+        'no reply'      | null | 'relay down'
+        'an empty body' | ''   | 'the hub did not return an object'
+        'a list'        | '[]' | 'the hub did not return an object'
     }
 
     def "hub_list_modes via dispatch (useGateways=#useGateways)"() {
@@ -256,6 +257,48 @@ class ToolModeSpec extends ToolSpecBase {
         result.success == true
     }
 
+    // Live: /modes/jsonUpdate sets the icon to null when the body has none.
+    def "hub_manage_mode rename sends the whole mode back (icon argument #icon)"() {
+        given:
+        enableWrite()
+        seedModes()
+        def body = null
+        script.metaClass.hubInternalPostJson = { String path, String json, int t = 420, boolean r = false -> body = new groovy.json.JsonSlurper().parseText(json); return [success: true] }
+        hubGet.register('/modes/json') { params -> '{"modes":[{"id":1,"name":"Day","icon":"fa-sun"},{"id":2,"name":"Night","icon":"fa-moon","conditions":{"time":"22:00"}}],"currentModeId":1}' }
+
+        when:
+        def result = script.toolManageMode([action: 'rename', mode: 'Night', name: 'Evening', icon: icon])
+
+        then:
+        result.success == true
+        body == [id: 2, name: 'Evening', icon: sentIcon, conditions: [time: '22:00']]
+
+        where:
+        icon      | sentIcon
+        null      | 'fa-moon'
+        'fa-star' | 'fa-star'
+    }
+
+    def "hub_manage_mode rename sends nothing when the current icon cannot be read"() {
+        given:
+        enableWrite()
+        seedModes()
+        boolean posted = false
+        script.metaClass.hubInternalPostJson = { String path, String json, int t = 420, boolean r = false -> posted = true; return [success: true] }
+        hubGet.register('/modes/json') { params -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolManageMode([action: 'rename', mode: 'Night', name: 'Evening'])
+
+        then:
+        !posted
+        result.success == false
+        result.error.contains('Read timed out')
+        result.error.contains('Nothing was changed')
+        result.note.contains('icon')
+        !result.containsKey('outcomeUnknown')
+    }
+
     def "hub_manage_mode delete requires confirm and hits /modes/jsonDelete"() {
         given:
         enableWrite()
@@ -338,6 +381,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         seedModes()
+        hubGet.register('/modes/json') { params -> throw new RuntimeException('Read timed out') }
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> null }
 
         when:
@@ -495,6 +539,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         sharedLocation.modes = [[id: 1, name: '2'], [id: 2, name: 'Night']]
+        hubGet.register('/modes/json') { params -> '{"modes":[{"id":1,"name":"2"},{"id":2,"name":"Night"}],"currentModeId":1}' }
         def calls = []
         hubGet.register('/modes/jsonDelete/2') { params -> calls << 'delete 2'; '{"success":true}' }
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
@@ -590,21 +635,6 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         sent.body.contains('fa-plane')
         sent.body.contains('Vacation')
-    }
-
-    def "hub_manage_mode rename includes the icon in the body when provided"() {
-        given:
-        enableWrite()
-        seedModes()
-        def sent = [:]
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> sent.body = body; return [success: true] }
-
-        when:
-        script.toolManageMode([action: 'rename', mode: 'Night', name: 'Evening', icon: 'fa-moon'])
-
-        then:
-        sent.body.contains('fa-moon')
-        sent.body.contains('Evening')
     }
 
     def "hub_manage_mode delete surfaces a transport exception without false-greening"() {
@@ -1593,11 +1623,70 @@ class ToolModeSpec extends ToolSpecBase {
         'HSM is not in the list'    | 'http://127.0.0.1:8080/installedapp/configure/99'   | false
     }
 
-    def "hub_set_hsm does not look HSM up when only this app is protected"() {
+    def "hub_set_hsm #cmd is refused when HSM has no sensors chosen for it (#key = '#text')"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'armedNight'
+        stubHsmApp()
+        hubGet.register('/installedapp/statusJson/27') { params -> hsmState((key): text) }
+        def events = recordHsmEvents { null }
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        events.empty
+        result.success == false
+        result.previousStatus == 'armedNight'
+        result.status == 'armedNight'
+        result.error.contains("Intrusion-${key - 'has'}")
+        result.error.contains('Nothing was sent')
+        result.note.contains('choose its sensors')
+        !result.containsKey('outcomeUnknown')
+
+        where:
+        cmd       | key       | text
+        'armAway' | 'hasAway' | ''
+        'armHome' | 'hasHome' | ''
+        'armHome' | 'hasHome' | null
+    }
+
+    def "hub_set_hsm #cmd is sent when #label"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = cmd == 'disarm' ? 'armedAway' : 'disarmed'
+        stubHsmApp(location)
+        hubGet.register('/installedapp/statusJson/27') { params -> if (state == null) throw new RuntimeException('Read timed out'); hsmState(state) }
+        def events = recordHsmEvents { after }
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        events == [[name: 'hsmSetArm', value: cmd]]
+        result.success == true
+        result.status == after
+
+        where:
+        label                           | cmd        | after        | location                                                  | state
+        'its own mode has sensors'      | 'armNight' | 'armedNight' | 'http://127.0.0.1:8080/installedapp/configure/27'         | [hasAway: '', hasHome: '']
+        'the state cannot be read'      | 'armHome'  | 'armedHome'  | 'http://127.0.0.1:8080/installedapp/configure/27'         | null
+        'HSM is not found by its link'  | 'armHome'  | 'armedHome'  | 'http://127.0.0.1:8080/installedapp/list?section=apps'    | [hasHome: '']
+        'it does not arm a sensor mode' | 'disarm'   | 'disarmed'   | 'http://127.0.0.1:8080/installedapp/configure/27'         | [hasAway: '', hasHome: '', hasNight: '']
+    }
+
+    // Live: HSM's appState rows; the text lists the mode's sensors, and is empty when none are chosen.
+    private static String hsmState(Map changed) {
+        def rows = [hasAway: '   Contact sensors: Door\n', hasHome: '   Contact sensors: Door\n', hasNight: '   Contact sensors: Door\n'] + changed
+        return groovy.json.JsonOutput.toJson([appState: rows.collect { k, v -> [name: k, value: v, type: 'String'] }])
+    }
+
+    def "hub_set_hsm does not look the HSM rules up when only this app is protected"() {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 -> throw new AssertionError("unexpected GET ${path}") }
+        stubHsmApp()
+        hubGet.register('/hub2/appsList') { params -> throw new AssertionError('unexpected app list read') }
         def events = recordHsmEvents { 'armedAway' }
 
         when:
