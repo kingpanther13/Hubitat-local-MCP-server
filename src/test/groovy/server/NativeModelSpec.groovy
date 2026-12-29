@@ -2108,7 +2108,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeRule.doActPage = { -> authorForm([[name: 'logmsg.1', type: 'text', multiple: false]]) }
         nativeRule.appButtonHandler = { String button -> }
         script.metaClass._nrWriteSettings = { Long ruleId, List rows ->
-            rows.any { it.name == 'logmsg.1' } ? [success: false, rejected: ['logmsg.1']] : [success: true, rejected: []]
+            rows.any { it.name == 'logmsg.1' } ? [success: false, attempted: ['logmsg.1'], rejected: ['logmsg.1']] : [success: true, rejected: []]
         }
         when:
         def result = script._nmUpsertAction(42L, [type: 'messageActs', subtype: 'getLogMsg', fields: [[name: 'logmsg.#', type: 'text', value: 'x']]])

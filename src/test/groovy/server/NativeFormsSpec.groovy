@@ -2184,7 +2184,7 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
             defaultsPosted: ['text'], defaultsNotPosted: [[name: 'x', reason: 'r']], notRetained: [reason: 'r'], page: [name: 'edit'],
-            controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 20), title: 'T' * 60] }, fields: [], messages: [], oversizedNote: 'N'], 'appId')
+            controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 20), title: it.toString().padRight(60, 'T')] }, fields: [], messages: [], oversizedNote: 'N'], 'appId')
         then:
         reply.defaultsPosted == ['text']
         reply.defaultsNotPosted == [[name: 'x', reason: 'r']]
@@ -2392,7 +2392,7 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def reply = script._nfFitReply([success: true, appId: 42, completed: [], compact: true, notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N',
             controls: [[controlId: 'a||', title: 'A' * 64], [controlId: 'b||', title: 'B' * 65], [controlId: 'c||'], [controlId: 'd||', title: 7],
-                       [controlId: 'e||', title: 'E' * 19 + emoji + 'e' * 100]] + (0..<300).collect { [controlId: "x${it}||".toString(), title: 'X' * 400] }], 'appId')
+                       [controlId: 'e||', title: 'E' * 19 + emoji + 'e' * 100]] + (0..<300).collect { [controlId: "x${it}||".toString(), title: it.toString().padRight(400, 'X')] }], 'appId')
         Map byId = reply.controls.collectEntries { [(it.controlId): it] }
         then:
         byId['a||'].title == 'A' * 64
@@ -2414,7 +2414,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], fields: fields,
             messages: ['pressed: none', 'N' * 360, 'P' * 361, 'M' * 1000],
-            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
+            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: it.toString().padRight(400, 'T')] }], 'appId')
         Map byName = reply.fields.collectEntries { [(it.name): it] }
         then:
         reply.fields*.name == fields*.name
@@ -2432,8 +2432,8 @@ class NativeFormsSpec extends ToolSpecBase {
             notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], messages: ['m'],
             fields: (0..<600).collect { [name: "f${it}".toString(), type: 'text', value: 'v' * 190] }]
         when:
-        def titled = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
-        def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'appId')
+        def titled = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: it.toString().padRight(400, 'T')] }], 'appId')
+        def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: it.toString().padRight(60, 'T')] }], 'appId')
         then:
         !titled.containsKey('fields') && !titled.containsKey('messages') && !titled.containsKey('controlIds')
         titled.controls.size() == 300 && allControls(titled).every { it.title.length() == 63 }
@@ -2452,7 +2452,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60, kind: 'link', page: 'p'] }], 'appId', ['c7', 'c9', 'absent'])
         def alone = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', [longIds[1]])
         def many = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', longIds.take(32))
-        def unmatched = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'appId', ['absent'])
+        def unmatched = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: it.toString().padRight(60, 'T')] }], 'appId', ['absent'])
         then:
         ids.controlIds.size() == 1500
         ids.controls == [[controlId: 'c7', title: 'T' * 60, kind: 'link', page: 'p'], [controlId: 'c9', title: 'T' * 60, kind: 'link', page: 'p']]
@@ -2464,7 +2464,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !unmatched.containsKey('controls') && unmatched.controlIds.size() == 1500
         unmatched.oversizedNote.contains('lists only its controlIds (no controlId in controlsFor is on this page)')
         and: 'an unmatched controlsFor says so where titles are shortened and where nothing fits but the outcome'
-        def unmatchedTitles = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId', ['absent'])
+        def unmatchedTitles = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: it.toString().padRight(400, 'T')] }], 'appId', ['absent'])
         allControls(unmatchedTitles).every { it.title.length() == 63 }
         unmatchedTitles.oversizedNote.contains('first 20 and last 40 (no controlId in controlsFor is on this page)')
         def unmatchedOutcome = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', ['absent'])
@@ -2690,7 +2690,7 @@ class NativeFormsSpec extends ToolSpecBase {
             fieldsNotLanded: ['label'], error: 'label lost', localVariablesError: 'locals unread', compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit', title: 'Edit'], fields: [], messages: ['m'], unsupported: ['u'], oversizedNote: 'N']
         when:
-        def withIds = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'ruleId')
+        def withIds = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: it.toString().padRight(60, 'T')] }], 'ruleId')
         def alone = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 80), title: 'T'] }], 'ruleId')
         then:
         [withIds, alone].every { Map r ->
