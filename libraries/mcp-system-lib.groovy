@@ -1501,6 +1501,7 @@ def toolSetHsm(args) {
         sendLocationEvent(name: "hsmSetArm", value: cmd)
         def status = null
         def after = null
+        boolean noRules = false
         // Whether the command has taken effect; null when neither the status nor HSM's state can show it.
         def landed = {
             status = location.hsmStatus
@@ -1511,7 +1512,9 @@ def toolSetHsm(args) {
             if (cmd == "disarmAll") return targets.contains(status) && after.allDisarmed == true && after.rulesArmed == false
             if (cmd == "disarmRules") return after.rulesArmed == false
             if (cmd == "cancelAlerts") return !after.activeAlert
-            return after.rulesArmed == true
+            // With no HSM rules hasCustom is empty and armAll never sets rulesArmed, though armRules does.
+            noRules = cmd == "armAll" && after.raw.containsKey("hasCustom") && !after.raw.hasCustom?.toString()?.trim()
+            return noRules ? after.allDisarmed == false : after.rulesArmed == true
         }
         // HSM applies the command asynchronously: the armed status shows within about 2 s, its state within about 3 s.
         def ok = landed()
@@ -1543,7 +1546,9 @@ def toolSetHsm(args) {
             notes << "${cmd} was sent and HSM reports '${status}', but HSM's own state could not be read (${unread}), so its alerts and rules are not confirmed; check hub_get_hsm_status."
         } else {
             if (status.toString().startsWith("arming")) notes << exitDelay
-            if (!armsIntrusion && cmd.startsWith("arm") && before?.rulesArmed != false) {
+            if (noRules) {
+                notes << "HSM has no rules, so armAll had none to arm."
+            } else if (!armsIntrusion && cmd.startsWith("arm") && before?.rulesArmed != false) {
                 result.outcomeUnknown = true
                 notes << "${cmd} was sent. HSM shows only that at least one rule is armed, ${before ? "which was so before" : "and what it was before could not be read (${unchecked})"}, so it is not confirmed for every rule; check the HSM app in the hub UI."
             }

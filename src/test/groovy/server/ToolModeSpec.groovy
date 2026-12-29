@@ -1645,6 +1645,8 @@ class ToolModeSpec extends ToolSpecBase {
         'armAll'       | 'allDisarmed' | [rulesArmed: false, allDisarmed: true]    | [rulesArmed: true, allDisarmed: false]  | null          | true    | 'smoke and water'    | 'smoke and water stay off'
         'armAll'       | 'disarmed'    | [rulesArmed: false]                       | [rulesArmed: true]                      | null          | null    | null                 | 'none was armed'
         'armAll'       | 'allDisarmed' | [rulesArmed: false, hasSmokeWater: false] | [rulesArmed: true]                      | null          | null    | null                 | 'no smoke or water sensors'
+        'armAll'       | 'allDisarmed' | [hasCustom: '', allDisarmed: true, hasSmokeWater: false] | [allDisarmed: false]     | null          | null    | 'HSM has no rules'   | 'no rules'
+        'armAll'       | 'allDisarmed' | [hasCustom: '', allDisarmed: true]        | [allDisarmed: false]                    | null          | true    | 'HSM has no rules'   | 'no rules, smoke and water stay off'
         'disarmRules'  | 'armedAway'   | [rulesArmed: true]                        | [rulesArmed: false]                     | null          | null    | null                 | 'rules were armed'
         'cancelAlerts' | 'armedAway'   | [alerting: true]                          | [alerting: false]                       | null          | null    | null                 | 'an alert'
         'cancelAlerts' | 'armedAway'   | [delayedAlerts: true]                     | [delayedAlerts: false]                  | null          | null    | null                 | 'an alert delay'
@@ -1673,6 +1675,7 @@ class ToolModeSpec extends ToolSpecBase {
         'cancelAlerts' | 'disarmed'    | [alerting: true, which: 'Water']        | 'an alert is still active' | 'Water'
         'armRules'     | 'disarmed'    | [rulesArmed: false]                     | 'rulesArmed is false'      | null
         'armAll'       | 'allDisarmed' | [rulesArmed: false]                     | 'rulesArmed is false'      | null
+        'armAll'       | 'allDisarmed' | [rulesArmed: false, hasCustom: 'Leak <span>Disarmed</span>'] | 'rulesArmed is false' | null
         'disarmRules'  | 'disarmed'    | [rulesArmed: true]                      | 'rulesArmed is true'       | null
         'disarmRules'  | 'disarmed'    | [rulesArmed: true, alerting: true, which: 'Water'] | 'rulesArmed is true' | 'Water'
         'disarmAll'    | 'allDisarmed' | [rulesArmed: false, allDisarmed: false] | 'allDisarmed is false'     | null
