@@ -2,6 +2,7 @@
 # Requests an ephemeral test hub (docs/ephemeral-hub-e2e.md). Trusted callers only: the base checkout
 # in hub-e2e-ephemeral-request.yml, and push/dispatch runs of hub-e2e-ephemeral.yml.
 #
+#   hide                     hide every part of EPHEMERAL_HUB_TUNNELS from the log; GitHub hides it only as a whole
 #   release SHA              wait until bundle-artifacts serves shas/SHA/ (the provider installs it)
 #   consumer HEAD_SHA DIR    find the running pull_request run of hub-e2e-ephemeral.yml for HEAD_SHA,
 #                            write run_id/attempt to $GITHUB_OUTPUT and fetch its public key into DIR
@@ -27,6 +28,11 @@ fail() { echo "::error::$1"; exit 1; }
 
 kind="${HUB_KIND:-jvm}"
 [[ "$kind" =~ ^(jvm|os)$ ]] || fail "HUB_KIND must be jvm or os."
+
+hide() {
+  jq -r '.client_id, .client_secret, (.slots[] | .token, .host, (.host / "." | .[0], (.[1:] | join(".")))) | "::add-mask::\(.)"' \
+    <<< "${EPHEMERAL_HUB_TUNNELS:-}" 2>/dev/null || fail "EPHEMERAL_HUB_TUNNELS is not usable."
+}
 
 release() {
   for _ in $(seq 1 24); do
@@ -219,11 +225,12 @@ verdict() {
 }
 
 case "${1:-}" in
+  hide) hide ;;
   release) release "$2" ;;
   consumer) consumer "$2" "$3" ;;
   key) key "$2" "$3" "$4" ;;
   hub) hub "$2" "$3" ;;
   verdict) verdict "$2" ;;
   cancel) cancel ;;
-  *) fail "usage: $0 release|consumer|key|hub|verdict|cancel ..." ;;
+  *) fail "usage: $0 hide|release|consumer|key|hub|verdict|cancel ..." ;;
 esac
