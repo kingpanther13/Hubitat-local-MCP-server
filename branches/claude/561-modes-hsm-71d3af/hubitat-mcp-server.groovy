@@ -9206,7 +9206,7 @@ def toolGetModes() {
         if (!(parsed instanceof Map)) {
             def stored = _storedModeConditions()
             boolean readable = stored instanceof Map
-            return [success: false, error: parsed] + (readable ? [easyConditions: stored] : [easyConditionsUnavailable: true]) +
+            return [success: false, error: parsed] + (readable ? [easyConditions: stored] : [easyConditionsUnavailable: stored]) +
                 [note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. " +
                        (readable ? "If it keeps failing, a malformed value in easyConditions can be the cause: correct it and send the whole block with hub_set_mode_manager(conditions). "
                                  : "The stored conditions could not be read either, so do not send conditions until a retry returns them: a write replaces the whole block. ") +
@@ -9225,7 +9225,7 @@ def toolGetModes() {
                                easyModeManagerAppId: parsed.easyModeManagerAppId?.toString()]
             def conditions = _storedModeConditions()
             if (conditions instanceof Map) modeManager.easyConditions = conditions
-            else modeManager.easyConditionsUnavailable = true
+            else modeManager.easyConditionsUnavailable = conditions
             result.modeManager = modeManager
         }
         return result
@@ -9239,8 +9239,9 @@ private _modesJson() {
         mcpLog("warn", "modes", "/modes/json did not come back as an object with a modes list")
         return "The hub's mode list (/modes/json) did not come back as an object with a modes list."
     } catch (Exception e) {
-        mcpLog("warn", "modes", "Could not read /modes/json: ${e.message}")
-        return "Could not read the hub's mode list (/modes/json): ${e.message}".toString()
+        String why = _hubErrorMessage(e)
+        mcpLog("warn", "modes", "Could not read /modes/json: ${why}")
+        return "Could not read the hub's mode list (/modes/json): ${why}".toString()
     }
 }
 private _storedModeConditions() {
@@ -9248,7 +9249,7 @@ private _storedModeConditions() {
     try {
         def stored = new groovy.json.JsonSlurper().parseText(hubInternalGet("/modes/easyModeManager/json") ?: "null")
         if (stored instanceof Map) return stored
-    } catch (Exception e) { why = e.message ?: e.toString() }
+    } catch (Exception e) { why = _hubErrorMessage(e) }
     mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${why}")
     return why
 }
@@ -9284,8 +9285,20 @@ def toolManageMode(args) {
             def mode = _findMode(args?.mode)
             if (!name) throw new IllegalArgumentException("name (the new mode name) is required to rename a mode")
             if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
-            def body = args?.icon ? [id: mode.id, name: name, icon: args.icon.toString()] : [id: mode.id, name: name]
-            return _modeWrite("rename", body, (mode.name ?: mode.id).toString(), mode.id)
+            return { wrapped ->
+                def body = [id: mode.id, name: name]
+                if (args.icon) body.icon = args.icon.toString()
+                else {
+                    def current = _modesJson()
+                    def saved = current instanceof Map ? current.modes.find { it?.id?.toString() == mode.id.toString() } : null
+                    if (saved == null) {
+                        return [success: false, action: "rename", error: "${current instanceof Map ? "The hub's mode list (/modes/json) does not have mode ${mode.id}" : current}. Nothing was changed.".toString(),
+                                note: "A rename without 'icon' first reads the mode's saved icon, because the hub would erase it. Retry after a few seconds, or pass 'icon'. See hub_get_tool_guide(section='hub_admin_write_modes')."]
+                    }
+                    if (saved.icon) body.icon = saved.icon
+                }
+                return _modeWrite("rename", body, (mode.name ?: mode.id).toString(), mode.id)
+            }.call(null)
         case "delete":
             def mode = _findMode(args?.mode)
             if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
@@ -9492,8 +9505,9 @@ def toolGetHsmStatus() {
             result.lastAlert = !alert ? null : [value: alert.value, date: alert.date,
                                                 description: _devicePublicAttributeValue("hsmAlert", stripAppConfigHtml(alert.descriptionText?.toString()))]
         } catch (Exception e) {
-            mcpLog("warn", "modes", "Could not read HSM alerts from /logs/eventsJson: ${e.message}")
-            result.lastAlertError = "The last alert could not be read, so there may have been one: ${e.message}. Retry, or check hub_get_logs(mode='locationEvents').".toString()
+            String why = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "Could not read HSM alerts from /logs/eventsJson: ${why}")
+            result.lastAlertError = "The last alert could not be read, so there may have been one: ${why}. Retry, or check hub_get_logs(mode='locationEvents').".toString()
         }
         return result
     }.call(null)
@@ -9594,16 +9608,20 @@ def toolSetHsm(args) {
                     note: "HSM was already ${previous}; nothing was sent.${previous.toString().startsWith("arming") ? " " + exitDelay : ""}".toString()]
         }
         def protectedIds = _protectedAppIds() - app?.id?.toString()
+        boolean armsIntrusion = cmd in ["armAway", "armHome", "armNight"]
+        def findHsm = {
+            def m = hubInternalGetRaw("/app/hubitatSafetyMonitor")?.location?.toString() =~ /\/installedapp\/configure\/(\d+)/
+            return m.find() ? m.group(1) : null
+        }
+        String hsmId = null
         if (protectedIds) {
-            boolean rulesToo = !(cmd in ["armAway", "armHome", "armNight"])
             def ids = null
             String why = "HSM was not found through the hub's HSM link and app list"
             try {
-                def m = hubInternalGetRaw("/app/hubitatSafetyMonitor")?.location?.toString() =~ /\/installedapp\/configure\/(\d+)/
-                String hsmId = m.find() ? m.group(1) : null
+                hsmId = findHsm()
                 def node = hsmId ? new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/appsList")).apps.find { it?.data?.id?.toString() == hsmId } : null
-                if (node) ids = [hsmId] + (rulesToo ? (node.children ?: []).collect { it?.data?.id?.toString() } : [])
-            } catch (Exception e) { why = e.message ?: e.toString() }
+                if (node) ids = [hsmId] + (armsIntrusion ? [] : (node.children ?: []).collect { it?.data?.id?.toString() })
+            } catch (Exception e) { why = _hubErrorMessage(e) }
             if (ids == null) {
                 mcpLog("warn", "modes", "hub_set_hsm ${cmd}: Protected apps check failed: ${why}")
                 return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps: ${why}. Nothing was sent.".toString(),
@@ -9612,6 +9630,21 @@ def toolSetHsm(args) {
             ids.eachWithIndex { id, i ->
                 _requireUnprotectedAppMutation(id, "send ${cmd} to HSM${i ? ", which acts on this HSM rule (hub_get_tool_guide section 'hub_admin_write_modes')" : ""}", protectedIds)
             }
+        }
+        String unchecked = null
+        if (armsIntrusion) {
+            String mode = cmd.substring(3)
+            try {
+                hsmId = hsmId ?: findHsm()
+                def sensors = hsmId ? new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/statusJson/${hsmId}", null, 10)).appState.find { it?.name == "has" + mode }?.value : null
+                if (sensors == null) unchecked = hsmId ? "its state has no has${mode} value" : "the hub's HSM link did not lead to it"
+                else if (!sensors.toString().trim()) {
+                    return [success: false, armCommand: cmd, previousStatus: previous, status: previous,
+                            error: "HSM has no sensors chosen for Intrusion-${mode}, so it cannot arm that mode. Nothing was sent.".toString(),
+                            note: "In the HSM app in the hub UI, open Intrusion-${mode}, choose its sensors and click Done. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()]
+                }
+            } catch (Exception e) { unchecked = _hubErrorMessage(e) }
+            if (unchecked) mcpLog("warn", "modes", "hub_set_hsm ${cmd}: could not read whether HSM has sensors for it: ${unchecked}")
         }
         sendLocationEvent(name: "hsmSetArm", value: cmd)
         def status = location.hsmStatus
@@ -9628,7 +9661,7 @@ def toolSetHsm(args) {
             result.success = false
             result.outcomeUnknown = true
             result.error = "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}.".toString()
-            result.note = "HSM may have refused the command or still be working on it. Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."
+            result.note = "HSM may have refused the command or still be working on it. ${unchecked ? "Whether it has sensors chosen for this mode could not be read (${unchecked}). " : ""}Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()
         }
         return result
     }.call(null)
@@ -9855,7 +9888,7 @@ Activating a mode, or arming or disarming HSM, runs the hub's automations, so ch
 ### hub_list_modes
 
 - Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.
-- Returns `currentMode` (name) and `currentModeId`, `modes` (`id`, `name`, `icon`, and `conditions` when the hub sends them) and, when the hub reports it, a `modeManager` block: `selected` (`builtIn`, `legacy`, `app`, or `none`, the Modes page's "Other apps": no Mode Manager runs and rules or other apps set the mode), `appId`, `legacyAppId` and `easyModeManagerAppId` (`0` means not installed) and `easyConditions` (the Integrated Mode Manager's per-mode conditions). `easyConditionsUnavailable: true` means the conditions could not be read this time.
+- Returns `currentMode` (name) and `currentModeId`, `modes` (`id`, `name`, `icon`, and `conditions` when the hub sends them) and, when the hub reports it, a `modeManager` block: `selected` (`builtIn`, `legacy`, `app`, or `none`, the Modes page's "Other apps": no Mode Manager runs and rules or other apps set the mode), `appId`, `legacyAppId` and `easyModeManagerAppId` (`0` means not installed) and `easyConditions` (the Integrated Mode Manager's per-mode conditions). `easyConditionsUnavailable` in its place means the conditions could not be read this time, and says why.
 - When the hub's mode list cannot be read the call returns `success: false`; retry after a few seconds.
 
 ### hub_manage_mode
@@ -9868,7 +9901,7 @@ Create, rename, delete, or activate a hub location mode — the full mode-manage
 - **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
 - **create / rename / activate** do NOT require confirm.
 - **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. A name in the exact case wins over one in another case; a name that still fits several modes is refused, with their ids. The hub activates by name, so activating a mode, by id or by name, is refused while another mode has the same name: rename one first.
-- **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
+- **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`. A rename without it keeps the mode's icon.
 - A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
 
 ### hub_set_mode_manager
@@ -9896,7 +9929,7 @@ Use this to check the security-system state or to confirm a change made via hub_
 Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and, from an armed state, also arms every HSM rule, even one that was disarmed before; send `disarmRules` afterwards, or use `disarmAll`, to leave the rules disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armAll` arms smoke, water and HSM rules, not intrusion.
 
 - A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
-- When HSM is not set up the call returns `success: false` and sends nothing.
+- When HSM is not set up, or `armAway`, `armHome` or `armNight` names a mode with no sensors chosen in the HSM app, the call returns `success: false` and sends nothing. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
 - After sending, the tool reads the HSM status for up to about 2 seconds and returns `previousStatus` and `status`. When `armAway`, `armHome`, `armNight`, `disarm` or `disarmAll` does not reach its state the call returns `success: false` and `outcomeUnknown: true` with the status seen; check `hub_get_hsm_status` and the HSM app before retrying.
 - An `arming...` status is an exit delay: HSM is not armed yet.
 - `armAll`, `armRules`, `disarmRules` and `cancelAlerts` have no status that shows their effect, so the result has `outcomeUnknown: true` with `success: true`: they were sent but not confirmed. Each HSM rule that arms or disarms logs an `hsmRules` event, and cancelling an intrusion alert logs an `hsmAlert` event: `hub_get_logs(mode='locationEvents')`.
@@ -9933,7 +9966,7 @@ def _getAllToolDefinitions_partSystem() {
                     action: [type: "string", enum: ["create", "rename", "delete", "activate"], description: "Which mode operation to perform."],
                     name: [type: "string", description: "The mode's new name[[FLAT_TRIM]] (create, rename)[[/FLAT_TRIM]]."],
                     mode: [type: "string", description: "Target: id or name[[FLAT_TRIM]] (from hub_list_modes), for rename/delete/activate[[/FLAT_TRIM]]."],
-                    icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon."],
+                    icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon. A rename without it keeps the icon."],
                     confirm: [type: "boolean", description: "true + a backup <24h, for delete[[FLAT_TRIM]] (hub_create_backup): it breaks every app and rule that uses the mode[[/FLAT_TRIM]]."],
                     args: [type: "object"]
                 ],
@@ -34262,7 +34295,7 @@ private String _hubErrorMessage(Exception e) {
             String text = _readRespText(resp)
             def parsed = null
             try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
-            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : text
+            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : (text?.trim()?.startsWith('<') ? null : text)
         }
     } catch (Exception ignored) { }
     return (message ?: e.message ?: e.class.simpleName).toString().take(200)
