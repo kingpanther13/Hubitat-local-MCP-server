@@ -17340,18 +17340,25 @@ def updated() {}
                     for m in (str(x.get("value")) for x in f.get("metrics") or []) if "(device #" in m}
         type_id = str(next(d for d in self._driver_catalog("all", "virtual switch")
                            if d.get("name") == "Virtual Switch" and d.get("bucket") != "user").get("id"))
-        made = self.client.call_tool("hub_manage_devices", {
-            "tool": "hub_create_device", "args": {"deviceTypeId": type_id, "label": f"{PREFIX}ScopeMissing", "confirm": True}})
-        doomed = str(made.get("deviceId") or "")
-        assert made.get("success") is True and doomed, f"creating the device to delete failed: {made}"
-        gone = self.client.call_tool("hub_manage_destructive_ops", {
-            "tool": "hub_delete_device", "args": {"deviceId": doomed, "confirm": True, "acknowledgeAppsUsing": True}})
-        assert gone.get("success") is True, f"deleting the created device failed: {gone}"
-        assert doomed in _missing_ids(), f"the hub did not keep deleted device {doomed} as a missing selection"
-        rewrite = _scope("replace", selected, allow_empty=not selected)
-        assert rewrite.get("success") is True, f"rewriting the scope did not succeed: {rewrite}"
-        assert doomed in ((rewrite.get("selectedDevices") or {}).get("removedMissing") or []), \
-            f"the rewrite did not list deleted device {doomed} in removedMissing: {rewrite}"
+        rewritten = False
+        try:
+            made = self.client.call_tool("hub_manage_devices", {
+                "tool": "hub_create_device", "args": {"deviceTypeId": type_id, "label": f"{PREFIX}ScopeMissing", "confirm": True}})
+            doomed = str(made.get("deviceId") or "")
+            assert made.get("success") is True and doomed, f"creating the device to delete failed: {made}"
+            gone = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": doomed, "confirm": True, "acknowledgeAppsUsing": True}})
+            assert gone.get("success") is True, f"deleting the created device failed: {gone}"
+            assert doomed in _missing_ids(), f"the hub did not keep deleted device {doomed} as a missing selection"
+            rewrite = _scope("replace", selected, allow_empty=not selected)
+            rewritten = rewrite.get("success") is True
+            assert rewrite.get("success") is True, f"rewriting the scope did not succeed: {rewrite}"
+            assert doomed in ((rewrite.get("selectedDevices") or {}).get("removedMissing") or []), \
+                f"the rewrite did not list deleted device {doomed} in removedMissing: {rewrite}"
+        finally:
+            # The created device joins the selection, so a failed check above must not leave it there.
+            if not rewritten:
+                _scope("replace", selected, allow_empty=not selected)
         assert doomed not in _missing_ids(), f"a scope write left deleted device {doomed} in the stored input"
         assert _authorized_ids() == original, "device-access scope changed after the missing-device rewrite"
 

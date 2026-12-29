@@ -312,6 +312,20 @@ class HandleGatewaySpec extends ToolSpecBase {
         'array'  | [1]   | 'an array'
     }
 
+    def "a catalog call refuses a String that is not a JSON object: #label"() {
+        when:
+        script.handleGateway('hub_manage_rooms', null, value)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith(prefix)
+
+        where:
+        label      | value      | prefix
+        'array'    | '[1]'      | "Gateway arg 'args' was a String that parsed to a JSON Array"
+        'not JSON' | 'not json' | "Gateway arg 'args' was a String but not valid JSON"
+    }
+
     def "a catalog call still accepts no args or a JSON string: #label"() {
         expect:
         script.handleGateway('hub_manage_rooms', null, value).mode == 'catalog'
