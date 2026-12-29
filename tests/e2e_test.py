@@ -8563,8 +8563,8 @@ def updated() {}
                 self._rm_update(copy_id, [nested[2], nested[1], nested[1], native_log("inner"), native_change("terminator", subtype="endIf")])
                 twice = self._rm_update(copy_id, [native_change("terminator", subtype="else"), native_change("terminator", subtype="else")])
                 assert "is a second ELSE in its IF" in twice["note"], twice
-                second = self._rm_ids_in_order(copy_id)[-1]
-                finished = self._rm_update(copy_id, [native_delete("action", second), native_change("terminator", subtype="endIf"),
+                extra_else = self._rm_ids_in_order(copy_id)[-1]
+                finished = self._rm_update(copy_id, [native_delete("action", extra_else), native_change("terminator", subtype="endIf"),
                                                      native_change("terminator", subtype="endRep")])
                 assert not finished.get("structuralIssues") and "note" not in finished, finished
                 rows = self._rm_ids_in_order(copy_id)
