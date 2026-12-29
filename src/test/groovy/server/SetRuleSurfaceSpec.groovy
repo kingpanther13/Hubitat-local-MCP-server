@@ -146,7 +146,7 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
 
     def 'hub_set_rule returns the form result untouched, hub-named values and input names included'() {
         given:
-        Map formResult = [success: false, ruleId: 42, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
+        Map formResult = [success: false, ruleId: 42, reopenRequired: true, remainingSteps: 1, closed: true,
                           createdAppId: 44, defaultsPosted: ['use_st'], labelRestored: true, fieldsNotLanded: ['label'],
                           completed: [[kind: 'submit', navigationEnded: true]],
                           fields: [[name: 'act_type.1', submitOnChange: true, valueSource: 'stored', hasValue: true, optionsAvailable: true, value: [some_key: 'x']]],
@@ -171,7 +171,7 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
 
     def 'hub_set_native_app returns the form result untouched, as hub_set_rule does'() {
         given:
-        Map formResult = [success: false, appId: 42, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
+        Map formResult = [success: false, appId: 42, reopenRequired: true, remainingSteps: 1, closed: true,
                           createdAppId: 44, completed: [[kind: 'submit', navigationEnded: true]],
                           controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
         script.metaClass.toolCallAppForm = { Map args, String toolName -> args.appId == 42 ? formResult : [:] }

@@ -92,7 +92,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     def "each sub-key serves the block it is named for, and not a sibling's -- #subKey"() {
         // The losslessness test proves every block has exactly ONE owner; it cannot prove the owner
-        // is the RIGHT one. Moving hub_call_zwave from _radios to _code would keep
+        // is the RIGHT one. Moving hub_update_app from _code to _system would keep
         // every structural assertion green while the library
         // pointers send callers to a sub-key that does not answer them. This is that check: one
         // sentinel it MUST carry, one a sibling owns that it MUST NOT.
@@ -107,7 +107,6 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         subKey                          | present                                                       | absent
         'hub_admin_write_overview'      | '## Admin, System & Destructive Write Tools'                  | '### hub_get_info'
         'hub_admin_write_destructive'   | '### Destructive Write Tools - Pre-Flight Checklist'          | '### hub_call_zwave'
-        'hub_admin_write_radios'        | '### hub_call_zwave'                                          | '### hub_create_app'
         'hub_admin_write_code'          | '### hub_create_app'                                          | '### hub_update_firmware'
         'hub_admin_write_system'        | '### hub_set_system_settings'                                 | '### hub_update_package'
         'performance_overview'          | '## Performance Tips'                                         | '### hub_get_radio_details'
@@ -126,16 +125,16 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     def "toolGetToolGuide serves a sub-section with its parent named, and the parent still serves the whole section"() {
         when: 'a sub-key goes through the live dispatcher'
-        def sub = script.toolGetToolGuide('hub_admin_write_radios')
+        def sub = script.toolGetToolGuide('hub_admin_write_code')
 
-        then: 'success envelope carries the parent pointer and the radio reference only'
+        then: 'success envelope carries the parent pointer and the code tools only'
         sub.success == true
-        sub.section == 'hub_admin_write_radios'
+        sub.section == 'hub_admin_write_code'
         sub.parentSection == 'hub_admin_write'
         (sub.note as String).contains("section='hub_admin_write'")
-        (sub.content as String).contains('### hub_call_zwave')
-        (sub.content as String).contains('### hub_call_matter')
-        !(sub.content as String).contains('### hub_create_app')
+        (sub.content as String).contains('### hub_create_app')
+        (sub.content as String).contains('### hub_update_package')
+        !(sub.content as String).contains('### hub_update_firmware')
 
         when: 'the parent key goes through the same dispatcher'
         def parent = script.toolGetToolGuide('hub_admin_write')
@@ -146,10 +145,10 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         parent.parentSection == null
         (parent.content as String) == script._guideSectionServed('hub_admin_write', script._servedGuideSections()['hub_admin_write'] as String)
         (parent.content as String).endsWith(script._servedGuideSections()['hub_admin_write'] as String)
-        (parent.subSections as List).contains('hub_admin_write_radios')
+        (parent.subSections as List).contains('hub_admin_write_code')
 
         and: 'every block of the sub-section body is verbatim parent text (the served key header is not body), and the sub-section costs under half of it'
-        script.guideSectionBlocks(script.guideSubSectionLookup('hub_admin_write_radios').content).every { (parent.content as String).contains(it as String) }
+        script.guideSectionBlocks(script.guideSubSectionLookup('hub_admin_write_code').content).every { (parent.content as String).contains(it as String) }
         (sub.content as String).length() < (parent.content as String).length() / 2
     }
 
@@ -173,7 +172,22 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         // `hub_admin_write.devices` spelling lands on the same key.
         expect:
         script.toolGetToolGuide('hub_admin_write.devices').section == 'hub_admin_write_devices'
-        script.toolGetToolGuide('HUB_ADMIN_WRITE_RADIOS').section == 'hub_admin_write_radios'
+        script.toolGetToolGuide('HUB_ADMIN_WRITE_CODE').section == 'hub_admin_write_code'
+    }
+
+    def "the radio tools have their own top-level section, and hub_admin_write keeps none of their blocks"() {
+        // One Groovy string constant is capped at 65,535 UTF-8 bytes; hub_admin_write outgrew it with the radio blocks.
+        given:
+        def sections = script.getToolGuideSections()
+        def radios = script.toolGetToolGuide('hub_admin_write_radios')
+
+        expect:
+        radios.success == true
+        radios.parentSection == null
+        ['### hub_call_zwave', '### hub_set_zwave', '### hub_call_zigbee', '### hub_set_zigbee',
+         '### hub_call_matter', '**Thread actions**'].every { (radios.content as String).contains(it) && !(sections['hub_admin_write'] as String).contains(it) }
+        sections.keySet().toList().indexOf('hub_admin_write_radios') == sections.keySet().toList().indexOf('hub_admin_write') + 1
+        sections.every { k, v -> (v as String).getBytes('UTF-8').length < 60000 }
     }
 
     def "the device write tools have their own top-level section, and hub_admin_write keeps none of their blocks"() {
@@ -187,7 +201,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         devices.parentSection == null
         ['### hub_call_device_command', '### hub_call_device_swap', '### hub_call_device_replace',
          '### hub_create_device'].every { (devices.content as String).contains(it) && !(sections['hub_admin_write'] as String).contains(it) }
-        sections.keySet().toList().indexOf('hub_admin_write_devices') == sections.keySet().toList().indexOf('hub_admin_write') + 1
+        sections.keySet().toList().indexOf('hub_admin_write_devices') == sections.keySet().toList().indexOf('hub_admin_write_radios') + 1
         sections.every { k, v -> (v as String).getBytes('UTF-8').length < 60000 }
     }
 
@@ -243,7 +257,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         e.message.startsWith('Unknown section: hub_admin_write_nope. Sections: set_rule_reference, ')
         e.message.contains('hub_admin_write, ')
         e.message.contains('Sub-sections: hub_admin_write_overview, ')
-        e.message.contains('hub_admin_write_radios')
+        e.message.contains('hub_admin_write_code')
         e.message.contains('builtin_app_tools_crud')
     }
 
@@ -274,7 +288,8 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         enumKeys == expected
         enumKeys[0] == 'set_rule_reference'
         enumKeys.indexOf('hub_admin_write_overview') == enumKeys.indexOf('hub_admin_write') + 1
-        enumKeys.indexOf('hub_admin_write_devices') == enumKeys.indexOf('hub_admin_write_system') + 1
+        enumKeys.indexOf('hub_admin_write_radios') == enumKeys.indexOf('hub_admin_write_system') + 1
+        enumKeys.indexOf('hub_admin_write_devices') == enumKeys.indexOf('hub_admin_write_radios') + 1
         enumKeys.indexOf('virtual_devices') == enumKeys.indexOf('hub_admin_write_devices') + 1
         enumKeys.indexOf('builtin_app_tools_overview') == enumKeys.indexOf('builtin_app_tools') + 1
         enumKeys.last() == 'slow_ops'
