@@ -897,7 +897,7 @@ private String _appInstanceCreateHint(Integer codeAppId, status) {
     switch (status) {
         case 401:
         case 403:
-            return "Hub Security authentication failed (status ${status}). Verify MCP credentials and Hub Security state.".toString()
+            return "The hub refused the request (status ${status}). Retry after a few seconds, or add the app in the hub UI (Apps > Add User App).".toString()
         case 404:
             return "codeAppId ${codeAppId} does not exist in Apps Code.".toString()
         case 500:
@@ -2089,9 +2089,8 @@ private Map _updateAppOAuth(appId, oauth) {
                 refreshSecret: refreshSecret
             ], 30)
             // Distinguish "the hub answered, and said no" from "that was not a hub answer at all",
-            // mirroring hubInternalPostJson's _unparseable split. An HTML body here is almost always a
-            // Hub Security login page, and telling the caller to add an oauth block for that is a
-            // wrong-diagnosis dead end.
+            // mirroring hubInternalPostJson's _unparseable split. Telling the caller to add an
+            // oauth block for an HTML error page is a wrong-diagnosis dead end.
             def parsed = null
             boolean unparseable = false
             if (respText) {
@@ -2112,7 +2111,7 @@ private Map _updateAppOAuth(appId, oauth) {
             }
             if (unparseable) {
                 return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
-                        note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
+                        note: "That is not a hub OAuth answer: the hub may be busy or restarting, so the change may have landed. Check the app's OAuth settings on its code page before retrying. This says nothing about whether the app's source declares OAuth."]
             }
             if (!respText) {
                 return [success: false, error: "/app/updateOAuth returned an empty body",
@@ -2122,7 +2121,7 @@ private Map _updateAppOAuth(appId, oauth) {
                     note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
         } catch (Exception e) {
             mcpLogError("hub-admin", "OAuth update failed", e)
-            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id and Hub Security credentials too."]
+            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id too."]
         }
     }
     return run()

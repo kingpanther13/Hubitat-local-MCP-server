@@ -52,7 +52,7 @@ private Map _readBundleList() {
     } catch (Exception e) {
         mcpLog("warn", "hub-admin", "Bundle list read failed: ${e.message}")
         return [records: null, source: "unavailable",
-                note: "Hub internal API unavailable (${e.message}). This may require Hub Security credentials or a firmware update."]
+                note: "Hub internal API unavailable (${e.message}). Retry after a few seconds."]
     }
     if (!text) return [records: null, source: "unavailable", note: "Empty response from hub API"]
     def parsed = null

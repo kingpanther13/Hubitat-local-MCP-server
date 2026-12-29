@@ -10,6 +10,8 @@ class HubHttpException extends RuntimeException {
 
     HubHttpException(int status, String reason = status == 404 ? 'Not Found' : 'Error', String body = null) {
         super("status code: ${status}, reason phrase: ${reason}".toString())
-        this.response = body == null ? [status: status] : [status: status, data: body]
+        // Live: the hub's HTML error pages carry the content type text/html;charset=utf-8, its JSON answers application/json.
+        this.response = body == null ? [status: status] :
+            [status: status, data: body, contentType: body.contains('<html') ? 'text/html;charset=utf-8' : 'application/json']
     }
 }

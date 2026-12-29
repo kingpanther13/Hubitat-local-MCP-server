@@ -3464,7 +3464,7 @@ private Map _writeOutcome(result) {
                 : [outcome: "partial", error: "paused with remaining work in the result"]
         }
         if (r.partial == true) return [outcome: "partial", error: _writeOutcomeCode(r, "some items did not apply")]
-        if (r.outcomeUnknown == true || r.outcome == "unknown") return [outcome: "unknown", error: "the hub did not confirm the write"]  // fixed text: r.status can be the HSM status
+        if (r.outcomeUnknown == true || r.outcome == "unknown") return [outcome: "unknown", error: "the hub did not confirm the write"]
         if (_isFailureResult(r)) {
             // A failure that lists applied work changed the hub before it failed.
             boolean appliedSome = r.applied instanceof List && !r.applied.isEmpty()
@@ -3480,7 +3480,8 @@ private Map _writeOutcome(result) {
 }
 
 private String _writeOutcomeCode(Map r, String fallback) {
-    def status = r.status
+    // Only an isError result puts an error code in status; elsewhere it is the target's own state, such as the HSM status.
+    def status = r.isError == true ? r.status : null
     if (status instanceof CharSequence && status.toString() ==~ /[A-Za-z0-9_.-]{1,64}/) return status.toString()
     return fallback
 }
@@ -8341,7 +8342,7 @@ private String _hubErrorMessage(Exception e) {
             def parsed = null
             try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
             // An HTML error page says only that something went wrong, so the status line in e.message tells more.
-            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : (text?.trim()?.startsWith('<') ? null : text)
+            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : (resp.contentType?.toString()?.contains("html") ? null : text)
         }
     } catch (Exception ignored) { }
     return (message ?: e.message ?: e.class.simpleName).toString().take(200)
@@ -12090,7 +12091,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 ''',
         hub_admin_write: '''## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (hub info, system settings, Hub Mesh) AND the destructive write tools. The device write tools are in hub_get_tool_guide(section='hub_admin_write_devices'); modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'). The read-only / non-destructive entries below (e.g. hub_get_info) do not take the `confirm` parameter. Only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (hub info, system settings, Hub Mesh) AND the destructive write tools. The device write tools are in hub_get_tool_guide(section='hub_admin_write_devices'); the Z-Wave, Zigbee and Matter write tools are in hub_get_tool_guide(section='hub_admin_write_radios'); modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'). The read-only / non-destructive entries below (e.g. hub_get_info) do not take the `confirm` parameter. Only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 

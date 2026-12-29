@@ -2757,11 +2757,9 @@ def toolGetDeviceHistory(args) {
     }
 
     // Location-scope branch: when deviceId is omitted, return location history
-    // (mode / HSM / hub-variable / sunrise-sunset / system events). There is NO
-    // Groovy accessor for this -- neither location.eventsSince(Date, Map) nor
-    // getLocationEventsSince(Date) exist on the hub (both NoSuchMethod live). The
-    // hub's own Logs page reads it from /logs/eventsJson (per the hub2 frontend),
-    // so we hit the same endpoint and parse it. Each row is
+    // (mode / HSM / hub-variable / sunrise-sunset / system events). The hub's
+    // getLocationEventsSince(name, Date, Map) returns the events of one name only, so all of
+    // them come from /logs/eventsJson, the list behind the hub's Logs page. Each row is
     // {name, value, unit, descriptionText, isStateChange, type, date(ISO+offset)}.
     if (args.deviceId == null) {
         def rawJson
@@ -4378,7 +4376,7 @@ def toolCallDeviceSwap(args) {
     if (!review?.token) {
         mcpLog("warn", "device-swap", "review of ${fromId} -> ${toId} was not usable")
         return [success: false, error: "The hub's answer was not a usable swap review for devices ${fromId} and ${toId}.".toString(),
-                note: "Nothing was swapped. Check both devices with hub_get_device and the Hub Security credentials, then retry."]
+                note: "Nothing was swapped. Check both devices with hub_get_device, then retry."]
     }
     // Without both app lists and both function lists the result could not say what a swap moves.
     def lacking = [['original.apps', review.original.apps], ['original.features', review.original.features],
@@ -4518,7 +4516,7 @@ def toolCallDeviceReplace(args) {
             if (!(parsed instanceof List)) {
                 mcpLog("warn", "device-replace", "getReplacementOptions for ${oldId} returned a non-list response: ${raw?.take(200)}")
                 return [success: false, error: "Replacement-options read returned an unexpected (non-list) response.", response: raw?.take(300),
-                        note: "Verify oldDeviceId (from hub_list_devices) and Hub Security credentials; the hub did not return a candidate list."]
+                        note: "Verify oldDeviceId (from hub_list_devices); the hub did not return a candidate list."]
             }
             def allowedIds = _mcpAuthorizedIds(getChildDevices() ?: [])
             def candidates = allowedIds == null ? parsed : parsed.findAll { it instanceof Map && allowedIds.contains(it.id?.toString()) }
@@ -4530,7 +4528,7 @@ def toolCallDeviceReplace(args) {
         } catch (Exception e) {
             mcpLogError("device-replace", "getReplacementOptions for ${oldId} failed", e)
             return [success: false, error: "Could not read replacement options: ${e.message}",
-                    note: "Verify oldDeviceId (from hub_list_devices) and Hub Security credentials."]
+                    note: "Verify oldDeviceId (from hub_list_devices), then retry."]
         }
     }
 

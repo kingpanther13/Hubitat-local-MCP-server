@@ -13672,11 +13672,12 @@ def updated() {}
             assert "easyConditions" in mm or mm.get("easyConditionsUnavailable"), \
                 f"modeManager has neither easyConditions nor easyConditionsUnavailable: {mm}"
 
-        # HSM leg: read the status; never arm a real hub from e2e. When HSM is installed, send the
-        # command for the state it is already in (no change); when it is not, set_hsm must refuse.
+        # HSM leg: read the status; never arm intrusion on a real hub from e2e. When HSM is installed, send only
+        # commands that leave its state as it is; when it is not, set_hsm must refuse.
         hsm = self.client.call_tool("hub_get_hsm_status", {})
         assert isinstance(hsm, dict) and "status" in hsm, f"hub_get_hsm_status shape: {hsm}"
         assert not {"statusText", "armCommands", "alert"} & set(hsm), f"hub_get_hsm_status still carries dropped keys: {hsm}"
+        print(f"    HSM status: {hsm.get('status')!r}")
         if hsm.get("status") is None:
             assert "not set up" in (hsm.get("note") or ""), f"no HSM status and no setup note: {hsm}"
             try:
@@ -13687,26 +13688,31 @@ def updated() {}
                 raise AssertionError("hub_set_hsm succeeded on a hub without HSM")
         else:
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
+            assert "stateError" not in hsm and "activeAlert" in hsm, f"HSM's own state not read: {hsm}"
+            assert isinstance(hsm.get("rulesArmed"), bool), f"rulesArmed is not a boolean: {hsm}"
             if hsm["lastAlert"] is not None:
                 assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
             # An arming... status is skipped: its exit delay can end before the command.
-            same = {"disarmed": "disarm", "allDisarmed": "disarm", "armedAway": "armAway",
-                    "armedHome": "armHome", "armedNight": "armNight"}.get(hsm.get("status"))
-            if same is None:
-                print(f"    [SKIP] HSM status {hsm.get('status')!r} has no no-change command; set_hsm round-trip skipped")
-            else:
+            status = hsm["status"]
+            same = {"armedAway": "armAway", "armedHome": "armHome", "armedNight": "armNight"}.get(status)
+            if same:
                 rt = self.client.call_tool("hub_set_hsm", {"armCommand": same})
-                assert rt.get("success") is True and rt.get("status") == hsm.get("status"), f"no-change set_hsm: {rt}"
+                assert rt.get("success") is True and rt.get("status") == status, f"no-change set_hsm: {rt}"
                 assert "nothing was sent" in (rt.get("note") or ""), f"no-change set_hsm should send nothing: {rt}"
-            # cancelAlerts arms nothing, so this really sends a command; no status shows its effect.
-            if hsm.get("status") in ("disarmed", "allDisarmed"):
-                sent = self.client.call_tool("hub_set_hsm", {"armCommand": "cancelAlerts"})
-                assert sent.get("success") is True and sent.get("status") == hsm.get("status"), f"cancelAlerts: {sent}"
-                assert "not confirmed" in (sent.get("note") or ""), f"cancelAlerts should say it is not confirmed: {sent}"
-                assert sent.get("outcomeUnknown") is True, f"cancelAlerts should return outcomeUnknown: {sent}"
-                rows = [r for r in self.client.call_tool("hub_get_info", {}).get("recentWrites") or []
-                        if r.get("tool") == "hub_set_hsm"]
-                assert rows and rows[0].get("outcomeUnknown") is True, f"recentWrites hides the unconfirmed command: {rows}"
+            elif status in ("disarmed", "allDisarmed") and hsm["activeAlert"] is None:
+                # These are sent although nothing changes. disarm arms the HSM rules when none is armed, so it is
+                # sent only when one is; disarmRules is sent only when none is.
+                noop = "disarmRules" if not hsm["rulesArmed"] else "disarm" if status == "disarmed" else None
+                for command in filter(None, (noop, "cancelAlerts")):
+                    sent = self.client.call_tool("hub_set_hsm", {"armCommand": command})
+                    assert sent.get("success") is True and sent.get("status") == status, f"{command}: {sent}"
+                    assert "outcomeUnknown" not in sent, f"{command} was not confirmed: {sent}"
+                    assert "nothing was sent" not in (sent.get("note") or ""), f"{command} was not sent: {sent}"
+                after = self.client.call_tool("hub_get_hsm_status", {})
+                assert (after["status"], after["rulesArmed"], after["activeAlert"]) == (status, hsm["rulesArmed"], None), \
+                    f"HSM changed: before {hsm}, after {after}"
+            else:
+                print(f"    [SKIP] HSM is {status!r} with alert {hsm['activeAlert']}; set_hsm round-trip skipped")
 
     @test("system_tools")
     def test_get_network_settings(self) -> None:
@@ -14264,6 +14270,11 @@ def updated() {}
             ren = next((m for m in after if m.get("name") == renamed2), None)
             assert ren, f"rename-by-id did not persist: {after}"
             assert ren.get("icon") == "fa-sun", f"a rename without an icon erased the saved one: {ren}"
+            rn3 = _mode_call("hub_manage_mode", {"action": "rename", "mode": created_id, "name": renamed2, "icon": ""}, "clear the icon")
+            assert rn3.get("success") is True, f"clearing the icon failed: {rn3}"
+            after = _mode_call("hub_list_modes", {}, "list modes (after clearing the icon)").get("modes") or []
+            ren = next((m for m in after if m.get("name") == renamed2), None)
+            assert ren and not ren.get("icon"), f"icon '' did not clear the saved one: {ren}"
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": created_id}, "activate by numeric id")
             assert act.get("success") is True and act.get("newMode") == renamed2, f"activate by numeric id failed: {act}"
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": renamed2.lower()}, "activate (case-insensitive)")

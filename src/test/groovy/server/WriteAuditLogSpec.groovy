@@ -101,7 +101,8 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'paused remainder'     | 'partial'   | { Map a -> [success: true, status: 'in_progress', stepsRemaining: [1]] } | { it?.contains('remaining work') }
         'partial flag'         | 'partial'   | { Map a -> [success: false, partial: true] }                           | { it != null }
         'isError'              | 'failed'    | { Map a -> [isError: true, error: 'token=abc leaked text'] }           | { it == 'tool returned a failure result' }
-        'success false'        | 'failed'    | { Map a -> [success: false, status: 'not_found', error: 'x'] }         | { it == 'not_found' }
+        'an error code'        | 'failed'    | { Map a -> [success: false, isError: true, status: 'schedule_failed', error: 'x'] } | { it == 'schedule_failed' }
+        'the target state'     | 'failed'    | { Map a -> [success: false, status: 'disarmed', error: 'x'] }          | { it == 'tool returned a failure result' }
         'failed after applying' | 'partial'  | { Map a -> [success: false, error: 'x', applied: ['darkMode']] }       | { it == 'tool returned a failure result' }
         'failed, none applied' | 'failed'    | { Map a -> [success: false, error: 'x', applied: []] }                 | { it == 'tool returned a failure result' }
         'validation throw'     | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }    | { it == 'validation refused the call' }
