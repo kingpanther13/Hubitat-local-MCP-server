@@ -26625,7 +26625,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         Map renderedState = _nrState(id) + (health instanceof Map ? health : [:])
         def structuralIssues = _ndExpressionIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
         List warned = outcomes.findAll { it.part == 'delete' && it.result.part == 'action' }.with { it ? it.last().result.warnings ?: [] : [] }
-        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState) ? warned : [])
+        List blockNotices = _nmBlockNotices(renderedState) + (_nmBlockHint(renderedState)?.contains('no open IF') ? warned : [])
         List marked = before != null ? before.rows : (created ? [] : null)
         List added = marked == null ? [] : _ndMarkedNow(id).rows.findAll { row -> !marked.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
         if (added) structuralIssues << "The write adds rows Rule Machine marks broken: ${added.join('; ')}".toString()
