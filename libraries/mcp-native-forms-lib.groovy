@@ -3,6 +3,8 @@ library(name: "McpNativeFormsLib", namespace: "mcp", author: "kingpanther13", de
 @groovy.transform.Field static final Map NATIVE_FORM_CONTEXTS = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_BUSY = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_OVERSIZED = new java.util.concurrent.ConcurrentHashMap()
+// _nfButtonMarks for this execution: a rule's page has hundreds of texts to match against them.
+@groovy.transform.Field Map nfHubMarks = null
 
 // A function whose body is a closure called in place ({ wrapped -> ... }.call(null)) keeps that body's call sites in the
 // closure's class: the server class sits at the JVM's constant-pool limit.
@@ -111,9 +113,10 @@ private String _nfMarked(String tag, String mark) {
 
 // A button that runs the app's own script instead of the hub's click is not one the hub can press.
 private void _nfHtml(String html, Map controls, List unsupported) {
-    Map hubMarks = _nfButtonMarks()
+    Map hubMarks = nfHubMarks ?: (nfHubMarks = _nfButtonMarks())
     Map doubled = hubMarks.collectEntries { key, mark -> [(key): mark.replace("'", '"')] }
-    int pressable = 0
+    // The scripts that belong to a listed button.
+    int known = 0
     int at = _nfMarkAt(html, hubMarks.named)
     while (at >= 0) {
         int next = _nfMarkAt(html, hubMarks.named, at + 1)
@@ -133,12 +136,15 @@ private void _nfHtml(String html, Map controls, List unsupported) {
             // The page asks this when the app gives no question of its own.
             if (asks) control.confirmation = _nfMarked(tag, marks.ask) ?: 'Are you sure?'
             _nfControl(controls, control)
-            pressable++
-        } else unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: (end >= 0 ? _nfText(drawn) : null) ?: _nfEntities(name),
-                              reason: "This button only runs the page's own script in a browser. hub_get_app_config(includeHtml=true) shows what the script does."]
+            known++
+        } else {
+            unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: (end >= 0 ? _nfText(drawn) : null) ?: _nfEntities(name),
+                            reason: "This button only runs the page's own script in a browser. hub_get_app_config(includeHtml=true) shows what the script does."]
+            if (end >= 0) known += drawn.count('onclick=')
+        }
         at = next
     }
-    if (html.contains('<script') || html.count('onclick=') > pressable) unsupported << [label: 'Page script', reason: 'The page has a script that only runs in a browser.']
+    if (html.contains('<script') || html.count('onclick=') > known) unsupported << [label: 'Page script', reason: 'The page has a script that only runs in a browser.']
 }
 
 // Lists plain buttons as {title: [controlIds]}: a rule's action page repeats the same few titles on every row. Access
@@ -687,6 +693,9 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
         def budget = _responseSizeLimitBytes() - 2048
         Closure fits = { Map reply -> _toolResultEnvelopeBytes(reply) <= budget }
         if (fits(result)) return result
+        // The reply lists plain buttons by title, which is far shorter than one entry each.
+        Map grouped = shape == 0 ? null : _nfGroupButtons(new LinkedHashMap(result))
+        if (grouped && fits(grouped)) return grouped
         known = true
         if (shape == 0) {
             Map base = _nfCountDefaults(result)
@@ -898,6 +907,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
             if (problems) throw new IllegalArgumentException("The page refuses to leave until these are fixed: ${problems.collect { "${it.name}: ${it.problem}" }.join('; ')}")
         }
     }
+    if (confirmation && !control?.confirmation) throw new IllegalArgumentException("${control ? "${activate} asks for no confirmation" : 'A confirmation needs activate, the control that asks for it'}, so nothing was sent. Check that this is the control you meant; send a confirmation only with one that shows it.".toString())
     // Cancel posts no label check: the caller gives the page's changes up.
     Map named = body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label, supplied: supplied.containsKey('label')] : null
     Map relabel = body.containsKey('mode[mode]') ? named : null
@@ -1123,6 +1133,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Map backup = null
     Map pageLock = null
     Map pageSettings = null
+    // The mask of the page last read, once it was needed.
+    Map pageMask = null
     Map notRetained = null
     try {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
@@ -1173,15 +1185,16 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 context.backup = backup
                 // Masked before the page is kept: the text shown is the text the step sends back.
                 List asked = context.controls.values().findAll { it.confirmation }
+                pageMask = asked ? _nfPageMask(id, nativeApp, pageLock, context, pageSettings) : null
                 if (asked) {
-                    Map shown = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+                    Map shown = pageMask.mask
                     asked.each { it.confirmation = _redactsAccessTokens() ? _redactAccessTokens(_ruleSecretsMasked(it.confirmation, shown)) : _ruleSecretsMasked(it.confirmation, shown) }
                 }
                 notRetained = _nfCache(key, context)
                 completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
         }
-        Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), pageMask ?: _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
         pageError = stepLabel.pageError ?: pageError
         if (pageError) result.note = ([result.note, pageError] - null).join(' ')
         context ? _nfGroupButtons(notRetained && !notRetained.full ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
@@ -1194,7 +1207,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         String unread = null
         Map mask = null
         try {
-            Map pageMask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings)
+            pageMask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings)
             mask = pageMask.mask
             // A failed page renders no inputs to say which settings are secret, and a context cached by an earlier call
             // keeps no values.

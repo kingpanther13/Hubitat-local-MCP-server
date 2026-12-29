@@ -7458,6 +7458,14 @@ def updated() {}
             assert any(c.get("title") == "Add Button" for c in form_controls(ctrl_form)) and \
                 not any(f.get("name") == "newBut" for f in ctrl_form.get("fields") or []), \
                 f"the controller should render its Add Button and no picker after the refusal: {ctrl_form}"
+            # A press that makes a child app names it: the controller's own Create Button Rule button.
+            assert rule_id in [c["appId"] for c in ctrl_form["childApps"]], ctrl_form
+            create = next(c for c in form_controls(ctrl_form) if str(c["controlId"]).endswith("||setBut"))
+            pressed = self._native_app_form(controller_id, self._native_app_step(ctrl_form, None, create))
+            assert pressed.get("createdAppId"), f"the press made no child, or did not name it: {pressed}"
+            self.created_native_app_ids.append(str(pressed["createdAppId"]))
+            assert pressed["createdAppId"] in [c["appId"] for c in pressed["childApps"]], pressed
+            self._delete_native(pressed["createdAppId"])
 
             # The button is trigger 1, yet Rule Machine numbers the first condition 1 as well. A new Button Rule
             # takes one, with an IF that uses it. What it refuses is in NativeDocumentsSpec.
@@ -8543,10 +8551,14 @@ def updated() {}
                     native_change("action", type="delayActs", subtype="getExitRule", fields=[], condition=condition),
                     native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
                     native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatMinute.#", "number", 5)])]
-                # A batch that opens the blocks itself stops at the closer: Rule Machine knows of them once they are written.
-                crossed = self._rm_refuse(copy_id, [*nested, native_change("terminator", subtype="endIf")])
-                assert "endIf does not fit here" in crossed and "endRep" in crossed, crossed
-                assert len(self._rm_ids_in_order(copy_id)) == len(before) + 3, "the crossed closer was written, or the changes ahead of it were not"
+                # So is a closer, or an Until, that does not fit the blocks its own batch opens.
+                until = native_change("action", type="repeatActs", subtype="getUntil", fields=[], expression=[condition])
+                for batch, inner in (([*nested, native_change("terminator", subtype="endIf")], "endRep"),
+                                     ([nested[2], nested[1], until], "endIf")):
+                    crossed = self._rm_refuse(copy_id, batch)
+                    assert "does not fit here" in crossed and inner in crossed, crossed
+                assert self._rm_ids_in_order(copy_id) == before, "a batch with a crossed closer wrote its first change"
+                self._rm_update(copy_id, nested)
                 before = self._rm_ids_in_order(copy_id)
                 crossed = self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
                 assert "endIf does not fit here" in crossed and "endRep" in crossed, crossed
@@ -8561,6 +8573,10 @@ def updated() {}
                 # Two IFs inside a repeat: the outer one still closes after the inner one, in a later call too. A second
                 # ELSE in one IF is saved, as Rule Machine does, and hinted at.
                 self._rm_update(copy_id, [nested[2], nested[1], nested[1], native_log("inner"), native_change("terminator", subtype="endIf")])
+                # An action Rule Machine does not offer there is taken back, and says so.
+                blocked = self._rm_call({"operation": "update", "ruleId": int(copy_id), "confirm": True,
+                                         "args": {"changes": [native_log("kept"), nested[2]]}})
+                assert blocked["results"][-1]["result"]["rolledBack"] is True, blocked
                 twice = self._rm_update(copy_id, [native_change("terminator", subtype="else"), native_change("terminator", subtype="else")])
                 assert "is a second ELSE in its IF" in twice["note"], twice
                 extra_else = self._rm_ids_in_order(copy_id)[-1]

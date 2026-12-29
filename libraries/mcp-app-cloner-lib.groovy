@@ -882,9 +882,11 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         out.success = true
         out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
     }
+    // With the old rule still there the copy may go, so what it lacks is not listed.
+    if (exists) return out
     // The copy can have been repaired since, so its own state is judged, not the backup's.
     try {
-        _rmUnfinishedNoted(out, _rmUnfinishedModel([state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false))
+        _rmUnfinishedNoted(out,_rmUnfinishedModel([state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false))
         String blockHint = copyState instanceof Map ? _nmBlockHint(copyState) : null
         if (blockHint) out.note = "${out.note} ${blockHint}".toString()
     }

@@ -622,16 +622,17 @@ class NativeModelSpec extends ToolSpecBase {
 
     def "Rule Machine's own nesting decides which closers fit: #rows"() {
         given: 'the fields a live hub gave for these rows'
-        nativeState.putAll(fields)
+        Map before = [:] + nativeState
         List asked = []
-        nativeRule.getInsertContext = { Object at -> asked << at }
+        nativeRule.getInsertContext = { Object at -> asked << [at, nativeState.actionList, nativeState.actions]; nativeState.putAll(fields) }
         when:
         List fitting = ['else', 'endIf', 'endRep', 'getUntil'].findAll { subtype ->
-            try { script._nmCloserFits(42L, subtype); true } catch (IllegalArgumentException refused) { false }
+            try { script._nmCloserFits(42L, subtype, ['7'], ['7': [method: 'planned']]); true } catch (IllegalArgumentException refused) { false }
         }
-        then:
+        then: 'it is asked about the planned rows, and the rule is as it was afterwards'
         fitting == fits
-        asked.unique() == ['N']
+        asked.unique() == [['N', ['7'], ['7': [method: 'planned']]]]
+        nativeState == before
         where:
         rows                          | fields                                                                                | fits
         'log'                                | [nestedInIf: [], nestedRepIf: []]                                  | []

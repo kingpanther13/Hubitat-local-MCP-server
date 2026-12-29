@@ -3195,6 +3195,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         label                       | closer   | ahead
         'a log action added'        | 'endIf'  | logChange()
         'a log action deleted'      | 'endIf'  | [part: 'delete', value: [part: 'action', id: '1']]
+        'an IF does not open a repeat' | 'endRep' | [part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]]
+        'a repeat does not open an IF' | 'endIf'  | [part: 'action', value: [type: 'repeatActs', subtype: 'getWhile', fields: [], expression: ['4']]]
     }
 
     def 'an Until with no repeat open is refused before the change ahead of it is written'() {
@@ -3207,28 +3209,45 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.empty
     }
 
-    def 'a closer of the wrong kind is refused before the log ahead of it is written, and the right one is not'() {
-        given: 'live: IF, Repeat, log'
-        nativeState.putAll([inIf: true, inRepeat: true, nestedInIf: [null], nestedElse: [null]])
-        List closers = [[part: 'terminator', value: [subtype: 'endRep']], [part: 'terminator', value: [subtype: 'endIf']]]
+    def 'Rule Machine judges a closer by the rows the batch will have by then: #stored, then #batch'() {
+        given:
+        nativeState.actions = stored.withIndex().collectEntries { method, index -> [((index + 1).toString()): [method: method]] }
+        nativeState.actionList = nativeState.actions.keySet() as List
+        nativeState.actNdx = stored.size() + 1
+        Map before = [:] + nativeState
+        Map openers = [IF: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']], Repeat: [type: 'repeatActs', subtype: 'getRepeat', fields: []],
+                       getUntil: [type: 'repeatActs', subtype: 'getUntil', fields: [], expression: ['4']]]
+        List changes = batch.collect { openers.containsKey(it) ? [part: 'action', value: openers.get(it)] : (it == 'log' ? logChange() : [part: 'terminator', value: [subtype: it]]) }
         when:
-        def crossed = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange()] + closers.reverse()])
-        then:
-        !crossed.success && !crossed.partial
-        crossed.error == 'changes[1]: endIf does not fit here: the innermost block Rule Machine has open is a repeat, which takes endRep or getUntil'
-        events.empty
-        when:
-        script._ndPreflight(42L, script._ndChanges([logChange()] + closers))
-        then:
-        noExceptionThrown()
+        String refused = null
+        try { script._ndPreflight(42L, script._ndChanges(changes)) } catch (IllegalArgumentException failure) { refused = failure.message }
+        then: 'and the rule is left exactly as it was'
+        refused == error
+        nativeState == before
+        where:
+        stored                                  | batch                                            | error
+        ['getIfThen', 'getRepeat', 'getLogMsg'] | ['log', 'endRep', 'endIf']                       | null
+        ['getIfThen', 'getRepeat', 'getLogMsg'] | ['log', 'endIf']                                 | 'changes[1]: endIf does not fit here: the innermost block Rule Machine has open is a repeat, which takes endRep or getUntil'
+        ['getIfThen', 'getLogMsg']              | ['Repeat', 'endIf']                              | 'changes[1]: endIf does not fit here: the innermost block Rule Machine has open is a repeat, which takes endRep or getUntil'
+        ['getRepeat', 'getLogMsg']              | ['IF', 'getUntil']                               | 'changes[1]: getUntil does not fit here: the innermost block Rule Machine has open is an IF, which takes else or endIf'
+        ['getLogMsg']                           | ['Repeat', 'IF', 'IF', 'endIf', 'else', 'endIf', 'getUntil'] | null
+        ['getRepeat', 'getIfThen', 'getIfThen', 'getEndIf'] | ['endIf', 'endRep']                  | null
+        ['getIfThen']                           | ['endIf', 'endIf']                               | 'changes[1]: endIf does not fit here: Rule Machine has no IF or repeat open at the end of the actions'
     }
 
-    def 'a closer in a new rule with nothing open is refused before the rule is made'() {
+    def 'a new rule whose closer does not fit is removed again'() {
+        given:
+        nativeState.clear()
+        List removed = []
+        script.metaClass._rmForceDeleteApp = { Integer id -> removed << id; [:] }
         when:
-        script._ndPreflight(null, script._ndChanges([[part: 'terminator', value: [subtype: 'endIf']]]))
+        def result = script.toolCreateRuleDocument([parentId: 28, name: 'Crossed', confirm: true, changes: [[part: 'action', value: [type: 'repeatActs', subtype: 'getRepeat', fields: []]],
+            [part: 'terminator', value: [subtype: 'endIf']]]])
         then:
-        def refused = thrown(IllegalArgumentException)
-        refused.message == 'changes[0]: endIf does not fit here: the new rule has no IF or repeat open'
+        !result.success && !result.partial && !result.ruleId
+        result.error == 'changes[1]: endIf does not fit here: the innermost block Rule Machine has open is a repeat, which takes endRep or getUntil'
+        removed == [42]
+        !('action' in events)
     }
 
     def 'an END-IF Rule Machine fails to add stops the batch there: #label'() {
@@ -3758,8 +3777,27 @@ class NativeDocumentChild {
     Object conditionLabelN(Object id, Object trigger) { lineText('conditionLabelN', [id, trigger]) }
     Object thisActionLabel(Object id) { lineText('thisActionLabel', [id]) }
     Object getState() { stateOf() }
-    // Rule Machine fills its own nesting fields here; a spec puts what a live hub gave in its state.
-    void getInsertContext(Object at) { }
+    void setState(Map next) { Map kept = stateOf(); kept.clear(); kept.putAll(next) }
+    Object saveState() { null }
+    // The nesting fields a live hub's rule keeps for its saved rows: the IFs open outside the open repeat and inside it,
+    // and an inIf that an END-IF inside a repeat clears.
+    void getInsertContext(Object at) {
+        Map state = stateOf()
+        List outside = [], inside = []
+        ['inIf', 'inRepeat'].each { state.remove(it) }
+        state.actionList.each { id ->
+            String method = state.actions.get(id.toString())?.method
+            if (method == 'getIfThen') { (state.inRepeat ? inside : outside).add(null); state.inIf = true }
+            else if (method in ['getRepeat', 'getWhile']) { state.inRepeat = true; state.remove('inIf') }
+            else if (method in ['getEndRepeat', 'getUntil']) { state.remove('inRepeat'); if (outside) state.inIf = true }
+            else if (method == 'getEndIf') {
+                List open = state.inRepeat ? inside : outside
+                if (open) open.remove(open.size() - 1)
+                if (state.inRepeat || !open) state.remove('inIf')
+            }
+        }
+        state.putAll([nestedInIf: outside, nestedRepIf: inside])
+    }
     Object getSetting(String name) { typedSettings.get(name) }
     String getSettingType(String name) { typedSettings.containsKey(name) ? 'enum' : null }
     Map getAllLocalVars() { locals }

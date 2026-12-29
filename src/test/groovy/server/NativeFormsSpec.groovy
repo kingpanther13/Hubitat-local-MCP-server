@@ -2803,6 +2803,33 @@ class NativeFormsSpec extends ToolSpecBase {
         calls[0].path == '/installedapp/btn' && calls[0].body.name == 'wipe'
     }
 
+    def 'a confirmation sent with a control that asks for none, or with no control, is refused: #activate'() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLink('plain', 'Plain', '', '', '', '15px')]
+        assert open().success
+        calls.clear()
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'edit', activate: activate, confirmation: 'Erase everything?']]])
+        then:
+        !result.success && result.error.contains('so nothing was sent') && result.error.contains(named)
+        calls.empty
+        where:
+        activate  | named
+        'plain||' | 'plain|| asks for no confirmation'
+        null      | 'A confirmation needs activate'
+    }
+
+    def 'a page whose plain buttons fit once they are listed by title is returned whole'() {
+        given:
+        Map page = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit'], fields: [], messages: ['m'], unsupported: [],
+                    controls: (0..<2500).collect { [controlId: "b${it}||".toString(), title: 'Edit this row'] }]
+        when:
+        def reply = script._nfFitRetained(page, 'appId', [])
+        then:
+        reply.buttons['Edit this row'].size() == 2500 && reply.controls == [] && reply.messages == ['m']
+        !reply.containsKey('responseLimitNote')
+    }
+
     def "a button drawn without the submitOnChange class reloads the page after the press, as the browser does"() {
         given: "HvacScheduler's buttons"
         model.configPage.sections[0].input << [element: 'paragraph', title: "<div class='form-group'><input type='hidden' name='bare.type' value='button'></div><div><div class='app-button-link' onclick='buttonClick(this); return false;'>Bare</div></div><input type='hidden' name='settings[bare]' value=''>"]
@@ -2823,8 +2850,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def opened = open()
         then:
         (opened.buttons?.Own == ['own||']) == pressable
-        opened.unsupported.any { it.label == 'Own' } == !pressable
-        opened.unsupported.every { it.label && it.reason }
+        opened.unsupported*.label == (pressable ? [] : ['Own'])
+        opened.unsupported.every { it.reason }
         where:
         label                                | onclick                                                                                  | pressable
         'as the hub draws it'                | "'buttonClick(this); return false;'"                                                     | true

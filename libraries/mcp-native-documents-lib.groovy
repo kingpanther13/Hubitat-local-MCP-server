@@ -404,6 +404,11 @@ private void _ndDropRow(Map rows, String rowId, String missing) {
     rows.deleted << rowId
 }
 
+// Whether a change closes or continues a block. Until is an action to Rule Machine; an edit of one adds no row.
+private boolean _ndCloser(Map change) {
+    change.part == 'terminator' || (change.part == 'action' && change.value.subtype == 'getUntil' && !change.value.containsKey('id'))
+}
+
 // marked: _rmMarkedRows as the update's health check read it (the conditions in use, and those whose device is gone).
 private void _ndPreflight(Long id, List changes, Map marked = null) {
     List inUse = marked?.inUse
@@ -509,16 +514,7 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                     } else locals.remove(value.name)
                 }
             }
-            if (change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))) {
-                // Once an earlier change opens, closes or moves a block, only the rule as it is by then has the answer.
-                boolean moved = changes.take(index).any {
-                    def row = it.part == 'action' && !it.value.containsKey('id') ? [method: it.value.subtype] :
-                        (it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null)
-                    it.part in ['order', 'terminator'] || (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
-                }
-                if (!moved && id == null) throw new IllegalArgumentException("${value.subtype} does not fit here: the new rule has no IF or repeat open".toString())
-                if (!moved) _nmCloserFits(id, value.subtype)
-            }
+            if (id != null && _ndCloser(change)) _nmCloserFits(id, value.subtype, projectedOrder, projectedActions)
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {
                 boolean newRow = !value.containsKey('id')
@@ -960,6 +956,14 @@ Map toolCreateRuleDocument(Map args) {
         _nrHandle(id).initState()
         _nrHandle(id).updateSetting('origLabel', [type: 'text', value: name])
         _nrHandle(id).updateLabel(name)
+        // Only a rule can say which closer fits, so a new one's closers are checked here, and a refusal removes it again.
+        if (changes.any { _ndCloser(it) }) {
+            try { _ndPreflight(id, changes) }
+            catch (IllegalArgumentException misfit) {
+                _rmForceDeleteApp(id.toInteger())
+                return [success: false, partial: false, error: misfit.message]
+            }
+        }
         _ndApply(id, changes, true)
     } catch (Exception failure) {
         Map masked = _nfFailureLogged(verifiedChild ? id : null, "hub_set_rule create failed for rule ${id} under parent ${parentId}".toString(), failure, null, true, true)

@@ -964,7 +964,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     def "a retry while the old rule still exists says the backed-up rule was stopped"() {
         given:
         def rec = nativeStubs()
-        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"]}' }
+        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"],"actions":{"1":{"method":"getElse"}}}' }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200, restoredKeepStopped: true], nativeSnapshot(), false)
@@ -973,6 +973,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.success == false
         out.error.contains("still exists")
         out.note.contains("once app 200 is enabled, stop it with hub_call_rule(action='stop')")
+        !out.note.contains('has no open IF')
         rec.imports.isEmpty()
     }
 

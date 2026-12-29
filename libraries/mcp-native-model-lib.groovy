@@ -99,7 +99,8 @@ private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object pag
             Map validation = _nmValidateInputs(page, batch ?: pending)
             if (!batch || validation.success != true) return [success: false, partial: true, error: validation.error ?: 'Native inputs are not exposed; no authoring progress is possible', fieldErrors: validation.fieldErrors]
             Map written = _nrWriteSettings(ruleId, batch)
-            if (written.success != true) return [success: false, partial: true, error: "Rule Machine did not keep ${written.rejected?.join(', ') ?: 'the values'} as sent".toString(), settings: written]
+            if (written.success != true) return [success: false, partial: true, settings: written, error: (written.error ? "Writing ${written.attempted.join(', ')} failed; settings.error has the hub's message" :
+                written.attempted ? "Rule Machine did not keep ${written.rejected.join(', ')} as sent" : "${written.rejected.join(', ')} was not written: the rule stores it with another type").toString()]
             pending.removeAll(batch)
             page = render.call()
         }
@@ -394,8 +395,9 @@ private Map _nmRejectEdit(Long ruleId, String id, Map baseline, Map savedSetting
             else remove << name
         }
         _nrStatePatch(ruleId, values, remove)
-        _nmRefreshHealth(ruleId, baseline)
+        // Read before the health check draws the rows, which sets Rule Machine's own drawing flags again.
         Map fresh = _nrState(ruleId)
+        _nmRefreshHealth(ruleId, baseline)
         verified = consumed && _nmSettingsInventory(ruleId) == savedSettings && keys.every { key -> fresh.containsKey(key) == baseline.containsKey(key) && fresh.get(key) == baseline.get(key) } && entries.every { name, targets ->
             Map actual = fresh.get(name) instanceof Map ? fresh.get(name) : [:]
             Map original = baseline.get(name) instanceof Map ? baseline.get(name) : [:]
@@ -726,10 +728,15 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
 }
 
 // Refuses a closer the innermost open block cannot take. Rule Machine works out what is open where a row goes in ('N' is
-// the end); its page offers only END-REP while an IF and a repeat are both open, whichever is inside.
-void _nmCloserFits(Long ruleId, String subtype) {
-    _nrHandle(ruleId).getInsertContext('N')
-    Map now = _nrState(ruleId)
+// the end). It reads only saved rows, so the rows as the batch will have them by then stand in for the moment it takes.
+// Its page offers only END-REP while an IF and a repeat are both open, whichever is inside.
+void _nmCloserFits(Long ruleId, String subtype, List order, Map actions) {
+    Map kept = _nrState(ruleId), now
+    try {
+        _nrStatePatch(ruleId, [actionList: order, actions: actions])
+        _nrHandle(ruleId).getInsertContext('N')
+        now = _nrState(ruleId)
+    } finally { _nrStatePatch(ruleId, kept, (_nrState(ruleId).keySet() - kept.keySet()) as List) }
     // Its lists hold the IFs open inside the open repeat and outside it. inIf alone is not enough: an END-IF inside a
     // repeat clears it with an outer IF still open.
     boolean repeat = now.inRepeat == true && !now.nestedRepIf, open = now.inRepeat == true || now.nestedInIf || now.inIf == true
@@ -739,7 +746,6 @@ void _nmCloserFits(Long ruleId, String subtype) {
 
 Map _nmAddTerminator(Long ruleId, String subtype) {
     if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
-    _nmCloserFits(ruleId, subtype)
     Map before = _nrState(ruleId)
     String id = _nmId(before.actNdx)
     List priorOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
