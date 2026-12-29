@@ -203,7 +203,7 @@ def wait_until_settled(transport, v3, *, samples=3, interval=15, attempts=40):
             quiet, last, failure = 0, None, error
         else:
             quiet = quiet + 1 if current == last else 1
-            last, failure = current, None
+            last = current
             if quiet >= samples:
                 return
         time.sleep(interval)

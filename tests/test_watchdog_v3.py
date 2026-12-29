@@ -944,14 +944,13 @@ def answering(hub, tool, replies):
     queue = list(replies)
 
     def call(url, name, args):
-        if name == tool and queue:
-            hub.calls.append((url, name))
-            reply = queue.pop(0)
-            if isinstance(reply, Exception):
-                raise reply
-            if reply is not None:
-                return reply
-        return original(url, name, args)
+        reply = queue.pop(0) if name == tool and queue else None
+        if reply is None:
+            return original(url, name, args)
+        hub.calls.append((url, name))
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
     hub.call = call
 
@@ -992,13 +991,14 @@ def test_settling_resamples_after_a_read_the_hub_could_not_serve(module, reply, 
     hub = Hub()
     answering(hub, "hub_list_apps", [None, None, reply])
     module.wait_until_settled(hub, "watchdog", samples=3, interval=0)
-    assert hub.count("hub_list_apps") >= 6
+    assert hub.count("hub_list_apps") == 6
 
 
+@pytest.mark.parametrize("good_reads", [0, 2], ids=["every-read", "one-between-good-ones"])
 @pytest.mark.parametrize("reply,reason", UNREADABLE_APP_LISTS, ids=["empty", "no-save-time", "no-answer"])
-def test_settling_names_the_failed_read_instead_of_a_write_in_flight(module, reply, reason):
+def test_settling_names_the_failed_read_instead_of_a_write_in_flight(module, reply, reason, good_reads):
     hub = Hub()
-    answering(hub, "hub_list_apps", [reply] * 5)
+    answering(hub, "hub_list_apps", [None] * good_reads + [reply] * (1 if good_reads else 5))
     with pytest.raises(module.HubError, match=f"at rest: .*{reason}"):
         module.wait_until_settled(hub, "watchdog", samples=3, interval=0, attempts=5)
 
