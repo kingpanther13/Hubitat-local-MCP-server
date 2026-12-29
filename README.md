@@ -1037,6 +1037,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.5** - chore: approve a review whose only findings are nitpicks; ci: ask the hub host over a fixed route; ci: check for a hub write in flight with the fast app list; fix: read app page buttons and page rules from the hub instead of hand-written patterns. PRs: [#694](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/694), [#697](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/697), [#698](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/698), [#696](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/696)
 - **v6.2.4** - fix: faster MCP settings updates and native app backups; e2e suite trimmed to one live case per mechanism. PRs: [#692](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/692)
 - **v6.2.3** - feat: safer device delete, hub-sourced virtual types, MQTT device import and a device tag filter. PRs: [#681](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/681)
 - **v6.2.2** - feat: logs and metrics tools: hub_get_logs minLevel/summary/fresh, hub_get_metrics CPU and table rows, hub_delete_logs past logs, owner jobs and device stats. PRs: [#651](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/651)
