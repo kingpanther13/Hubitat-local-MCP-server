@@ -196,7 +196,7 @@ def tunnel_binary(box):
 
 
 def github(method, path, body=None):
-    where = path if path == 'graphql' else f'repos/{os.environ["GITHUB_REPOSITORY"]}/{path}'.rstrip('/')
+    where = path if path == 'graphql' else f'repos/{os.environ["GITHUB_REPOSITORY"]}' + (path and '/' + path)
     api = urllib.request.Request('https://api.github.com/' + where, method=method,
                                  data=json.dumps(body).encode() if body else None,
                                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'})

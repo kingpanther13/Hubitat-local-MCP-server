@@ -2,6 +2,7 @@
 import base64
 import gzip
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -114,6 +115,25 @@ def test_a_tunnel_has_one_job_at_a_time(monkeypatch, tmp_path):
     monkeypatch.setattr(mailbox, "found", meanwhile)
     assert not claim("4") and won == [True]
     assert github.commits[github.refs[mailbox.TAKEN + "3"]] == "5/1"
+
+
+def test_a_request_is_withdrawn_while_tunnels_are_taken(monkeypatch, tmp_path):
+    mine, old = f"{int(time.time())}-mine", "1000000000-old"
+    refs = {mailbox.REFS + mine, mailbox.REFS + old, mailbox.TAKEN + "3"}
+
+    def urlopen(request, timeout):
+        path = request.full_url.removeprefix("https://api.github.com/repos/o/r/git/")
+        if request.method == "DELETE":
+            refs.remove(path)
+            return io.BytesIO(b"")
+        return io.BytesIO(json.dumps([{"ref": ref} for ref in sorted(refs) if ref.startswith(path.replace("matching-refs/", "refs/"))]).encode())
+
+    monkeypatch.setattr(mailbox.urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    (tmp_path / "ref").write_text(mine)
+    mailbox.withdraw(tmp_path)
+    assert refs == {mailbox.TAKEN + "3"}
 
 
 def _run(*arguments, box, check=True):

@@ -3972,7 +3972,10 @@ def test_run_one_sets_pre_edit_backups_per_test_for_any_caller(monkeypatch):
 ])
 def test_only_a_listed_test_gets_one_rerun_after_a_failed_check(monkeypatch, capsys, name, error, created, failures, attempts, status):
     runner = et.TestRunner(SimpleNamespace(call_tool=lambda *a: {}, _last_op=None))
+    assert et.TestRunner.RETRY_ONCE_TESTS == {"test_dashboard_legacy_lifecycle"}
+    assert callable(et.TestRunner.test_dashboard_legacy_lifecycle)
     monkeypatch.setattr(et.TestRunner, "RETRY_ONCE_TESTS", frozenset({"test_listed"}))
+    runner.created_dashboard_ids.append("from an earlier test")
     ran = []
 
     def body():
@@ -3987,7 +3990,6 @@ def test_only_a_listed_test_gets_one_rerun_after_a_failed_check(monkeypatch, cap
     assert len(ran) == attempts and [r["status"] for r in runner.results] == [status]
     assert ("[RETRY]" in capsys.readouterr().out) == (attempts == 2)  # the first failure stays in the log
     assert runner._soft_passes == (["dashboards/test_listed: passed on retry after a failed check"] if status == "pass" else [])
-    assert all(callable(getattr(et.TestRunner, listed, None)) for listed in ("test_dashboard_legacy_lifecycle",))
 
 
 def test_backup_proving_tests_run_next_to_each_other():
