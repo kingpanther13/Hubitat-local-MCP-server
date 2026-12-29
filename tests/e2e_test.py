@@ -8527,12 +8527,19 @@ def updated() {}
                 before = self._rm_ids_in_order(copy_id)
                 assert "does not offer endIf" in self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
                 assert self._rm_ids_in_order(copy_id) == before, "a refused batch wrote its first change"
-                nested = self._rm_refuse(copy_id, [
+                nested = [
                     native_change("action", type="delayActs", subtype="getExitRule", fields=[], condition=condition),
                     native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
-                    native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatMinute.#", "number", 5)]),
-                    native_change("terminator", subtype="endIf")])
-                assert "does not offer endIf" in nested and "END-REP" in nested, nested
+                    native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatMinute.#", "number", 5)])]
+                crossed = self._rm_refuse(copy_id, [*nested, native_change("terminator", subtype="endIf")])
+                assert "does not offer endIf" in crossed and "repeat" in crossed, crossed
+                assert self._rm_ids_in_order(copy_id) == before, "a batch with a crossed closer wrote its first change"
+                self._rm_update(copy_id, nested)
+                before = self._rm_ids_in_order(copy_id)
+                # The IF and the repeat are both open, and only the page tells which one the closer has to fit.
+                crossed = self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
+                assert "does not offer endIf" in crossed and "END-REP" in crossed, crossed
+                assert self._rm_ids_in_order(copy_id) == before, "a closer of the wrong kind was refused after the change ahead of it"
                 done = self._rm_update(copy_id, [native_change("terminator", subtype="endRep"), native_change("terminator", subtype="endIf")])
                 assert not done.get("structuralIssues") and "Exit Rule" in str(done["document"]["actions"]), done
                 rows = self._rm_ids_in_order(copy_id)

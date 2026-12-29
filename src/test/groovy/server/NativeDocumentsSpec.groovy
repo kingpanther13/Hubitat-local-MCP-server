@@ -3190,7 +3190,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         !result.success && !result.partial
         result.error.startsWith('changes[1]') && result.error.contains("does not offer ${closer}")
-        events.empty
+        events - 'selectActions' == []
         where:
         label                       | closer   | ahead
         'a log action added'        | 'endIf'  | logChange()
@@ -3205,8 +3205,28 @@ class NativeDocumentsSpec extends ToolSpecBase {
             [part: 'action', value: [type: 'repeatActs', subtype: 'getUntil', fields: [], expression: ['4']]]]])
         then:
         !result.success && !result.partial
-        result.error.startsWith('changes[1]') && result.error.contains('does not offer getUntil here: it shows no repeat open')
-        events.empty
+        result.error.startsWith('changes[1]') && result.error.contains('does not offer getUntil here; its Actions page offers no ELSE, END-IF or END-REP')
+        events - 'selectActions' == []
+    }
+
+    def 'with an IF and a repeat both open, the Actions page decides which closer goes in first'() {
+        given: 'live: IF, Repeat, log; the page offers only END-REP'
+        nativeState.actionList = ['1', '2', '3']
+        nativeState.actions = ['1': [method: 'getIfThen'], '2': [method: 'getRepeat'], '3': [method: 'getLogMsg']]
+        nativeState.putAll([inIf: true, inRepeat: true])
+        script.metaClass._nrPage = { Long id, String page, Map params = [:] ->
+            [result: [name: page, sections: [[body: [[element: 'paragraph', description: script.buttonLink('butEndRep', 'x', '', '', 'Add END-REP Action', '15px')]]]]]]
+        }
+        List closers = [[part: 'terminator', value: [subtype: 'endRep']], [part: 'terminator', value: [subtype: 'endIf']]]
+        when:
+        script._ndPreflight(42L, script._ndChanges([logChange()] + closers))
+        then:
+        noExceptionThrown()
+        when:
+        script._ndPreflight(42L, script._ndChanges([logChange()] + closers.reverse()))
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'changes[1]: Rule Machine does not offer endIf here; its Actions page offers Add END-REP Action'
     }
 
     def 'an END-IF the page does not offer once the batch runs stops it there: #label'() {

@@ -509,16 +509,20 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                     } else locals.remove(value.name)
                 }
             }
-            // With no block of its kind open and none the batch could open first, the page cannot offer the closer.
-            String kind = value.subtype in ['endRep', 'getUntil'] ? 'repeat' : 'IF'
-            boolean closer = change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))
-            boolean opened = closer && changes.take(index).any {
-                def row = it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null
-                it.part == 'order' || (it.part == 'action' && NM_BLOCK_OPENS.get(it.value.subtype) == kind) ||
-                    (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
-            }
-            if (closer && !opened && before.get(kind == 'repeat' ? 'inRepeat' : 'inIf') != true) {
-                throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${kind} open at the end of the actions".toString())
+            if (change.part == 'terminator' || (change.part == 'action' && value.subtype == 'getUntil' && !value.containsKey('id'))) {
+                // The changes ahead that open, close or move a block. With none, the page as it is now has the answer.
+                List ahead = changes.take(index).findAll {
+                    def row = it.part == 'action' && !it.value.containsKey('id') ? [method: it.value.subtype] :
+                        (it.part == 'delete' && it.value.part == 'action' ? _nmEntry(before.actions instanceof Map ? before.actions : [:], it.value.id.toString()) : null)
+                    it.part in ['order', 'terminator'] || (row instanceof Map && (NM_BLOCK_OPENS.containsKey(row.method) || NM_BLOCK_ROWS.containsKey(row.method)))
+                }
+                String kind = value.subtype in ['endRep', 'getUntil'] ? 'repeat' : 'IF'
+                String inner = ahead && ahead.last().part == 'action' ? NM_BLOCK_OPENS.get(ahead.last().value.subtype) : null
+                if (id != null && !ahead) _nmCloserOffered(id, value.subtype)
+                else if (inner && inner != kind) throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: the ${inner} opened just before it is closed first".toString())
+                else if (!ahead.any { it.part in ['order', 'delete'] || (it.part == 'action' && NM_BLOCK_OPENS.get(it.value.subtype) == kind) } && before.get(kind == 'repeat' ? 'inRepeat' : 'inIf') != true) {
+                    throw new IllegalArgumentException("Rule Machine does not offer ${value.subtype} here: it shows no ${kind} open at the end of the actions".toString())
+                }
             }
             String appended = change.part in ['condition', 'trigger'] && !value.containsKey('id') ? _ndPredictAppend(rows, counters, change.part) : null
             if (change.part in ['action', 'terminator']) {

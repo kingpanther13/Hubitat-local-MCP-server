@@ -725,13 +725,18 @@ private boolean _nmWaitDuration(Long ruleId, String eventId) {
     parts.size() == 3 && parts.every { it.isBigDecimal() } && parts.collect { new BigDecimal(it) } == expected
 }
 
-Map _nmAddTerminator(Long ruleId, String subtype) {
-    if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
-    // The Actions page draws an add button for each closer the block at the end of the actions can take.
+// The Actions page draws an add button for each closer the block at the end of the actions can take. Until has none:
+// its subtype is offered while END-REP is (live).
+void _nmCloserOffered(Long ruleId, String subtype) {
     Map drawn = [:]
     _nmPageTexts(_nrPage(ruleId, _nrRulePages(ruleId).actions).result).each { _nfHtml(it, drawn, []) }
     Map offered = drawn.values().findAll { it.name.startsWith('but') }.collectEntries { [(it.name): it.title] }
-    if (!offered.containsKey('but' + subtype.capitalize())) throw new IllegalArgumentException("Rule Machine does not offer ${subtype} here; its Actions page offers ${offered ? offered.values().join(', ') : 'no ELSE, END-IF or END-REP'}".toString())
+    if (!offered.containsKey('but' + (subtype == 'getUntil' ? 'endRep' : subtype).capitalize())) throw new IllegalArgumentException("Rule Machine does not offer ${subtype} here; its Actions page offers ${offered ? offered.values().join(', ') : 'no ELSE, END-IF or END-REP'}".toString())
+}
+
+Map _nmAddTerminator(Long ruleId, String subtype) {
+    if (!ND_TERMINATOR_METHODS.containsKey(subtype)) throw new IllegalArgumentException('Unsupported structural action')
+    _nmCloserOffered(ruleId, subtype)
     Map before = _nrState(ruleId)
     String id = _nmId(before.actNdx)
     List priorOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []

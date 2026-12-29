@@ -2823,13 +2823,37 @@ class NativeFormsSpec extends ToolSpecBase {
         def opened = open()
         then:
         (opened.buttons?.Own == ['own||']) == pressable
-        opened.unsupported.any { it.label == 'own' } == !pressable
+        opened.unsupported.any { it.label == 'Own' } == !pressable
+        opened.unsupported.every { it.label && it.reason }
         where:
         label                                | onclick                                                                                  | pressable
         'as the hub draws it'                | "'buttonClick(this); return false;'"                                                     | true
         'with double quotes'                 | '"buttonClick(this)"'                                                                    | true
         "the app's own question around it"   | '"if (confirm(\'Erase?\')) buttonClick(this); return false;"'                            | false
         "the app's own function"             | '"event.preventDefault(); confirmButtonClick(this, \'Change type\', \'Continue?\');"'    | false
+    }
+
+    def "a button written in double quotes throughout is pressed as the hub's own is, between two of the hub's"() {
+        given: "live: the page's own script reads the elements, so the browser presses it whatever the quotes"
+        model.configPage.sections[0].input << [element: 'paragraph', title: (script.buttonLink('one', 'One', '', 'r1', '', '15px') +
+            '<input type="hidden" name="dq.type" value="button"><div class="submitOnChange" onclick="buttonClick(this)" data-stateAttribute="r9">It\'s DQ</div><input type="hidden" name="settings[dq]" value="">' +
+            script.buttonLink('two', 'Two', '', 'r2', '', '15px')).toString()]
+        when:
+        def opened = open()
+        calls.clear()
+        def pressed = submit([:], 'dq||r9')
+        then:
+        opened.buttons.subMap(['One', "It's DQ", 'Two']) == [One: ['one||r1'], "It's DQ": ['dq||r9'], Two: ['two||r2']]
+        !opened.unsupported
+        pressed.success
+        calls.find { it.path == '/installedapp/btn' }.body.name == 'dq'
+    }
+
+    def "a button the hub cannot press is named by its text when it has no name"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: script.buttonLink('', 'Empty name', '', '', '', '15px')]
+        expect:
+        open().unsupported*.label.contains('Empty name')
     }
 
     def "a confirm button without a question asks the page's own, and is not pressed silently"() {

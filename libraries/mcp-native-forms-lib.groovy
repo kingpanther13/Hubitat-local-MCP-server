@@ -97,9 +97,9 @@ private String _nfMarkBefore(String drawn, String placeholder) {
 }
 
 // Where mark is, quoted as the hub does or with double quotes as some apps do; -1 when it is not there.
-private int _nfMarkAt(String html, String mark) {
-    int at = html.indexOf(mark)
-    at < 0 ? html.indexOf(mark.replace("'", '"')) : at
+private int _nfMarkAt(String html, String mark, int from = 0) {
+    int at = html.indexOf(mark, from), other = html.indexOf(mark.replace("'", '"'), from)
+    at < 0 || (other >= 0 && other < at) ? other : at
 }
 
 private String _nfMarked(String tag, String mark) {
@@ -111,16 +111,20 @@ private String _nfMarked(String tag, String mark) {
 
 // A button that runs the app's own script instead of the hub's click is not one the hub can press.
 private void _nfHtml(String html, Map controls, List unsupported) {
-    Map marks = _nfButtonMarks()
+    Map hubMarks = _nfButtonMarks()
+    Map doubled = hubMarks.collectEntries { key, mark -> [(key): mark.replace("'", '"')] }
     int pressable = 0
-    int at = html.indexOf(marks.named)
+    int at = _nfMarkAt(html, hubMarks.named)
     while (at >= 0) {
-        int next = html.indexOf(marks.named, at + 1)
-        String name = html.substring(html.lastIndexOf("'", at - 1) + 1, at)
+        int next = _nfMarkAt(html, hubMarks.named, at + 1)
+        // The rest of the button is read in the quotes its name is written in.
+        boolean twice = html.startsWith(doubled.named, at)
+        Map marks = twice ? doubled : hubMarks
+        String name = html.substring(html.lastIndexOf(twice ? '"' : "'", at - 1) + 1, at)
         String drawn = html.substring(at + marks.named.length(), next < 0 ? html.length() : next)
         int end = drawn.indexOf("${marks.end}${name}]".toString())
         if (end >= 0) drawn = drawn.substring(0, end)
-        int asked = _nfMarkAt(drawn, marks.askClick), click = asked < 0 ? _nfMarkAt(drawn, marks.click) : asked
+        int asked = _nfMarkAt(drawn, hubMarks.askClick), click = asked < 0 ? _nfMarkAt(drawn, hubMarks.click) : asked
         boolean asks = asked >= 0
         if (name && end >= 0 && click >= 0) {
             int tagEnd = drawn.indexOf(marks.tagEnd, click)
@@ -130,11 +134,11 @@ private void _nfHtml(String html, Map controls, List unsupported) {
             if (asks) control.confirmation = _nfMarked(tag, marks.ask) ?: 'Are you sure?'
             _nfControl(controls, control)
             pressable++
-        } else unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: _nfEntities(name),
+        } else unsupported << [label: _nfMarked(drawn, marks.label) ?: _nfMarked(drawn, marks.title) ?: (end >= 0 ? _nfText(drawn) : null) ?: _nfEntities(name),
                               reason: "This button only runs the page's own script in a browser. hub_get_app_config(includeHtml=true) shows what the script does."]
         at = next
     }
-    if (html.contains('<script') || html.count('onclick=') > pressable) unsupported << [reason: 'The page has a script that only runs in a browser.']
+    if (html.contains('<script') || html.count('onclick=') > pressable) unsupported << [label: 'Page script', reason: 'The page has a script that only runs in a browser.']
 }
 
 // Lists plain buttons as {title: [controlIds]}: a rule's action page repeats the same few titles on every row. Access
