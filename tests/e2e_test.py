@@ -17052,6 +17052,7 @@ def updated() {}
 
         added_ok = False
         was_empty = False
+        selected: list[str] = []
         try:
             add = _scope("add", [unauth])
             assert add.get("success") is True, f"add did not succeed: {add}"
@@ -17073,16 +17074,17 @@ def updated() {}
                 assert rem.get("success") is True, f"remove (restore) did not succeed: {rem}"
                 scope = rem.get("selectedDevices") or {}
                 assert unauth in (scope.get("removed") or []), f"removed list missing the id: {rem}"
+                # The stored selected set, saved before the checks below clear it.
+                selected = [str(i) for i in scope.get("authorizedDeviceIds") or []]
 
         # Net no-op: the authorized set matches what it was before the test.
         assert _authorized_ids() == original, "device-access scope was not restored to its original set"
 
         # A scope that already reads as empty, as one holding only deleted devices does, is written
         # empty without allowEmpty: there is nothing left to lose. The original selected set is restored.
-        cleared = _scope("replace", [], allow_empty=True)
-        assert cleared.get("success") is True, f"clearing the scope did not succeed: {cleared}"
-        selected = list((cleared.get("selectedDevices") or {}).get("removed") or [])
         try:
+            cleared = _scope("replace", [], allow_empty=True)
+            assert cleared.get("success") is True, f"clearing the scope did not succeed: {cleared}"
             again = _scope("remove", [unauth])
             assert again.get("success") is True and (again.get("selectedDevices") or {}).get("authorizedDeviceIds") == [], \
                 f"an already-empty scope should be written empty without allowEmpty: {again}"

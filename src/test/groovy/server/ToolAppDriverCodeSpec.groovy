@@ -2893,6 +2893,27 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         script._writeOutcome(noneInstalled).outcome == 'failed'
     }
 
+    def "a bulk driver write whose only entry may have saved is unknown in the write log, not failed"() {
+        given: 'every save reply is a non-JSON body'
+        enableWrite()
+        hubGet.register('/driver/ajax/code') { params -> '{"status": "ok", "version": 4, "source": "old"}' }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
+            [_unparseable: true, message: "hub returned a non-JSON body from ${path}: <html>".toString()] }
+
+        when:
+        def installed = script.toolCreateDriver([installs: [[source: 'a']], confirm: true])
+        def updated = script.toolUpdateDriverCode([confirm: true, updates: [[driverId: '55', source: 'new']]])
+
+        then:
+        installed.installs[0].outcomeUnknown == true
+        installed.success == false && installed.outcomeUnknown == true
+        updated.updates[0].outcomeUnknown == true
+        updated.success == false && updated.outcomeUnknown == true
+        script._writeOutcome(installed).outcome == 'unknown'
+        script._writeOutcome(updated).outcome == 'unknown'
+    }
+
     def "a stale lock on the server's own app is a conflict before any post, not a confirmed save"() {
         given: 'Developer Mode on and the code row at 174'
         enableWrite()
@@ -5136,6 +5157,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Connection refused')
         atomicStateMap.lastSelfDeploy.success == false
+        atomicStateMap.lastSelfDeploy.outcomeUnknown == true
         !atomicStateMap.lastSelfDeploy.containsKey('status')
     }
 
@@ -5164,6 +5186,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         and: 'the stash records the failure with the sentinel message, not an assumed success'
         atomicStateMap.lastSelfDeploy?.success == false
         atomicStateMap.lastSelfDeploy.error.contains('non-JSON body')
+        atomicStateMap.lastSelfDeploy.outcomeUnknown == true
         !atomicStateMap.lastSelfDeploy.containsKey('assumed')
     }
 

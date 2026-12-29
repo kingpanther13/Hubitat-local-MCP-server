@@ -292,12 +292,12 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         result.message.contains('2 deleted devices cleared from the setting')
     }
 
-    def "an unreadable app page still writes the scope and says the deleted devices were not listed"() {
+    def "an unreadable app page (#why) still writes the scope and says the deleted devices were not listed"() {
         given:
         enableDevModeAndWrite()
         settingsMap.selectedDevices = [dev(80)]
         registerHubDevices([80, 81])
-        hubGet.register('/installedapp/configure/json/1') { throw new RuntimeException('HTTP 500') }
+        hubGet.register('/installedapp/configure/json/1', page)
 
         when:
         def result = setScopeStructured([mode: 'add', ids: ['81']])
@@ -307,6 +307,11 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         result.selectedDevices.removedMissing == []
         result.selectedDevices.warning.contains('could not be read to list the deleted devices')
         sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['80', '81']]
+
+        where:
+        why            | page
+        'a failed GET' | { throw new RuntimeException('HTTP 500') }
+        'an empty body'| { '' }
     }
 
     def "allowEmpty:true bypasses the lockout guard and writes an empty set"() {

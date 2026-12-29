@@ -1362,6 +1362,7 @@ private Map _createDriversBulk(args) {
     ]
     // Some installed and some did not: the write changed the hub, so it is not a plain failure.
     if (successCount > 0 && !allSucceeded) out.partial = true
+    if (itemResults.any { it.outcomeUnknown == true }) out.outcomeUnknown = true
     return out
 }
 
@@ -1681,6 +1682,8 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 // A dropped (empty) response is the expected self-update signature, but the success
                 // is inferred, not hub-confirmed -- mark it so consumers can choose to re-verify, and
                 // record what the App Code row must pass for the save to count as landed.
+                // Only a JSON refusal is definite, as for the direct result below.
+                if (!success && (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true)) stash.outcomeUnknown = true
                 if (success && parsed == null) {
                     stash.assumed = true
                     stash.status = "saving"
@@ -1823,6 +1826,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 def stash = [
                     success: false,
                     error: "${type.capitalize()} update failed: ${e.message}",
+                    outcomeUnknown: true,
                     sourceMode: sourceMode,
                     importUrl: (args.importUrl ?: null),
                     sourceLength: sourceLen,
@@ -2220,6 +2224,7 @@ def toolUpdateDriverCode(args) {
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
         if (successCount > 0 && !allSucceeded) out.partial = true
+        if (itemResults.any { it.outcomeUnknown == true }) out.outcomeUnknown = true
         return out
     }
 

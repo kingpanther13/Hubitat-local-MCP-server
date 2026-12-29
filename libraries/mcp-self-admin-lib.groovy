@@ -350,7 +350,9 @@ private Map _validateMcpDeviceScope(scopeValue) {
     def removedMissing = []
     String missingWarning = null
     try {
-        def page = new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/configure/json/${app.id}") ?: "{}")
+        String body = hubInternalGet("/installedapp/configure/json/${app.id}")
+        if (!body?.trim()) throw new IllegalStateException("the hub returned an empty page")
+        def page = new groovy.json.JsonSlurper().parseText(body)
         removedMissing = (page?.missingDeviceSelections ?: []).findAll { it?.inputName == "selectedDevices" && it?.deviceId != null }
             .collect { it.deviceId.toString() }.unique()
     } catch (Exception e) {
