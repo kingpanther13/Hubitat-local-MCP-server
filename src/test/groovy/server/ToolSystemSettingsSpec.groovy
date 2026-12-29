@@ -1,5 +1,6 @@
 package server
 
+import support.HubHttpException
 import support.TestHub
 import support.TestLocation
 import support.ToolSpecBase
@@ -33,6 +34,12 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         '"ttsVoices":[{"id":"Nicole","label":"Nicole (Australian English)"},{"id":"Matthew","label":"Matthew (US English)"}],' +
         '"users":[{"email":"owner@example.com","admin":true}]}'
 
+    // From /hub2/networkConfiguration: the DNS values a DHCP or DNS save fills in when the call leaves them out.
+    private static String netConfig(boolean usingStatic, Map over = [:]) {
+        groovy.json.JsonOutput.toJson([usingStaticIP: usingStatic, dhcpNameServers: ['8.8.4.4', '1.0.0.1'],
+            staticNameServers: '9.9.9.9, 149.112.112.112', useDNSFallover: true, lanAutoneg: 'AUTONEG'] + over)
+    }
+
     @Shared private TestLocation sharedLocation = new TestLocation()
 
     private Map posted   // captured POST: [path: ..., body: <parsed JSON map>]
@@ -45,6 +52,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         sharedLocation.hub = new TestHub()
         posted = [:]
         hubGet.register('/hub/details/json') { params -> DETAILS }
+        hubGet.register('/hub2/networkConfiguration') { params -> netConfig(false) }
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
             posted.path = path
             posted.body = new JsonSlurper().parseText(body)
@@ -155,17 +163,21 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         posted.body.temperatureScale == 'F'
     }
 
-    def "zipCode overrides the payload zipCode"() {
+    @spock.lang.Unroll
+    def "zipCode #zip overrides the payload zipCode"() {
         given:
         enableWrite()
 
         when:
-        def result = script.toolSetSystemSettings([zipCode: 'SW1A 1AA'])
+        def result = script.toolSetSystemSettings([zipCode: zip])
 
         then:
         result.success == true
         result.applied == ['zipCode']
-        posted.body.zipCode == 'SW1A 1AA'
+        posted.body.zipCode == zip
+
+        where:
+        zip << ['SW1A 1AA', 34744]
     }
 
     // ---------- temperatureScale validation ----------
@@ -403,12 +415,13 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         }
 
         when:
-        def result = script.toolSetSystemSettings([temperatureScale: 'C'])
+        def result = script.toolSetSystemSettings([temperatureScale: 'C', darkMode: true])
 
         then:
         result.success == false
         result.error.contains('bad value')
         result.applied == []
+        result.note.startsWith('Not sent: darkMode. Nothing was changed.')
     }
 
     def "an empty /location/update reply is an unknown outcome, not 'nothing was changed'"() {
@@ -452,6 +465,56 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('current hub settings')
         posted.isEmpty()
+    }
+
+    def "an empty /hub/details/json reply is refused before any leg runs, since a merge would blank the other settings"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/details/json') { params -> '' }
+
+        when:
+        def result = script.toolSetSystemSettings([temperatureScale: 'C', darkMode: true])
+
+        then:
+        result.success == false
+        result.error.contains('cannot safely merge')
+        result.applied == []
+        posted.isEmpty()
+        hubGet.calls*.path == ['/hub/details/json']
+    }
+
+    @spock.lang.Unroll
+    def "a #leg request the hub answers with an HTTP error passes on its message, what applied and what was not sent"() {
+        given: 'the location leg applies first, and uiSsl is the last leg'
+        enableWrite()
+        def busy = new HubHttpException(500, 'Server Error', '{"message":"Hub is busy"}')
+        hubGet.register('/hub/advanced/certificateJson') { params -> '{"sslEnabled":false}' }
+        hubGet.register(path) { params -> throw busy }
+        script.metaClass.hubInternalPostForm = { String p, Map body, int t = 420, boolean r = false -> throw busy }
+        script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean r = false ->
+            if (p == path) throw busy
+            return [success: true]
+        }
+
+        when:
+        def result = script.toolSetSystemSettings([hubName: 'Loft', uiSsl: true, confirm: true] + args)
+
+        then:
+        result.success == false
+        result.error.endsWith(': Hub is busy')
+        result.applied == applied
+        result.note.contains('Already applied: [hubName].') == !applied.isEmpty()
+        result.note.contains('Not sent: uiSsl.') == (leg != 'uiSsl')
+
+        where:
+        leg              | path                                    | args                                 | applied
+        'location'       | '/location/update'                      | [:]                                  | []
+        'darkMode'       | '/hub/applyDarkMode/true'               | [darkMode: true]                     | ['hubName']
+        'restartBonjour' | '/hub/advanced/setRestartBonjour/true'  | [restartBonjour: true]               | ['hubName']
+        'dismissAlert'   | '/hub/dismissAlert'                     | [dismissAlert: [key: 'hubLowMemory']] | ['hubName']
+        'network'        | '/hub/advanced/switchToDhcp'            | [network: [ipMode: 'dhcp']]          | ['hubName']
+        'accessLimit'    | '/hub/advanced/limitAccessJson'         | [accessLimit: [mode: 'unrestricted']] | ['hubName']
+        'uiSsl'          | '/hub/toggleUISSLEnabled'               | [:]                                  | ['hubName']
     }
 
     // ---------- Hub Details settings: ttsVoice, timeFormat, dateFormat, mdnsName ----------
@@ -556,6 +619,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         'hubName'    | null    | 'hubName must be a non-empty string'
         'mdnsName'   | ''      | 'mdnsName must be a non-empty string'
         'ttsVoice'   | 7       | 'ttsVoice must be a non-empty string'
+        'timeZone'   | ' '     | 'timeZone must be a non-empty string'
         'zipCode'    | [a: 1]  | 'zipCode must be a string'
         'zipCode'    | null    | 'zipCode must be a string'
     }
@@ -738,18 +802,190 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         hubGet.calls.any { it.key == '/hub/advanced/switchToStaticIp?address=192.168.1.50&netmask=255.255.255.0&gateway=192.168.1.1&nameserver=1.1.1.1' }
     }
 
-    def "network ethernetAutoneg fires GET /hub/advanced/network/ethernetMode/<bool>"() {
+    def "network ethernetAutoneg sends the hub's own mode name"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/network/ethernetMode/false') { params -> "ok" }
+        hubGet.register('/hub/advanced/network/ethernetMode/FIXED_100') { params -> 'done' }
 
         when:
-        def result = script.toolSetSystemSettings([network: [ethernetAutoneg: false], confirm: true])
+        def result = script.toolSetSystemSettings([network: [ethernetAutoneg: ' FIXED_100 '], confirm: true])
 
         then:
         result.success == true
         result.applied == ['network.ethernetAutoneg']
-        hubGet.calls.any { it.path == '/hub/advanced/network/ethernetMode/false' }
+        !result.note.contains('reboot')
+    }
+
+    def "an Ethernet mode the hub does not know fails with the hub's list, sent as one path segment"() {
+        given: 'the hub answers a bad mode with 200 and this text (live)'
+        enableWrite()
+        hubGet.register('/hub/advanced/network/ethernetMode/..%2Freboot') { params -> 'invalid mode, valid modes are: [AUTONEG, FIXED_100, FIXED_10]' }
+
+        when:
+        def result = script.toolSetSystemSettings([network: [ethernetAutoneg: '../reboot'], confirm: true])
+
+        then:
+        result.success == false
+        result.error == 'Failed to set the Ethernet mode: invalid mode, valid modes are: [AUTONEG, FIXED_100, FIXED_10]'
+        result.applied == []
+        result.note.startsWith('Not applied: network.ethernetAutoneg; the hub refused the change.')
+        !result.note.contains('may still have landed')
+        !result.containsKey('refused')
+    }
+
+    @spock.lang.Unroll
+    def "network DHCP keeps the DNS values the call leaves out: #net"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/advanced/switchToDhcp') { params -> '' }
+
+        when:
+        def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp'] + net, confirm: true])
+
+        then:
+        result.success == true
+        hubGet.calls.find { it.path == '/hub/advanced/switchToDhcp' }.params == sent
+        hubGet.calls.any { it.path == '/hub2/networkConfiguration' } == read
+
+        where:
+        net                                         | read  | sent
+        [:]                                         | true  | [nameserver: '8.8.4.4, 1.0.0.1', useDNSFallover: true]
+        [nameserver: '1.1.1.1']                     | true  | [nameserver: '1.1.1.1', useDNSFallover: true]
+        [nameserver: '']                            | true  | [nameserver: '', useDNSFallover: true]
+        [useDNSFallover: false]                     | true  | [nameserver: '8.8.4.4, 1.0.0.1', useDNSFallover: false]
+        [nameserver: '1.1.1.1', useDNSFallover: true] | false | [nameserver: '1.1.1.1', useDNSFallover: true]
+    }
+
+    @spock.lang.Unroll
+    def "DNS alone is saved without touching the IP mode (static IP #usingStatic, #net)"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/networkConfiguration') { params -> netConfig(usingStatic) }
+        stubAccessForm { body -> [status: 200, data: '{"success":true}'] }
+
+        when:
+        def result = script.toolSetSystemSettings([network: net, confirm: true])
+
+        then:
+        result.success == true
+        result.applied == ['network.dns']
+        forms == [[path: '/hub/advanced/dnsSettings', body: sent]]
+        !result.note.contains('reboot')
+        !hubGet.calls.any { it.path.startsWith('/hub/advanced/') }
+
+        where:
+        usingStatic | net                       | sent
+        false       | [nameserver: '1.1.1.1']   | [dhcpNameservers: '1.1.1.1', staticNameservers: '9.9.9.9, 149.112.112.112', useDNSFallover: true]
+        true        | [nameserver: '1.1.1.1']   | [dhcpNameservers: '8.8.4.4, 1.0.0.1', staticNameservers: '1.1.1.1', useDNSFallover: true]
+        false       | [useDNSFallover: 'false'] | [dhcpNameservers: '8.8.4.4, 1.0.0.1', staticNameservers: '9.9.9.9, 149.112.112.112', useDNSFallover: false]
+        false       | [nameserver: '']          | [dhcpNameservers: '', staticNameservers: '9.9.9.9, 149.112.112.112', useDNSFallover: true]
+    }
+
+    @spock.lang.Unroll
+    def "a DNS save fails with the hub's message, or as unknown when there was none: #reply"() {
+        given:
+        enableWrite()
+        stubAccessForm { body -> if (reply == null) throw new RuntimeException('Read timed out'); [status: 200, data: reply] }
+
+        when:
+        def result = script.toolSetSystemSettings([network: [nameserver: 'banana', useDNSFallover: true, wifiSsid: 'x'], confirm: true])
+
+        then:
+        result.success == false
+        result.error == "Failed to save the DNS settings: ${text}"
+        result.applied == []
+        result.note.contains('Not applied: network.nameserver, network.useDNSFallover, network.wifiSsid')
+        result.note.contains('may still have landed') == !refused
+        result.note.contains('the hub refused the change') == refused
+
+        where:
+        reply                                                | text                            | refused
+        '{"success":false,"message":"Invalid DNS: banana"}'  | 'Invalid DNS: banana'           | true
+        '{"success":false}'                                  | "no success in the hub's reply" | true
+        '<html>login</html>'                                 | "no success in the hub's reply" | false
+        null                                                 | 'Read timed out'                | false
+    }
+
+    @spock.lang.Unroll
+    def "a network change that would overwrite unread DNS settings is refused before anything is sent: #net, #why"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/networkConfiguration') { params -> if (config == null) throw new RuntimeException('busy'); config }
+        stubAccessForm { body -> [status: 200, data: '{"success":true}'] }
+
+        when:
+        def result = script.toolSetSystemSettings([hubName: 'Loft', network: net, confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains("Could not read the hub's current DNS settings")
+        result.error.contains(text)
+        result.applied == []
+        result.note.startsWith('Nothing was changed.')
+        posted.isEmpty()
+        forms.isEmpty()
+        !hubGet.calls.any { it.path.startsWith('/hub/advanced/') }
+
+        where:
+        net                     | why              | config                               | text
+        [ipMode: 'dhcp']        | 'read fails'     | null                                 | 'busy'
+        [nameserver: '1.1.1.1'] | 'read fails'     | null                                 | 'busy'
+        [ipMode: 'dhcp']        | 'no fallback'    | netConfig(false, [useDNSFallover: null]) | 'left out its IP mode or DNS fallback'
+        [nameserver: '1.1.1.1'] | 'no IP mode'     | netConfig(false, [usingStaticIP: null])  | 'left out its IP mode or DNS fallback'
+    }
+
+    @spock.lang.Unroll
+    def "an IP-mode change says it needs a reboot, on a later leg's failure too: #net"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/advanced/switchToDhcp') { params -> '' }
+        hubGet.register('/hub/advanced/switchToStaticIp') { params -> '' }
+        hubGet.register('/hub/advanced/setWiFiNetworkInfo') { params -> 'no such network' }
+
+        when:
+        def result = script.toolSetSystemSettings([network: net, confirm: true])
+
+        then:
+        result.success == !net.wifiSsid
+        result.note.contains('takes effect at the next reboot (hub_reboot); until then the hub answers on its current address')
+
+        where:
+        net << [[ipMode: 'dhcp'], [ipMode: 'dhcp', wifiSsid: 'x'],
+                [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', nameserver: '1.1.1.1']]
+    }
+
+    @spock.lang.Unroll
+    def "a network change over the cloud (#cloud) warns that undoing it may take LAN access"() {
+        given:
+        enableWrite()
+        script.metaClass._isCloudRequest = { -> cloud }
+        String answer = 'done'
+        hubGet.register('/hub/advanced/network/ethernetMode/AUTONEG') { params -> answer }
+        hubGet.register('/hub/applyDarkMode/true') { params -> '' }
+        String warning = 'undoing it then takes LAN access'
+
+        when: 'the refusal without confirm'
+        script.toolSetSystemSettings([network: [ethernetAutoneg: 'AUTONEG']])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('SAFETY CHECK FAILED')
+        ex.message.contains(warning) == cloud
+
+        when:
+        def done = script.toolSetSystemSettings([network: [ethernetAutoneg: 'AUTONEG'], confirm: true])
+        def other = script.toolSetSystemSettings([darkMode: true])
+        answer = 'invalid mode'
+        def refused = script.toolSetSystemSettings([network: [ethernetAutoneg: 'AUTONEG'], confirm: true])
+
+        then:
+        done.note.contains(warning) == cloud
+        done.note.contains('can briefly disconnect the hub') == !cloud
+        !other.note.contains(warning)
+        !refused.note.contains(warning)      // nothing about the network changed
+
+        where:
+        cloud << [true, false]
     }
 
     def "network WiFi fires GET /hub/advanced/setWiFiNetworkInfo with ssid+psk (psk = wifiPassword)"() {
@@ -769,7 +1005,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "a network-only call makes NO /location/update POST"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.4.4, 1.0.0.1&useDNSFallover=true') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp'], confirm: true])
@@ -850,23 +1086,23 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         given:
         enableWrite()
         // DHCP leg succeeds; the ethernet leg then throws -> partial apply.
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
-        hubGet.register('/hub/advanced/network/ethernetMode/true') { params -> throw new RuntimeException('link down') }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.4.4, 1.0.0.1&useDNSFallover=true') { params -> '' }
+        hubGet.register('/hub/advanced/network/ethernetMode/AUTONEG') { params -> throw new RuntimeException('link down') }
 
         when:
-        def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', ethernetAutoneg: true], confirm: true])
+        def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', ethernetAutoneg: 'AUTONEG'], confirm: true])
 
         then:
         result.success == false
-        result.error.toLowerCase().contains('autoneg')
+        result.error == 'Failed to set the Ethernet mode: link down'
         result.applied == ['network.dhcp']   // the DHCP leg committed before the ethernet leg failed
-        result.note != null
+        result.note.contains('Already applied: [network.dhcp]. Not applied: network.ethernetAutoneg (')
     }
 
     def "combined location + network applies BOTH (one /location/update POST + the network leg)"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.4.4, 1.0.0.1&useDNSFallover=true') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([hubName: 'Loft', network: [ipMode: 'dhcp'], confirm: true])
@@ -876,14 +1112,14 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         result.applied as Set == ['hubName', 'network.dhcp'] as Set
         posted.path == '/location/update'
         posted.body.name == 'Loft'
-        hubGet.calls.any { it.key == '/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false' }
+        hubGet.calls.any { it.key == '/hub/advanced/switchToDhcp?nameserver=8.8.4.4, 1.0.0.1&useDNSFallover=true' }
     }
 
     def "network via dispatch returns the success envelope (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.4.4, 1.0.0.1&useDNSFallover=true') { params -> '' }
 
         when:
         def response = mcpDriver.callTool('hub_set_system_settings', [network: [ipMode: 'dhcp'], confirm: true])
@@ -942,6 +1178,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         !result.toString().contains('hunter2-pass')
         result.applied == []
         result.note.contains("Not applied: network.${first}")
+        !result.note.contains('may still have landed')
         result.note.contains('Not sent: uiSsl')
 
         where:
@@ -967,12 +1204,18 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         where:
         net                                                                                                                | named
         [ipMode: 'dhcp', address: '192.168.1.50']                                                                          | 'network.address'
-        [ethernetAutoneg: true, netmask: '255.255.255.0', gateway: '192.168.1.1']                                          | 'network.netmask, network.gateway'
+        [ethernetAutoneg: 'AUTONEG', netmask: '255.255.255.0', gateway: '192.168.1.1']                                          | 'network.netmask, network.gateway'
         [wifiSsid: 'x', address: '192.168.1.50']                                                                           | 'network.address'
         [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', useDNSFallover: true] | 'network.useDNSFallover'
-        [ethernetAutoneg: true, wifiSsid: '']                                                                              | 'network.wifiSsid must be a non-empty string'
+        [ethernetAutoneg: 'AUTONEG', wifiSsid: '']                                                                              | 'network.wifiSsid must be a non-empty string'
         [ipMode: 'dhcp', wifiSsid: ' ']                                                                                    | 'network.wifiSsid must be a non-empty string'
         [wifiSsid: [a: 1]]                                                                                                 | 'network.wifiSsid must be a non-empty string'
+        [ethernetAutoneg: true]                                                                                            | 'network.ethernetAutoneg must be a non-empty string'
+        [ethernetAutoneg: ' ']                                                                                             | 'network.ethernetAutoneg must be a non-empty string'
+        [nameserver: ['1.1.1.1']]                                                                                          | 'network.nameserver must be a string'
+        [nameserver: '1.1.1.1', wifiPassword: 'x']                                                                         | 'network.wifiPassword requires network.wifiSsid'
+        [nameserver: '1.1.1.1', address: '192.168.1.50']                                                                   | 'network.address can only be set with'
+        [:]                                                                                                                | 'network is empty'
     }
 
     // ---------- ordered multi-leg apply ----------
@@ -980,12 +1223,12 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "an ordered multi-leg network apply records the legs in apply order"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
-        hubGet.register('/hub/advanced/network/ethernetMode/true') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.4.4, 1.0.0.1&useDNSFallover=true') { params -> '' }
+        hubGet.register('/hub/advanced/network/ethernetMode/AUTONEG') { params -> 'done' }
         hubGet.register('/hub/advanced/setWiFiNetworkInfo?ssid=x&psk=') { params -> '' }
 
         when:
-        def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', ethernetAutoneg: true, wifiSsid: 'x'], confirm: true])
+        def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', ethernetAutoneg: 'AUTONEG', wifiSsid: 'x'], confirm: true])
 
         then:
         result.success == true
@@ -1000,7 +1243,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         enableWrite()
         // Groovy treats the String "false" as truthy; the tool coerces via equalsIgnoreCase, so the
         // query must end useDNSFallover=false (a bare `network.useDNSFallover ?` would send true).
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.4.4, 1.0.0.1&useDNSFallover=false') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', useDNSFallover: 'false'], confirm: true])
@@ -1017,7 +1260,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         given:
         enableWrite()
         // The very first leg (IP mode) throws -> nothing committed.
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> throw new RuntimeException('link down') }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.4.4, 1.0.0.1&useDNSFallover=true') { params -> throw new RuntimeException('link down') }
 
         when:
         def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp'], confirm: true])
@@ -1041,24 +1284,6 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('wifiSsid')
         hubGet.calls.every { !it.path.startsWith('/hub/advanced/') }
-    }
-
-    def "network with #field but no ipMode is rejected (-> isError validation result) before any hub call"() {
-        given:
-        enableWrite()
-
-        when:
-        script.toolSetSystemSettings([network: [(field): value], confirm: true])
-
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('ipMode')
-        hubGet.calls.every { !it.path.startsWith('/hub/advanced/') }
-
-        where:
-        field            | value
-        'nameserver'     | '8.8.8.8'
-        'useDNSFallover' | true
     }
 
     def "network with only static fields (no ipMode) forms no leg and is rejected (-> isError validation result)"() {
@@ -1146,10 +1371,11 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         result.note.contains('access list')
     }
 
-    def "accessLimit unrestricted sends empty entries"() {
+    @spock.lang.Unroll
+    def "accessLimit unrestricted sends empty entries, and the hub's JSON reply is read #as"() {
         given:
         enableWrite()
-        stubAccessForm { body -> [status: 200, data: '{"success":true}'] }
+        stubAccessForm { body -> [status: 200, data: reply] }
 
         when:
         def result = script.toolSetSystemSettings([accessLimit: [mode: 'unrestricted'], confirm: true])
@@ -1158,6 +1384,11 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         result.success == true
         forms[0].body == [mode: 'unrestricted', entries: '']
         !result.note.contains('access list')
+
+        where:
+        as                                 | reply
+        'as text'                          | '{"success":true}'
+        'already parsed by the HTTP layer' | [success: true]
     }
 
     def "accessLimit passes on the hub's own refusal of a malformed entry"() {
@@ -1190,17 +1421,33 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         forms.isEmpty()
 
         where:
-        why                         | value                                                    | text
-        'not an object'             | 'subnets'                                                | 'accessLimit must be {mode, entries}'
-        'with an unknown key'       | [mode: 'subnets', entris: ['10.0.0.0/8']]                | 'unknown key(s) entris'
-        'unknown key before missing'| [entris: ['10.0.0.0/8']]                                 | 'unknown key(s) entris'
-        'with no mode'              | [entries: ['10.0.0.0/8']]                                | 'accessLimit must be {mode, entries}'
-        'with a bad mode'           | [mode: 'all']                                            | 'accessLimit must be {mode, entries}'
-        'with entries + unrestricted'| [mode: 'unrestricted', entries: ['10.0.0.0/8']]         | 'must be left out when mode is'
-        'with no entries'           | [mode: 'addresses']                                      | 'non-empty list'
-        'with empty entries'        | [mode: 'addresses', entries: []]                         | 'non-empty list'
-        'with a blank entry'        | [mode: 'addresses', entries: ['10.0.0.1', ' ']]          | 'non-empty list'
-        'with a non-list entries'   | [mode: 'addresses', entries: '10.0.0.1']                 | 'non-empty list'
+        why                          | value                                     | text
+        'not an object'              | 'subnets'                                 | 'accessLimit must be {mode, entries}'
+        'with an unknown key'        | [mode: 'subnets', entris: ['10.0.0.0/8']] | 'unknown key(s) entris'
+        'unknown key before missing' | [entris: ['10.0.0.0/8']]                  | 'unknown key(s) entris'
+    }
+
+    @spock.lang.Unroll
+    def "accessLimit #value goes to the hub as sent, and the hub's refusal is passed on"() {
+        given: "the hub's own refusals of a missing mode and a missing list (live)"
+        enableWrite()
+        stubAccessForm { body -> [status: 200, data: groovy.json.JsonOutput.toJson([success: false, message: message])] }
+
+        when:
+        def result = script.toolSetSystemSettings([accessLimit: value, confirm: true])
+
+        then:
+        forms*.body == [sent]
+        result.success == false
+        result.error == "The hub did not save the access limit: ${message}"
+
+        where:
+        value                                          | message                                   | sent
+        [entries: ['10.0.0.1']]                        | 'Choose an access mode.'                  | [mode: '', entries: '10.0.0.1']
+        [mode: 'all']                                  | 'Choose an access mode.'                  | [mode: 'all', entries: '']
+        [mode: 'addresses']                            | 'Enter between 1 and 256 allowed entries.' | [mode: 'addresses', entries: '']
+        [mode: 'addresses', entries: '10.0.0.1']       | 'refused'                                 | [mode: 'addresses', entries: '10.0.0.1']
+        [mode: 'unrestricted', entries: ['10.0.0.1', 7]] | 'refused'                               | [mode: 'unrestricted', entries: '10.0.0.1\n7']
     }
 
     @spock.lang.Unroll
@@ -1246,7 +1493,6 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         [darkMode: null]                                  | 'darkMode'                | 'null'
         [restartBonjour: 1]                               | 'restartBonjour'          | '1'
         [uiSsl: 'yes']                                    | 'uiSsl'                   | 'yes'
-        [network: [ethernetAutoneg: 'yes']]               | 'network.ethernetAutoneg' | 'yes'
         [network: [ipMode: 'dhcp', useDNSFallover: 1]]    | 'network.useDNSFallover'  | '1'
     }
 
@@ -1348,20 +1594,36 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         result.success == true
         result.applied == []
         result.alreadySet == ['uiSsl']
+        !result.note.contains('https')
         toggles.isEmpty()
+    }
+
+    def "uiSsl false turns HTTPS off and says the hub UI is back on http"() {
+        given:
+        enableWrite()
+        def toggles = stubSsl(true)
+
+        when:
+        def result = script.toolSetSystemSettings([uiSsl: false, confirm: true])
+
+        then:
+        result.applied == ['uiSsl']
+        toggles*.body == [[toggleSSLEnableFlag: false]]
+        result.note.contains('must now use http for the hub UI')
     }
 
     def "uiSsl reports a toggle the hub did not confirm, and an unreadable current state"() {
         given:
         enableWrite()
+        hubGet.register('/hub/advanced/setRestartBonjour/true') { params -> '' }
         def toggles = stubSsl(false, [status: 'error'])
 
         when:
-        def refused = script.toolSetSystemSettings([uiSsl: true, confirm: true])
+        def refused = script.toolSetSystemSettings([restartBonjour: true, uiSsl: true, confirm: true])
         stubSsl(false, [status: 'error', message: 'keystore is locked'])
         def explained = script.toolSetSystemSettings([uiSsl: true, confirm: true])
         hubGet.register('/hub/advanced/certificateJson') { params -> '<html>login</html>' }
-        def unreadable = script.toolSetSystemSettings([uiSsl: true, confirm: true])
+        def unreadable = script.toolSetSystemSettings([restartBonjour: true, uiSsl: true, confirm: true])
 
         then:
         refused.success == false
@@ -1369,6 +1631,9 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         explained.error.contains('keystore is locked')
         unreadable.success == false
         unreadable.error.contains('Could not read the hub\'s HTTPS setting')
+        unreadable.note == 'Already applied: [restartBonjour]. HTTPS was not changed.'
+        refused.note == 'Already applied: [restartBonjour]. Check hub_get_info(includeNetwork=true) uiSslEnabled.'
+        [refused.applied, unreadable.applied] == [['restartBonjour']] * 2
         toggles.size() == 1
     }
 
@@ -1379,7 +1644,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         hubGet.register('/hub/applyDarkMode/true') { params -> order << 'darkMode'; '' }
         hubGet.register('/hub/advanced/setRestartBonjour/false') { params -> order << 'restartBonjour'; '' }
         hubGet.register('/hub/dismissAlert') { params -> order << 'dismissAlert'; '' }
-        hubGet.register('/hub/advanced/network/ethernetMode/true') { params -> order << 'network'; '' }
+        hubGet.register('/hub/advanced/network/ethernetMode/AUTONEG') { params -> order << 'network'; 'done' }
         hubGet.register('/hub/advanced/certificateJson') { params -> '{"sslEnabled":false}' }
         script.metaClass.hubInternalPostForm = { String path, Map body, int t = 420, boolean r = false ->
             order << 'accessLimit'; [status: 200, data: '{"success":true}'] }
@@ -1389,7 +1654,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         }
 
         when:
-        def result = script.toolSetSystemSettings([uiSsl: true, accessLimit: [mode: 'unrestricted'], network: [ethernetAutoneg: true],
+        def result = script.toolSetSystemSettings([uiSsl: true, accessLimit: [mode: 'unrestricted'], network: [ethernetAutoneg: 'AUTONEG'],
             dismissAlert: [key: 'hubLowMemory'], restartBonjour: false, darkMode: true, hubName: 'Loft', confirm: true])
 
         then:
@@ -1402,17 +1667,18 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         given:
         enableWrite()
         hubGet.register('/hub/advanced/setRestartBonjour/true') { params -> '' }
-        hubGet.register('/hub/advanced/network/ethernetMode/false') { params -> throw new RuntimeException('link down') }
+        hubGet.register('/hub/advanced/network/ethernetMode/FIXED_10') { params -> throw new RuntimeException('link down') }
         def toggles = stubSsl(false)
         stubAccessForm { body -> [status: 200, data: '{"success":true}'] }
 
         when:
-        def result = script.toolSetSystemSettings([restartBonjour: true, network: [ethernetAutoneg: false],
+        def result = script.toolSetSystemSettings([restartBonjour: true, network: [ethernetAutoneg: 'FIXED_10'],
             accessLimit: [mode: 'unrestricted'], uiSsl: true, confirm: true])
 
         then:
         result.success == false
         result.applied == ['restartBonjour']
+        result.note.contains('Not applied: network.ethernetAutoneg (')
         result.note.contains('Not sent: accessLimit, uiSsl')
         forms.isEmpty()
         toggles.isEmpty()

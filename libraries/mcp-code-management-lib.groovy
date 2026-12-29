@@ -1519,7 +1519,7 @@ private Long _appCodeSavedMs(appId) {
         try {
             def rows = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/userAppTypes") ?: "null")
             def saved = rows instanceof List ? rows.find { it?.id?.toString() == appId.toString() }?.lastModified : null
-            return saved ? Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", saved.toString()).time : null
+            return saved ? toDateTime(saved.toString()).time : null
         } catch (Exception e) {
             mcpLog("warn", "hub-admin", "Could not read when app ${appId} was last saved: ${e.message}")
             return null

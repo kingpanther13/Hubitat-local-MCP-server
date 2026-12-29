@@ -9776,7 +9776,7 @@ def jsonRpcError(id, code, message, data = null) {
 def logMcpTraffic(String kind, payload) {
     if (!settings.debugLogging) return
     String text = payload instanceof CharSequence ? payload.toString() : groovy.json.JsonOutput.toJson(payload)
-    log.debug "MCP ${kind}: ${_bugReportScrubSecrets(text.take(4000)).take(500)}${text.length() > 500 ? "...[${text.length()} characters total]" : ''}".toString()
+    log.debug "MCP ${kind}: ${_bugReportScrubSecrets(text).take(500)}${text.length() > 500 ? "...[${text.length()} characters total]" : ''}".toString()
 }
 
 // ==================== MCP DEBUG LOGGING SYSTEM ====================
@@ -12054,6 +12054,7 @@ def _guideSectionForTool(toolName) {
     if (t in ['hub_update_app', 'hub_update_driver', 'hub_update_library', 'hub_create_app', 'hub_create_driver',
               'hub_create_library', 'hub_update_package']) return 'hub_admin_write_code'
     if (t in ['hub_report_issue', 'hub_get_logs', 'hub_delete_logs']) return 'performance_diagnostics'
+    if (t == 'hub_set_system_settings') return 'hub_admin_settings'
     return null
 }
 
@@ -12159,6 +12160,7 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_update_dashboard -> dashboards
 - hub_delete_file -> file_manager
 - hub_write_file -> file_manager
+- hub_set_system_settings -> hub_admin_settings
 - hub_create_app -> hub_admin_write_code
 - hub_create_driver -> hub_admin_write_code
 - hub_create_library -> hub_admin_write_code
@@ -13503,8 +13505,8 @@ def guideSectionBlocks(text) {
 // Guide characters per hub_get_tool_guide response. A tool result is JSON-encoded TWICE on the
 // wire -- serialized, embedded as a text content block, then serialized again -- which together
 // with the response's own fields costs ~5% over the raw markdown, so a 90,000-char page measures
-// ~95 KB against the 99,000-byte guard. Every section fits one page today; the full guide (~188 KB)
-// does not, and never did.
+// ~95 KB against the 99,000-byte guard. Every section fits one page today; the full guide
+// (over 300 KB) does not, and never did.
 def guidePageChars() { 90000 }
 // Default size of a chunked source, file or full-guide read, kept well under common client tool-result limits.
 def defaultReadChunkChars() { 30000 }

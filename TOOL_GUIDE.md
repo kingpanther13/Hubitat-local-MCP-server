@@ -131,6 +131,7 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_update_dashboard -> dashboards
 - hub_delete_file -> file_manager
 - hub_write_file -> file_manager
+- hub_set_system_settings -> hub_admin_settings
 - hub_create_app -> hub_admin_write_code
 - hub_create_driver -> hub_admin_write_code
 - hub_create_library -> hub_admin_write_code
@@ -567,7 +568,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **After a reboot, and the self-deploy record:**
 - Right after a reboot the hub can take a few minutes to answer its internal reads: `model` may be null, readings such as `freeMemoryKB` missing or "unavailable", and the first call may fail. When `uptimeSeconds` is under about 300, wait and read again.
-- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `status: "saving"` means the compile is still running or its outcome is not known yet, and `assumed: true` that the hub's answer was lost, so `success` is inferred until `confirmedVersion` appears or the source is read back. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
+- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `status: "saving"` means the compile is still running or its outcome is not known yet, and `assumed: true` that the hub's answer was lost, so `success` is inferred until `confirmedVersion` appears or the source is read back. `outcomeUnknown: true` means the server stopped waiting without learning whether the save landed: read the source back before trying again. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
 
 **Always returned (regardless of the flags below):**
 - `platformUpdate` — the pending hub FIRMWARE/platform update (hub_update_firmware installs it); the running version is `firmwareVersion`. On firmware 2.5.2.129 and later, which dropped the pending-update flag, `available` comes from the hub's PLATFORM_UPDATE_AVAILABLE alert, or from the platform's latest-version check when that alert is absent or dismissed (true only when that version is newer than the running one); it is null when the hub data is unreadable or neither answers.
@@ -577,11 +578,11 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **On a per-client access token only:** `clientAccess` -- what this token may use: `client` (the name the hub owner gave it), `readEnabled`, `writeEnabled`, `localAccessEnabled`, `cloudAccessEnabled`, and `tools` (the tools it can call right now). `recentWrites` then lists only this token's writes. A call the token may not make is refused with a message that names the client and what blocks it, so an agent can ask the hub owner for that access instead of retrying. A client token cannot read or change the MCP Rule Server app itself, and access tokens are always masked in its results.
 
-**Hub Details settings:** `ttsVoice`, `timeFormat` (`12`/`24`), `dateFormat` (`MDY`/`DMY`/`YMD`), and with the Read master on `mdnsName` (the hub's `<name>.local` LAN name) — the values `hub_set_system_settings` writes. Absent when /hub/details/json is unreadable. The Zigbee channel is in `hubData` (Read master) and `hub_get_radio_details`.
+**Hub Details settings:** `ttsVoice`, `timeFormat` (`12`/`24`), `dateFormat` (`MDY`/`DMY`/`YMD`), and `mdnsName` (the hub's `<name>.local` LAN name) — the values `hub_set_system_settings` writes. Absent when /hub/details/json is unreadable. The Zigbee channel is in `hubData` and `hub_get_radio_details`.
 
 **`mcpLogEntries`** counts the MCP log history only once it is loaded (`hub_get_logs(mode='mcp')` loads it); before that it is null.
 
-**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While no install runs, and when the status read succeeds, it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails or takes over 5 seconds; call again then, and if it repeats, check the hub's internet connection. A hub without internet can also answer NO_UPDATE_AVAILABLE. Once it answers, `available` and `availableVersion` follow it: true only for a version newer than the running one.
+**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While the hub's `/hub/cloud/firmwareStorage` says no update is in progress (`busy` false), it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails or takes over 5 seconds; call again then, and if it repeats, check the hub's internet connection. A hub without internet can also answer NO_UPDATE_AVAILABLE. Once it answers, `available` and `availableVersion` follow it: true only for a version newer than the running one.
 
 **`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
 
@@ -591,11 +592,11 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **`includeNetwork=true`** (default false): attaches the hub's network config under `network` — the READ counterpart of `hub_set_system_settings(network:...)`, reading `/hub2/networkConfiguration`. Opt-in because it adds a round-trip. Fields:
 - `ipMode` — `dhcp` or `static`, or `unknown` when the hub did not report `usingStaticIP` (missing/null/non-Boolean).
-- `currentWifiAddress` — the hub's current Wi-Fi IP. (The current LAN address is NOT in this block — it is the top-level `localIP` field, PII-gated — so `network` does not duplicate it.)
+- `currentWifiAddress` — the hub's current Wi-Fi IP. (The current LAN address is NOT in this block — it is the top-level `localIP` field — so `network` does not duplicate it.)
 - `activeDnsServers` — the DNS servers in effect now (list).
 - `staticIp`, `staticGateway`, `staticSubnetMask`, `staticNameServers` — the SAVED static-IP config; reported whether or not static is the active mode.
 - `dhcpNameServers`, `useDNSFallover` — the saved DHCP DNS overrides.
-- `ethernetAutoneg`, plus the `hasEthernet` / `hasWiFi` / `wifiDriversInstalled` capability flags.
+- `ethernetAutoneg` — the Ethernet mode by the hub's own name (`AUTONEG`, `FIXED_100` or `FIXED_10`), plus the `hasEthernet` / `hasWiFi` / `wifiDriversInstalled` capability flags.
 - `wifiSsid` — the joined Wi-Fi SSID.
 - `restartBonjourOnSchedule`, `hubVersion`.
 - `accessLimit` — `{mode, entries, enabled}`: which LAN addresses may open the hub UI (`/hub/advanced/getLimitedAccessAddressesJson`).
@@ -604,7 +605,7 @@ Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime,
 
 **SECURITY:** the Wi-Fi password is NEVER returned — only the SSID (`wifiSsid`). The `network` block is an explicit field allowlist, so a `psk`-like key is dropped even if a future firmware returns one. When the endpoint is unreadable, or its body is empty or not JSON, `network` is a structured `{success:false, error, note}` block, not a throw.
 
-**PII / Read master gating:** Location/PII fields (name, mdnsName, local IP, timezone, coordinates, zip code) are returned ONLY when the Read master is enabled; otherwise they are omitted. `includeNetwork` is reached through the same Read master.
+**Location and identity data:** the result always holds the hub name, mdnsName, local IP, time zone, coordinates, zip code and hub data. With the Read master off the whole call is refused.
 
 ### hub_set_system_settings
 
@@ -615,24 +616,27 @@ Set hub-GLOBAL settings: hub name, time zone, location (latitude/longitude), zip
 - `darkMode` and the network legs are each applied via SEPARATE setters. `darkMode` goes through `/hub/applyDarkMode` and has no read-back; read the network values with `hub_get_info(includeNetwork=true)`.
 - `restartBonjour` (boolean) sets the Settings > Network page's scheduled Bonjour (mDNS) restart; read it back as `hub_get_info(includeNetwork=true)` `network.restartBonjourOnSchedule`. No confirm needed.
 - `dismissAlert={key, version?}` dismisses one hub alert (firmware 2.5.2.129+, via `/hub/dismissAlert`). Take `key` and `version` (only when the item has one) from `hub_get_info(includeHealthAlerts=true)` `healthAlerts.items`; only items with `dismissible: true` can be dismissed. No confirm needed.
-- `accessLimit={mode, entries}` sets which LAN addresses may open the hub UI (Settings > Network). `mode` is `unrestricted`, `addresses` or `subnets`; `entries` (IP addresses, or subnets such as `192.168.1.0/24`) is required for the last two and left out for `unrestricted`; IPv4 only, subnets /24 to /32. The hub refuses a malformed entry with its own message, but it accepts a list that leaves out the owner's browser and LAN clients: confirm the user's own address is covered first. The server's own calls to the hub keep working under any list, because they come from the hub itself; an MCP client reaching the hub over the LAN must itself be covered by the list. Read the current limit with `hub_get_info(includeNetwork=true)` `network.accessLimit`.
-- `uiSsl` (boolean) serves the hub UI over HTTPS (true) or HTTP. The current value is read first and left alone when it already matches (reported in `alreadySet`). After a change, browsers and LAN clients must use the new scheme. Read it with `hub_get_info(includeNetwork=true)` `network.uiSslEnabled`; the certificate and private key are never returned.
+- `accessLimit={mode, entries}` sets which LAN addresses may open the hub UI (Settings > Network). `mode` is `unrestricted`, `addresses` or `subnets`; `entries` lists IP addresses, or subnets such as `192.168.1.0/24`, for the last two; IPv4 only, subnets /24 to /32. The hub refuses an unknown mode, a missing list or a malformed entry with its own message, but it accepts a list that leaves out the owner's browser and LAN clients: confirm the user's own address is covered first. The server's own calls to the hub keep working under any list, because they come from the hub itself; an MCP client reaching the hub over the LAN must itself be covered by the list. Read the current limit with `hub_get_info(includeNetwork=true)` `network.accessLimit`.
+- `uiSsl` (boolean) serves the hub UI over HTTPS (true) or HTTP. The current value is read first and left alone when it already matches (reported in `alreadySet`). After a change, browsers and LAN clients must use the new scheme. A call made over the LAN may end in a redirect error instead of a result, because the hub changes scheme under it: read the value back at the new address before trying again. The hub's own certificate is self-signed, so a client that verifies certificates cannot use HTTPS on the LAN and is locked out. The cloud URL keeps working either way. Read it with `hub_get_info(includeNetwork=true)` `network.uiSslEnabled`; the certificate and private key are never returned.
 - Order: location fields → `darkMode` → `restartBonjour` → `dismissAlert` → `network` → `accessLimit` → `uiSsl`, so the lock-out risks run last. A failed leg stops the call; `applied` lists what already took effect and the note names the legs not sent.
 - Read back applied values with `hub_get_info`.
 - Command retry is set per device (`hub_update_device` `retryEnabled`); the hub UI has no hub-wide switch.
 
 **Safety gating:**
 - Changing `timeZone` does not reboot the hub; its own settings page recommends a reboot afterwards (`hub_reboot`, 1-3 min downtime). Ask the user before rebooting.
-- Any `network` change can DISCONNECT the hub.
-- `accessLimit` and `uiSsl` can cut browsers and LAN clients off the hub UI.
+- Any `network` change can DISCONNECT the hub. Made over the cloud, it can cut off that connection, possibly only after the next reboot (a DNS server that does not answer does this), and undoing it then takes LAN access to the hub. Ask the user whether they can reach the hub on its LAN first.
+- `accessLimit` and `uiSsl` can cut browsers and LAN clients off the hub UI, an MCP client on the LAN included; the cloud URL keeps working.
 - `timeZone`, `network`, `accessLimit` and `uiSsl` changes therefore require `confirm=true` plus a backup <24h. All other fields need only the Write master (no confirm). The `confirm` parameter (must be `true`) confirms a backup <24h exists and that the disruption is intended.
 
 **Network config (`network` object):**
-- All sub-fields optional; only the legs you provide are applied, in order — IP mode → Ethernet autoneg → WiFi — and the sequence is NOT atomic, so a mid-sequence failure leaves the earlier legs applied (see the `applied` array in the response).
-- `ipMode='static'` requires `address` + `netmask` + `gateway` (`nameserver` optional).
-- `ipMode='dhcp'` uses `nameserver` + `useDNSFallover`.
-- `ethernetAutoneg` toggles Ethernet autonegotiation.
-- When the hub refuses an IP-mode or Wi-Fi change, the result is a failure with the hub's own text. `address`, `netmask` and `gateway` are refused without `ipMode='static'`, and `useDNSFallover` with it.
+- All sub-fields optional; only the legs you provide are applied, in order — IP mode or DNS → Ethernet mode → WiFi — and the sequence is NOT atomic, so a mid-sequence failure leaves the earlier legs applied (see the `applied` array in the response).
+- `ipMode='static'` requires `address` + `netmask` + `gateway` + `nameserver`.
+- `ipMode='dhcp'` takes `nameserver` and `useDNSFallover` (the hub's well-known DNS services as a fallback); whichever is left out keeps its current value.
+- An IP-mode change takes effect at the next reboot (`hub_reboot`); until then the hub answers on its current address, although `hub_get_info` already shows the new mode. Ask the user before rebooting.
+- `nameserver` and/or `useDNSFallover` without `ipMode` change DNS only and leave the IP mode alone (applied as `network.dns`). `nameserver` sets the list of the mode the hub is in; what is left out keeps its current value.
+- `nameserver` is one string, addresses separated by commas; `''` clears the DHCP list.
+- `ethernetAutoneg` sets the Ethernet mode by the hub's own name: `AUTONEG`, `FIXED_100` or `FIXED_10`. The hub refuses any other value and lists the valid ones.
+- When the hub refuses a change, the result is a failure with the hub's own text. `address`, `netmask` and `gateway` are refused without `ipMode='static'`, and `useDNSFallover` with it.
 - `wifiSsid` (+ `wifiPassword`) joins a WiFi network.
 
 **Parameter examples / formats:**

@@ -106,7 +106,6 @@
   "_bundleIdArg | /\\d{1,10}/": "arg"
  },
  "libraries/mcp-code-management-lib.groovy": {
-  "_appCodeSavedMs | Date.parse(\"yyyy-MM-dd'T'HH:mm:ssZ\"": "reads-hub",
   "_appConfigAttachStatus | it.name?.toString() in ['accessToken', 'clientTokens']": "arg",
   "_appConfigChoiceInput | type in ['enum', 'mode', 'menu', 'bool']": "copies-hub",
   "_appConfigDisabledRows | /(?i)Disabled (?:Action|Trigger)s?/": "reads-hub",
@@ -429,11 +428,9 @@
   "_validateMcpDeviceScope | (mode in [\"replace\", \"add\"]": "arg"
  },
  "libraries/mcp-system-lib.groovy": {
-  "_firmwareInstallIdle | status?.toString() in [\"IDLE\", \"RUNNING_LATEST\", \"DOWNLOAD_FAILED\", \"UPDATE_FAILED\", \"UPDATE_CANCELED\"]": "reads-hub",
   "_meshAlwaysFetch | (!(answer in [\"true\", \"false\"]": "reads-hub",
   "_requireTrueFalse | !(from[f]?.toString()?.toLowerCase() in [\"true\", \"false\"]": "arg",
   "_validateAccessLimit | !(it in [\"mode\", \"entries\"]": "arg",
-  "_validateAccessLimit | (!(al.mode in [\"unrestricted\", \"addresses\", \"subnets\"]": "arg",
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
   "toolGetHubMesh | (!(k in [\"hubMeshToken\", \"privateDevices\", \"localHubVariables\"]": "arg",
   "toolSetSystemSettings | !(args.dateFormat?.toString() in [\"MDY\", \"DMY\", \"YMD\"]": "arg",

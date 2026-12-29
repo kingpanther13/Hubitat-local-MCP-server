@@ -117,8 +117,9 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'inside a gateway call'        | [tool: 'hub_set_system_settings', args: [network: [wifiSsid: 'x', wifiPassword: 'canary "quoted"']]]
         'an app setting'               | [settings: [mqttPassword: [type: 'password', value: 'canary']]]
         'a named value'                | [name: 'apiKey', value: 'canary']
-        'its name past the 500th char' | [value: 'canary', note: 'n' * 200, name: 'apiKey']
-        'cut off mid-value'            | [note: 'n' * 350, wifiPassword: 'canary' * 40]
+        'its name past the 500th char' | [note: 'n' * 370, value: 'canary', name: 'apiKey']
+        'its name past the 4000th char' | [value: 'canary' * 700, name: 'apiKey']
+        'cut off mid-value'            | [note: 'n' * 300, wifiPassword: 'canary' * 40]
         'an access token in a URL'     | [importUrl: 'http://hub/apps/api/1/mcp?access_token=canary']
     }
 
@@ -138,6 +139,32 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         then:
         script.log.messages.last() == 'debug:MCP Response: {"result":{"content":[{"type":"text","text":"{\\"wifiPassword\\":\\"<redacted>\\",\\"battery\\":90}"}]}}'
+    }
+
+    def "traffic logging cuts a long message at 500 characters and says its full length"() {
+        given:
+        settingsMap.debugLogging = true
+        script.log.messages.clear()
+
+        when:
+        script.logMcpTraffic('Response', 'x' * 600)
+        script.logMcpTraffic('Response', 'y' * 500)
+
+        then:
+        script.log.messages == ['debug:MCP Response: ' + 'x' * 500 + '...[600 characters total]', 'debug:MCP Response: ' + 'y' * 500]
+    }
+
+    def "traffic logging names a notification's method"() {
+        given:
+        settingsMap.debugLogging = true
+        script.log.messages.clear()
+        mcpDriver.pushBody([jsonrpc: '2.0', method: 'notifications/initialized'])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        script.log.messages.contains('debug:MCP Notification: notifications/initialized')
     }
 
     def "initialize instructions in flat mode do not tell the client to call gateways"() {

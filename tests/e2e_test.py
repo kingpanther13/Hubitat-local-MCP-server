@@ -14712,9 +14712,6 @@ def updated() {}
             ({"zipCode": {"a": 1}, "latitude": 999}, "zipCode must be a string"),
             ({"hubName": "   "}, "hubName must be a non-empty string"),
             ({"accessLimit": {"mode": "subnets", "subnet": "10.0.0.0/8"}}, "accessLimit has unknown key(s) subnet"),
-            ({"accessLimit": {"mode": "unrestricted", "entries": ["10.0.0.1"]}}, "must be left out when mode is 'unrestricted'"),
-            ({"accessLimit": {"mode": "all"}}, "accessLimit must be {mode, entries}"),
-            ({"accessLimit": {"mode": "addresses", "entries": []}}, "accessLimit.entries must be a non-empty list"),
             ({"uiSsl": "yes"}, "uiSsl must be true or false"),
             ({"uiSsl": net["uiSslEnabled"]}, "confirm"),
             ({"restartBonjour": "yes"}, "restartBonjour must be true or false"),
@@ -14723,14 +14720,16 @@ def updated() {}
             ({"mdnsName": " "}, "mdnsName must be a non-empty string"),
             ({"darkMode": "on"}, "darkMode must be true or false"),
             ({"ttsVoice": "NoSuchVoice-e2e", "dateFormat": fmt}, "ttsVoice 'NoSuchVoice-e2e' is not one the hub offers"),
-            ({"network": {"ethernetAutoneg": "yes"}}, "network.ethernetAutoneg must be true or false"),
+            ({"network": {"ethernetAutoneg": True}}, "network.ethernetAutoneg must be a non-empty string"),
+            ({"network": {"nameserver": ["1.1.1.1"]}}, "network.nameserver must be a string"),
+            ({"network": {"nameserver": "1.1.1.1"}}, "confirm"),
             ({"network": {"ipMode": "dhcp", "address": "192.0.2.1"}},
              "network.address cannot be used with network.ipMode='dhcp'"),
             ({"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0",
                           "gateway": "192.0.2.1", "useDNSFallover": True}},
              "network.useDNSFallover cannot be used with network.ipMode='static'"),
-            ({"network": {"ethernetAutoneg": True, "wifiSsid": ""}}, "network.wifiSsid must be a non-empty string"),
-            ({"network": {"ethernetAutoneg": True, "address": "192.0.2.1"}},
+            ({"network": {"ethernetAutoneg": "AUTONEG", "wifiSsid": ""}}, "network.wifiSsid must be a non-empty string"),
+            ({"network": {"ethernetAutoneg": "AUTONEG", "address": "192.0.2.1"}},
              "network.address can only be set with network.ipMode='static'"),
         ]
         if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
@@ -14764,8 +14763,7 @@ def updated() {}
         cur_tz = before.get("timeZone")
 
         # 1 -- every readable settable non-tz field, set back to its CURRENT value in ONE atomic POST.
-        # (name/latitude/longitude/zipCode are PII -> present only when the Read master is ON, the
-        # default; include each only when readable so the test still works with Read OFF.)
+        # (include each only when set)
         roundtrip: dict = {}
         if before.get("temperatureScale") in ("F", "C"):
             roundtrip["temperatureScale"] = before["temperatureScale"]
@@ -14777,7 +14775,7 @@ def updated() {}
             roundtrip["longitude"] = before["longitude"]
         if before.get("zipCode"):
             roundtrip["zipCode"] = before["zipCode"]
-        # The Hub Details settings hub_get_info reports (mdnsName only with the Read master on).
+        # The Hub Details settings hub_get_info reports.
         for key in ("ttsVoice", "timeFormat", "dateFormat", "mdnsName"):
             if before.get(key):
                 roundtrip[key] = before[key]
@@ -14836,7 +14834,7 @@ def updated() {}
         assert same.get("success") is True and same.get("alreadySet") == ["uiSsl"] and same.get("applied") == [], \
             f"uiSsl in its current state must send nothing: {same}"
 
-        # 3 -- out-of-range latitude must be rejected by validation (-32602) before any hub write.
+        # 3 -- out-of-range latitude must be rejected by validation (an isError result) before any hub write.
         rejected_lat = False
         lat_detail = None
         try:
@@ -14854,6 +14852,16 @@ def updated() {}
         self._expect_tool_refusal("hub_set_system_settings",
                                   {"accessLimit": {"mode": "addresses", "entries": ["banana"]}, "confirm": True},
                                   "Invalid IPv4 address: banana")
+        # So does a bad Ethernet mode, which the hub answers with HTTP 200 and the modes it takes.
+        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": "e2e-no-such-mode"}, "confirm": True},
+                                  "valid modes are")
+        # A DNS-only save that keeps the current fallback: applied, and nothing else about the network moves.
+        dns_keys = ("ipMode", "dhcpNameServers", "staticNameServers", "useDNSFallover", "ethernetAutoneg")
+        saved = _set_call({"network": {"useDNSFallover": net["useDNSFallover"]}, "confirm": True}, "DNS save of the current values")
+        assert saved.get("success") is True and saved.get("applied") == ["network.dns"], f"DNS save failed: {saved}"
+        after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+        assert {k: after.get(k) for k in dns_keys} == {k: net.get(k) for k in dns_keys}, f"the DNS save changed the network: {after}"
+        self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True}, "banana")
         if ephemeral_lane():
             self._settings_refusal_variants(fmt, net)
         # A value checked against the hub's own list. It carries confirm, so it is the list check that refuses.
@@ -17888,7 +17896,7 @@ def updated() {}
     @test("best_practice_gating")
     def test_guide_full_call_pages_instead_of_hitting_the_size_guard(self) -> None:
         """Issue #392: the documented no-section call used to return the responseTooLarge
-        envelope and nothing else -- ~188 KB of guide against the then 120 KB cap. It now pages."""
+        envelope and nothing else. It now pages."""
         first = self.client.call_tool("hub_get_tool_guide", {})
         assert isinstance(first, dict), f"unexpected shape: {first!r}"
         assert not first.get("responseTooLarge"), f"full-guide call still trips the size guard: {first!r}"

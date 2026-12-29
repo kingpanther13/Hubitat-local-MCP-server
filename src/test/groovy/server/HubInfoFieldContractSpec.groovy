@@ -21,6 +21,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
 
     def setupSpec() {
         appExecutor.getLocation() >> sharedLocation
+        appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
     }
 
     def cleanup() {
@@ -176,6 +177,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         old.lastSelfDeploy.success == false
         old.lastSelfDeploy.error.contains('did not land')
         !old.lastSelfDeploy.containsKey('status')
+        !old.lastSelfDeploy.containsKey('assumed')
     }
 
     def "getHubInfo judges a self-deploy the hub restarted under #upMinutes min ago: row at #version, last saved #savedMinutesAgo min ago -> #outcome"() {
@@ -185,7 +187,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         long nowMs = 1234567890000L
         String saved = savedMinutesAgo == null ? null : new Date(nowMs - savedMinutesAgo * 60000L).format("yyyy-MM-dd'T'HH:mm:ssZ", TimeZone.getTimeZone('UTC'))
         hubGet.register('/app/list/all/data') { params -> groovy.json.JsonOutput.toJson([[id: 228, version: version]]) }
-        hubGet.register('/hub2/userAppTypes') { params -> groovy.json.JsonOutput.toJson([[id: 228, lastModified: saved]]) }
+        hubGet.register('/hub2/userAppTypes') { params -> groovy.json.JsonOutput.toJson([[id: 7, lastModified: '2001-01-01T00:00:00+0000'], [id: 228, lastModified: saved]]) }
         atomicStateMap.lastSelfDeploy = [success: true, assumed: true, status: 'saving', startedVersion: 39,
                                          appId: '228', at: nowMs - (upMinutes + 10L) * 60000L]
 
@@ -207,7 +209,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         'it landed before the restart'  | 41        | 40      | 45              || true    | null     | 40        | null    | null
         'save time unreadable, young'   | 5         | 40      | null            || true    | 'saving' | null      | null    | null
         'save time unreadable, expired' | 41        | 40      | null            || false   | null     | null      | true    | 'outcome unknown'
-        'nothing landed'                | 41        | 39      | 500             || false   | null     | null      | null    | 'the hub restarted while compiling it'
+        'nothing landed'                | 41        | 39      | 500             || false   | null     | null      | null    | 'the App Code version is still 39.'
     }
 
     def "getHubInfo never fails a saving self-deploy record while the App Code row is unreadable"() {
@@ -347,21 +349,6 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         !result.containsKey('timeZones')
     }
 
-    def "getHubInfo leaves out mdnsName when the Read master is off"() {
-        given:
-        settingsMap.enableRead = false
-        sharedLocation.hub = new TestHub()
-        hubGet.register('/hub/details/json') { params -> DETAILS }
-
-        when:
-        def result = script.toolGetHubInfo([:])
-
-        then:
-        !result.containsKey('mdnsName')
-        result.readDisabledNote.contains('LAN (mDNS) name')
-        result.ttsVoice == 'Matthew'
-    }
-
     def "getHubInfo leaves out the Hub Details settings when /hub/details/json cannot be read"() {
         given:
         sharedLocation.hub = new TestHub()
@@ -371,21 +358,22 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         def result = script.toolGetHubInfo([:])
 
         then:
-        result.containsKey('name')                // the Read master is on, so only the failed read drops mdnsName
+        result.containsKey('name')                // only the failed read drops mdnsName
         ['ttsVoice', 'timeFormat', 'dateFormat', 'mdnsName'].every { !result.containsKey(it) }
     }
 
-    def "getHubInfo includeUpdateStatus adds the hub's install status, and is not read by default"() {
+    def "getHubInfo includeUpdateStatus adds the hub's install status, asks for no update check when the hub does not say whether it is busy, and is not read by default"() {
         given:
         sharedLocation.hub = new TestHub()
         hubGet.register('/hub/cloud/checkUpdateStatus') { params -> body }
+        hubGet.register('/hub/cloud/firmwareStorage') { params -> storage }
 
         when:
         def plain = script.toolGetHubInfo([:])
 
         then:
         !plain.platformUpdate.containsKey('installStatus')
-        !hubGet.calls.any { it.path == '/hub/cloud/checkUpdateStatus' }
+        !hubGet.calls.any { it.path.startsWith('/hub/cloud/') }
 
         when:
         def result = script.toolGetHubInfo([includeUpdateStatus: true])
@@ -396,17 +384,18 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' }
 
         where:
-        body                                                | expected
-        '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}'    | [status: 'DOWNLOAD_IN_PROGRESS', percent: 40]
-        'UPDATING'                                          | 'unavailable'
-        ''                                                  | 'unavailable'
+        body                                             | storage              | expected
+        '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}' | '{"busy":true}'      | [status: 'DOWNLOAD_IN_PROGRESS', percent: 40]
+        'UPDATING'                                       | '{"canUpdate":true}' | 'unavailable'
+        ''                                               | '<html>login</html>' | 'unavailable'
     }
 
     @spock.lang.Unroll
-    def "getHubInfo includeUpdateStatus adds the hub's own update check only while no install runs (#status)"() {
+    def "getHubInfo includeUpdateStatus adds the hub's own update check only while the hub is not busy (#status, busy #busy)"() {
         given:
         sharedLocation.hub = new TestHub()
         hubGet.register('/hub/cloud/checkUpdateStatus') { params -> "{\"status\":\"${status}\"}".toString() }
+        hubGet.register('/hub/cloud/firmwareStorage') { params -> "{\"busy\":${busy}}".toString() }
         hubGet.register('/hub/cloud/checkForUpdate') { params -> reply }
 
         when:
@@ -419,17 +408,18 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         !result.toString().contains('secret@example.com')
 
         where:
-        status                 | reply                                                                                                   | asked | expected
-        'IDLE'                 | '{"status":"UPDATE_AVAILABLE","version":"2.5.0.157","accountEmails":["secret@example.com"]}'            | true  | [status: 'UPDATE_AVAILABLE', version: '2.5.0.157']
-        'RUNNING_LATEST'       | '{"status":"NO_UPDATE_AVAILABLE"}'                                                                      | true  | [status: 'NO_UPDATE_AVAILABLE']
-        'IDLE'                 | '<html>login</html>'                                                                                    | true  | 'unavailable'
-        'DOWNLOAD_IN_PROGRESS' | '{"status":"NO_UPDATE_AVAILABLE"}'                                                                      | false | null
+        status                | busy  | reply                                                                                        | asked | expected
+        'IDLE'                | false | '{"status":"UPDATE_AVAILABLE","version":"2.5.0.157","accountEmails":["secret@example.com"]}' | true  | [status: 'UPDATE_AVAILABLE', version: '2.5.0.157']
+        'A_STATUS_NOT_LISTED' | false | '{"status":"NO_UPDATE_AVAILABLE"}'                                                           | true  | [status: 'NO_UPDATE_AVAILABLE']
+        'IDLE'                | false | '<html>login</html>'                                                                         | true  | 'unavailable'
+        'IDLE'                | true  | '{"status":"NO_UPDATE_AVAILABLE"}'                                                           | false | null
     }
 
     def "getHubInfo keeps the install status when the update check times out, and caps that wait at 5 seconds"() {
         given:
         sharedLocation.hub = new TestHub()
         hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/firmwareStorage') { params -> '{"busy":false}' }
         hubGet.register('/hub/cloud/checkForUpdate') { params -> throw new java.net.SocketTimeoutException('Read timed out') }
 
         when:
@@ -447,6 +437,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         sharedLocation.hub = new TestHub()
         hubGet.register('/hub2/hubData') { params -> hubData }
         hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/firmwareStorage') { params -> '{"busy":false}' }
         hubGet.register('/hub/cloud/checkForUpdate') { params ->
             groovy.json.JsonOutput.toJson([status: status, version: version] + (upgrade == null ? [:] : [upgrade: upgrade]))
         }
@@ -498,10 +489,11 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         'includeSubscriptions' | 'yes'
     }
 
-    def "getHubInfo includeUpdateStatus reports unavailable when the status read fails"() {
+    def "getHubInfo includeUpdateStatus reports unavailable when its reads fail"() {
         given:
         sharedLocation.hub = new TestHub()
         hubGet.register('/hub/cloud/checkUpdateStatus') { params -> throw new IOException('rebooting') }
+        hubGet.register('/hub/cloud/firmwareStorage') { params -> throw new IOException('rebooting') }
 
         when:
         def result = script.toolGetHubInfo([includeUpdateStatus: true])
@@ -647,11 +639,9 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         !result.containsKey('builtinAppEnabled')
     }
 
-    def "getHubInfo includes the PII keys by default (Read master ON when unset)"() {
+    def "getHubInfo includes the location and identity keys"() {
         given:
         sharedLocation.hub = new TestHub()
-        // enableRead unset -- the PII block runs by default, so the PII keys are
-        // present (values come from the stubs) and no read-disabled note is emitted.
 
         when:
         def result = script.toolGetHubInfo()
@@ -660,28 +650,6 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.containsKey('name')
         result.containsKey('localIP')
         result.containsKey('timeZone')
-        !result.containsKey('readDisabledNote')
-    }
-
-    def "getHubInfo does NOT throw when Read master is OFF; excludes PII and surfaces readDisabledNote"() {
-        given:
-        sharedLocation.hub = new TestHub()
-        settingsMap.enableRead = false
-        // toolGetHubInfo gates only PII when the Read master is off (the tool itself
-        // is reachable via the central gate only when Read is on; called directly here
-        // it surfaces a readDisabledNote and still returns the toggle fields). PII is
-        // included by default and excluded ONLY when enableRead == false.
-
-        when:
-        def result = script.toolGetHubInfo()
-
-        then:
-        noExceptionThrown()
-        result.containsKey('readDisabledNote')
-        result.readDisabledNote.contains('Read master')
-        !result.containsKey('name')
-        !result.containsKey('localIP')
-        result.readEnabled == false
     }
 
     def "getHubInfo reports nothing about the legacy rule engine while both its toggles are off"() {

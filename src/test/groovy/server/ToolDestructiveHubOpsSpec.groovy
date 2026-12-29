@@ -1,5 +1,6 @@
 package server
 
+import support.HubHttpException
 import support.ToolSpecBase
 
 /**
@@ -352,20 +353,20 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
     }
 
     // Shapes from the hub's Settings > Check for Updates page (vue-hub2-software-update, fw 2.5.3.149):
-    // checkUpdateStatus {"status":"IDLE"} (live), RUNNING_LATEST also idle; checkForUpdate {version, upgrade,
+    // firmwareStorage {busy, canUpdate, lowSpace, versions} (the page updates only when canUpdate); checkForUpdate {version, upgrade,
     // status (UPDATE_AVAILABLE, NO_UPDATE_AVAILABLE, ...), releaseNotesUrl, beta, hubCount, accountEmails};
     // updatePlatform?allHubs&purgeLogs&version answers {success: true or "true", message}.
     private static final String FW_PENDING = '{"version":"2.5.0.157","upgrade":true,"status":"UPDATE_AVAILABLE","releaseNotesUrl":"https://docs.hubitat.com/rn","beta":false,"hubCount":1,"accountEmails":["secret@example.com"]}'
 
     private List stubFirmware(Map o = [:]) {
         def gets = []
-        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> gets << 'checkUpdateStatus'; o.status != null ? o.status : '{"status":"IDLE"}' }
+        hubGet.register('/hub/cloud/firmwareStorage') { params -> gets << 'firmwareStorage'; o.storage != null ? o.storage : '{"busy":false,"canUpdate":true,"lowSpace":false}' }
         hubGet.register('/hub/cloud/checkForUpdate') { params -> gets << 'checkForUpdate'; o.check != null ? o.check : FW_PENDING }
         hubGet.register('/hub/cloud/updatePlatform') { params -> gets << "updatePlatform:${params}".toString(); o.update != null ? o.update : '{"success":"true"}' }
         return gets
     }
 
-    def "hub_update_firmware checks status and the pending version, then installs that version on this hub only"() {
+    def "hub_update_firmware checks that the hub can update and the pending version, then installs that version on this hub only"() {
         given:
         enableWrite()
         def gets = stubFirmware()
@@ -373,18 +374,23 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         script.metaClass._hubReboot = { boolean rebuild, boolean purge -> rebooted = true; 'ok' }
 
         when:
-        def result = script.toolUpdateFirmware([confirm: true, version: '2.5.0.157'])
+        def result = script.toolUpdateFirmware([confirm: true, version: ' 2.5.0.157 '])
 
         then:
-        gets == ['checkUpdateStatus', 'checkForUpdate', 'updatePlatform:[allHubs:false, purgeLogs:false, version:2.5.0.157]']
+        gets == ['firmwareStorage', 'checkForUpdate', 'updatePlatform:[allHubs:false, purgeLogs:false, version:2.5.0.157]']
         !rebooted                                  // the hub reboots itself; no plain reboot
         result.success == true
         result.version == '2.5.0.157'
         result.releaseNotesUrl == 'https://docs.hubitat.com/rn'
         result.beta == false
         result.note.contains('includeUpdateStatus=true')
+        result.warning.contains('stop during the install')
+        result.lastBackup == script.formatTimestamp(1234567890000L)
         !result.toString().contains('secret@example.com')
         !result.containsKey('available')
+
+        and: "the cloud check gets 60 s: offline, the hub takes 10 s to answer"
+        hubGet.timeouts == [30, 60, 60]
     }
 
     @spock.lang.Unroll
@@ -403,26 +409,31 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         !gets.any { it.startsWith('updatePlatform') }
         !result.toString().contains('secret@example.com')
 
+        and: "the cloud check's own answer behind the refusal is passed on"
+        result.check?.status == checkStatus
+
         where:
-        why                              | stub                                                                   | extra                  | errorText
-        'an install is running'          | [status: '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}']             | [:]                    | "install status is DOWNLOAD_IN_PROGRESS, not idle, so an install may already be running"
-        'the status reply is not JSON'   | [status: 'UPDATING']                                                   | [:]                    | 'had no status'
-        'no update is pending'           | [check: '{"status":"NO_UPDATE_AVAILABLE"}']            | [:]                    | 'No firmware update is pending'
-        'the hub runs the latest'        | [check: '{"status":"RUNNING_LATEST"}']                                 | [:]                    | 'no usable answer (status RUNNING_LATEST), so whether an update is pending is unknown'
-        'upgrade is the string false'    | [check: '{"version":"2.4.0.1","upgrade":"false","status":"UPDATE_AVAILABLE"}'] | [:]            | 'not newer than the running firmware'
-        'the offered version is older'   | [check: '{"version":"2.4.0.1","upgrade":false,"status":"UPDATE_AVAILABLE"}'] | [:]              | 'not newer than the running firmware'
-        'the check omits upgrade'        | [check: '{"version":"2.5.0.157","status":"UPDATE_AVAILABLE"}'] | [:]                            | "did not say whether 2.5.0.157 is newer than the running firmware"
-        'the check is not JSON'          | [check: '<html>login</html>']                                          | [:]                    | 'could not be parsed'
-        'version differs from pending'   | [:]                                                                    | [version: '2.5.0.200'] | 'The pending update is 2.5.0.157, not the requested 2.5.0.200'
+        why                            | stub                                                                           | extra                  | errorText                                                                              | checkStatus
+        'an install is running'        | [storage: '{"busy":true,"canUpdate":false}']                                   | [:]                    | 'a firmware update is already in progress'                                             | null
+        'the hub cannot update'        | [storage: '{"busy":false,"canUpdate":false}']                                  | [:]                    | 'The hub says it cannot install an update now.'                                        | null
+        'the disk space is low'        | [storage: '{"busy":false,"canUpdate":false,"lowSpace":true}']                  | [:]                    | 'cannot install an update now: its disk space is low.'                                 | null
+        'the storage reply is unclear' | [storage: '{"busy":false}']                                                    | [:]                    | 'did not say whether it can update'                                                    | null
+        'the storage reply is no JSON' | [storage: 'UPDATING']                                                          | [:]                    | 'did not say whether it can update'                                                    | null
+        'no update is pending'         | [check: '{"status":"NO_UPDATE_AVAILABLE"}']                                    | [:]                    | 'No firmware update is pending'                                                        | 'NO_UPDATE_AVAILABLE'
+        'the hub runs the latest'      | [check: '{"status":"RUNNING_LATEST"}']                                         | [:]                    | 'no usable answer (status RUNNING_LATEST), so whether an update is pending is unknown' | 'RUNNING_LATEST'
+        'upgrade is the string false'  | [check: '{"version":"2.4.0.1","upgrade":"false","status":"UPDATE_AVAILABLE"}'] | [:]                    | 'not newer than the running firmware'                                                  | 'UPDATE_AVAILABLE'
+        'the offered version is older' | [check: '{"version":"2.4.0.1","upgrade":false,"status":"UPDATE_AVAILABLE"}']   | [:]                    | 'not newer than the running firmware'                                                  | 'UPDATE_AVAILABLE'
+        'the check omits upgrade'      | [check: '{"version":"2.5.0.157","status":"UPDATE_AVAILABLE"}']                 | [:]                    | 'did not say whether 2.5.0.157 is newer than the running firmware'                     | 'UPDATE_AVAILABLE'
+        'the check is not JSON'        | [check: '<html>login</html>']                                                  | [:]                    | 'could not be parsed'                                                                  | null
+        'version differs from pending' | [:]                                                                            | [version: '2.5.0.200'] | 'The pending update is 2.5.0.157, not the requested 2.5.0.200'                         | 'UPDATE_AVAILABLE'
     }
 
     @spock.lang.Unroll
-    def "hub_update_firmware starts when the install status is #status and upgrade is #upgrade"() {
-        given: 'the statuses the hub page treats as idle or finished, and upgrade as a boolean or a string'
+    def "hub_update_firmware starts when upgrade is #upgrade and the hub answers #reply"() {
+        given: 'the hub sends both as a boolean or a string'
         enableWrite()
-        def gets = stubFirmware(status: "{\"status\":\"${status}\"}".toString(),
-            check: "{\"version\":\"2.5.0.157\",\"upgrade\":${upgrade},\"status\":\"UPDATE_AVAILABLE\"}".toString(),
-            update: reply)
+        def gets = stubFirmware(update: reply,
+            check: "{\"version\":\"2.5.0.157\",\"upgrade\":${upgrade},\"status\":\"UPDATE_AVAILABLE\"}".toString())
 
         when:
         def result = script.toolUpdateFirmware([confirm: true])
@@ -432,27 +443,29 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         gets.any { it.startsWith('updatePlatform') }
 
         where:
-        status            | upgrade  | reply
-        'IDLE'            | 'true'   | '{"success":true}'
-        'RUNNING_LATEST'  | 'true'   | '{"success":"true"}'
-        'RUNNING_LATEST'  | '"true"' | '{"success":true}'
-        'UPDATE_FAILED'   | 'true'   | '{"success":"true"}'
-        'DOWNLOAD_FAILED' | '"true"' | '{"success":"true"}'
-        'UPDATE_CANCELED' | 'true'   | '{"success":true}'
+        upgrade  | reply
+        'true'   | '{"success":true}'
+        '"true"' | '{"success":"true"}'
     }
 
-    def "hub_update_firmware reports a refused install from the hub's reply instead of false-greening"() {
+    @spock.lang.Unroll
+    def "hub_update_firmware reports a refused install instead of false-greening: #reply"() {
         given:
         enableWrite()
-        stubFirmware(update: '{"success":false,"message":"download server busy"}')
+        stubFirmware(update: reply)
 
         when:
         def result = script.toolUpdateFirmware([confirm: true])
 
         then:
         result.success == false
-        result.error.contains('download server busy')
+        result.error == error
         result.note.contains('includeUpdateStatus=true')
+
+        where:
+        reply                                                | error
+        '{"success":false,"message":"download server busy"}' | 'The hub did not accept the update to 2.5.0.157: download server busy'
+        '{"success":false}'                                  | 'The hub did not accept the update to 2.5.0.157.'
     }
 
     @spock.lang.Unroll
@@ -499,33 +512,48 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         !gets.any { it.startsWith('updatePlatform') }
     }
 
-    def "hub_update_firmware surfaces a failed install request"() {
+    def "hub_update_firmware names the pending version to call again with when another was asked for"() {
         given:
         enableWrite()
-        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> '{"status":"IDLE"}' }
-        hubGet.register('/hub/cloud/checkForUpdate') { params -> FW_PENDING }
-        hubGet.register('/hub/cloud/updatePlatform') { params -> throw new RuntimeException('boom') }
+        stubFirmware()
 
-        when:
-        def result = script.toolUpdateFirmware([confirm: true])
-
-        then:
-        result.success == false
-        result.error.contains('updatePlatform) failed: boom')
-        result.note.contains('includeUpdateStatus=true')
+        expect:
+        script.toolUpdateFirmware([confirm: true, version: '2.5.0.200']).note.contains("call again with version '2.5.0.157'")
     }
 
-    def "hub_update_firmware surfaces a failed status read with nothing sent"() {
+    @spock.lang.Unroll
+    def "hub_update_firmware surfaces a failed install request: #text"() {
         given:
         enableWrite()
-        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> throw new RuntimeException('boom') }
+        hubGet.register('/hub/cloud/firmwareStorage') { params -> '{"busy":false,"canUpdate":true}' }
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> FW_PENDING }
+        hubGet.register('/hub/cloud/updatePlatform') { params -> throw failure }
 
         when:
         def result = script.toolUpdateFirmware([confirm: true])
 
         then:
         result.success == false
-        result.error.contains('checkUpdateStatus): boom')
+        result.error.endsWith("updatePlatform) failed: ${text}")
+        result.note.contains('includeUpdateStatus=true')
+
+        where:
+        failure                                                                 | text
+        new RuntimeException('boom')                                            | 'boom'
+        new HubHttpException(500, 'Server Error', '{"message":"Hub is busy"}')  | 'Hub is busy'
+    }
+
+    def "hub_update_firmware surfaces a failed firmware-storage read with nothing sent"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/cloud/firmwareStorage') { params -> throw new RuntimeException('boom') }
+
+        when:
+        def result = script.toolUpdateFirmware([confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('firmwareStorage): boom')
         result.note.contains('Nothing was sent')
     }
 

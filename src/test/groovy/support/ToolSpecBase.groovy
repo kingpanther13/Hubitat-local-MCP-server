@@ -10,9 +10,10 @@ package support
  */
 abstract class ToolSpecBase extends HarnessSpec {
 
-    /** The hub's toDateTime: a full date and time, or a bare date read as midnight (seen live); it throws on anything else. */
+    /** The hub's toDateTime: a full date and time with or without milliseconds, or a bare date read as midnight (seen live); it throws on anything else. */
     protected static Date hubToDateTime(String value) {
-        value ==~ /\d{4}-\d{2}-\d{2}/ ? Date.parse('yyyy-MM-dd', value) : Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", value)
+        value ==~ /\d{4}-\d{2}-\d{2}/ ? Date.parse('yyyy-MM-dd', value) :
+            Date.parse(value.contains('.') ? "yyyy-MM-dd'T'HH:mm:ss.SSSZ" : "yyyy-MM-dd'T'HH:mm:ssZ", value)
     }
 
     /** The hub's timeToday: today at the clock of an HH:mm or a full date and time; it throws on anything else. */

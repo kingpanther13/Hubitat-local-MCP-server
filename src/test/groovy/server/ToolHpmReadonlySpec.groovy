@@ -252,6 +252,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         result.error.contains(text)
         result.note.contains('Retry')
         !result.containsKey('packages')
+        !result.containsKey('drift')
 
         where:
         what           | hpmAppId | reply                                                     | text
@@ -567,6 +568,8 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         result.success == false
         result.error != null
         result.error.contains("Empty response from /installedapp/statusJson")
+        result.hpmAppId == "37"
+        result.note.contains('open Hubitat Package Manager in the hub UI')
     }
 
     def "hub_list_hpm_packages returns success=false with type disclosure when statusJson outer parse yields non-Map"() {
@@ -617,7 +620,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
             packageName: "Pkg", version: "1.0.0",
             apps: [[id: "a", name: "Never selected", required: false]],
             drivers: [[id: "d", name: "Never selected", required: false]],
-            bundles: [[id: "b", name: "Bundle"]], files: [[id: "f", name: "x.css"]]]]
+            bundles: [[id: "b", name: "Bundle", version: "2.1"]], files: [[id: "f", name: "x.css"]]]]
         hubGet.register('/hub2/appsList') { makeAppsListWithHpmOnly("37") }
         hubGet.register('/installedapp/statusJson/37') { makeHpmStatusJson("37", manifests) }
 
@@ -627,7 +630,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         then:
         pkg.apps == [[id: "a", name: "Never selected", required: false, heID: null]]
         pkg.drivers == [[id: "d", name: "Never selected", required: false, heID: null]]
-        pkg.bundles == [[id: "b", name: "Bundle"]]
+        pkg.bundles == [[id: "b", name: "Bundle", version: "2.1"]]
         pkg.files == [[id: "f", name: "x.css"]]
     }
 
@@ -767,7 +770,8 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
                 beta       : false,
                 author     : "Tester",
                 apps: [
-                    [id: "app-uuid-1", name: "Required App", namespace: "ns", location: "loc", required: true, version: null, heID: null]
+                    [id: "app-uuid-1", name: "Required App", namespace: "ns", location: "loc", required: true, version: null, heID: null],
+                    [id: "app-uuid-2", name: "Optional App never selected", namespace: "ns", location: "loc", required: false, version: null]
                 ],
                 drivers: [], files: []
             ]
@@ -802,6 +806,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         sig.type == "missing-required"
         sig.componentType == "app"
         sig.componentName == "Required App"
+        sig.componentId == "app-uuid-1"
         sig.note.contains("Required but HPM has no hub code id")
 
         and: 'signals[] field-shape convention: missing-required entries omit heID (null by definition)'
@@ -1052,7 +1057,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
     // HPM drift: packageFilter case
     // -------------------------------------------------------------------------
 
-    def "HPM drift packageFilter is case-insensitive (lowercase filter matches mixed-case packageName)"() {
+    def "HPM drift packageFilter ignores case and surrounding spaces"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/installedapp/statusJson/37') { makeHpmStatusJson("37", onePackageManifests()) }
@@ -1069,8 +1074,8 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         hubGet.register('/hub2/userDeviceTypes') { makeUserDriverTypes(["89"]) }
 
         when:
-        // "bond" (lowercase) must match "BOND Home Integration" (mixed case)
-        def result = script.toolGetHpmDrift([hpmAppId: "37", packageFilter: "bond"])
+        // " bond " (lowercase, padded) must match "BOND Home Integration" (mixed case)
+        def result = script.toolGetHpmDrift([hpmAppId: "37", packageFilter: " bond "])
 
         then:
         result.success == true
@@ -1330,6 +1335,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         result.packages.size() == 1
         result.drift.success == false
         result.drift.error.contains('boom')
+        !result.drift.containsKey('hpmAppId')     // already on the list result
     }
 
     // -------------------------------------------------------------------------

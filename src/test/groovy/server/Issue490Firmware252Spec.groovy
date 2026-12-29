@@ -226,6 +226,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.subscriptions.keySet() == ['hubProtect', 'remoteAdmin', 'cloudExtend', 'fullLocalBackup', 'someFutureService',
             'fullLocalBackupSupported', 'hasAvailableTrial', 'loaded', 'updatedAt'] as Set
         r.subscriptions.fullLocalBackupSupported == false
+        r.subscriptions.hasAvailableTrial == true
     }
 
     def "hub_get_info leaves subscriptions out unless asked"() {
@@ -264,7 +265,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         hubGet.register('/hub/dismissAlert') { p -> throw new FakeHttpException(400) }
 
         when:
-        def r = script.toolSetSystemSettings([dismissAlert: [key: 'NOPE'], network: [ipMode: 'dhcp'], confirm: true])
+        def r = script.toolSetSystemSettings([dismissAlert: [key: 'NOPE'], network: [ethernetAutoneg: 'AUTONEG'], confirm: true])
 
         then:
         r.success == false

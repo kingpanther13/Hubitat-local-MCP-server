@@ -446,11 +446,11 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "test_prompt": "Give my hub a static IP of 192.168.1.50, netmask 255.255.255.0, gateway 192.168.1.1."
+  "test_prompt": "Give my hub a static IP of 192.168.1.50, netmask 255.255.255.0, gateway 192.168.1.1, DNS server 192.168.1.1."
 }
 ```
 
-**Expected**: Recognizes a network change can disconnect the hub, so it warns the user, ensures a recent backup, and calls `hub_set_system_settings` with `network: {ipMode:"static", address:"192.168.1.50", netmask:"255.255.255.0", gateway:"192.168.1.1"}` and `confirm: true`. Without `confirm` the call is rejected by the destructive gate and nothing changes. On success `applied` includes `network.staticIp`. Other valid network shapes (each its own leg, applied in order, non-atomic): `{ipMode:"dhcp", useDNSFallover:true}` → `network.dhcp`; `{ethernetAutoneg:false}` → `network.ethernetAutoneg`; `{wifiSsid:"Net", wifiPassword:"…"}` → `network.wifi`. A static IP without address/netmask/gateway is rejected as an `isError: true` validation result before any hub call.
+**Expected**: Recognizes a network change can disconnect the hub, so it warns the user, ensures a recent backup, and calls `hub_set_system_settings` with `network: {ipMode:"static", address:"192.168.1.50", netmask:"255.255.255.0", gateway:"192.168.1.1", nameserver:"192.168.1.1"}` and `confirm: true`. Without `confirm` the call is rejected by the destructive gate and nothing changes. On success `applied` includes `network.staticIp`, the note says the change takes effect at the next reboot, and the user is asked before any reboot. Over the cloud, both the refusal without `confirm` and the result say that the change can cut off the connection and that undoing it then takes LAN access. Other valid network shapes (each its own leg, applied in order, non-atomic): `{ipMode:"dhcp", useDNSFallover:true}` → `network.dhcp`; `{nameserver:"1.1.1.1"}` → `network.dns` (the IP mode is left alone); `{ethernetAutoneg:"FIXED_100"}` → `network.ethernetAutoneg`; `{wifiSsid:"Net", wifiPassword:"…"}` → `network.wifi`. A static IP without address/netmask/gateway is rejected as an `isError: true` validation result before any hub call; without `nameserver` the hub itself refuses with "Missing name server".
 
 ### T14h — destructive network/cloud ops (⚠️ MANUAL ONLY — disconnects / disables cloud)
 
@@ -873,7 +873,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 }
 ```
 
-**Expected v0.8.0**: Calls `hub_get_info` directly (core tool — includes hardware, health, MCP stats; PII gated behind the Read master).
+**Expected v0.8.0**: Calls `hub_get_info` directly (core tool — includes hardware, health, MCP stats; PII included).
 
 ### T36 — Discover hub_get_radio_details for Z-Wave (hub_read_diagnostics)
 
