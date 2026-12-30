@@ -1773,18 +1773,26 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         "enabled since"    | false    | true         | [[name: "stopped", value: false]] || false
     }
 
-    def "a rule disabled before the restore leaves its copy disabled"() {
-        given:
-        def rec = nativeStubs(liveDisabled: true)
+    @spock.lang.Unroll
+    def "a rule disabled before the restore leaves its copy disabled (deleted since: #deleted)"() {
+        given: 'a deleted rule was disabled when it was backed up'
+        def rec = nativeStubs(liveDisabled: !deleted)
+        if (deleted) appGone()
+        def snapshot = nativeSnapshot()
+        snapshot.configJson.app = (snapshot.configJson.app ?: [:]) + [disabled: deleted]
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, deleted)
 
         then:
         out.success == true
         out.leftDisabled == true
+        out.note.contains('It was disabled when it was backed up') == deleted
         rec.enables.isEmpty()
-        rec.deletes == [100]
+        rec.deletes == (deleted ? [] : [100])
+
+        where:
+        deleted << [false, true]
     }
 
     def "the copy check compares trigger and action ids with the backup"() {
@@ -1962,17 +1970,18 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "child apps that were #scenario come back that way, found by their settings"() {
         given:
-        def rec = nativeStubs(importResult: [success: true, newAppId: 200, stagedDisabled: [200, 203, 202, 201]])
+        def rec = nativeStubs(importResult: [success: true, newAppId: 200, stagedDisabled: [200, 201, 202, 203]])
         appGone()
         List stops = []
         script.metaClass._rmToggleStopped = { Integer id, String action -> stops << [id, action]; stopWorks ? [success: true] : [success: false, error: 'hub busy'] }
         def rows = { Map values -> values.collect { k, v -> v instanceof Map ? [name: k, type: 'capability.switch', value: null, deviceList: v] : [name: k, type: 'text', value: v] } }
         Map data = ['100': [state: [:], appSettings: []], '99': [state: [stopped: stopped], appSettings: rows(button: '1')],
                     '102': [state: [:], appSettings: rows(button: '1', lamp: ['8': 'Lamp'])], '1000': [state: [:], appSettings: rows(button: '1', lamp: ['9': 'Fan'])]]
-        if (button203 == 'twin') data['102'].appSettings = data['1000'].appSettings
+        boolean twin = scenario == 'with a twin'
+        if (twin) data['102'].appSettings = data['1000'].appSettings
         def live = { id, values -> hubGet.register("/installedapp/statusJson/${id}".toString()) { params -> groovy.json.JsonOutput.toJson([appSettings: rows(values) + [name: 'extra', type: 'text', value: 'x']]) } }
         live(201, [button: '1', lamp: ['9': 'Fan']])
-        live(202, [button: '1', lamp: ['8': 'Lamp']])
+        live(202, [button: '1', lamp: twin ? ['9': 'Fan'] : ['8': 'Lamp']])
         live(203, [button: button203])
 
         when:
@@ -1993,7 +2002,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'stopped'              | []       | true    | true      | '1'       || [200, 201, 202, 203] | [[203, 'stop']] | true    | false   | 'as a NEW app 200'
         'stopped, and will not'| []       | true    | false     | '1'       || [200, 201, 202, 203] | [[203, 'stop']] | false   | true    | 'Child rule(s) 203 (hub busy) were stopped'
         'disabled and stopped' | ['99']   | true    | true      | '1'       || [200, 201, 202]      | []              | true    | false   | "Child rule(s) 203 were stopped: once enabled, stop them with hub_call_rule(action='stop')"
-        'with a twin'          | ['1000'] | false   | true      | 'twin'    || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000'"
+        'with a twin'          | ['1000'] | false   | true      | '1'       || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000'"
         'not told apart'       | ['1000'] | true    | true      | '2'       || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000', 'App 99'"
     }
 
