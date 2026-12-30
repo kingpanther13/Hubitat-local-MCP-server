@@ -15106,7 +15106,7 @@ def updated() {}
                 expected[servers_key] = ["1.1.1.1"]
             saved = _set_call({"network": {"useDNSFallover": not fallback}, "confirm": True}, "DNS fallback flip")
             assert saved.get("success") is True and saved.get("applied") == ["network.dns"], f"DNS save failed: {saved}"
-            assert ("undoing it then takes LAN access" in saved["note"]) is self.client.is_cloud, f"cloud warning wrong for this connection: {saved}"
+            assert ("undoing it then takes LAN access" in saved["note"]) is (self._client_source() == "cloud"), f"cloud warning wrong for this connection: {saved}"
             after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
             assert {k: after.get(k) for k in dns_keys} == expected, f"DNS save read back wrong: {after}"
             self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True},
