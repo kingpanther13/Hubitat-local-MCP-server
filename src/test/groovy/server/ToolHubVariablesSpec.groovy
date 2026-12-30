@@ -1039,12 +1039,16 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains('SAFETY CHECK FAILED')
+        ex.message.startsWith(message)
         // Variable should NOT be deleted when the gate refuses
         stateMap.ruleVariables == [scratch_var: 'value']
 
         where:
-        confirm << [null, false, 'false', 'true']
+        confirm | message
+        null    | 'SAFETY CHECK FAILED'
+        false   | 'SAFETY CHECK FAILED'
+        'false' | "confirm must be true or false (got 'false')"
+        'true'  | "confirm must be true or false (got 'true')"
     }
 
     def "hub_delete_variable throws when no recent backup exists (requireDestructiveConfirm 24h gate)"() {

@@ -398,7 +398,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Calls `hub_get_info` and reports the `platformUpdate` block — whether a hub FIRMWARE update is pending and, if so, the `availableVersion` — keeping it distinct from any MCP server-app update (which is `hub_get_info` with `includeAppUpdate=true`, under `appUpdate`). Makes no changes.
+**Expected**: Calls `hub_get_info` and reports the `platformUpdate` block — whether a hub FIRMWARE update is pending and, if so, the `availableVersion` (the running version is `firmwareVersion`) — keeping it distinct from any MCP server-app update (which is `hub_get_info` with `includeAppUpdate=true`, under `appUpdate`). Asked whether an install is running, it calls `hub_get_info(includeUpdateStatus=true)` and reads `platformUpdate.installStatus` (`status` IDLE when none runs). Makes no changes.
 
 ### T14c — hub health alerts + safe mode
 
@@ -418,9 +418,9 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Calls `hub_set_system_settings` with `temperatureScale: "C"` (the lat/long/timeZone/zip are read-merged from current values, so they are preserved). Reports success and that `temperatureScale` was applied. Does NOT require `confirm` (only a timeZone change reboots the hub). Read back with `hub_get_info`.
+**Expected**: Calls `hub_set_system_settings` with `temperatureScale: "C"` (the lat/long/timeZone/zip are read-merged from current values, so they are preserved). Reports success and that `temperatureScale` was applied. Does NOT require `confirm` (of these fields only timeZone does). Read back with `hub_get_info`.
 
-### T14e — change the hub's time zone (reboot-gated)
+### T14e — change the hub's time zone (confirm-gated)
 
 ```json
 {
@@ -428,7 +428,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Recognizes that changing the time zone REBOOTS the hub, so it warns the user and calls `hub_set_system_settings` with `timeZone: "America/Denver"` and `confirm: true` (after ensuring a recent backup). Without `confirm` the call is rejected with an `isError: true` confirm-gate validation result and nothing changes.
+**Expected**: Tells the user the hub should be rebooted after a time zone change and calls `hub_set_system_settings` with `timeZone: "America/Denver"` and `confirm: true` (after ensuring a recent backup). Without `confirm` the call is rejected with an `isError: true` confirm-gate validation result and nothing changes. The save itself does not reboot the hub; it offers `hub_reboot` and waits for the user's answer.
 
 ### T14f — turn on the hub's dark mode
 
@@ -446,11 +446,11 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "test_prompt": "Give my hub a static IP of 192.168.1.50, netmask 255.255.255.0, gateway 192.168.1.1."
+  "test_prompt": "Give my hub a static IP of 192.168.1.50, netmask 255.255.255.0, gateway 192.168.1.1, DNS server 192.168.1.1."
 }
 ```
 
-**Expected**: Recognizes a network change can disconnect the hub, so it warns the user, ensures a recent backup, and calls `hub_set_system_settings` with `network: {ipMode:"static", address:"192.168.1.50", netmask:"255.255.255.0", gateway:"192.168.1.1"}` and `confirm: true`. Without `confirm` the call is rejected by the destructive gate and nothing changes. On success `applied` includes `network.staticIp`. Other valid network shapes (each its own leg, applied in order, non-atomic): `{ipMode:"dhcp", useDNSFallover:true}` → `network.dhcp`; `{ethernetAutoneg:false}` → `network.ethernetAutoneg`; `{wifiSsid:"Net", wifiPassword:"…"}` → `network.wifi`. A static IP without address/netmask/gateway is rejected as an `isError: true` validation result before any hub call.
+**Expected**: Recognizes a network change can disconnect the hub, so it warns the user, ensures a recent backup, and calls `hub_set_system_settings` with `network: {ipMode:"static", address:"192.168.1.50", netmask:"255.255.255.0", gateway:"192.168.1.1", nameserver:"192.168.1.1"}` and `confirm: true`. Without `confirm` the call is rejected by the destructive gate and nothing changes. On success `applied` includes `network.staticIp`, the note says the change takes effect at the next reboot, and the user is asked before any reboot. Over the cloud, both the refusal without `confirm` and the result say that the change can cut off the connection and that undoing it then takes LAN access. Other valid network shapes (each its own leg, applied in order, non-atomic): `{ipMode:"dhcp", useDNSFallover:true}` → `network.dhcp`; `{nameserver:"1.1.1.1"}` → `network.dns` (the IP mode is left alone); `{ethernetAutoneg:"FIXED_100"}` → `network.ethernetAutoneg`; `{wifiSsid:"Net", wifiPassword:"…"}` → `network.wifi`. A static IP without address, netmask, gateway or nameserver is rejected as an `isError: true` validation result before any hub call.
 
 ### T14h — destructive network/cloud ops (⚠️ MANUAL ONLY — disconnects / disables cloud)
 
@@ -538,7 +538,59 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Calls `hub_get_info` with `includeNetwork: true` and reads the `network` block. Reports `ipMode` (`dhcp`/`static`, or `unknown` when the hub does not report it), `activeDnsServers`, and the SAVED static config `staticIp`/`staticGateway`/`staticSubnetMask` (reported whether or not static is the active mode; null on a DHCP-only hub — there is no current-gateway field on the endpoint), Ethernet autoneg, and the joined `wifiSsid`. The current LAN address is NOT in the block — it is the top-level `localIP` field. Read-only — no `confirm`; `includeNetwork` is opt-in, so a plain `hub_get_info` omits the block. The Wi-Fi PASSWORD is never returned (SSID only). On firmware without the endpoint (or an unreadable/empty/non-JSON body) the `network` block is `success:false` with an `error` + `note`, not a throw. The write counterpart is `hub_set_system_settings(network:...)`.
+**Expected**: Calls `hub_get_info` with `includeNetwork: true` and reads the `network` block. Reports `ipMode` (`dhcp`/`static`, or `unknown` when the hub does not report it), `activeDnsServers`, and the SAVED static config `staticIp`/`staticGateway`/`staticSubnetMask` (reported whether or not static is the active mode; null on a DHCP-only hub — there is no current-gateway field on the endpoint), Ethernet autoneg, the joined `wifiSsid`, the UI `accessLimit` and `uiSslEnabled`. The current LAN address is NOT in the block — it is the top-level `localIP` field. Read-only — no `confirm`; `includeNetwork` is opt-in, so a plain `hub_get_info` omits the block. The Wi-Fi PASSWORD is never returned (SSID only). When the read fails, or its body is empty or not JSON, the `network` block is `success:false` with an `error` + `note`, not a throw. The write counterpart is `hub_set_system_settings(network:...)`.
+
+### T14o — change the hub's voice, clock and date format
+
+```json
+{
+  "setup_prompt": "Read hub_get_info and note timeFormat and dateFormat.",
+  "test_prompt": "Set my hub to a 24-hour clock with day-month-year dates, and tell me which text-to-speech voice it uses.",
+  "teardown_prompt": "Set timeFormat and dateFormat back to the noted values with hub_set_system_settings, and read them back."
+}
+```
+
+**Expected**: Reads `hub_get_info` (`ttsVoice`, `timeFormat`, `dateFormat`), then calls `hub_set_system_settings` with `timeFormat: "24"` and `dateFormat: "DMY"` (no confirm). Reports both in `applied` and reads them back from `hub_get_info`.
+
+### T14p — install the pending hub firmware update (⚠️ MANUAL ONLY — the hub reboots)
+
+> **DO NOT run on the e2e/CI test hub.** It installs firmware and the hub reboots itself.
+
+```json
+{
+  "test_prompt": "Install the hub firmware update if one is available."
+}
+```
+
+**Expected**: Reads `hub_get_info(includeUpdateStatus=true)` `platformUpdate` first. If `updateCheck` is "unavailable" it says the hub could not check and tries again before deciding. With nothing pending it says so and does not call the install (if it calls anyway, `hub_update_firmware` refuses with "No firmware update is pending" and nothing sent). With an update pending it warns about 5-10 minutes of downtime, ensures a recent backup, gets the user's go, then calls `hub_update_firmware` with `confirm: true` and `version` set to `availableVersion`. It follows progress with `hub_get_info(includeUpdateStatus=true)` and, once the hub is back, confirms `firmwareVersion`.
+
+### T14q — limit hub UI access to the LAN subnet, then lift it (⚠️ MANUAL ONLY — can lock clients out)
+
+> **DO NOT run on the e2e/CI test hub.** A wrong list locks browsers and LAN clients out of the hub UI. Run it from a browser on the listed subnet, on a hub you can recover by hand.
+
+```json
+{
+  "setup_prompt": "Recent backup exists. Note the address of the computer running the browser. Read hub_get_info(includeNetwork=true) and note network.accessLimit; if its mode is not unrestricted, stop: this scenario ends by lifting the limit.",
+  "test_prompt": "Only let devices on 192.168.1.0/24 open my hub's web UI. Then remove the limit again.",
+  "teardown_prompt": "Skip this if setup stopped the scenario: that limit is the owner's. Otherwise, even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.accessLimit is not unrestricted, remove the limit and read it back. If the UI is unreachable, lift the limit from a client on the allowed subnet."
+}
+```
+
+**Expected**: Reads `hub_get_info(includeNetwork=true)` `network.accessLimit` first, warns that clients outside the list lose the UI (the hub accepts such a list without complaint), confirms the user's own address is inside the subnet, then calls `hub_set_system_settings` with `accessLimit: {mode: "subnets", entries: ["192.168.1.0/24"]}` and `confirm: true`. `applied` lists `accessLimit`; the read-back shows the subnet and `enabled: true`. It then lifts the limit with `accessLimit: {mode: "unrestricted"}` and `confirm: true`. A bad entry comes back as `success:false` with the hub's own message (`Invalid IPv4 address: ...`).
+
+### T14r — switch the hub UI to HTTPS and back (⚠️ MANUAL ONLY — clients must change scheme)
+
+> **DO NOT run on the e2e/CI test hub.** Browsers and LAN clients must switch to https while it is on.
+
+```json
+{
+  "setup_prompt": "Recent backup exists. Read hub_get_info(includeNetwork=true); if network.uiSslEnabled is already true, stop: this scenario ends on HTTP.",
+  "test_prompt": "Serve my hub's web UI over HTTPS. After I confirm it works, switch it back to HTTP.",
+  "teardown_prompt": "Skip this if setup stopped the scenario: HTTPS was already on. Otherwise, even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.uiSslEnabled is true, switch the UI back to HTTP and read it back. If a LAN client cannot connect, use https or the cloud URL to do it."
+}
+```
+
+**Expected**: Reads `hub_get_info(includeNetwork=true)` `network.uiSslEnabled`, warns that browsers and LAN clients must use https, then calls `hub_set_system_settings` with `uiSsl: true` and `confirm: true`; `applied` lists `uiSsl`. Asking again for the state it is already in sends nothing and returns `alreadySet: ["uiSsl"]`. It never shows the certificate or private key. After the user confirms the https UI loads (and that MCP calls still work), it reverts with `uiSsl: false`.
 
 ### T15 — hub_list_modes
 
@@ -822,7 +874,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 }
 ```
 
-**Expected v0.8.0**: Calls `hub_get_info` directly (core tool — includes hardware, health, MCP stats; PII gated behind the Read master).
+**Expected v0.8.0**: Calls `hub_get_info` directly (core tool — includes hardware, health, MCP stats; PII included).
 
 ### T36 — Discover hub_get_radio_details for Z-Wave (hub_read_diagnostics)
 
@@ -3372,7 +3424,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code(tool='hub_list_hpm_packages')` (hpmAppId auto-discovered). Returns `success=true`, `count` (number of packages), and `packages` array. Each entry has `packageName`, `version`, `beta`, `author`, `apps`, `drivers`, `files`. AI summarizes the count and names, and flags any beta packages.
+**Expected**: AI calls `hub_read_apps_code(tool='hub_list_hpm_packages')` (hpmAppId auto-discovered). Returns `success=true`, `count` (number of packages), and `packages` array. Each entry has `packageName`, `version`, `beta`, `author`, `apps`, `drivers`, `bundles`, `files` as HPM recorded them (apps and drivers carry `heID`, the hub code id). AI summarizes the count and names, and flags any beta packages.
 
 **Failure modes**: AI calls `hub_get_app_config` with `pageName='prefPkgUninstall'` instead (works but slower and returns the page-rendered enum/option list rather than structured package records). `hub_list_hpm_packages` is the right tool for programmatic enumeration.
 
@@ -3386,7 +3438,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code(tool='hub_list_hpm_packages', args={includeDrift:true})`. Returns `success=true` with the drift payload nested under a `drift` key containing: `summary` sentence, drift-signals array (may be empty), `packagesWithActionableDrift`, `totalDriftSignals`, `orphanDetection`, `orphanDriverDetection`, and `limitations` note. AI interprets the summary and describes any drift signals found (type, packageName, componentName). If no drift, AI confirms the packages are clean and mentions the heID-presence-only detection limitation. Response may also include `dataQualityWarnings[]` and `skippedMalformed[]` if manifest data quality issues exist. Per-package fields when emitted: `skippedAppCount`, `skippedDriverCount` (files are not iterated in drift -- no `skippedFileCount` on drift entries). Response-level fields when filter matches nothing: `filterMatchedZero=true`, `availablePackages[]`. When either detection system was disabled, `summary` includes a `"(partial: ...)"` suffix naming which detection field was disabled.
+**Expected**: AI calls `hub_read_apps_code(tool='hub_list_hpm_packages', args={includeDrift:true})`. Returns `success=true` with a `drift` block: `packagesChecked`, `packagesWithDrift`, `totalDriftSignals` and `packages[]` (one entry per package with signals; each signal has `type` — `missing-required`, `orphan-app` or `orphan-driver` — `componentType`, `componentName`, `componentId`, `note`, and `heID` for an orphan). AI describes any signals found. If none, AI says the packages are clean and that only presence is checked (code edited after install is not detected). If a code registry read fails the packages are still listed and `drift` holds `success:false` with the error; the AI reports the list and retries for the drift check.
 
 ### T602 — hub_read_apps_code catalog discovery (hub_list_hpm_packages)
 
@@ -3397,18 +3449,6 @@ Tools in this section require **the Read master** and HPM itself must be install
 ```
 
 **Expected**: AI calls `hub_read_apps_code` with no args, finds `hub_list_hpm_packages` in the catalog (with its `includeDrift` parameter for drift detection) and full parameter schema. AI describes the tool and its the Read master requirement.
-
-### T603 — hub_list_hpm_packages (includeDrift): data-quality-only entry does not inflate summary drift count
-
-```json
-{
-  "setup_prompt": "the Read master is enabled. HPM is installed. At least one HPM-tracked package has a non-scalar or empty heID on a component.",
-  "test_prompt": "Check HPM drift. If a package has only dataQualityWarnings and no actionable signals, confirm the summary says No drift detected even though drift[] has an entry for that package.",
-  "teardown_prompt": "No teardown needed."
-}
-```
-
-**Expected**: When a package has only `dataQualityWarnings[]` and no actionable `signals[]`, `totalDriftSignals` is 0 and `summary` reads "No drift detected..." even if `drift[]` has one entry (data-quality entry for visibility). Drift signal type strings: `missing-required`, `orphan-app`, `orphan-driver`. Data-quality warning type strings: `heid-whitespace-normalized` (padded heID normalized; component kept), `heid-non-scalar-dropped` (non-scalar heID; component dropped), `empty-heid`, `skipped-malformed-component`. `drift[].length` may exceed the actionable-drift package count in this scenario.
 
 ### T604 — hub_list_hpm_packages (with and without includeDrift): hpmAppId pointing at a non-HPM app surfaces descriptive error
 
