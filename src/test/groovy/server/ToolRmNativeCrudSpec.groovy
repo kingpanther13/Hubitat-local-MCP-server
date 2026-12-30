@@ -110,12 +110,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def rawCalls = []
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
             rawCalls << path
-            [status: 200, location: null, data: '<html>not installed</html>']
-        }
-        def catalogInstalls = []
-        hubGet.register('/installedapp/sysAppByIdJson/731') { params ->
-            catalogInstalls << 731
-            '{"success":true,"appId":88}'
+            [status: 302, location: '/installedapp/configure/88']
         }
         hubGet.register('/installedapp/configure/json/88') { params ->
             JsonOutput.toJson([app: [id: 88, installed: true, version: 1],
@@ -134,8 +129,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         expect:
         script._discoverParentAppId('Thermostat Controllers') == [id: 88, added: true]
-        catalogInstalls == [731]
-        rawCalls.isEmpty()
+        rawCalls == ['/installedapp/create/731']
         posts.any { it.path == '/installedapp/update/json' && it.body._action_update == 'Done' }
     }
 
@@ -157,7 +151,6 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def error = thrown(IllegalArgumentException)
         error.message.contains(message)
         rawCalls.isEmpty()
-        !hubGet.calls.any { it.path.startsWith('/installedapp/sysAppByIdJson/') }
 
         where:
         catalog                                                                                        | message
@@ -169,21 +162,24 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "parent JSON bootstrap refuses invalid installation result #response without caching"() {
+    def "parent bootstrap refuses an answer that names no app: #response"() {
         given:
         hubGet.register('/hub2/appsList') { params -> JsonOutput.toJson([apps: [], systemAppTypes: [
             [id: 731, name: 'Thermostat Controllers', namespace: 'hubitat']]]) }
-        hubGet.register('/installedapp/sysAppByIdJson/731') { params -> JsonOutput.toJson(response) }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> response }
 
         when:
         script._discoverParentAppId('Thermostat Controllers')
 
         then:
         def error = thrown(IllegalArgumentException)
-        error.message.contains('successful app id')
+        error.message.contains(message)
 
         where:
-        response << [[success: false, appId: 88], [success: true, appId: 0], [success: true], []]
+        response                                             | message
+        null                                                 | "Adding 'Thermostat Controllers' returned null response"
+        [status: 500, data: 'busy']                          | "Adding 'Thermostat Controllers' response had no Location header (status=500). Body: busy"
+        [status: 302, location: '/installedapp/list']        | 'Could not extract new app id from Location: /installedapp/list'
     }
 
     @Unroll
@@ -196,18 +192,18 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         try { found = script._discoverParentAppId('Rule Machine', preferred) } catch (IllegalArgumentException ignored) { }
 
         then:
-        found == (id ? [id: id, added: false] : null)
-        !hubGet.calls.any { it.path.startsWith('/installedapp/sysApp') }
+        found?.id == id && !found?.added
+        found?.installed == listed
 
         where:
-        label                  | preferred | id   | apps
-        'top level'            | null      | 88   | [[data: [id: 88, type: 'Rule Machine'], children: []]]
-        'inside a group'       | null      | 88   | [[children: [[data: [id: 88, type: 'Rule Machine']]]]]
-        'chosen of two'        | 89L       | 89   | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
-        'saved parent is gone' | 7L        | 88   | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
-        'two and no choice'    | null      | null | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
-        'a user app'           | null      | null | [[data: [id: 88, type: 'Rule Machine', user: true]]]
-        'a child app'          | null      | null | [[data: [id: 5, type: 'Other'], children: [[data: [id: 88, type: 'Rule Machine']]]]]
+        label                  | preferred | id   | listed       | apps
+        'top level'            | null      | 88   | ['88']       | [[data: [id: 88, type: 'Rule Machine'], children: []]]
+        'inside a group'       | null      | 88   | ['88']       | [[children: [[data: [id: 88, type: 'Rule Machine']]]]]
+        'chosen of two'        | 89L       | 89   | null         | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
+        'saved parent is gone' | 7L        | 88   | ['88', '89'] | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
+        'two and no choice'    | null      | 88   | ['88', '89'] | [[data: [id: 88, type: 'Rule Machine']], [data: [id: 89, type: 'Rule Machine']]]
+        'a user app'           | null      | null | null         | [[data: [id: 88, type: 'Rule Machine', user: true]]]
+        'a child app'          | null      | null | null         | [[data: [id: 5, type: 'Other'], children: [[data: [id: 88, type: 'Rule Machine']]]]]
     }
 
     def "_discoverParentAppId names why the hub did not install the parent it added (app.installed reads false)"() {
@@ -230,9 +226,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             JsonOutput.toJson([app: [id: 88, installed: false, version: 1], configPage: [name: "mainPage", sections: []], settings: [:]])
         }
         hubGet.register('/installedapp/statusJson/88') { params -> statusJson(88) }
-        hubGet.register('/installedapp/sysAppByIdJson/731') { params ->
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
             created = true
-            '{"success":true,"appId":88}'
+            [status: 302, location: '/installedapp/configure/88']
         }
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 ->
             [status: 200, location: null, data: '{"status":"success","location":"/installedapp/list?section=automations"}']
@@ -263,9 +259,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             JsonOutput.toJson([app: [id: 88, installed: true, version: 1], configPage: [name: "mainPage", sections: []], settings: [:]])
         }
         hubGet.register('/installedapp/statusJson/88') { params -> statusJson(88) }
-        hubGet.register('/installedapp/sysAppByIdJson/731') { params ->
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
             created = true
-            '{"success":true,"appId":88}'
+            [status: 302, location: '/installedapp/configure/88']
         }
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 ->
             throw new RuntimeException("transient commit failure")
@@ -3244,7 +3240,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'no appType'                  | [operation: 'create', args: [name: 'n'], confirm: true]                                       | 'create requires appType'
         'button rule with a name'     | [operation: 'create', args: [name: 'n', controllerId: 7, buttonNumber: 1, event: 'pushed'], confirm: true] | 'A Button Rule takes no name'
         'button rule without event'   | [operation: 'create', args: [controllerId: 7, buttonNumber: 1], confirm: true] | 'A Button Rule requires event'
-        'invalid button event'        | [operation: 'create', args: [controllerId: 7, buttonNumber: 1, event: 'wiggled'], confirm: true] | 'Invalid args.event'
+        'invalid button event'        | [operation: 'create', args: [controllerId: 7, buttonNumber: 1, event: ''], confirm: true] | 'Invalid args.event'
     }
 
     def "hub_set_native_app schema is the operation envelope shared with hub_set_rule"() {

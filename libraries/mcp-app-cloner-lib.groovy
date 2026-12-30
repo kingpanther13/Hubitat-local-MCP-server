@@ -144,7 +144,7 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
             differ = _appClonerKeepDevices(data)
         } catch (Exception failed) { return _appClonerRefused(op, failed) }
         List stored = (data.appData?.get(sourceId.toString())?.appSettings ?: []).findAll { it instanceof Map }
-        String label = _rmLabelName(row.appLabel, stored.collectEntries { [it.name, it.value] })
+        String label = _rmLabelName(row.appLabel, stored.collectEntries { [it.name, it.value] }, [appState: data.appData?.get(sourceId.toString())?.state])
         if (newName) {
             // Rule Machine takes its label from origLabel, a Group or Scene from name; another app's name may be an input of its own.
             stored.each { if (it.name == 'origLabel' || it.name == 'name' && it.value?.toString() in [row.appLabel?.toString(), label]) it.value = kept }
@@ -195,8 +195,7 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
         if (newParent != null) result.newParentAppId = newParent
         String shown = newName ? getAppByAppId(newAppId as Long)?.label : null
         boolean unnamed = newName && !_rmLabelCarriesName(shown, kept)
-        // A stored '<' is escaped.
-        if (unnamed) shown = _rmLabelName(shown).replace('&lt;', '<')
+        if (unnamed) shown = stripAppConfigHtml(shown)
         if (broken || unnamed) result.partial = true
         if (broken) result.error = "App ${newAppId} was created, but the hub did not confirm the ${op} finished: ${broken}".toString()
         result.note = ((importing ? "Imported '${label ?: 'app'}' as new app ${newAppId}" : "Cloned app ${sourceId} as new app ${newAppId}") +
@@ -232,7 +231,7 @@ private String _appClonerLogged(caller, String since) {
     try {
         List rows = new groovy.json.JsonSlurper().parseText(hubInternalGet('/logs/past/json', [type: 'app', id: caller], 30)) as List
         Map last = rows.collect { _parseHubLogLine(it?.toString()) }.findAll { it?.hubLocalTime && it.level.equalsIgnoreCase('error') && it.time >= since }.max { it.time }
-        return last?.message?.split('\\|', 4)?.last()?.replaceAll(/^(?:[\w.]+Exception: )+/, '')?.replaceAll(/ on line \d+ \(method \w+\)$/, '')
+        return last?.message?.split('\\|', 4)?.last()
     } catch (Exception unread) { mcpLog('warn', 'rm-native', "The hub's log of app ${caller} could not be read: ${unread.message}"); return "the reason could not be read from the hub's log" }
     null
 }
@@ -848,20 +847,22 @@ private Map _rmButtonRuleResult(Map plan, Map snapshot, Map made, Map restored, 
 }
 
 // Finishes the restore of a classic app: its page's Done, with the app's own name and mode restriction when they differ
-// from the backup. The page posts those two beside the settings, so a settings replay never carries them.
+// from the backup, then its Pause button when the app is not paused, or running, as the backup has it. The page posts the
+// name and modes beside the settings, so a settings replay never carries them.
 // Returns [reason: why the Done did not commit, left: what still differs after it, restored: what was put back,
-// unpaused: the app was paused in the backup and is not now].
-private Map _rmFinishAppRestore(Integer appId, Map saved) {
+// paused: whether the app is paused now, when that differs from the backup].
+private Map _rmFinishAppRestore(Integer appId, Map snapshot) {
     return { wrapped ->
         Long id = appId as Long
+        Map saved = snapshot.configJson
         Map backup = saved?.app ? saved : [app: [:]]
         // The saved name or mode ids when the app's differ; null when they match or the backup holds no name.
-        def differs = { Map model, String key ->
+        def differs = { Map model, String key, status ->
             boolean mode = key != 'label'
             Map shape = [name: key, type: mode ? 'mode' : 'text', multiple: mode, supported: true]
             def was = _nfAppValue(backup, mode), live = _nfAppValue(model, mode)
             // A status the hub shows in the name (Paused, On) is not part of it.
-            if (!mode) (was, live) = [_rmLabelName(was, backup.settings), _rmLabelName(live, model.settings)]
+            if (!mode) (was, live) = [_rmLabelName(was, backup.settings, snapshot.statusJson), _rmLabelName(live, model.settings, status)]
             (!mode && !was) || _naComparable(shape, was, true) == _naComparable(shape, live, false) ? null : (was ?: [])
         }
         Map gone = [:], want = [:]
@@ -870,8 +871,14 @@ private Map _rmFinishAppRestore(Integer appId, Map saved) {
         try {
             Map model = _nfPage(id)
             Map context = _nfContext(id, model)
+            // A state that cannot be read must not keep the Done from being pressed.
+            Closure state = { ignored ->
+                try { return _rmFetchStatusJson(appId) }
+                catch (Exception unread) { mcpLogError('rm-native', "Restore of app ${id}: its state could not be read", unread); return null }
+            }
+            def status = state(null)
             ['label', 'mode[mode]'].each { String key ->
-                def was = differs(model, key)
+                def was = differs(model, key, status)
                 Map field = context.get('fields').get(key)
                 if (was == null || field == null) return
                 List missing = key == 'label' ? [] : was.findAll { modeId -> !field.options.any { it.value.toString() == modeId.toString() } }
@@ -883,10 +890,22 @@ private Map _rmFinishAppRestore(Integer appId, Map saved) {
                 if (done?.done != true) reason = done?.reason ?: "the page's Done did not commit"
             }
             Map after = _nfPage(id)
-            List left = ['label', 'mode[mode]'].findAll { String key -> differs(after, key) != null }
-            def paused = { Map read -> String name = _nfAppValue(read, false); name?.contains('Paused') && _rmLabelName(name, read.settings) != name }
-            return [reason: reason, unpaused: paused(backup) && !paused(after),
-                restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' },
+            status = state(null)
+            List left = ['label', 'mode[mode]'].findAll { String key -> differs(after, key, status) != null }
+            boolean paused = _appStateFlag(_rmStateValue(status, 'paused')) == true, pressed = false
+            boolean otherwise = snapshot.statusJson?.appState != null && _rmSnapshotFlag(snapshot, 'paused') != paused
+            if (otherwise && status != null) {
+                Map shown = _nfContext(id, after)
+                if (shown.controls.containsKey('btnDefault||')) {
+                    try {
+                        _nfExecute(id, _nfPrepare(id, shown, [:], 'btnDefault||', 'hub_restore_backup'))
+                        def now = state(null)
+                        pressed = now != null && (_appStateFlag(_rmStateValue(now, 'paused')) == true) != paused
+                    } catch (Exception failed) { mcpLogError('rm-native', "Restore of app ${id}: pressing its Pause button failed", failed) }
+                }
+            }
+            return [reason: reason, paused: otherwise && !pressed ? paused : null,
+                restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' } + (pressed ? [paused ? 'running state' : 'paused state'] : []),
                 left: left.collect { String key ->
                     def was = _nfAppValue(backup, key != 'label')
                     (key == 'label' ? "name (backup: '${was}')" : "mode restriction (backup: ${was ? 'mode ids ' + was.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
@@ -1075,16 +1094,10 @@ private boolean _rmLabelCarriesName(label, String name) {
     live.startsWith(name) && live.substring(name.length()).replaceAll(/<span\b[^>]*>[^<]*<\/span>/, '').trim().isEmpty()
 }
 
-// A snapshot may hold RM's status spans (_rmLabelName), HTML-stripped to plain text. Compare and restore the name
-// only: the lifecycle state the spans display is verified on its own.
+// The label also shows status spans, so the name comes from the setting Rule Machine keeps it in. The state the spans
+// display is verified on its own.
 private String _rmRestoredRuleName(List plan, Map identity) {
-    def name = plan.find { it.name == 'origLabel' }?.value
-    if (name != null) return name.toString()
-    String label = _rmLabelName(identity.appLabel)
-    ['*BROKEN*', '(Not Installed)', '(Stopped)', '(Paused)', '(Required Expression false)', '(Repeating)'].each { decoration ->
-        if (label.endsWith(' ' + decoration)) label = label.substring(0, label.length() - decoration.length() - 1)
-    }
-    label
+    (plan.find { it.name == 'origLabel' }?.value ?: identity.appLabel)?.toString()
 }
 
 // A restore's result, saying what is unfinished in the rule it made or found.
@@ -1297,36 +1310,6 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
 
         _requireUnprotectedAppMutation(savedId, "restore settings for")
-        if (snapshot.roomConfig instanceof Map) {
-            // Turns the room's app on again when it is off, and sends the saved settings. A disabled app's config says enabled:false.
-            String rest = "If the room, a saved device or a saved setting no longer exists, or the hub does not accept a saved value, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')."
-            Map back
-            // An earlier try of this backup that turned the room on and did not finish. Read first: a config that succeeds clears it.
-            String room = snapshot.roomConfig.roomId?.toString()
-            Map unfinished = atomicState.unfinishedRoomRestores?.get(room) as Map
-            if (unfinished?.file != fileName) unfinished = null
-            try { back = _naRoomConfig(snapshot.roomConfig.roomId, _naRoomSettings(snapshot.roomConfig as Map) + [enabled: true], true) }
-            catch (IllegalArgumentException refused) {
-                throw new IllegalArgumentException("${refused.message} ${rest}".toString())
-            }
-            Map out = [type: "rm-rule", originalRuleId: savedId, backupFile: fileName, restoredVia: "roomConfig"] + back
-            // previousConfig means the room was already on, so its app is not one this restore made, unless that earlier try did.
-            def liveId = back.config?.appId
-            boolean ours = !back.containsKey('previousConfig') || unfinished != null && (unfinished.appId == null || liveId == null || unfinished.appId.toString() == liveId.toString())
-            boolean made = liveId != null && ours
-            if (liveId != null) out.putAll([ruleId: liveId, recreated: made])
-            if (back.success != true) out.note = "If the hub did not answer or was busy, wait a minute and repeat hub_restore_backup with the same backupKey; it makes no second app for the room. ${rest}".toString()
-            // A disabled app refuses the repeat, so it is disabled only once its settings are in.
-            if (made && back.success) _rmDisableRestored(out, snapshot, "")
-            else if (snapshot.configJson?.app?.disabled == true && !back.success && back.partial && ours) {
-                out.note = "${out.note} The app was disabled when it was backed up. A repeat that succeeds disables it again; if you send the settings with operation:'config' instead, disable it with hub_set_app_disabled.".toString()
-            }
-            else if (snapshot.configJson?.app?.disabled == true && liveId?.toString() != savedId.toString() && (back.success || back.partial)) {
-                out.note = "${out.note ? out.note + ' ' : ''}The app was disabled when it was backed up, and this restore did not disable the room's app: use hub_set_app_disabled if it should not run.".toString()
-            }
-            if (!out.success && out.partial && ours) atomicState.unfinishedRoomRestores = (atomicState.unfinishedRoomRestores ?: [:]) + [(room): [file: fileName, appId: liveId ?: unfinished?.appId]]
-            return out
-        }
         def exists = true
         try {
             _rmFetchConfigJson(savedId)
@@ -1343,21 +1326,18 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
         if (!exists && !savedTypeName && !(savedAppType in ["rule_machine", "button_rule"])) throw new IllegalArgumentException("This backup of app ${savedId} does not say what type of app it was, so it cannot be restored".toString())
         List unreadable = []
-        String parentType = exists || savedAppType == 'button_rule' ? null : _rmSavedParentType(snapshot, savedAppType, savedTypeName, unreadable)
+        // Room Occupancy Lighting has one app per room, which the room's own switch makes.
+        boolean roomApp = savedTypeName == 'Room Occupancy Lighting' && snapshot.configJson?.app?.appType?.namespace == 'hubitat'
+        String parentType = exists || roomApp || savedAppType == 'button_rule' ? null : _rmSavedParentType(snapshot, savedAppType, savedTypeName, unreadable)
         if (parentType == null && unreadable) {
             return [success: false, type: "rm-rule", originalRuleId: savedId,
                     error: "App ${savedId} no longer exists, and the app that creates '${savedTypeName}' apps was not found, because these pages could not be read: ${unreadable.join('; ')}. Nothing was created.".toString(),
                     note: "Retry the restore; if it fails again, check that those apps open in the hub's Apps page."]
         }
-        if (parentType == null && !exists && savedAppType != 'button_rule') {
+        if (parentType == null && !exists && !roomApp && savedAppType != 'button_rule') {
             return [success: false, type: "rm-rule", originalRuleId: savedId,
                     error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it. Nothing was created.".toString(),
                     note: "Add the app again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
-        }
-        if (!exists && savedTypeName == 'Room Occupancy Lighting') {
-            return [success: false, type: "rm-rule", originalRuleId: savedId,
-                    error: "App ${savedId} no longer exists and this backup does not hold its room settings, so it cannot recreate it. Nothing was created.".toString(),
-                    note: "Turn it on for its room with hub_set_native_app(operation:'config', args:{roomId, config:{enabled:true}}), with the settings hub_get_backup shows."]
         }
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
@@ -1397,6 +1377,22 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             // A disabled app renders no page, and a settings write against it reports success having
             // changed nothing -- the restore would then claim "restored in place". Same gate as an edit.
             _rmRejectDisabledAppEdit(ruleId, "restore")
+        } else if (roomApp) {
+            def room = _rmStateValue(snapshot.statusJson, 'roomId')
+            if (room == null) return [success: false, type: "rm-rule", originalRuleId: savedId,
+                error: "App ${savedId} no longer exists and this backup does not name its room, so it cannot recreate it. Nothing was created.".toString(),
+                note: "Turn it on for its room with hub_set_native_app(operation:'config', args:{roomId, config:{enabled:true}}), then set what hub_get_backup shows with operation:'update'."]
+            Map on = _naRoomSwitch(room, [enabled: true])
+            // Its settings would be overwritten, and nothing holds a copy of them.
+            if (on.changed == false) throw new IllegalArgumentException("Room Occupancy Lighting is on in room ${room} already, as app ${on.appId}. Nothing was restored. Turn it off with hub_set_native_app(operation:'config', args:{roomId:${room}, config:{enabled:false}}), which backs it up, and repeat the restore; or set what hub_get_backup shows with operation:'update'.".toString())
+            if (!on.success) return on + [type: "rm-rule", originalRuleId: savedId]
+            ruleId = on.appId.toString().toInteger()
+            // The first render of a new room app's page writes its defaults, over anything saved before it.
+            try { _rmFetchConfigJson(ruleId) }
+            catch (Exception unread) {
+                return [success: false, partial: true, type: "rm-rule", ruleId: ruleId, originalRuleId: savedId, error: "Room Occupancy Lighting is on again in room ${room}, as app ${ruleId}, but its page could not be read, so its settings were not restored: ${unread.message}".toString(),
+                    note: "Turn it off again with hub_set_native_app(operation:'config', args:{roomId:${room}, config:{enabled:false}}) and repeat the restore.".toString()]
+            }
         } else {
             def savedParent = snapshot?.configJson?.app?.parentAppId
             Map parent = _discoverParentAppId(parentType, savedParent?.toString()?.isLong() ? savedParent.toString().toLong() : 0L)
@@ -1503,7 +1499,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         String step = "settings replay"
         try {
             _rmUpdateAppSettings(ruleId, replaySettings, savedSchema)
-            if (exists && !isRm) {
+            if ((exists || roomApp) && !isRm) {
                 // A replay writes back only the backup's keys; a key the app gained later would stay and
                 // mix with the restored values. Rule Machine's own removal handles its rows (reconcile below).
                 try { settingsCleared = _rmClearSettingsNotInBackup(ruleId, savedSettings, _rmRedactedSettings(snapshot)) } catch (Exception clearExc) {
@@ -1513,7 +1509,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             }
             // The app's page Done runs its update, as the browser's Done does for every app type.
             step = "the closing Done"
-            finished = isRm ? _rmSubmitMainPageDone(ruleId) : _rmFinishAppRestore(ruleId, snapshot?.configJson as Map)
+            finished = isRm ? _rmSubmitMainPageDone(ruleId) : _rmFinishAppRestore(ruleId, snapshot)
             if (isRm ? finished?.done != true : finished.reason) commitMiss = finished?.reason ?: "the page's Done did not commit"
         } catch (Exception e) {
             mcpLog("error", "rm-native", "restore of rule ${ruleId} from ${fileName} failed during ${step}: ${e.message}")
@@ -1558,9 +1554,9 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
         _rmReportOwnId(out, [settings: own.keySet().toList()], savedId)
         if (!isRm && finished.restored) out.note = "${out.note} Put back from the backup: ${finished.restored.join(' and ')}.".toString()
-        if (!isRm && finished.unpaused) {
+        if (!isRm && finished.paused != null) {
             out.partial = true
-            out.note = "${out.note} The app was paused when it was backed up and is not paused now: pause it on its page if it should not run.".toString()
+            out.note = "${out.note} The app was ${finished.paused ? 'running when it was backed up and is paused now: resume it if it should run' : 'paused when it was backed up and is not paused now: pause it if it should not run'}.".toString()
         }
         List lostChildren = !exists && snapshot?.configJson?.childApps instanceof List ? snapshot.configJson.childApps : []
         if (lostChildren) {
@@ -1681,10 +1677,12 @@ private void _rmDisableRestored(Map out, Map snapshot, String warning) {
 }
 
 // Whether a flag (stopped, paused) was set on the backed-up rule, from the App Status state its snapshot holds.
-private boolean _rmSnapshotFlag(Map snapshot, String name) {
-    def appState = snapshot?.statusJson?.appState
-    def v = appState instanceof Map ? appState.get(name) : (appState instanceof List ? appState.find { it instanceof Map && it.name == name }?.value : null)
-    return _appStateFlag(v) == true
+private boolean _rmSnapshotFlag(Map snapshot, String name) { _appStateFlag(_rmStateValue(snapshot?.statusJson, name)) == true }
+
+// One value of an app's state from its App Status page, or null.
+def _rmStateValue(status, String name) {
+    def state = status?.appState
+    state instanceof Map ? state.get(name) : state instanceof List ? state.find { it instanceof Map && it.name == name }?.value : null
 }
 
 // Empty every non-button setting the app has that the backup does not, through the same update

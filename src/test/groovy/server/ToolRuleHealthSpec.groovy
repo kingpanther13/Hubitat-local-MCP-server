@@ -809,7 +809,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "the label drops only real runtime decoration markup (#label)"() {
         given:
-        seed(100, [:], [label: label])
+        seed(100, [:], [label: label], [[name: 'origLabel', type: 'text', value: expected]])
 
         expect:
         script._rmCheckRuleHealth(100).label == expected

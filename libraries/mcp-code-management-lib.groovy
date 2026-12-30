@@ -439,14 +439,14 @@ def toolGetAppConfig(args) {
                     // renders the external link whenever it has a url.
                     Map link = b.url ? [url: b.url.toString()] : [page: b.page.toString()]
                     link.title = _uiPlainTitle(b.title)
-                    def description = _appConfigShownText(b.description)
+                    def description = stripAppConfigHtml(b.description)
                     if (description) link.description = description
                     List disabled = rmHasDisabled ? _appConfigDisabledRows(b.description) : []
                     if (disabled) link.disabled = disabled
                     pageHrefs << link
                 } else if (element == 'paragraph') {
                     def rawHtml = (b.description ?: b.title)?.toString()
-                    def text = args?.includeHtml == true ? rawHtml : _appConfigShownText(rawHtml)
+                    def text = args?.includeHtml == true ? rawHtml : stripAppConfigHtml(rawHtml)
                     if (!text) continue
                     List disabled = rmHasDisabled ? _appConfigDisabledRows(rawHtml) : []
                     paragraphs << (disabled ? [text: text, disabled: disabled] : text)
@@ -590,15 +590,15 @@ def toolGetAppConfig(args) {
         // Everything but the parts already masked and the server's own notes, whose words a hidden value can equal.
         if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
         // Last, so the display masking above leaves values a write sends back alone. Over the limit these go first.
-        _appConfigAttachHubSettings(result, appIdStr, appTypeNamespace == 'hubitat' ? appTypeRaw.name?.toString() : null, fetched.statusError ?: fetched.status)
+        _appConfigAttachHubSettings(result, appIdStr, appTypeNamespace == 'hubitat' ? appTypeRaw.name?.toString() : null)
 
         return _nfGroupButtons(result)
     }.call(null)
 }
 
 // What the hub keeps beside an app's classic page: a parent's child-app groups, as operation 'group' takes them, and the
-// settings operation 'config' writes (a room's appId, roomId and state in it are read-only). A failed read leaves a note.
-private void _appConfigAttachHubSettings(Map result, String id, String builtInType, Object status) {
+// settings operation 'config' writes. A failed read leaves a note.
+private void _appConfigAttachHubSettings(Map result, String id, String builtInType) {
     def attach = { wrapped ->
         Closure read = { String key, Closure reader ->
             try { reader(null) }
@@ -612,11 +612,6 @@ private void _appConfigAttachHubSettings(Map result, String id, String builtInTy
             if (!(answer.document instanceof Map)) throw new IllegalStateException((answer.message ?: 'the hub returned no document').toString())
             result.config = answer.document
             result.configStatus = answer.status
-        }
-        if (builtInType == 'Room Occupancy Lighting') read('config') { ignored ->
-            // A failed status read is not repeated.
-            if (status instanceof Exception) throw status
-            result.config = _naRoomConfigOfApp(id, status ?: _rmFetchStatusJson(id as Integer))
         }
         if (result.childApps) read('childAppGroups') { ignored -> result.childAppGroups = _naChildGroups(_naJson("/installedapp/grouping/${id}")) }
         Closure over = { ignored -> _toolResultEnvelopeBytes(result) > _responseSizeLimitBytes() - 1024 }
@@ -887,19 +882,13 @@ private String _appConfigHtmlSpellings(String text) {
     }.join('')
 }
 
-// The page's text without HTML, or null for the placeholder it prints under an input or link that holds nothing.
-private String _appConfigShownText(Object html) {
-    String text = stripAppConfigHtml(html)
-    return (text && !(text in ["Click to set", "Click to show"])) ? text : null
-}
-
 // One page input: the form engine's field, with a device picker's selected labels and HTML-free
 // description. When the form engine has no field for it (the page could not be modelled), only the
 // input's identity, never its value.
 private Map _appConfigInput(Map element, Map field, Object storedSettings) {
     if (field == null) return [name: element.name, type: element.type, title: stripAppConfigHtml(element.title)]
     Map input = [:] + field
-    def description = _appConfigShownText(field.description)
+    def description = stripAppConfigHtml(field.description)
     if (description) input.description = description
     else input.remove('description')
     def stored = storedSettings instanceof Map ? storedSettings.get(field.name) : null
@@ -2973,7 +2962,7 @@ A transport drop can lose the response while the hub still commits this write; v
         // Hub Admin App Configuration Read (grouped with installed-apps peers)
         [
             name: "hub_get_app_config",
-            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. buttons ({title: [controlIds]}) and controls list what can be pressed, by the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName.[[FLAT_TRIM]] A parent's childAppGroups reads as hub_set_native_app operation 'group' takes it; config holds the settings of a Climate Scheduler or Room Occupancy Lighting app, which operation 'config' writes.[[/FLAT_TRIM]] Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
+            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. buttons ({title: [controlIds]}) and controls list what can be pressed, by the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName.[[FLAT_TRIM]] A parent's childAppGroups reads as hub_set_native_app operation 'group' takes it; config holds the settings of a Climate Scheduler, which operation 'config' writes.[[/FLAT_TRIM]] Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
             inputSchema: [
                 type: "object",
                 properties: [

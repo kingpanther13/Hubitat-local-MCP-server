@@ -152,7 +152,7 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         where:
         [operation, [label, rows, reason]] << [['clone', 'import'], [
             ['logged', ['2001-01-01 00:00:00.000\tERROR\tapp|100|Source Rule|an older error', NOT_FOUND, '2999-01-01 00:00:00.000\tINFO\tapp|100|Source Rule|not an error'],
-                ': App type not found for namespace: hubitat and name: No Such App'],
+                ': java.lang.Exception: hubitat.exception.NotFoundException: App type not found for namespace: hubitat and name: No Such App on line 20474 (method importAppData)'],
             ['only an older error', ['2001-01-01 00:00:00.000\tERROR\tapp|100|Source Rule|an older error'], " (type 'Rule-5.1') and logged no reason"],
             ['unreadable log', null, ": the reason could not be read from the hub's log"]]].combinations()
     }
@@ -300,7 +300,7 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
         given:
         hub.apps.clear()
         hub.tree = { JsonOutput.toJson([apps: [], systemAppTypes: [[id: 731, name: 'Rule Machine', namespace: 'hubitat']]]) }
-        hubGet.register('/installedapp/sysAppByIdJson/731') { params -> hub.apps[50] = [name: 'Rule Machine', type: 'Rule Machine', parentId: null]; '{"success":true,"appId":50}' }
+        hub.adds = [id: 50, name: 'Rule Machine']
         ['', '/mainPage'].each { page -> hubGet.register("/installedapp/configure/json/50${page}".toString()) { params ->
             '{"app":{"id":50,"installed":false,"version":1},"configPage":{"name":"mainPage","sections":[]},"settings":{}}' } }
         hubGet.register('/installedapp/statusJson/50') { params -> '{"appSettings":[],"appState":[]}' }

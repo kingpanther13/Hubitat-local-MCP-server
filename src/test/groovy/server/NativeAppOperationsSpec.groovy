@@ -81,6 +81,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             raws << path
             def created = path =~ /^\/installedapp\/createchild\/hubitat\/.+\/parent\/\d+$/
             if (created.find()) return [status: 302, location: "/installedapp/configure/${replies.createdId}", data: '']
+            // The type id the specs use for the app to add; the hub redirects to the app it made, or to the one it has.
+            if (path == '/installedapp/create/7' && replies.added) return [status: 302, location: "/installedapp/configure/${replies.added}", data: '']
             def removal = path =~ /^\/installedapp\/forcedelete\/(\d+)\/quiet$/
             if (removal.find()) {
                 if (deleteFails) return [status: 500, data: '']
@@ -200,6 +202,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         given:
         if (control) parentAt(40L, 'notifierChild', 'Notifier')
         else pages['/installedapp/configure/json/40'] = page(40L, [])
+        pages['/hub2/appsList'].systemAppTypes = [[id: 7, name: 'Notifications']]
+        replies.added = 40
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()),
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
         if (lost) {
@@ -245,7 +249,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         offers                     | childType  || made                                                 | types
         ['Notifier Plus']          | 'Notifier' || 'The Notifications page creates Notifier Plus; pass one as childType'        | ['Notifier Plus']
         ['Group-2.1', 'Scene-1.2'] | null       || 'The Notifications page creates Group-2.1, Scene-1.2; pass one as childType' | ['Group-2.1', 'Scene-1.2']
-        []                         | null       || 'Notifications is installed already, as app 40, and creates no child apps'  | null
         []                         | 'Notifier' || 'The Notifications page creates no child apps'                               | null
     }
 
@@ -267,7 +270,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     def 'a parent installed for a create it cannot do is reported: page offers #offers, delete fails #fails'() {
         given:
         pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
-        pages['/installedapp/sysAppByIdJson/7'] = [success: true, appId: 40]
+        replies.added = 40
         script.metaClass._commitUserAppInstall = { Integer id, String label -> [success: true] }
         script.metaClass.getChildAppsByParentId = { Object id -> [] }
         existing(40L, 'Notifications')
@@ -294,7 +297,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     // The hub takes the first Done with a 200, but the app reads installed only when installed is true.
     private void addable(List inputs, List offers, boolean installed = false) {
         pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
-        pages['/installedapp/sysAppByIdJson/7'] = [success: true, appId: 40]
+        replies.added = 40
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{}'] }
         script.metaClass.getChildAppsByParentId = { Object id -> [] }
         existing(40L, 'Notifications')
@@ -318,7 +321,35 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.fieldsApplied == ['logging', 'origLabel']
         posts*.body*._action_update == ['Done']
         deleted.isEmpty()
-        raws.isEmpty()
+        raws == ['/installedapp/create/7']
+    }
+
+    @Unroll
+    def 'the hub decides whether an app that makes no child apps can be added again: #label'() {
+        given: 'app 40, and as many more, are installed already'
+        addable([], [], true)
+        installed.each { existing(it as Long, 'Notifications') }
+        pages['/hub2/appsList'].apps = installed.collect { [data: [id: it, name: 'Notifications', type: 'Notifications', user: false, hidden: false], children: []] }
+        pages['/installedapp/configure/json/42'] = pages['/installedapp/configure/json/42/mainPage'] = page(42L, [], [installed: true])
+        existing(42L, 'Notifications')
+        replies.added = answer
+
+        when:
+        def result = create([appType: 'Notifications'])
+
+        then:
+        result.success == ok
+        result.appId == (ok ? 42L : null)
+        result.error == error
+        ok || result.note.startsWith("Change it with hub_set_native_app(operation:'update', appId:40).")
+        raws == ['/installedapp/create/7']
+        deleted.isEmpty()
+
+        where:
+        label                    | installed | answer || ok    | error
+        'a second one'           | [40]      | 42     || true  | null
+        'a third one'            | [40, 41]  | 42     || true  | null
+        'the hub keeps only one' | [40]      | 40     || false | 'The hub answered with the Notifications app it has already, app 40, instead of adding another. Nothing was created.'
     }
 
     @Unroll
@@ -360,7 +391,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
     def 'an installed Climate scheduler is changed with config'() {
         given:
-        pages['/hub2/appsList'] = [apps: [[id: 40, data: [id: 40, name: 'Climate scheduler', type: 'Climate scheduler'], children: []]]]
+        pages['/hub2/appsList'] = [apps: [[id: 40, data: [id: 40, name: 'Climate scheduler', type: 'Climate scheduler'], children: []]], systemAppTypes: [[id: 7, name: 'Climate scheduler']]]
+        replies.added = 40
         existing(40L, 'Climate scheduler')
         pages['/installedapp/configure/json/40'] = page(40L, [])
 
@@ -401,7 +433,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.error == 'The hub did not install Notifications: Done POST returned 200 but the instance still reads app.installed=false -- ' +
             'the commit did not take (inert shell). Notifications was added to the hub for this, and removed again.'
         deleted == [40]
-        raws.size() == 1
+        raws.size() == 2
     }
 
     def 'the parent of the room lighting apps is not created by itself'() {
@@ -419,7 +451,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     def 'a parent added for a create the new app\'s page refuses goes with the new app (another child: #others)'() {
         given:
         pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
-        pages['/installedapp/sysAppByIdJson/7'] = [success: true, appId: 40]
+        replies.added = 40
         script.metaClass._commitUserAppInstall = { Integer id, String label -> [success: true] }
         existing(40L, 'Notifications')
         script.metaClass.getChildAppsByParentId = { Object id -> others }
@@ -456,7 +488,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         refused == message
         (result?.success == true) == (message == null)
         raws == (message ? [] : ['/installedapp/createchild/hubitat/Notifier/parent/41'])
-        gets == ['/hub2/appsList'] || message == null
+        gets == (parentId ? ['/hub2/appsList'] : ['/hub2/appsList', '/installedapp/configure/json/40']) || message == null
 
         where:
         ids      | parentId || message
@@ -2773,15 +2805,15 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     def 'config merges the supplied keys into the Climate Scheduler document at its revision (dispatch=#viaDispatch)'() {
         given:
         climateHub()
-        Map config = [season: 'heat', ceilingFans: []]
+        Map config = [season: 'heat', areas: []]
 
         when:
         Map result = viaDispatch ? dispatched([operation: 'config', appId: 19, args: [config: config], confirm: true]) : run('config', [config: config], 19)
 
         then:
         result.success
-        result.configApplied == ['season', 'ceilingFans']
-        result.previousConfig == [season: 'off']
+        result.configApplied == ['season', 'areas']
+        result.previousConfig == [season: 'off', areas: climateDocument().areas]
         result.revision == 5
         jsonPosts == [[path: '/app/climateSchedulerJson/19', body: [document: climateDocument() + config, revision: 4]]]
 
@@ -2823,7 +2855,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         where:
         label                          | appId | config                      || text
-        'a key the document lacks'     | 19    | [bogus: 1, season: 'off']   || 'Unknown config key: bogus. Valid: version, unit, season, areas, schedules, fanGroups, ceilingFans.'
+        'a key the document lacks'     | 19    | [bogus: 1, season: 'off']   || 'Unknown config key: bogus. Valid: version, unit, season, areas, schedules, fanGroups.'
         'an app that is no scheduler'  | 16    | [season: 'off']             || "App 16 has no config to write: the hub answered 'Climate scheduler not found'"
     }
 
@@ -2847,216 +2879,47 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'lost reply' | new RuntimeException('Read timed out')                                                  || null       | 'got no usable answer: Read timed out'
     }
 
-    // Room Occupancy Lighting: turning it on answers HTTP 500 yet lands. stores=false drops every other value; stores='rendered' keeps them once the app's page was read.
+    // Room Occupancy Lighting: turning it on answers HTTP 500 yet lands.
     private List roomBackups = []
 
     private Map roomHub(Map opts = [:]) {
-        Map on = [enabled: true, appId: 25, roomId: 1, selectedLightIds: [], targetLevel: null, dimBeforeOff: false, dimLevelBeforeOff: 25, offDelayMinutes: 5,
-                  manualPresenceButtons: [], manualPresenceButtonNumber: null, triggerDevice: [:], logging: true, debugLogging: false,
-                  state: [roomId: 1, lastActivityTs: null, verificationActiveUntil: null]]
-        Map hub = [config: opts.on ? on : [:], rendered: false]
-        pages['/hub2/devicesList'] = [devices: [[key: 'DEV-9', data: [id: 9, name: 'NA561 dim'], children: []]]]
-        pages['/installedapp/configure/json/25'] = { -> hub.rendered = true; [app: [id: 25], configPage: [name: 'mainPage', sections: []]] }
+        Map hub = [config: opts.on ? [enabled: true, appId: 25, roomId: 1] : [:]]
         script.metaClass.getRooms = { -> [[id: 1, name: 'NA561 room', deviceIds: []]] }
         pages['/hub2/appsList'] = [apps: [[id: 24, data: [id: 24, name: 'Room Occupancy Lighting Parent', type: 'Room Occupancy Lighting Parent'], children: []]]]
         pages['/app/roomOccupancyLighting/1/config'] = { -> [success: true, message: '', config: hub.config] }
-        if (!opts.realBackup) script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason ->
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason ->
             if (opts.noBackup) throw opts.noBackup
             roomBackups << [id: id, reason: reason, postsBefore: jsonPosts.size()]
             [backupKey: 'rm-rule_25_a']
         }
-        hub.post = { Map body ->
-            if (opts.dead) return [success: false, message: null]
-            if (opts.silent) return new RuntimeException('Read timed out')
-            if (body.enabled != true && opts.stuck) return [success: false, message: 'busy']
-            if (body.enabled != true) { hub.config = [:]; on = on + [appId: 26]; return [success: true, message: '', config: [:]] }
-            boolean keeps = opts.stores == true || (opts.stores == 'rendered' && hub.rendered)
-            // The hub merges triggerDevice into the one it holds, and drops an entry sent as null.
-            Map triggers = (((hub.config ?: on).triggerDevice ?: [:]) + (body.triggerDevice ?: [:])).findAll { it.value != null }
-            hub.config = (hub.config ?: on) + (keeps ? body + [triggerDevice: triggers] : [:])
-            keeps ? [success: true, message: '', config: hub.config] : new HubHttpException(500, 'java.lang.StackOverflowError')
-        }
-        hubPosts(['/app/roomOccupancyLighting/1/config': hub.post])
+        hubPosts(['/app/roomOccupancyLighting/1/config': { Map body ->
+            if (opts.dead) return [success: false, message: opts.dead]
+            hub.config = body.enabled ? [enabled: true, appId: 25, roomId: 1] : [:]
+            body.enabled ? new HubHttpException(500, 'java.lang.StackOverflowError') : [success: true, message: '', config: [:]]
+        }])
         hub
     }
 
     @Unroll
-    def 'config turns Room Occupancy Lighting on, then sends the rest over what the room holds (dispatch=#viaDispatch)'() {
+    def 'config turns Room Occupancy Lighting on though the hub answers HTTP 500 (dispatch=#viaDispatch)'() {
         given:
-        roomHub(stores: true)
-        Map args = [roomId: 1, config: [enabled: true, targetLevel: 40, selectedLightIds: [9]]]
+        roomHub()
+        Map args = [roomId: 1, config: [enabled: true]]
 
         when:
         Map result = viaDispatch ? dispatched([operation: 'config', args: args, confirm: true]) : run('config', args)
 
         then:
-        result.success
-        result.roomId == '1'
-        result.configApplied == ['enabled', 'targetLevel', 'selectedLightIds']
-        result.config.targetLevel == 40
-        jsonPosts*.body*.keySet()*.size() == [1, 14]
-        jsonPosts[1].body.offDelayMinutes == 5
-        jsonPosts[1].body.state.roomId == 1
+        result.success && result.enabled == true
+        result.roomId == '1' && result.appId == 25
+        result.note == "Room Occupancy Lighting is on in room 1. Read its settings with hub_get_app_config(appId=25) and change them with hub_set_native_app(operation:'update', appId:25)."
+        jsonPosts*.body == [[enabled: true]]
 
         where:
         viaDispatch << [false, true]
     }
 
-    def 'the page of a room app just turned on is read before its settings are sent'() {
-        given:
-        Map hub = roomHub(stores: 'rendered')
-
-        when:
-        Map result = run('config', [roomId: 1, config: [enabled: true, targetLevel: 40]])
-
-        then:
-        hub.rendered
-        result.success
-        result.config.targetLevel == 40
-        jsonPosts.size() == 2
-    }
-
-    @Unroll
-    def 'a device the hub does not have is refused before any write: #config'() {
-        given:
-        roomHub(on: true, stores: true)
-
-        when:
-        run('config', [roomId: 1, config: config])
-
-        then:
-        def refused = thrown(IllegalArgumentException)
-        refused.message == 'No device has id 999999. Nothing was changed. Call hub_list_devices for device ids.'
-        jsonPosts.isEmpty()
-
-        where:
-        config << [[selectedLightIds: [9, 999999]], [manualPresenceButtons: [999999]], [triggerDevice: ['999999': true]]]
-    }
-
-    def 'a trigger device is added to those the room has, and sending previousConfig back turns it off again'() {
-        given: 'device 7, which the room uses, is gone from the hub'
-        Map hub = roomHub(on: true, stores: true)
-        hub.config = hub.config + [triggerDevice: ['7': true]]
-
-        when:
-        Map added = run('config', [roomId: 1, config: [triggerDevice: ['9': true]]])
-        Map undone = run('config', [roomId: 1, config: added.previousConfig])
-
-        then:
-        added.success && added.config.triggerDevice == ['7': true, '9': true]
-        added.previousConfig == [triggerDevice: ['7': true, '9': false]]
-        undone.success && undone.config.triggerDevice == ['7': true, '9': false]
-    }
-
-    def 'a trigger device sent as false is not checked, so a room can be restored after that device was deleted'() {
-        given:
-        roomHub(stores: true)
-
-        when:
-        Map result = run('config', [roomId: 1, config: [enabled: true, triggerDevice: ['7': false, '9': true]]])
-
-        then:
-        result.success
-        result.config.triggerDevice['9'] == true
-    }
-
-    def 'an empty triggerDevice changes nothing, so it is reported while the room uses a device'() {
-        given:
-        Map hub = roomHub(on: true, stores: true)
-        hub.config = hub.config + [triggerDevice: ['9': using]]
-
-        when:
-        Map result = run('config', [roomId: 1, config: [triggerDevice: [:]]])
-
-        then:
-        result.success == !using
-        result.configNotLanded == (using ? ['triggerDevice'] : null)
-
-        where:
-        using << [true, false]
-    }
-
-    def 'a trigger device the hub did not store is reported'() {
-        given:
-        roomHub(on: true)
-
-        when:
-        Map result = run('config', [roomId: 1, config: [triggerDevice: ['9': true]]])
-
-        then:
-        !result.success && result.configNotLanded == ['triggerDevice']
-    }
-
-    def 'a restore over a room that is on turns off the trigger devices the backup does not have'() {
-        given:
-        settingsMap.enableWrite = true
-        Map hub = roomHub(on: true, stores: true)
-        hub.config = hub.config + [triggerDevice: ['7': true, '9': true]]
-
-        when:
-        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting',
-            roomConfig: [roomId: 1, enabled: true, triggerDevice: ['9': true]]], true)
-
-        then:
-        back.success
-        hub.config.triggerDevice == ['7': false, '9': true]
-    }
-
-    def 'an unreadable device list stops the write'() {
-        given:
-        roomHub(on: true, stores: true)
-        pages['/hub2/devicesList'] = [oops: true]
-
-        when:
-        Map result = run('config', [roomId: 1, config: [selectedLightIds: [9]]])
-
-        then:
-        !result.success && !result.partial
-        result.error.contains("device list could not be read")
-        jsonPosts.isEmpty()
-    }
-
-    def 'an answer of HTTP 500 to a change that landed is a success that says so'() {
-        given:
-        roomHub()
-
-        when:
-        Map result = run('config', [roomId: 1, config: [enabled: true]])
-
-        then:
-        result.success
-        result.config.appId == 25
-        result.note.contains('StackOverflowError')
-        result.note.contains('so the change landed')
-        jsonPosts*.body == [[enabled: true]]
-    }
-
-    @Unroll
-    def 'settings the hub did not keep are named, never claimed: #label'() {
-        given:
-        roomHub(opts)
-
-        when:
-        Map result = run('config', [roomId: 1, config: config])
-
-        then:
-        !result.success
-        result.partial == partial
-        result.configNotLanded == lost
-        result.configApplied == applied
-        result.error.contains(text)
-
-        where:
-        label                | opts                     | config                             || partial | lost                       | applied     | text
-        'values dropped'     | [on: true]               | [targetLevel: 40, logging: true]   || true    | ['targetLevel']            | ['logging'] | 'The hub did not store targetLevel. The save returned: status code: 500'
-        'on, then dropped'   | [:]                      | [enabled: true, targetLevel: 40]   || true    | ['targetLevel']            | ['enabled'] | 'The hub did not store targetLevel.'
-        'never turned on'    | [dead: true]             | [enabled: true, targetLevel: 40]   || null    | ['enabled', 'targetLevel'] | []          | 'The hub did not store enabled, targetLevel. The save returned: success:false without a reason'
-        'never turned off'   | [on: true, dead: true]   | [enabled: false]                   || true    | ['enabled']                | []          | 'The hub did not store enabled.'
-        'on, no answer'      | [silent: true]           | [enabled: true]                    || true    | ['enabled']                | []          | 'The room does not show enabled yet, and the hub may still be storing it. The save returned: Read timed out.'
-        'unknown, stuck on'  | [stuck: true]            | [enabled: true, bogus: 1]          || true    | ['bogus']                  | ['enabled'] | 'Turning Room Occupancy Lighting off again failed, so it is on in room 1 with its default settings. The save returned: status code: 500, reason phrase: java.lang.StackOverflowError; busy.'
-    }
-
-    def 'enabled false turns the room off and is confirmed by the read-back'() {
+    def 'enabled false turns the room off after its settings are backed up'() {
         given:
         roomHub(on: true)
 
@@ -3064,235 +2927,91 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         Map result = run('config', [roomId: 1, config: [enabled: false]])
 
         then:
-        result.success
-        result.config == [:]
-        result.previousConfig.appId == 25
+        result.success && result.enabled == false && !result.containsKey('appId')
         jsonPosts*.body == [[enabled: false]]
-
-        and: 'the settings were saved to a file before the delete was sent'
         result.backup.backupKey == 'rm-rule_25_a'
         roomBackups == [[id: 25, reason: 'pre-delete', postsBefore: 0]]
     }
 
     @Unroll
-    def 'the backup of a deleted room app turns its room on again with its settings (deleted by #tool)'() {
+    def 'a switch that did not land is never claimed (on=#on)'() {
         given:
-        settingsMap.enableWrite = true
-        Map hub = roomHub(on: true, stores: true, realBackup: true)
-        Map files = [:]
-        script.metaClass.uploadHubFile = { String name, byte[] bytes -> files.put(name, bytes) }
-        script.metaClass.downloadHubFile = { String name -> files.get(name) }
-        Map type = [namespace: 'hubitat', name: 'Room Occupancy Lighting']
-        [25, 26].each { id ->
-            pages['/installedapp/configure/json/' + id] = [app: [id: id, label: 'NA561 room', appType: type, parentAppId: 24], configPage: [name: 'mainPage', sections: []], settings: [offDelayMinutes: 7], childApps: []]
-            pages['/installedapp/statusJson/' + id] = [appSettings: [[name: 'offDelayMinutes', type: 'number', value: '7']], appState: roomless ? [] : [[name: 'roomId', value: 1]]]
-        }
-        apps[24L] = [id: 24L, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting Parent']]
-        apps[25L] = [id: 25L, appType: type, parentAppId: 24L]
-        hub.config = hub.config + [offDelayMinutes: 7, targetLevel: 40]
-        pages['/hub2/appsList'].apps << [data: [id: 24, name: 'Room Occupancy Lighting Parent', type: 'Room Occupancy Lighting Parent', user: false, hidden: false],
-            children: [[data: [id: 25, name: 'NA561 room', type: 'Room Occupancy Lighting', user: false, hidden: false], children: []]]]
+        roomHub(on: !on, dead: 'busy')
 
         when:
-        Map off = tool == 'config' ? run('config', [roomId: 1, config: [enabled: false]]) : script.toolDeleteNativeApp([appId: 25, force: true, confirm: true])
+        Map result = run('config', [roomId: 1, config: [enabled: on]])
 
         then:
-        off.success == !(roomless && tool == 'config')
-
-        when:
-        if (tool != 'config') { hub.config = [:]; pages.remove('/installedapp/configure/json/25') }
-        jsonPosts.clear()
-        Map back = roomless ? null : script.toolRestoreItemBackup([backupKey: off.backup.backupKey, confirm: true])
-
-        then: 'the room holds the saved settings, under the app the hub made for it'
-        roomless || (back.success && back.restoredVia == 'roomConfig' && back.originalRuleId == 25 && back.ruleId == hub.config.appId)
-        roomless || (hub.config.enabled && hub.config.offDelayMinutes == 7 && hub.config.targetLevel == 40)
-        roomless || jsonPosts.every { it.path == '/app/roomOccupancyLighting/1/config' }
-
-        and: 'an app whose room cannot be read is kept by config, and deleted with a settings-only backup by the delete tool'
-        !roomless || (tool == 'config' ? off.error.contains("the app's state does not name its room") && off.note.contains('hub_delete_native_app(appId=25)') && jsonPosts.isEmpty() :
-            off.backup.settingsOnly == true && off.note.contains("the app's state does not name its room") && off.note.contains("operation:'config'") && !off.note.contains('Add Built-In App'))
+        !result.success
+        result.error == "Room Occupancy Lighting is still ${on ? 'off' : 'on'} in room 1. The hub answered: busy.".toString()
 
         where:
-        [tool, roomless] << [['config', 'hub_delete_native_app'], [false, true]].combinations()
+        on << [true, false]
     }
 
     @Unroll
-    def 'a room restore reports what it made, keeps a room app it did not make, and says how to go on: #label'() {
-        given: 'a backup of app 20, which was disabled unless the row says otherwise; a disabled app reads enabled:false'
-        settingsMap.enableWrite = true
-        Map hub = roomHub(hubIs)
-        List asked = []
-        script.metaClass.toolSetAppDisabled = { Map args -> asked << args; refused ? [success: false, error: 'busy'] : [success: true] }
-        Map snapshot = [schemaVersion: 1, ruleId: savedId, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, appId: savedId, enabled: !wasDisabled, offDelayMinutes: 7],
-            configJson: [app: [id: savedId, disabled: wasDisabled, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting']]]]
+    def 'a room that cannot be read says what was sent (after the switch=#sent)'() {
+        given:
+        roomHub()
+        def page = pages['/app/roomOccupancyLighting/1/config']
+        pages['/app/roomOccupancyLighting/1/config'] = { -> if (jsonPosts.size() == sent) throw new RuntimeException('Read timed out'); page.call() }
 
         when:
-        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], snapshot, true)
+        Map result = run('config', [roomId: 1, config: [enabled: true]])
 
         then:
-        back.success == ok
-        back.recreated == made
-        back.ruleId == (made == null ? null : 25)
-        asked == (disables ? [[appId: 25, disabled: true]] : [])
-        ok == false || hub.config.offDelayMinutes == 7
-        text.every { (back.note ?: '').contains(it) }
-        !(back.note ?: '').contains('config again')
-        !refused || back.partial && back.error.contains('could not be disabled: busy')
+        !result.success && result.partial == partial
+        result.error.contains(text)
+        jsonPosts.size() == sent
 
         where:
-        label                        | hubIs                      | savedId | wasDisabled | refused || ok    | made  | disables | text
-        'room was off'               | [stores: true]             | 20      | true        | false   || true  | true  | true     | ['so it is disabled again']
-        'disable refused'            | [stores: true]             | 20      | true        | true    || false | true  | true     | ['hub_set_app_disabled(appId=25, disabled=true)']
-        'room was off, app enabled'  | [stores: true]             | 20      | false       | false   || true  | true  | false    | []
-        'room already on, other app' | [on: true, stores: true]   | 20      | true        | false   || true  | false | false    | ['this restore did not disable']
-        'the same app, enabled now'  | [on: true, stores: true]   | 25      | true        | false   || true  | false | false    | []
-        'no answer to the switch-on' | [silent: true]             | 20      | true        | false   || false | null  | false    | ['repeat hub_restore_backup', 'A repeat that succeeds disables it again']
-        'the hub refuses it'         | [dead: true]               | 20      | true        | false   || false | null  | false    | ['repeat hub_restore_backup']
-        'on, but settings not kept'  | [:]                        | 20      | true        | false   || false | true  | false    | ['repeat hub_restore_backup', 'A repeat that succeeds disables it again', "operation:'config'"]
-    }
-
-    def 'a room restore whose read-back fails in a room that was on does not promise to disable the app'() {
-        given:
-        settingsMap.enableWrite = true
-        Map hub = roomHub(on: true, stores: true)
-        Closure read = pages['/app/roomOccupancyLighting/1/config']
-        int reads = 0
-        pages['/app/roomOccupancyLighting/1/config'] = { -> if (hub.rendered && ++reads > 1) throw new RuntimeException('Read timed out'); read() }
-
-        when:
-        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 20, appType: 'app', appTypeName: 'Room Occupancy Lighting',
-            roomConfig: [roomId: 1, offDelayMinutes: 7], configJson: [app: [id: 20, disabled: true]]], true)
-
-        then:
-        back.partial && back.previousConfig
-        back.note.contains("this restore did not disable the room's app")
-        !back.note.contains('A repeat that succeeds')
+        sent || partial | text
+        0    || null    | 'could not be read: Read timed out'
+        1    || true    | 'The request to turn it on was sent, but reading the room back failed: Read timed out. The hub answered: status code: 500'
     }
 
     @Unroll
-    def 'a repeated room restore disables the app the first try made: #label'() {
-        given: 'a first try that fails after the room was turned on, or before the hub answers'
-        settingsMap.enableWrite = true
-        Map opts = [:] + first
-        Map hub = roomHub(opts)
-        List asked = []
-        boolean busy = refused
-        script.metaClass.toolSetAppDisabled = { Map args -> asked << args.appId; busy ? [success: false, error: 'busy'] : [success: true] }
-        Closure restore = { String name, int room = 1 -> script._rmRestoreFromBackup([fileName: name], [ruleId: 20, appType: 'app', appTypeName: 'Room Occupancy Lighting',
-            roomConfig: [roomId: room, offDelayMinutes: 7], configJson: [app: [id: 20, disabled: true]]], true) }
-        Map other = between == 'other config' ? [enabled: true, appId: 27, offDelayMinutes: 5] : [:]
-        script.metaClass.getRooms = { -> [[id: 1, name: 'NA561 room', deviceIds: []], [id: 2, name: 'NA561 other', deviceIds: []]] }
-        pages['/installedapp/configure/json/27'] = [app: [id: 27], configPage: [name: 'mainPage', sections: []]]
-        pages['/app/roomOccupancyLighting/2/config'] = { -> [success: true, config: other] }
-        hubPosts(['/app/roomOccupancyLighting/1/config': hub.post,
-                  '/app/roomOccupancyLighting/2/config': { Map body ->
-                      other = (other ?: [appId: 27, offDelayMinutes: 5]) + (between == 'other config' ? body : [enabled: true])
-                      [success: true, config: other]
-                  }])
+    def 'a room already #word is left alone'() {
+        given:
+        roomHub(on: on)
 
         when:
-        Map failed = restore('f.json')
-        asked.clear()
-        busy = false
-        opts.silent = false
-        opts.stores = true
-        if (late) hub.config = [enabled: true, appId: 25, offDelayMinutes: 5]
-        if (between == 'other config') assert run('config', [roomId: 2, config: [offDelayMinutes: 9]]).configApplied == ['offDelayMinutes']
-        if (between == 'other restore') assert restore('g.json', 2).configNotLanded == ['offDelayMinutes']
-        if (between == 'config') run('config', [roomId: 1, config: [offDelayMinutes: 9]])
-        if (between == 'enable') assert run('config', [roomId: 1, config: [enabled: true]]).changed == false
-        Map back = restore(file)
-        List disabled = asked.collect()
-        Map after = restore(file)
+        Map result = run('config', [roomId: 1, config: [enabled: on]])
 
-        then: 'an app that was already there for another backup, or once the restore is finished, is not disabled'
-        failed.success == false
-        back.success && back.recreated == ours
-        disabled == (ours ? [25] : [])
-        after.success && after.recreated == false && asked == disabled
+        then:
+        result.success && result.changed == false && result.appId == (on ? 25 : null)
+        result.note.startsWith("Room Occupancy Lighting is already ${word} in room 1; nothing was changed.")
+        jsonPosts.isEmpty()
 
         where:
-        label                     | first          | refused | late  | between  | file     || ours
-        'settings not kept'       | [:]            | false   | false | null     | 'f.json' || true
-        'disable refused'         | [stores: true] | true    | false | null     | 'f.json' || true
-        'no answer to switch-on'  | [silent: true] | false   | true  | null     | 'f.json' || true
-        'finished with config'    | [:]            | false   | false | 'config' | 'f.json' || false
-        'kept on with config'     | [:]            | false   | false | 'enable' | 'f.json' || false
-        'another room set'        | [:]            | false   | false | 'other config'  | 'f.json' || true
-        'another room unfinished' | [:]            | false   | false | 'other restore' | 'f.json' || true
-        'another backup'          | [:]            | false   | false | null     | 'g.json' || false
+        on << [true, false]
+        word = on ? 'on' : 'off'
     }
 
     @Unroll
-    def 'a disabled room app is left alone, because the hub resets its settings when it is sent enabled:true: #label'() {
+    def 'a Room Occupancy Lighting change is refused before any write: #label'() {
         given:
-        settingsMap.enableWrite = true
-        Map hub = roomHub(on: true)
-        hub.config = hub.config + [enabled: false, offDelayMinutes: 7]
+        Map hub = roomHub(on: on)
+        if (label == 'disabled') hub.config = hub.config + [enabled: false]
+        settingsMap.protectedAppIds = guarded
 
         when:
-        config ? run('config', [roomId: 1, config: config]) :
-            script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, enabled: true]], true)
+        run('config', [roomId: roomId, config: config])
 
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message.contains('Room Occupancy Lighting app 25 of room 1 is disabled. Nothing was changed. Enable it with hub_set_app_disabled(appId=25, disabled=false)')
+        refused.message.contains(text)
         jsonPosts.isEmpty()
-        hub.config.offDelayMinutes == 7
 
         where:
-        label      | config
-        'settings' | [offDelayMinutes: 11]
-        'on'       | [enabled: true]
-        'off'      | [enabled: false]
-        'restore'  | null
-    }
-
-    def 'a room restore with a setting the hub no longer has leaves the room off and says how to use the rest'() {
-        given:
-        Map hub = roomHub(stores: true)
-
-        when:
-        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, enabled: true, bogus: 1]], true)
-
-        then:
-        back.success == false
-        back.error.contains('Unknown config key: bogus')
-        back.note.contains("a saved setting no longer exists, or the hub does not accept a saved value, send the rest of the backup's roomConfig (hub_get_backup shows it) with hub_set_native_app(operation:'config')")
-        hub.config == [:]
-    }
-
-    def 'a refused room restore says how to use the rest of the backup'() {
-        given:
-        roomHub(stores: true)
-
-        when:
-        script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting', roomConfig: [roomId: 1, enabled: true, selectedLightIds: [99]]], true)
-
-        then:
-        def refused = thrown(IllegalArgumentException)
-        refused.message.contains('No device has id 99')
-        refused.message.contains("hub_set_native_app(operation:'config')")
-        jsonPosts.isEmpty()
-    }
-
-    def 'a deleted room app is not created again from a backup without its room settings'() {
-        given:
-        Map hub = roomHub(stores: true)
-        pages.remove('/installedapp/configure/json/25')
-        apps[24L] = [id: 24L, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting Parent']]
-
-        when:
-        Map back = script._rmRestoreFromBackup([fileName: 'f.json'], [ruleId: 25, appType: 'app', appTypeName: 'Room Occupancy Lighting',
-            configJson: [app: [id: 25, parentAppId: 24, appType: [namespace: 'hubitat', name: 'Room Occupancy Lighting']], settings: [offDelayMinutes: 7]]], true)
-
-        then:
-        back.success == false
-        back.error == 'App 25 no longer exists and this backup does not hold its room settings, so it cannot recreate it. Nothing was created.'
-        back.note.contains("operation:'config'")
-        hub.config == [:]
-        jsonPosts.isEmpty()
+        label              | on    | roomId | guarded | config                          || text
+        'no such room'     | true  | 7      | []      | [enabled: true]                 || "No room has id '7'"
+        'enabled as text'  | true  | 1      | []      | [enabled: 'yes']                || 'config takes enabled, true or false, and nothing else'
+        'a setting'        | true  | 1      | []      | [targetLevel: 40]               || "change the settings with operation:'update'"
+        'off and a setting' | true | 1      | []      | [enabled: false, logging: true] || 'config takes enabled, true or false, and nothing else'
+        'protected child'  | true  | 1      | ['25']  | [enabled: false]                || 'App 25 is protected: cannot delete'
+        'protected parent' | false | 1      | ['24']  | [enabled: true]                 || 'App 24 is protected: cannot create a child app under'
+        'disabled'         | true  | 1      | []      | [enabled: true]                 || 'Room Occupancy Lighting app 25 of room 1 is disabled. Nothing was changed. Enable it with hub_set_app_disabled(appId=25, disabled=false)'
     }
 
     @Unroll
@@ -3307,7 +3026,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !result.success && !result.partial
         result.error.contains(error)
         result.note.startsWith('Nothing was changed')
-        !result.containsKey('previousConfig') && !result.containsKey('backup')
+        !result.containsKey('backup')
         jsonPosts.isEmpty()
 
         where:
@@ -3315,44 +3034,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'settings unread'  | new IllegalStateException('App 25: its settings could not be read')         || 'was not turned off, because its settings could not be backed up: App 25: its settings could not be read'
         'file not written' | new IllegalArgumentException("Cannot save backup file 'x' for rule/app 25") || "could not be backed up: Cannot save backup file 'x'"
         'index unreadable' | new IllegalStateException('Backup index unavailable: timed out')           || 'Backup index unavailable: timed out'
-    }
-
-    @Unroll
-    def 'a room that cannot be read back after a switch says which was sent: #config'() {
-        given:
-        roomHub(on: on)
-        def page = pages['/app/roomOccupancyLighting/1/config']
-        pages['/app/roomOccupancyLighting/1/config'] = { -> if (jsonPosts.size() == sent) throw new RuntimeException('Read timed out'); page.call() }
-
-        when:
-        Map result = run('config', [roomId: 1, config: config])
-
-        then:
-        !result.success && result.partial
-        result.error.contains(text)
-        result.previousConfig?.appId == held
-        result.backup?.backupKey == (held ? 'rm-rule_25_a' : null)
-        result.note.contains(retry)
-
-        where:
-        on    | config                    | sent || held | retry                | text
-        true  | [enabled: false]          | 1    || 25   | 'the same arguments' | 'The request to turn it off was sent, but reading the room back failed: Read timed out'
-        false | [enabled: true]           | 1    || null | 'the same arguments' | 'The request to turn it on was sent and no other setting, but'
-        false | [enabled: true, bogus: 1] | 2    || null | 'only valid keys'    | 'Unknown config key: bogus. Valid: enabled,'
-    }
-
-    def 'a failed read of the app page before a save is named when the save is dropped'() {
-        given:
-        roomHub(on: true, stores: 'rendered')
-        pages['/installedapp/configure/json/25'] = { -> throw new RuntimeException('page timed out') }
-
-        when:
-        Map result = run('config', [roomId: 1, config: [targetLevel: 40]])
-
-        then:
-        !result.success && result.partial
-        result.configNotLanded == ['targetLevel']
-        result.error.contains("The save returned: the app's page did not render first (page timed out)")
     }
 
     def 'an oversized config reply drops previousConfig, not the result'() {
@@ -3367,111 +3048,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success && result.configApplied == ['areas']
         !result.containsKey('previousConfig')
         result.note == 'previousConfig was left out to fit the response limit.'
-    }
-
-    @Unroll
-    def 'a room already #word is left alone'() {
-        given:
-        roomHub(on: on)
-
-        when:
-        Map result = run('config', [roomId: 1, config: [enabled: on]])
-
-        then:
-        result.success && result.changed == false
-        result.note == "Room Occupancy Lighting is already ${word} in room 1; nothing was changed."
-        jsonPosts.isEmpty()
-
-        where:
-        on << [true, false]
-        word = on ? 'on' : 'off'
-    }
-
-    @Unroll
-    def 'a Room Occupancy Lighting change is refused before any write: #label'() {
-        given:
-        roomHub(on: on)
-        settingsMap.protectedAppIds = guarded
-
-        when:
-        run('config', [roomId: roomId, config: config])
-
-        then:
-        def refused = thrown(IllegalArgumentException)
-        refused.message.contains(text)
-        jsonPosts.isEmpty()
-
-        where:
-        label                 | on    | roomId | guarded | config                           || text
-        'no such room'        | true  | 7      | []      | [enabled: true]                  || "No room has id '7'"
-        'enabled as text'     | true  | 1      | []      | [enabled: 'yes']                 || 'config.enabled must be true or false'
-        'a read-only key'     | true  | 1      | []      | [appId: 3, logging: true]        || 'Read-only config key: appId'
-        'off with settings'   | true  | 1      | []      | [enabled: false, logging: true]  || 'so send it alone'
-        'an unknown key'      | true  | 1      | []      | [bogus: 1]                       || 'Unknown config key: bogus. Valid: enabled, selectedLightIds,'
-        'settings while off'  | false | 1      | []      | [targetLevel: 40]                || 'Room Occupancy Lighting is off in room 1'
-        'protected child'     | true  | 1      | ['25']  | [logging: false]                 || 'App 25 is protected: cannot edit'
-        'protected, off'      | true  | 1      | ['25']  | [enabled: false]                 || 'App 25 is protected: cannot delete'
-        'protected parent'    | false | 1      | ['24']  | [enabled: true]                  || 'App 24 is protected: cannot create a child app under'
-    }
-
-    @Unroll
-    def 'a room that cannot be read back says what was sent (before the save=#before)'() {
-        given:
-        roomHub(on: true)
-        int reads = 0
-        def page = pages['/app/roomOccupancyLighting/1/config']
-        pages['/app/roomOccupancyLighting/1/config'] = { -> if (jsonPosts || (before && reads++)) throw new RuntimeException('Read timed out'); page.call() }
-
-        when:
-        Map result = run('config', [roomId: 1, config: [targetLevel: 40]])
-
-        then:
-        !result.success
-        result.partial == (before ? null : true)
-        result.error == error
-        result.note.startsWith(before ? 'Nothing was changed.' : 'The change may be saved.')
-
-        where:
-        before || error
-        false  || 'The settings were sent, but reading the room back failed: Read timed out. The save returned: status code: 500, reason phrase: java.lang.StackOverflowError'
-        true   || 'Nothing was sent, but reading the room back failed: Read timed out'
-    }
-
-    @Unroll
-    def 'a setting for a room already on is one save of its whole config, after its page was read (sent=#config)'() {
-        given:
-        Map hub = roomHub(on: true, stores: 'rendered')
-
-        when:
-        Map result = run('config', [roomId: 1, config: config])
-
-        then:
-        hub.rendered
-        jsonTimeouts == [60]
-        result.success && !result.note
-        result.configApplied == config.keySet() as List
-        result.previousConfig == [enabled: true, offDelayMinutes: 5].subMap(config.keySet())
-        jsonPosts.size() == 1
-        jsonPosts[0].body.offDelayMinutes == 7
-        jsonPosts[0].body.dimLevelBeforeOff == 25
-
-        where:
-        config << [[offDelayMinutes: 7], [enabled: true, offDelayMinutes: 7]]
-    }
-
-    def 'an unknown key found only once the room is on turns it off again'() {
-        given:
-        Map hub = roomHub()
-
-        when:
-        Map result = run('config', [roomId: 1, config: [enabled: true, bogus: 1]])
-
-        then:
-        !result.success && !result.partial
-        result.error.startsWith('Unknown config key: bogus. Valid: enabled, selectedLightIds,')
-        result.error.endsWith('Room Occupancy Lighting was turned off again in room 1.')
-        jsonPosts*.body == [[enabled: true], [enabled: false]]
-        hub.config == [:]
     }
 
     def 'an unreadable app list stops turning a room on, since Protected apps cannot be checked'() {

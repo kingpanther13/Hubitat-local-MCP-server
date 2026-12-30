@@ -4204,7 +4204,7 @@ def updated() {}
 
     @test("native_apps")
     def test_set_native_app_config_room_occupancy(self) -> None:
-        """Room Occupancy Lighting on a throwaway room: a mistyped key that leaves it off, on, one setting, trigger devices added and undone, the refusals, off, failed restores, restored, disabled."""
+        """Room Occupancy Lighting on a throwaway room: the refusals, on, a setting through update, off, restored, disabled."""
         parent_type = "Room Occupancy Lighting Parent"
         name = f"{PREFIX}RoomOccupancy"
         for stale in self.client.call_tool("hub_list_rooms").get("rooms", []):
@@ -4219,97 +4219,35 @@ def updated() {}
             self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "args": {"roomId": room_id, "config": config}, "confirm": True}, needle)
 
         try:
-            refusal({"offDelayMinutes": 7}, "Room Occupancy Lighting is off in room")
-            refusal({"enabled": "yes"}, "config.enabled must be true or false")
+            refusal({"enabled": "yes"}, "config takes enabled, true or false")
+            refusal({"enabled": True, "logging": True}, "change the settings with operation:'update'")
             idle = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
             assert idle.get("success") is True and idle.get("changed") is False, idle
 
-            refusal({"enabled": True, "bogus": 1}, "was turned off again in room")
             on = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
-            assert on.get("success") is True and on["config"].get("enabled") is True and on["config"].get("appId"), on
-            app_id = on["config"]["appId"]
-            # Straight after the switch, before anything else renders the app's page: the hub drops a save until it has.
-            wanted = 7 if on["config"].get("offDelayMinutes") != 7 else 8
-            written = self._native_app("config", {"roomId": room_id, "config": {"offDelayMinutes": wanted}})
-            assert written.get("success") is True and written.get("configApplied") == ["offDelayMinutes"], written
-            assert written["config"].get("offDelayMinutes") == wanted, written
-            assert written.get("previousConfig") == {"offDelayMinutes": on["config"].get("offDelayMinutes")}, written
-            read = self.client.call_tool("hub_get_app_config", {"appId": app_id})
-            assert (read.get("config") or {}).get("appId") == app_id, f"the room app's read carries no config: {read}"
-            # The hub merges triggerDevice, so a second device joins the first and previousConfig turns it off again.
-            first = self.get_test_switch_id()
-            listed = self.client.call_tool("hub_list_devices")
-            second = next(str(d["id"]) for d in (listed if isinstance(listed, list) else listed["devices"]) if str(d["id"]) != first)
-            one = self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {first: True}}})
-            assert one.get("success") is True and one.get("previousConfig") == {"triggerDevice": {first: False}}, one
-            both = self._native_app("config", {"roomId": room_id, "config": {"triggerDevice": {second: True}}})
-            assert both.get("success") is True and both["config"]["triggerDevice"] == {first: True, second: True}, both
-            undone = self._native_app("config", {"roomId": room_id, "config": both["previousConfig"]})
-            assert undone.get("success") is True and undone["config"]["triggerDevice"] == {first: True, second: False}, undone
-            refusal({"roomId": 1}, "Read-only config key: roomId")
-            refusal({"bogus": 1}, "Unknown config key: bogus")
-            refusal({"enabled": False, "logging": False}, "send it alone")
-            refusal({"selectedLightIds": [999999999]}, "No device has id 999999999")
+            assert on.get("success") is True and on.get("enabled") is True and on.get("appId"), on
+            app_id = on["appId"]
+            same = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
+            assert same.get("success") is True and same.get("changed") is False and same.get("appId") == app_id, same
 
-            self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "confirm": True,
-                                      "args": {"roomId": room_id, "config": {"triggerDevice": {"999999999": True}}}}, "No device has id 999999999")
+            def delay(room_app: int) -> str:
+                read = self.client.call_tool("hub_get_app_config", {"appId": room_app, "includeSettings": True})
+                return str((read.get("settings") or {}).get("offDelayMinutes"))
+
+            # Its settings are those of its own page, like any other app's.
+            wanted = "8" if delay(app_id) == "7" else "7"
+            written = self._native_app("update", {"fields": {"offDelayMinutes": int(wanted)}}, app_id)
+            assert written.get("success") is True and delay(app_id) == wanted, written
 
             off = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
-            assert off.get("success") is True and off.get("config") == {} and off["previousConfig"].get("offDelayMinutes") == wanted, off
+            assert off.get("success") is True and off.get("enabled") is False, off
             assert not self._app_still_present(app_id), f"app {app_id} outlived turning the room off"
             backup_key = (off.get("backup") or {}).get("backupKey")
             assert backup_key, f"the room's app was deleted without a backup: {off}"
-            if ephemeral_lane():
-                # An edited backup: a setting the hub no longer has, then one it does not store, saved while the app was disabled.
-                file_name = off["backup"]["fileName"]
-                original = self._rm_read_file(file_name)
 
-                def restore_edited(change: dict) -> dict:
-                    edited = json.loads(original)
-                    edited["roomConfig"].update(change)
-                    edited["configJson"]["app"]["disabled"] = True
-                    assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(edited), "confirm": True}).get("success") is True
-                    failed = self._rm_restore(backup_key, refused=True)
-                    assert "repeat hub_restore_backup" in failed["note"] and "operation:'config'" in failed["note"], failed
-                    return failed
-
-                unknown = restore_edited({"bogus": 1})
-                assert "Unknown config key: bogus" in unknown["error"] and "was turned off again in room" in unknown["error"], unknown
-                assert not unknown.get("ruleId"), unknown
-                partly = restore_edited({"offDelayMinutes": "abc"})
-                assert partly.get("partial") is True and partly.get("configNotLanded") == ["offDelayMinutes"], partly
-                assert "A repeat that succeeds disables it again" in partly["note"], partly
-                row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(partly["ruleId"]))
-                assert not row.get("disabled"), f"a disabled app would refuse the repeat the note advises: {row}"
-                # The repeat, with the setting corrected, finishes the first try: same app, disabled as it was backed up.
-                whole = json.loads(original)
-                whole["configJson"]["app"]["disabled"] = True
-                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
-                try:
-                    repeated = self._rm_restore(backup_key)
-                    assert repeated.get("success") is True and repeated.get("ruleId") == partly["ruleId"] and "disabled again" in repeated["note"], repeated
-                finally:
-                    # Turning the room off refuses a disabled app.
-                    with self._teardown_step(f"enabling app {partly['ruleId']} again"):
-                        self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": partly["ruleId"], "disabled": False}})
-                assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
-
-                # Asked for as it is, the app is no longer the unfinished restore's to disable.
-                kept = restore_edited({"offDelayMinutes": "abc"})
-                same = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
-                assert same.get("success") is True and same.get("changed") is False, same
-                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(whole), "confirm": True}).get("success") is True
-                later = self._rm_restore(backup_key)
-                row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(kept["ruleId"]))
-                if row.get("disabled"):
-                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": kept["ruleId"], "disabled": False}})
-                assert later.get("success") is True and later.get("recreated") is False and not row.get("disabled"), f"{later} / {row}"
-                assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True}).get("success") is True
-                assert self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}).get("success") is True
-
-            back = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {"scope": "source", "backupKey": backup_key, "confirm": True}})
-            assert back.get("success") is True and back["config"].get("enabled") is True, f"the room did not come back: {back}"
-            assert back["config"].get("offDelayMinutes") == wanted and back.get("ruleId") == back["config"].get("appId"), back
+            back = self._rm_restore(backup_key)
+            assert back.get("success") is True and back.get("recreated") is True, f"the room did not come back: {back}"
+            assert delay(back["ruleId"]) == wanted, f"the room came back without its setting: {back}"
 
             if ephemeral_lane():
                 # A disabled room app still holds its settings: config refuses it, and its restore comes back disabled.
@@ -6805,12 +6743,21 @@ def updated() {}
                                   "use operation:'config'")
         # An app that makes no child apps is itself what create makes; one whose Done the hub refuses is removed.
         installed = {r.get("type") for r in self._installed_app_rows()}
-        if "Preference Manager" in offered and "Preference Manager" not in installed:
-            single = self._native_app("create", {"appType": "Preference Manager"}, tolerant=True)
-            if single.get("appId"):
-                self.created_native_app_ids.append(str(single["appId"]))
-            assert single.get("success") is True and single.get("appType") == "Preference Manager", single
-            self._delete_native(single["appId"], inline=True)
+        # The hub decides whether there can be another: Preference Manager yes, Mode Manager no.
+        if "Preference Manager" in offered:
+            singles = []
+            for _ in range(2):
+                single = self._native_app("create", {"appType": "Preference Manager"}, tolerant=True)
+                if single.get("appId"):
+                    self.created_native_app_ids.append(str(single["appId"]))
+                    singles.append(single["appId"])
+                assert single.get("success") is True and single.get("appType") == "Preference Manager", single
+            assert len(set(singles)) == 2, singles
+            for one in singles:
+                self._delete_native(one, inline=True)
+        if "Mode Manager" in installed:
+            kept = self._native_app("create", {"appType": "Mode Manager"}, refused=True)
+            assert "it has already" in str(kept.get("error")), kept
         if "Comfort Engine" in offered and "Comfort Engine" not in installed:
             incomplete = self._native_app("create", {"appType": "Comfort Engine"}, tolerant=True)
             if incomplete.get("appId"):
@@ -6949,9 +6896,10 @@ def updated() {}
             recreated_id = back.get("ruleId")
             assert back.get("success") is True and back.get("recreated") is True and recreated_id, \
                 f"the deleted Basic Rule was not recreated: {back}"
-            # It was paused, which the hub shows in its name; the new rule runs, and the result says so.
-            assert back.get("partial") is True and "is not paused now" in str(back.get("note")), \
-                f"the restore did not say the paused Basic Rule came back running: {back}"
+            # It was paused, and the restore presses the page's Pause on the new rule.
+            assert not back.get("partial") and "paused state" in str(back.get("note")), \
+                f"the restore did not pause the Basic Rule again: {back}"
+            assert self._rm_health(recreated_id).get("paused") is True, back
             rb = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_get_app_config", "args": {"appId": int(recreated_id)}})
             assert not (rb.get("app") or {}).get("configPageError") and not rb.get("configPageError"), \
@@ -7853,7 +7801,7 @@ def updated() {}
         # a controller bound to the permanent button, then create a button rule with
         # its number and event, author an action via hub_set_rule, and clean up.
         # The "Button Controllers" built-in parent app is auto-installed by
-        # _discoverParentAppId (via the Add Built-In App / sysApp endpoint) when absent,
+        # _discoverParentAppId (via the Add Built-In App request) when absent,
         # so this runs on a clean hub (e.g. the CI test hub) that doesn't have it yet.
         controller_id = None
         known_controllers: set = set()
@@ -17316,7 +17264,7 @@ def updated() {}
                 # Turning a room's lighting off deletes its app, which this client may not do.
                 room_id = int(self.client.call_tool("hub_manage_rooms", {"tool": "hub_create_room", "args": {"name": label + "_room", "confirm": True}})["room"]["id"])
                 try:
-                    room_app = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})["config"]["appId"]
+                    room_app = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})["appId"]
                     try:
                         allowed = wr.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
                             "operation": "config", "args": {"roomId": room_id, "config": {"enabled": False}}, "confirm": True}})

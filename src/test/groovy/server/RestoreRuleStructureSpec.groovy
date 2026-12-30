@@ -523,6 +523,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass._rmRestoreRequiredExpression = { Integer id, Map snap -> [:] }
         script.metaClass._rmReconcileRuleStructure = { Integer id, Map snap -> [:] }
         hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100},"configPage":{"sections":[]},"settings":{}}' }
+        [100, 200].each { id -> hubGet.register("/installedapp/statusJson/${id}".toString()) { params -> '{"appSettings":[],"appState":[]}' } }
         hubGet.register('/device/fullJson/8') { params -> opts.deviceGone ? '{}' : '{"device":{"id":8}}' }
         return rec
     }
@@ -971,34 +972,115 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'the hub kept its own' | [label: "First", restrictedModes: ["2": "Evening"]] | false | [label: "First"]                            | null                        | "name (backup: 'First')"
     }
 
-    @spock.lang.Unroll
-    def "the #status status in a classic app's saved name is not a name to put back (now '#now')"() {
-        given:
+    // A classic app whose state says whether it is paused, and whose page may hold the hub's Pause button.
+    private Map pausable(Map now, Map opts = [:]) {
         nativeStubs()
         script.metaClass._rmClearSettingsNotInBackup = { Integer id, Map kept, Collection keep = [] -> [] }
-        script.metaClass._rmSubmitMainPageDone = { Integer id -> [done: true] }
-        def saves = []
-        script.metaClass._naSave = { Long id, Map context, Map supplied, String from, boolean existing, List ok, List refused, Map seen -> saves << supplied; [committed: true] }
-        hubGet.register('/installedapp/configure/json/100') { params -> groovy.json.JsonOutput.toJson(appPage([label: now])) }
+        script.metaClass._rmSubmitMainPageDone = { Integer id -> now.done = true; [done: true] }
+        script.metaClass._naSave = { Long id, Map context, Map supplied, String from, boolean existing, List ok, List refused, Map seen -> now.saves << supplied; [committed: true] }
+        Map button = [element: 'input', name: 'btnDefault', type: 'button', title: 'Pause']
+        ['', '/mainPage'].each { sub -> hubGet.register("/installedapp/configure/json/100${sub}".toString()) { params ->
+            Map page = appPage([label: now.label + (now.paused ? " <span  class='text-hubitat-danger'>Paused</span>" : '')], 'mainPage')
+            if (opts.button) page.configPage.sections = [[input: [button]]]
+            groovy.json.JsonOutput.toJson(page)
+        } }
+        hubGet.register('/installedapp/statusJson/100') { params ->
+            if (opts.unread) throw new IOException('status lost')
+            groovy.json.JsonOutput.toJson([appSettings: [], appState: [[name: 'appName', value: now.label], [name: 'paused', value: now.paused]]])
+        }
+        script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
+            assert path == '/installedapp/btn' && encoded.contains('btnDefault')
+            now.presses++
+            if (opts.fails) throw new IOException('no answer')
+            if (!opts.ignored) now.paused = !now.paused
+            [status: 200, data: '{"status":"success"}']
+        }
+        now
+    }
+
+    @spock.lang.Unroll
+    def "a classic app comes back paused or running as it was backed up (#scenario)"() {
+        given:
+        Map now = pausable([label: name, paused: live, saves: [], presses: 0], opts)
         def snapshot = communitySnapshot()
-        snapshot.configJson.app.label = "First <span  class='text-hubitat-danger'>${status}</span>"
+        snapshot.configJson.app.label = name + (was ? " <span  class='text-hubitat-danger'>Paused</span>" : '')
+        snapshot.statusJson = (snapshot.statusJson ?: [:]) + [appState: [[name: 'appName', value: name], [name: 'paused', value: was]]]
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
+
+        then: "the status in the saved name is never put back as part of it"
+        out.success == true && !out.error
+        now.done && now.saves.every { !it }
+        now.presses == presses
+        (out.partial == true) == (left != null)
+        out.note.contains(left ?: (presses ? "Put back from the backup: ${was ? 'paused' : 'running'} state." : 'Settings restored in place.'))
+
+        where:
+        scenario                | name    | was   | live  | opts                          || presses | left
+        'paused again'          | 'First' | true  | false | [button: true]                || 1       | null
+        'resumed'               | 'First' | false | true  | [button: true]                || 1       | null
+        'already paused'        | 'First' | true  | true  | [button: true]                || 0       | null
+        'not named yet'         | ''      | true  | false | [button: true]                || 1       | null
+        'no Pause button'       | 'First' | true  | false | [:]                           || 0       | 'is not paused now: pause it if it should not run'
+        'the press did nothing' | 'First' | true  | false | [button: true, ignored: true] || 1       | 'is not paused now: pause it if it should not run'
+        'the press failed'      | 'First' | false | true  | [button: true, fails: true]   || 1       | 'is paused now: resume it if it should run'
+    }
+
+    def "an app whose state cannot be read still gets its Done, and is not called paused"() {
+        given:
+        Map now = pausable([label: 'First', paused: false, saves: [], presses: 0], [button: true, unread: true])
+        def snapshot = communitySnapshot()
+        snapshot.configJson.app.label = 'First'
+        snapshot.statusJson = (snapshot.statusJson ?: [:]) + [appState: [[name: 'paused', value: true]]]
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
 
         then:
-        out.success == true
-        !out.error
-        saves.every { !it }
-        (out.partial == true) == unpaused
-        out.note.contains("is not paused now") == unpaused
+        now.done && now.presses == 0
+        out.partial && out.note.contains('is not paused now')
+    }
+
+    private Map roomSnapshot(Map extra = [:]) {
+        communitySnapshot([appTypeName: 'Room Occupancy Lighting'] + extra).with { snap ->
+            snap.configJson.app.appType = [namespace: 'hubitat', name: 'Room Occupancy Lighting']
+            snap.configJson.settings = [offDelayMinutes: '7']
+            snap.statusJson = [appSettings: [[name: 'offDelayMinutes', type: 'number', value: '7']], appState: extra.roomless ? [] : [[name: 'roomId', value: 3]]]
+            snap
+        }
+    }
+
+    @spock.lang.Unroll
+    def "a deleted room app comes back by turning its room on, then its settings are replayed (#scenario)"() {
+        given:
+        def rec = nativeStubs()
+        appGone()
+        List order = []
+        script.metaClass._naRoomSwitch = { Object room, Map config -> order << [room, config]; turned }
+        script.metaClass._rmUpdateAppSettings = { Integer id, Map st, Map schema -> order << [id, st]; [:] }
+        script.metaClass._rmClearSettingsNotInBackup = { Integer id, Map kept, Collection keep = [] -> order << [id, 'cleared']; [] }
+        script.metaClass._naSave = { Long id, Map context, Map supplied, String from, boolean existing, List ok, List refused, Map seen -> [committed: true] }
+        hubGet.register('/installedapp/configure/json/200') { params -> order << 'page'; if (unread) throw new IOException('page lost'); '{"app":{"id":200},"configPage":{"sections":[]},"settings":{}}' }
+
+        when:
+        Map out
+        try { out = script._rmRestoreFromBackup([fileName: "f.json"], roomSnapshot(roomless: roomless), true) }
+        catch (IllegalArgumentException refused) { out = [error: refused.message] }
+
+        then: "the page is read first: its first render writes the defaults over anything saved before it"
+        (out.success == true) == (error == null)
+        order.take(steps.size()) == steps
+        order.any { it instanceof List && it[0] == 200 } == (error == null)
+        error == null ? out.ruleId == 200 && out.recreated : out.error.contains(error)
 
         where:
-        status       | now                                                      || unpaused
-        'Paused'     | "First"                                                  || true
-        'Paused'     | "First <span  class='text-hubitat-danger'>Paused</span>" || false
-        'Restricted' | "First"                                                  || false
-        '(Not Set)'  | "First"                                                  || false
+        scenario               | turned                                     | roomless | unread || steps                                                              | error
+        'room was off'         | [success: true, appId: 200]                | false    | false  || [[3, [enabled: true]], 'page', [200, [offDelayMinutes: '7']], [200, 'cleared']] | null
+        'room is on already'   | [success: true, changed: false, appId: 50] | false    | false  || [[3, [enabled: true]]]                                             | 'is on in room 3 already, as app 50. Nothing was restored.'
+        'the hub refused'      | [success: false, error: 'still off']       | false    | false  || [[3, [enabled: true]]]                                             | 'still off'
+        'its page is lost'     | [success: true, appId: 200]                | false    | true   || [[3, [enabled: true]], 'page']                                     | 'its settings were not restored: page lost'
+        'the room is not known' | null                                      | true     | false  || []                                                                 | 'does not name its room, so it cannot recreate it. Nothing was created.'
     }
 
     private Map buttonRuleSnapshot(Map extra = [:]) {
@@ -1175,13 +1257,13 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def removed = [], added = false
         if (!there) hubGet.register('/hub2/appsList') { params -> groovy.json.JsonOutput.toJson(added ? [apps: [[data: [id: 88, type: 'Rule Machine'], children: []]]] :
             [apps: [], systemAppTypes: [[id: 731, name: 'Rule Machine', namespace: 'hubitat']]]) }
-        hubGet.register('/installedapp/sysAppByIdJson/731') { params -> added = true; '{"success":true,"appId":88}' }
         ['', '/mainPage'].each { page -> hubGet.register("/installedapp/configure/json/88${page}".toString()) { params ->
             groovy.json.JsonOutput.toJson([app: [id: 88, installed: installs, version: 1], configPage: [name: 'mainPage', sections: []], settings: [:]]) } }
         hubGet.register('/installedapp/statusJson/88') { params -> '{"appSettings":[],"appState":[]}' }
         script.metaClass.getAppByAppId = { Long id -> null }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
             if (path.contains('forcedelete')) { removed << (path =~ /(\d+)\/quiet/)[0][1]; return stuck ? [status: 500] : [status: 302, location: '/installedapp/list'] }
+            if (path == '/installedapp/create/731') { added = true; return [status: 302, location: '/installedapp/configure/88'] }
             fails ? [status: 500, data: 'no child'] : [status: 302, location: "/installedapp/configure/200"]
         }
         hubGet.register('/installedapp/configure/json/200') { params -> if (breaks == 'page') throw new IOException('page lost'); '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }

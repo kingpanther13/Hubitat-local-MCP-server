@@ -366,9 +366,9 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         linked.page.hrefs == [[page: 'onMeansPage', title: 'Select Means to Activate Lights', description: 'Motion active'],
-                              [page: 'offMeansPage', title: 'Select Means to Turn Off Lights'],
+                              [page: 'offMeansPage', title: 'Select Means to Turn Off Lights', description: 'Click to set'],
                               [url: 'https://docs.example/lights', title: 'Documentation'],
-                              [url: 'https://docs.example/help', title: 'Help']]
+                              [url: 'https://docs.example/help', title: 'Help', description: 'Click to show']]
         linked.page.sections[0].paragraphs == ['Set up Automation for the Lights in a Room']
         !unlinked.page.containsKey('hrefs')
     }
@@ -4861,47 +4861,6 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.success == true
         !result.containsKey('config')
         result.configNote.contains('Climate scheduler not found')
-    }
-
-    @spock.lang.Unroll
-    def "a Room Occupancy Lighting read takes the room from the app's state: #label"() {
-        given:
-        settingsMap.enableRead = true
-        hubGet.register('/installedapp/configure/json/25') { params -> builtInAppJson(25, 'Room Occupancy Lighting') }
-        hubGet.register('/installedapp/statusJson/25') { params -> JsonOutput.toJson([installedApp: [id: 25], appSettings: [], appState: state]) }
-        hubGet.register('/app/roomOccupancyLighting/1/config') { params ->
-            JsonOutput.toJson([success: true, message: '', config: [enabled: true, appId: owner, roomId: 1, offDelayMinutes: 5]])
-        }
-
-        when:
-        def result = script.toolGetAppConfig([appId: '25'])
-
-        then:
-        result.success == true
-        result.config?.offDelayMinutes == delay
-        note == null ? result.configNote == null : result.configNote.contains(note)
-
-        where:
-        label                      | state                         | owner || delay | note
-        'named'                    | [[name: 'roomId', value: 1]]  | 25    || 5     | null
-        'not in the state'         | []                            | 25    || null  | "the app's state does not name its room"
-        'a room of another app'    | [[name: 'roomId', value: 1]]  | 26    || null  | 'room 1 is held by app 26'
-    }
-
-    def "a room app whose status cannot be read says why, after one try"() {
-        given:
-        settingsMap.enableRead = true
-        int tries = 0
-        hubGet.register('/installedapp/configure/json/25') { params -> builtInAppJson(25, 'Room Occupancy Lighting') }
-        hubGet.register('/installedapp/statusJson/25') { params -> tries++; throw new RuntimeException('status timed out') }
-
-        when:
-        def result = script.toolGetAppConfig([appId: '25', includeStatus: true])
-
-        then:
-        tries == 1
-        !result.containsKey('config')
-        result.configNote.contains('status timed out')
     }
 
     @spock.lang.Unroll

@@ -95,13 +95,11 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
             posted.path = path; posted.body = jsonBody; return [status: 200]
         }
         hubGet.register('/installedapp/json/5') { params -> JsonOutput.toJson([id: 5, name: "Notifier", disabled: true]) }
-        atomicStateMap.unfinishedRoomRestores = ['1': [file: 'a.json', appId: 5], '2': [file: 'b.json', appId: 6]]
 
         when:
         def result = script.executeTool("hub_set_app_disabled", [appId: 5, disabled: true])
 
-        then: 'a room restore that was to disable this app is finished; another one is not'
-        atomicStateMap.unfinishedRoomRestores == ['2': [file: 'b.json', appId: 6]]
+        then:
         posted.path == "/installedapp/disable"
         posted.body.contains('"id":5')
         posted.body.contains('"disable":true')

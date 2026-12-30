@@ -6146,7 +6146,7 @@ def getGatewayConfig() {
                     hub_list_rules: "List the Rule Machine 5.x rules and Visual Rules with IDs, labels, kind and status. Button Rules are listed by hub_list_apps",
                     hub_call_rule: "Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (a Visual Rule: actions, pause and resume). Args: ruleId (id or array of ids), action (actions/stop/start/pause/resume, required)",
                     hub_set_rule_private_boolean: "Set the private boolean of one or more Rule Machine rules or Button Rules. Args: ruleId (id or array of ids), value (bool)",
-                    hub_set_native_app: "Create, update or drive the native forms of classic apps (Room Lighting, Button Controller and Button Rule, Basic Rule, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, user and community apps), group a parent's child apps, change a user app's type, or write Climate Scheduler and Room Occupancy Lighting config. Args: operation?, appId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas. Rule Machine rules use hub_set_rule.",
+                    hub_set_native_app: "Create, update or drive the native forms of classic apps (Room Lighting, Button Controller and Button Rule, Basic Rule, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, user and community apps), group a parent's child apps, change a user app's type, write a Climate Scheduler's config, or turn a room's Room Occupancy Lighting on or off. Args: operation?, appId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas. Rule Machine rules use hub_set_rule.",
                     hub_delete_native_app: "Delete any classic native app and Visual Rules (refuses one with child apps or devices unless force=true). Auto-backs-up first. Args: appId, force (opt), stateOnly (opt: clear only the app's stored state and keep the app), confirm",
                     hub_set_app_disabled: "Enable or disable any installed app without deleting it (reversible red-X). Args: appId, disabled (bool). Read-back verified. For RM rules prefer hub_call_rule pause/resume.",
                     hub_clone_native_app: "Clone an existing rule/app with the hub's own export and import (deep: child apps and pause state copy too, so a clone of an ACTIVE or stopped rule lands running). Cheaper than rebuilding from scratch via the wizard. Args: appId, newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
@@ -10204,15 +10204,15 @@ private Map _parentAppCatalog() {
         else if (node instanceof Map) node.children?.each { walk(it) }
     }
     parsed.apps.each { walk(it) }
-    [installed: installed.findAll { it.hidden != true && it.user != true },
+    [ids: installed*.id*.toString(), installed: installed.findAll { it.hidden != true && it.user != true },
      types: (parsed.systemAppTypes ?: []).findAll { it instanceof Map && it.name }]
 }
 
 /**
  * The installed parent app of the named built-in type, as [id, added], installed first when the hub
  * has none (added: true), as the Apps page does. refused: why the hub did not install the app it added, which the
- * caller finishes or removes. preferredId picks among several of the type; without it several are
- * refused, and one that is not installed takes the first. exact: an app other than preferredId is refused, before anything is installed.
+ * caller finishes or removes. preferredId picks among several of the type; without it, or when it is not installed, the first
+ * is taken, and installed lists them. exact: an app other than preferredId is refused, before anything is installed.
  */
 private Map _discoverParentAppId(String typeName, Long preferredId = null, boolean exact = false) {
     Map catalog = _parentAppCatalog()
@@ -10220,20 +10220,20 @@ private Map _discoverParentAppId(String typeName, Long preferredId = null, boole
     if (exact && !(preferredId?.toString() in installed)) throw new IllegalArgumentException("parentId ${preferredId} is not an installed '${typeName}' app; ${installed ? installed.join(', ') + ' is' : 'none is installed, so omit it'}. Nothing was created.".toString())
     if (installed) {
         if (preferredId?.toString() in installed) return [id: preferredId.intValue(), added: false]
-        if (installed.size() > 1 && preferredId == null) throw new IllegalArgumentException("The hub has ${installed.size()} '${typeName}' apps (${installed.join(', ')}); pass parentId to choose one. Nothing was created.".toString())
-        return [id: installed[0].toInteger(), added: false]
+        return [id: installed[0].toInteger(), added: false, installed: installed]
     }
+    _addBuiltInApp(typeName, catalog)
+}
+
+// Adds the built-in app as the Apps page does. The hub decides: it can answer with an app it has already (added: false).
+private Map _addBuiltInApp(String typeName, Map catalog) {
     List matches = catalog.types.findAll { it.name == typeName }
     if (!matches) throw new IllegalArgumentException("The hub has no built-in app named '${typeName}'. Use a name from its app list: ${_addableParentTypes(catalog).join(', ')}".toString())
     if (matches.size() != 1 || !(matches[0].id?.toString() ==~ /[1-9][0-9]*/) || matches[0].allowNewInstances == false) {
-        throw new IllegalArgumentException("The hub does not let '${typeName}' be added, and it is not installed. Nothing was created.".toString())
+        throw new IllegalArgumentException("The hub does not let '${typeName}' be added. Nothing was created.".toString())
     }
-    def body = hubInternalGet("/installedapp/sysAppByIdJson/${matches[0].id}")
-    def added = body ? new groovy.json.JsonSlurper().parseText(body) : null
-    if (!(added instanceof Map) || added.success != true || !(added.appId?.toString() ==~ /[1-9][0-9]*/)) {
-        throw new IllegalArgumentException("Cannot add '${typeName}': the hub's installation did not return a successful app id.".toString())
-    }
-    Integer newId = added.appId.toString().toInteger()
+    Integer newId = _createdAppId(hubInternalGetRaw("/installedapp/create/${matches[0].id}"), "Adding '${typeName}'")
+    if (newId.toString() in catalog.ids) return [id: newId, added: false]
     Map commit = null
     try { commit = _commitUserAppInstall(newId, null) }
     catch (Exception e) { mcpLog("warn", "rm-native", "${typeName} app ${newId}: its install commit is unverified (${e.message})") }
@@ -10254,23 +10254,25 @@ private List _addableParentTypes(Map catalog) {
  */
 private Integer _rmCreateChildApp(Integer parentAppId, String namespace = "hubitat", String appName = "Rule-5.1") {
     def path = "/installedapp/createchild/${namespace}/${appName}/parent/${parentAppId}"
-    def resp = hubInternalGetRaw(path)
-    if (resp == null) {
-        throw new IllegalArgumentException("createchild returned null response for ${path}")
-    }
+    Integer newId = _createdAppId(hubInternalGetRaw(path), path)
+    mcpLog("info", "rm-native", "Created ${namespace}:${appName} under parent ${parentAppId} → new app id ${newId}")
+    return newId
+}
+
+// The app a create URL redirected to.
+private Integer _createdAppId(resp, Object what) {
+    if (resp == null) throw new IllegalArgumentException("${what} returned null response")
     def loc = resp.location
     if (!loc) {
         throw new IllegalArgumentException(
-            "createchild response had no Location header (status=${resp.status}). Body: ${resp.data?.take(200)}")
+            "${what} response had no Location header (status=${resp.status}). Body: ${resp.data?.take(200)}")
     }
     // Expected shape: /installedapp/configure/<newId>  (may be absolute URL)
     def m = loc =~ /\/installedapp\/configure\/(\d+)/
     if (!m.find()) {
         throw new IllegalArgumentException("Could not extract new app id from Location: ${loc}")
     }
-    def newId = m.group(1).toInteger()
-    mcpLog("info", "rm-native", "Created ${namespace}:${appName} under parent ${parentAppId} → new app id ${newId}")
-    return newId
+    return m.group(1).toInteger()
 }
 
 /**
@@ -11138,14 +11140,12 @@ private List _rmDisabledRowIds(Map compiled, String key, List checkErrors) {
 }
 
 // RM's fixAppLabel derives the label from origLabel plus HTML status spans ((Stopped), (Paused), *BROKEN*, ...),
-// sometimes well after the state changes. A name kept in a setting (origLabel, or name in a Group or Scene) is read from there.
-// Without one only the listed trailing status spans go, so a span the user typed stays.
-private String _rmLabelName(label, settings = null) {
-    if (settings instanceof Map) {
-        String own = ['origLabel', 'name'].collect { settings.get(it)?.toString() }.find { it && _rmLabelCarriesName(label, it) }
-        if (own) return own
-    }
-    (label?.toString() ?: '').replaceAll(/(?:\s*<span\b[^>]*>\s*(?:\*BROKEN\*|Paused|Restricted|\((?:Not Installed|Not Set|Stopped|Paused|Required Expression false|Repeating)\))\s*<\/span>)+\s*$/, '')
+// sometimes well after the state changes. The name alone is in a setting (origLabel, or name in a Group or Scene) or, for a
+// Basic Rule or Simple Automation Rule, in appName of its state (status: the App Status read). An app with none shows no status.
+private String _rmLabelName(label, settings = null, status = null) {
+    List kept = (settings instanceof Map ? [settings.get('origLabel'), settings.get('name')] : []) + [_rmStateValue(status, 'appName')]
+    def own = kept.find { it != null && _rmLabelCarriesName(label, it.toString()) }
+    (own != null ? own : label ?: '').toString()
 }
 
 /**
@@ -11211,7 +11211,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     }
     // Every status span then goes (*BROKEN*, (Not Installed), (Required Expression false), (Repeating), and any
     // (Paused) or (Stopped) the loop above left), so the label is the rule's name.
-    result.label = label == null ? null : _rmLabelName(label, stored).replaceAll(/<[^>]+>/, "").trim()
+    result.label = label == null ? null : _rmLabelName(label, stored, status).replaceAll(/<[^>]+>/, "").trim()
     Map compiled = null
     if (ruleType) result.ruleFormat = "rm"
     // Other apps with a type have no compiled state to read. Held in a local: a comparison chain in the if
@@ -12849,7 +12849,7 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
   - `buttons` (`{title: [controlIds]}`, the plain buttons) and `controls` (links, navigation, and buttons with a confirmation or another flag) are what hub_set_rule(operation='form') (Rule Machine) or hub_set_native_app(operation='form') returns; activate one there by passing its controlId as a step's activate value after opening the same page.
   - On a Rule Machine rule a paragraph holding a disabled action or trigger reads `{text, disabled: [...]}`, listing the text of each disabled row it holds; a `page.hrefs` entry whose summary holds one (the main page's action link) carries the same `disabled` list. On selectActions (Button Rule: selectActionsX) a disabled action's `disable<N>||` button is listed under 'Enable Action', and `<N>.0.<bool>||doAct` under that action's text; N is the action index, not the row position. The button toggles: never replay a click whose response was lost. hub_set_app_disabled disables the whole app.
   - `childAppGroups` (`[{id, name, appIds}]`) lists the groups the Apps page shows a parent's child apps in, for an app with child apps; a child in none of them is ungrouped. hub_set_native_app(operation='group') takes the same list.
-  - `config` holds the settings of a Climate Scheduler (with `configStatus`, its live status) or of a Room Occupancy Lighting app, whose own pages do not show them; hub_set_native_app(operation='config') writes them. `childAppGroupsNote` or `configNote` says why one could not be read, and `responseLimitNote` what was left out of a response that was too long.
+  - `config` holds the settings of a Climate Scheduler (with `configStatus`, its live status), whose own page does not show them; hub_set_native_app(operation='config') writes them. `childAppGroupsNote` or `configNote` says why one could not be read, and `responseLimitNote` what was left out of a response that was too long.
   - `pageNote` appears when the hub rendered another page than `pageName`: the app reaches that page only through its link, so open it in a form workflow.
   - Each input carries the fields hub_set_native_app(operation='form') returns; a device picker adds `selected`, its devices with labels. `unsupported` (`{label, reason}`) lists page parts a form cannot drive, such as a button that only runs the page's own script; `includeHtml=true` returns each paragraph's HTML, where that script shows which input it fills. When the page cannot be modelled, `formError` says why: inputs carry no values and there are no controls.
   - `appType.namespace` and `appType.name` name the type; `appType.system` and `appType.menu` are the fields hub_list_apps(scope='types') gives for every type at once.
@@ -12899,7 +12899,7 @@ Rule runtime control surface (hub_list_rules = Read master; hub_call_rule and th
 - Every id is checked before anything is dispatched: an id with no app, or an app that is not a rule (the Rule Machine parent app, a Basic Rule, any other app), refuses the whole call, a batch included; a lookup that fails refuses it too, with success:false. The refusal names the tools that list each kind of rule id.
 
 Native CRUD (also requires the Write master):
-- **hub_set_native_app** — create, update or drive the forms of every classic app other than Rule Machine rules, group a parent's child apps (`group`), move a user app to another user app type (`set_type`), or write the settings of Climate Scheduler and Room Occupancy Lighting (`config`) (see set_native_app_reference). Rule Machine rules use hub_set_rule.
+- **hub_set_native_app** — create, update or drive the forms of every classic app other than Rule Machine rules, group a parent's child apps (`group`), move a user app to another user app type (`set_type`), write the settings of a Climate Scheduler, or turn a room's Room Occupancy Lighting on or off (`config`) (see set_native_app_reference). Rule Machine rules use hub_set_rule.
 - **hub_set_app_disabled** — the red-X enable or disable of any app; reversible, and read back after the write. `disabled` must be true or false. An id with no app is refused, and so is disabling the MCP Rule Server app itself, which would cut off every client.
 - **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates a rule or another app type this server can create from backup.backupKey. Any other app must be added again first, a built-in one with hub_set_native_app create and a user app with hub_create_app; the backup then gives back its settings only. `stateOnly` clears only the app's stored state; read the limits under hub_delete_native_app in builtin_app_tools_crud first.
 - **hub_clone_native_app** — the hub copies the app with its child apps and pause state, so a clone of an active app is active. A copy of a stopped rule starts running: stop it with hub_call_rule(action='stop'). `stageDisabled` disables the clone and its descendants right after the hub creates them, so they can run briefly first; re-enable them with hub_set_app_disabled(disabled=false). Without it, a copied Button Controller's rules react to live button events. When staging does not finish, the result is success:false: `stageFailures` lists the apps that could not be disabled and `stageRemaining` those not reached, each only when there are any. Disable those apps and do not clone again. With no newAppId, neither list names the clone: follow the error.

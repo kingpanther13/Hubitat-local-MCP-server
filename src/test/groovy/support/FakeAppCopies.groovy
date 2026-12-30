@@ -35,6 +35,8 @@ class FakeAppCopies {
     Map devices = [:]
     /** What the import creates: id -> app row. Null means the app of the file beside the source. */
     Map<Integer, Map> creates
+    /** The top-level app the hub adds on request: its id and name. */
+    Map adds
     /** Runs before the copy is created; a throw here means it never was. */
     Closure onImport = {}
     /** Runs after the copy exists; a throw here is an answer the hub lost. */
@@ -54,6 +56,9 @@ class FakeAppCopies {
                 List parts = path.split('/') as List
                 apps[HELPER] = [name: parts[4], type: java.net.URLDecoder.decode(parts[4], 'UTF-8'), parentId: parts[6] as Integer]
                 return [status: 302, location: "/installedapp/configure/${HELPER}".toString()]
+            } else if (path.startsWith('/installedapp/create/') && adds) {
+                apps[adds.id] = [name: adds.name, type: adds.name, parentId: null]
+                return [status: 302, location: "/installedapp/configure/${adds.id}".toString()]
             }
             [status: 302, location: '/installedapp/list']
         }
