@@ -452,7 +452,8 @@ private Map _toolRestoreSourceBackup(args, Map live) {
         }
 
         boolean unconfirmed = !success && (parsed == null || (parsed instanceof Map && parsed._unparseable))
-        if (isSelfRestore) _stashSelfRestore(success, success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"), unconfirmed, source, success && parsed == null)
+        if (isSelfRestore) _stashSelfRestore(success, success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"), unconfirmed, source,
+            success && parsed == null ? [assumed: true] + (currentVersion != null ? [status: "saving", startedVersion: currentVersion, appId: entry.id.toString()] : [:]) : [:])
 
         if (success) {
             // undoAvailable: this restore, or the unanswered one it retries, changed the source, so every kept copy is out of
@@ -481,7 +482,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             }
             if (isSelfRestore && parsed == null) {
                 restoreResult.assumed = true
-                restoreResult.note = "This restored the MCP server's own code, so the hub's response was dropped by the recompile -- success is inferred, not hub-confirmed. Read the source back with hub_get_source to verify it; lastSelfDeploy holds the same inference."
+                restoreResult.note = "This restored the MCP server's own code, so the hub's response was dropped by the recompile -- success is inferred, not hub-confirmed. Read hub_get_info.lastSelfDeploy until confirmedVersion appears, or read the source back with hub_get_source."
             }
             return restoreResult
         } else {
@@ -493,19 +494,18 @@ private Map _toolRestoreSourceBackup(args, Map live) {
         Integer status = _httpStatusOf(e)
         boolean unconfirmed = status == null || status >= 500
         String hubError = _hubErrorMessage(e)
-        if (isSelfRestore) _stashSelfRestore(false, "Restore failed: ${hubError}", unconfirmed, source, false)
+        if (isSelfRestore) _stashSelfRestore(false, "Restore failed: ${hubError}", unconfirmed, source, [:])
         return _restoreSaveFailed(entry, args.backupKey, hubError, unconfirmed, undoAvailable ? preRestoreBackupKey : null, heldUndo)
     }
 }
 
 // unconfirmed: no answer, a server error or an unreadable one, so the save may have landed.
-// assumed: the hub answered with an empty body, so success is inferred.
-private void _stashSelfRestore(boolean success, error, boolean unconfirmed, source, boolean assumed) {
+// inferred: the assumed/saving fields when the hub answered with an empty body; hub_get_info settles that record later.
+private void _stashSelfRestore(boolean success, error, boolean unconfirmed, source, Map inferred) {
     try {
         def stash = [success: success, error: unconfirmed ? "The save may have landed; read the source back with hub_get_source. ${error}" : error,
-                     sourceMode: "restore", importUrl: null, sourceLength: (source != null ? source.length() : 0), at: now()]
-        if (unconfirmed) stash.outcome = "unknown"
-        if (assumed) stash.assumed = true
+                     sourceMode: "restore", importUrl: null, sourceLength: (source != null ? source.length() : 0), at: now()] + inferred
+        if (unconfirmed) stash.outcomeUnknown = true
         atomicState.lastSelfDeploy = stash
     } catch (Exception stashErr) {
         mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
@@ -629,8 +629,7 @@ private Map _restoreRuleSnapshotFile(Map args) {
 void _validateCreateBackupArgs(args) {
     // The argument and confirm checks a backup call needs, made before any hub call or write reservation.
     args = args ?: [:]
-    def notBoolean = ["cloud", "full", "mock", "scheduleOnly", "testNetworkBackup"].findAll { args.get(it) != null && !(args.get(it) instanceof Boolean) }
-    if (notBoolean) throw new IllegalArgumentException("${notBoolean.join(', ')} must be true or false.")
+    _requireBooleanOptions(args, ["cloud", "full", "mock", "scheduleOnly", "testNetworkBackup"])
     if (args.mockEpoch != null) {
         if (args.mock != true) throw new IllegalArgumentException("mockEpoch applies only with mock=true.")
         if (!(args.mockEpoch.toString() ==~ /\d{1,18}/)) throw new IllegalArgumentException("mockEpoch must be a whole number of epoch milliseconds.")
@@ -1389,11 +1388,6 @@ private Map _restoreRequestFailed(String type, String location, Exception e) {
     }
     return [success: false, type: type, location: location, outcome: "unknown", error: "The restore was not confirmed: ${_hubErrorMessage(e)}",
             note: "The hub may be rebooting into the restore. Do not resend: wait a few minutes, then check hub_get_info (uptime) before deciding."]
-}
-
-private _parseJsonOrNull(String raw) {
-    if (!raw) return null
-    try { return new groovy.json.JsonSlurper().parseText(raw) } catch (Exception e) { return null }
 }
 
 // A full backup on this hub: the UI can only download and re-upload it, so do exactly that. The

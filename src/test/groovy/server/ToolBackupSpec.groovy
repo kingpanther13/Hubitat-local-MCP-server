@@ -473,10 +473,10 @@ class ToolBackupSpec extends ToolSpecBase {
 
         where:
         label                          | args                                  | expected
-        'a non-boolean full'           | [full: 'yes']                         | 'full must be true or false.'
-        'a non-boolean mock'           | [mock: 1]                             | 'mock must be true or false.'
-        'a non-boolean scheduleOnly'   | [scheduleOnly: 'true']                | 'scheduleOnly must be true or false.'
-        'two non-booleans'             | [full: 'x', testNetworkBackup: 'x']   | 'full, testNetworkBackup must be true or false.'
+        'a non-boolean full'           | [full: 'yes']                         | "full must be true or false (got 'yes')"
+        'a non-boolean mock'           | [mock: 1]                             | "mock must be true or false (got '1')"
+        'a non-boolean scheduleOnly'   | [scheduleOnly: 'true']                | "scheduleOnly must be true or false (got 'true')"
+        'a non-boolean testNetworkBackup' | [testNetworkBackup: 'x']           | "testNetworkBackup must be true or false (got 'x')"
         'mockEpoch without mock'       | [mockEpoch: 1234000000000L]           | 'mockEpoch applies only with mock=true.'
         'a fractional mockEpoch'       | [mock: true, mockEpoch: 1.5]         | 'mockEpoch must be a whole number of epoch milliseconds.'
         'a mockEpoch that is no number' | [mock: true, mockEpoch: 'yesterday'] | 'mockEpoch must be a whole number of epoch milliseconds.'

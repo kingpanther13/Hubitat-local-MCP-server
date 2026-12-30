@@ -4312,13 +4312,39 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then: 'success is inferred, flagged as assumed (not hub-confirmed) with a verification pointer'
         result.success == true
         result.assumed == true
-        result.note.contains('Read the source back with hub_get_source')
+        result.note.contains('until confirmedVersion appears, or read the source back with hub_get_source')
 
         and: 'the lastSelfDeploy stash records the restore outcome for a follow-up read'
         atomicStateMap.lastSelfDeploy?.success == true
         atomicStateMap.lastSelfDeploy.assumed == true
+
+        and: 'the record can be settled against the App Code row, like an update'
+        atomicStateMap.lastSelfDeploy.status == 'saving'
+        atomicStateMap.lastSelfDeploy.startedVersion == 9
+        atomicStateMap.lastSelfDeploy.appId == '1'
         atomicStateMap.lastSelfDeploy.sourceMode == 'restore'
         atomicStateMap.lastSelfDeploy.error == null
+    }
+
+    def "hub_restore_backup self-restore is not recorded as still saving when no starting version could be read"() {
+        given: 'without one the record could never be settled'
+        enableWrite()
+        backupIndex = [
+            'app_1': [type: 'app', id: '1', fileName: 'mcp-backup-app-1.groovy',
+                      version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]
+        ]
+        script.metaClass._resolveSelfAppClassId = { -> null }
+        stubSourceFiles([(backupIndex.values().first().fileName.toString()): 'self backup source'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "source": "current self source"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> null }
+
+        when:
+        script.toolRestoreItemBackup([backupKey: 'app_1', confirm: true])
+
+        then:
+        atomicStateMap.lastSelfDeploy.assumed == true
+        !atomicStateMap.lastSelfDeploy.containsKey('status')
+        !atomicStateMap.lastSelfDeploy.containsKey('startedVersion')
     }
 
     def "hub_restore_backup fails closed when the hub echoes success for a DIFFERENT id (duplicate-save signature)"() {
@@ -4373,7 +4399,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then: 'empty-body leniency fires via the class-id match'
         result.success == true
         result.assumed == true
-        result.note.contains('Read the source back with hub_get_source')
+        result.note.contains('until confirmedVersion appears, or read the source back with hub_get_source')
 
         and: 'the stash records the restore outcome'
         atomicStateMap.lastSelfDeploy?.success == true
@@ -4412,7 +4438,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
 
         and: 'the failure is stashed for a follow-up read, marked as a restore of unknown outcome'
         atomicStateMap.lastSelfDeploy?.success == false
-        atomicStateMap.lastSelfDeploy.outcome == 'unknown'
+        atomicStateMap.lastSelfDeploy.outcomeUnknown == true
         atomicStateMap.lastSelfDeploy.sourceMode == 'restore'
         atomicStateMap.lastSelfDeploy.error.contains('connection reset mid-restore')
         atomicStateMap.lastSelfDeploy.error.contains('hub_get_source')
@@ -4436,7 +4462,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.success == false
         result.outcome == outcome
         atomicStateMap.lastSelfDeploy.success == false
-        atomicStateMap.lastSelfDeploy.outcome == outcome
+        (atomicStateMap.lastSelfDeploy.outcomeUnknown == true) == (outcome == 'unknown')
         atomicStateMap.lastSelfDeploy.error.contains(error)
         atomicStateMap.lastSelfDeploy.error.contains('hub_get_source') == (outcome == 'unknown')
 
@@ -4476,7 +4502,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         atomicStateMap.lastSelfDeploy?.success == false
         atomicStateMap.lastSelfDeploy.error == 'unable to resolve class Foo'
         atomicStateMap.lastSelfDeploy.sourceMode == 'restore'
-        !atomicStateMap.lastSelfDeploy.containsKey('outcome')
+        !atomicStateMap.lastSelfDeploy.containsKey('outcomeUnknown')
     }
 
     def "hub_restore_backup failure with neither message nor errorMessage still returns a concrete error"() {

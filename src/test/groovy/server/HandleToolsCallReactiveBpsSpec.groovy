@@ -275,6 +275,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         script._guideSectionForTool('hub_call_device_swap') == 'hub_admin_write_devices'
         script._guideSectionForTool('hub_call_device_command') == 'hub_admin_write_devices'
         script._guideSectionForTool('hub_set_zwave') == 'hub_admin_write_radios'
+        script._guideSectionForTool('hub_set_system_settings') == 'hub_admin_settings'
 
         and: "a read with its own section gets the hint too; the gate skips reads, so this adds no key"
         script._guideSectionForTool('hub_get_logs') == 'performance_diagnostics'
@@ -290,7 +291,8 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
          'hub_set_rule_private_boolean', 'hub_call_zigbee', 'hub_call_matter',
          'hub_call_device_replace', 'hub_update_firmware', 'hub_call_destructive_ops',
          'hub_delete_room', 'hub_delete_item', 'hub_reboot', 'hub_shutdown',
-         'hub_create_dashboard', 'hub_create_backup', 'hub_write_file', 'hub_get_logs'
+         'hub_create_dashboard', 'hub_create_backup', 'hub_write_file', 'hub_get_logs',
+         'hub_set_system_settings'
         ].every { script._guideSectionForTool(it) in served }
 
         and: "a tool with no dedicated section maps to null (no generic fallback)"
