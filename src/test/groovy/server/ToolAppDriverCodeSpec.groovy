@@ -4128,8 +4128,34 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         and: 'the lastSelfDeploy stash records the restore outcome for a follow-up read'
         atomicStateMap.lastSelfDeploy?.success == true
         atomicStateMap.lastSelfDeploy.assumed == true
+
+        and: 'the record can be settled against the App Code row, like an update'
+        atomicStateMap.lastSelfDeploy.status == 'saving'
+        atomicStateMap.lastSelfDeploy.startedVersion == 9
+        atomicStateMap.lastSelfDeploy.appId == '1'
         atomicStateMap.lastSelfDeploy.sourceMode == 'restore'
         atomicStateMap.lastSelfDeploy.error == null
+    }
+
+    def "hub_restore_backup self-restore is not recorded as still saving when no starting version could be read"() {
+        given: 'without one the record could never be settled'
+        enableWrite()
+        backupIndex = [
+            'app_1': [type: 'app', id: '1', fileName: 'mcp-backup-app-1.groovy',
+                      version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]
+        ]
+        script.metaClass._resolveSelfAppClassId = { -> null }
+        stubSourceFiles([(backupIndex.values().first().fileName.toString()): 'self backup source'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "source": "current self source"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> null }
+
+        when:
+        script.toolRestoreItemBackup([backupKey: 'app_1', confirm: true])
+
+        then:
+        atomicStateMap.lastSelfDeploy.assumed == true
+        !atomicStateMap.lastSelfDeploy.containsKey('status')
+        !atomicStateMap.lastSelfDeploy.containsKey('startedVersion')
     }
 
     def "hub_restore_backup fails closed when the hub echoes success for a DIFFERENT id (duplicate-save signature)"() {
