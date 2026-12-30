@@ -12607,11 +12607,11 @@ def toolGetDeviceEvents(deviceId, limit, cursor = null) {
 private Map _eventsCursorArg(cursor) {
     return { wrapped ->
         if (cursor == null) return null
-        def m = cursor instanceof CharSequence ? cursor.toString() =~ /^(?:(\d{1,9})@(\d{1,15})\.(\d{1,9}))?$/ : null
+        def m = cursor instanceof CharSequence ? cursor.toString() =~ /^(?:(\d{1,9})@(\d{1,15})\.(\d{1,9})(n?))?$/ : null
         if (m == null || !m.matches()) {
             throw new IllegalArgumentException("cursor must be '' for the first page or the nextCursor the previous page returned, with the other arguments unchanged (got: ${_describeValueForError(cursor)}). Start again with cursor ''.")
         }
-        return m.group(1) == null ? [offset: 0] : [offset: m.group(1) as int, anchor: m.group(2) as long, anchorRows: m.group(3) as int]
+        return m.group(1) == null ? [offset: 0] : [offset: m.group(1) as int, anchor: m.group(2) as long, anchorRows: m.group(3) as int, noHub: m.group(4) == 'n']
     }.call(null)
 }
 private Map _eventsPage(Map result, Map cur, int pageSize) {
@@ -12625,6 +12625,8 @@ private Map _eventsPage(Map result, Map cur, int pageSize) {
             anchorRows = times.count { it == anchor }
         } else {
             int late = times.count { it == anchor } - anchorRows
+            String restart = result.source != 'location' ? null : late > 0 ? "An event arrived at the first page's newest time" : (result.hubEventsError != null) != cur.noHub ? "The hub's own events read differently than on the first page" : null
+            if (restart) return [success: false, error: "${restart}, so this page cannot continue it. Start again with cursor ''.".toString(), source: 'location']
             List kept = []
             rows.eachWithIndex { row, i ->
                 Long at = times[i]
@@ -12645,7 +12647,7 @@ private Map _eventsPage(Map result, Map cur, int pageSize) {
             }
         }
         Map out = page(fits)
-        if (start + fits < total) out.nextCursor = "${start + fits}@${anchor}.${anchorRows}".toString()
+        if (start + fits < total) out.nextCursor = "${start + fits}@${anchor}.${anchorRows}${result.hubEventsError != null ? 'n' : ''}".toString()
         if (_toolResultEnvelopeBytes(out) > budget) {
             out.events = out.events.collect { Map row -> row.collectEntries { k, v -> [(k): v instanceof String ? v.take(200) : v] } }
             out.note = "This event alone is over the response size limit, so its text is cut to 200 characters."
@@ -38170,7 +38172,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 ### hub_list_device_events
 - Higher limits (50+) may slow the hub; default limit applies otherwise.
 - When `limit` leaves out matching events, the result has `truncated: true` and `matchedCount` (all that matched). Raise `limit` (max 500), read a shorter window with `since` and `until`, or page.
-- Paging works in every mode: pass `cursor: ''` for the first page and each returned `nextCursor` for the next, with the other arguments unchanged; the last page has no `nextCursor`. `limit` is the page size and `matchedCount` counts every match. A page that would not fit the response holds fewer rows, so follow `nextCursor` rather than counting rows; an event too large for a response alone has its text cut to 200 characters, and a `note` says so. Events that arrive after the first page are left out of the later pages; start again with `cursor: ''` to see them. Without `cursor` a large read, such as a week of location events, can be over the response size limit and return no rows, so page it.
+- Paging works in every mode: pass `cursor: ''` for the first page and each returned `nextCursor` for the next, with the other arguments unchanged; the last page has no `nextCursor`. `limit` is the page size and `matchedCount` counts every match; a paged read has no `truncated`, and `nextCursor` alone says more rows remain. A page that would not fit the response holds fewer rows, so follow `nextCursor` rather than counting rows; an event too large for a response alone has its text cut to 200 characters, and a `note` says so. Events that arrive after the first page are left out of the later pages; start again with `cursor: ''` to see them. A location page refuses to continue, saying to start again, when an event arrived at the first page's newest time or the hub's own events read differently than on the first page. Without `cursor` a large read, such as a week of location events, can be over the response size limit and return no rows, so page it.
 - With neither deviceId nor appId the call returns the location events and the hub's own events (the Logs page's Hub events: reboots, `lowMemory`, startup), newest first, each row tagged `kind: 'location'` or `kind: 'hub'`; `attribute: 'lowMemory'` finds low-memory restarts. A failed hub-events read keeps the location events and adds `hubEventsError`.
 
 - `attribute` filters by event name. For a device it is an attribute (e.g. `switch`); for location-level events it accepts one of `mode`, `hsmStatus`, `hsmAlert`, or `variable:<name>` for a hub variable.
