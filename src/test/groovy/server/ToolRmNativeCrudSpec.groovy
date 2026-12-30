@@ -761,6 +761,25 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         force << [false, true]
     }
 
+    def "a forced delete tells the child apps its backup holds from what it does not hold"() {
+        given:
+        enableWrite()
+        def config = new groovy.json.JsonSlurper().parseText(ruleConfigJson(201, "parent"))
+        config.childApps = [[id: 251, label: "Desk"], [id: 252, label: "Lamp"]]
+        config.childDevices = [[id: 42, name: "Scene switch"]]
+        hubGet.register('/installedapp/configure/json/201') { params -> JsonOutput.toJson(config) }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k', childAppsHeld: ['251']] }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> gone << 201; [status: 302, location: '/installedapps', data: ''] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 201, force: true, confirm: true])
+
+        then:
+        result.success == true
+        result.note.contains("held by this backup: 251 'Desk'. ")
+        result.note.contains("not in this backup: 1 child app(s): 252 'Lamp'; 1 child device(s): 42 'Scene switch'. ")
+    }
+
     @Unroll
     def "a delete whose child apps cannot be read is refused without force (force #force)"() {
         given: 'the first read of the page fails and the backup that follows works'
@@ -2225,6 +2244,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.note.contains(restores)
         // An in-place restore refuses a disabled rule, so the note names the step.
         result.note.contains('enable it with hub_set_app_disabled') == enableFirst
+        result.note.contains('preserveRuleId:false brings both back') == (restores == 'settings only')
 
         where:
         namespace | type                  | disabled || restores                            | enableFirst
@@ -2298,13 +2318,14 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.note.startsWith(force ? 'App force-deleted. ' : 'App deleted. ')
         result.note.contains(expected)
         result.note.contains('comes back under a new id') == returns
-        result.note.contains('check the triggers and actions') == flags.containsKey('nativeExportSkipped')
+        result.note.contains('check the triggers and actions') == (flags.containsKey('nativeExportSkipped') && flags.containsKey('ruleId'))
 
         where:
         [force, [flags, expected, returns]] << [[true, false], [
             [[:], "backupKey='k'", true],
             [[inPlaceOnly: true], "backupKey='k'", true],
-            [[inPlaceOnly: true, nativeExportSkipped: 'export failed'], 'no full copy (export failed)', true],
+            [[ruleId: 100, inPlaceOnly: true, nativeExportSkipped: 'export failed'], 'no full copy (export failed)', true],
+            [[appId: 100, nativeExportSkipped: 'export failed'], 'what the app keeps outside them does not come back', true],
             [[settingsOnly: true], "add it again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app)", false],
             [[rollbackScope: 'This backup cannot restore rule 100: the rule had no document.'], 'cannot restore rule 100', false]]].combinations()
     }

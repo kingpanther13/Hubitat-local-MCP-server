@@ -63,7 +63,7 @@ def _getAllToolDefinitions_partNativeRM() {
             name: "hub_delete_native_app",
             description: """Delete any native automation app (RM rule, Visual Rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.).[[FLAT_TRIM]] force=false (default) refuses an app that has child apps or child devices, because the hub deletes them with it and the backup does not hold them; force=true deletes them all.[[/FLAT_TRIM]]
 
-BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] hub_restore_backup (in hub_manage_backup) with that key recreates a rule (a Visual Rule with its saved document) or an app a built-in parent app creates. Any other app, built-in or user, must be added again by hand first; the backup then gives back its settings only.[[/FLAT_TRIM]]
+BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] hub_restore_backup (in hub_manage_backup) with that key recreates a rule (a Visual Rule with its saved document) or another app. The backup holds the hub's own export where the hub can make one, and the app comes back from it with its state and child apps. backup.nativeExportSkipped says why there is none: only the settings come back, and with backup.settingsOnly the app must be added again by hand first.[[/FLAT_TRIM]]
 
 Requires Write master + confirm=true + recent hub backup.""",
             inputSchema: [
@@ -71,7 +71,7 @@ Requires Write master + confirm=true + recent hub backup.""",
                 properties: [
                     appId: [type: "integer", description: "Installed-app ID."],
                     force: [type: "boolean", description: "true = also delete the app's child apps and child devices, and force the delete. Default false."],
-                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state, which empties a rule. Only a Rule Machine 5.1 rule, Button Rule or Visual Rule 2.0 can get it back from its backup; for any other app it is lost."],
+                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state, which empties a rule. A Rule Machine 5.1 rule, Button Rule or Visual Rule 2.0 gets it back from its backup in place; another app only as a new copy (hub_restore_backup preserveRuleId:false), when its backup holds the hub's export."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["appId", "confirm"]
@@ -1770,24 +1770,35 @@ private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean rul
     }
 }
 
-// The hub's export of a Rule Machine rule with every password-typed setting value nulled; names collects them.
-private String _rmRedactExportSecrets(String nativeExport, Set names) {
+// The hub's export of an app and its child apps with every secret setting's value nulled. names collects those of app ownId,
+// childNames those of its child apps, childIds every child app it holds. Throws when an app that is not a rule also keeps such a value outside its settings.
+private String _rmRedactExportSecrets(String nativeExport, Set names, ownId = null, List childNames = [], List childIds = []) {
     def payload = new groovy.json.JsonSlurper().parseText(nativeExport)
     boolean changed = false
-    ((payload instanceof Map && payload.appData instanceof Map) ? payload.appData.values() : []).each { data ->
-        (data instanceof Map && data.appSettings instanceof List ? data.appSettings : []).each { row ->
-            if (row instanceof Map && row.name && row.type?.toString() == 'password') {
-                names << row.name.toString()
-                if (row.value != null) { row.value = null; changed = true }
-            }
+    Map apps = payload instanceof Map && payload.appData instanceof Map ? payload.appData : [:]
+    apps.each { id, data ->
+        if (!(data instanceof Map)) return
+        if (id.toString() != ownId.toString()) childIds << id.toString()
+        def type = payload.appReplacements instanceof Map ? payload.appReplacements.get(id) : null
+        boolean rule = _rmIsRuleAppType(type?.appTypeNamespace, type?.appTypeName)
+        Map hidden = [:]
+        (data.appSettings instanceof List ? data.appSettings : []).each { row ->
+            if (!(row instanceof Map) || !row.name || !(row.type?.toString() == 'password' || (!rule && _appConfigIsSecretSetting(row.name, row.type, row.value, false)))) return
+            if (id.toString() == ownId.toString()) names << row.name.toString()
+            else if (row.value != null) childNames << "${row.name} (${stripAppConfigHtml(type?.appLabel) ?: 'app ' + id})".toString()
+            if (row.value != null) { _appConfigMaskedLeaves(row.value, _appConfigRedactedMarker(), hidden, 1); row.value = null; changed = true }
         }
+        // An import would put the marker into the app's own data, so such an app is restored by its settings instead.
+        Map rest = data.findAll { it.key != 'appSettings' }
+        if (hidden && !rule && _ruleSecretsMasked(rest, [names: [], codes: [], texts: hidden, textsOnly: true]) != rest)
+            throw new IllegalStateException("${id.toString() == ownId.toString() ? 'the app' : 'child app ' + id} keeps a password or other secret outside its settings too".toString())
     }
     changed ? groovy.json.JsonOutput.toJson(payload) : nativeExport
 }
 
 private Map _rmBuildNativeEditSnapshot(Integer ruleId, String reason, String capturedExport) {
     Set redacted = [] as Set
-    String nativeExport = _rmRedactExportSecrets(capturedExport, redacted)
+    String nativeExport = _rmRedactExportSecrets(capturedExport, redacted, ruleId)
     Map payload = new groovy.json.JsonSlurper().parseText(nativeExport) as Map
     Map identity = payload.appReplacements.find { key, value -> key.toString() == ruleId.toString() }.value as Map
     Map data = payload.appData.find { key, value -> key.toString() == ruleId.toString() }.value as Map
@@ -1927,14 +1938,20 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, pageOrName = nul
         }
     }
 
-    // A snapshot whose config carries no type name also lands on rule_machine above, so the export, which
-    // a restore imports as a rule, is gated on the hub's own Rule Machine type name.
-    boolean ruleMachineExport = detectedAppType == "rule_machine" && configAppName
-    if (ruleMachineExport) {
+    // A snapshot whose config carries no type name also lands on rule_machine above, and nothing says what an import of it makes.
+    // An import would add a second Room Occupancy Lighting app to its room.
+    if (configAppName && !roomApp && (detectedAppType == "app" || detectedAppType == "rule_machine")) {
         def nat = _rmNativeExportForBackup(ruleId)
         if (nat?.json) {
-            // An export that cannot be parsed cannot be checked for passwords, so it is not stored.
-            try { snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted) }
+            List childNames = [], childIds = []
+            // An export that cannot be checked for passwords is not stored.
+            try {
+                snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted, ruleId, childNames, childIds)
+                if (childNames) snapshot.redactedChildSettings = childNames
+                if (childIds) snapshot.exportedChildApps = childIds
+                if (nat.disabledChildren) snapshot.disabledChildApps = nat.disabledChildren
+            }
+            catch (IllegalStateException secret) { snapshot.nativeExportSkipped = secret.message }
             catch (Exception unreadable) { snapshot.nativeExportSkipped = "the hub's export could not be parsed (${unreadable.message})".toString() }
         } else if (nat?.error) snapshot.nativeExportSkipped = nat.error.toString()
         if (nat?.note) snapshot.exportNote = nat.note
@@ -2000,8 +2017,9 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
         scope = "This backup cannot restore rule ${ruleId} as it is: the hub already refuses its document (${snapshot.vrbRefusal.join('; ')}). " +
                 "Correct the document first: read vrbRuleJson in ${fileName} with hub_read_file and send the corrected document with hub_set_visual_rule."
     } else if (snapshot.vrbRefusal) scope += " The hub could not check its document${snapshot.configJson?.app?.disabled == true ? ' (it checks none on a disabled rule)' : ''}, so the restore may still be refused."
-    Map reply = (snapshot.appType == 'app' && !snapshot.parentTypeName && !(snapshot.appTypeName == 'Room Occupancy Lighting' && _rmStateValue(snapshot.statusJson, 'roomId') != null) ? [settingsOnly: true] : [:]) +
+    Map reply = (snapshot.appType == 'app' && !snapshot.parentTypeName && !snapshot.nativeExport && !(snapshot.appTypeName == 'Room Occupancy Lighting' && _rmStateValue(snapshot.statusJson, 'roomId') != null) ? [settingsOnly: true] : [:]) +
         (!snapshot.nativeExport && _rmIsEditableRuleType(snapshot.configJson?.app?.appType?.namespace, snapshot.configJson?.app?.appType?.name) ? [inPlaceOnly: true] : [:]) +
+        (snapshot.exportedChildApps ? [childAppsHeld: snapshot.exportedChildApps] : [:]) +
         (snapshot.nativeExportSkipped ? [nativeExportSkipped: snapshot.nativeExportSkipped] : [:]) +
         (exportNote ? [note: exportNote] : [:]) +
         [backupKey: backupKey,
@@ -2653,8 +2671,8 @@ def toolDeleteNativeApp(args) {
             children = _naChildren(page)
         } catch (Exception failed) { unread = failed.message ?: failed.toString() }
         if (children && !force) return [success: false, appId: appId, mode: "delete",
-            error: "App ${appId} has ${children}. The hub would delete them with it, and the backup would not hold them.".toString(),
-            note: "Nothing was deleted. Delete the child apps you may want back first, each with its own backup, or pass force=true to delete everything."]
+            error: "App ${appId} has ${children}. The hub would delete them with it.".toString(),
+            note: "Nothing was deleted. Pass force=true to delete everything. The backup never holds child devices, and holds the child apps only when the hub can export this app: to be sure of getting one back, delete it first, with a backup of its own."]
 
         def backup
         try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete"), false, args.protectedBackupKey?.toString(), page) }
@@ -2667,6 +2685,10 @@ def toolDeleteNativeApp(args) {
                 note: "Nothing was ${stateOnly ? 'cleared' : 'deleted'}: the backup snapshot could not be taken. Check that hub_get_app_config(appId=${appId}), hub_list_backups and, for a Visual Rule, hub_get_visual_rule(ruleId=${appId}) answer, then retry.".toString()]
             throw backupErr
         }
+        List heldIds = backup.childAppsHeld ?: []
+        List heldApps = page?.childApps instanceof List ? page.childApps.findAll { it.id?.toString() in heldIds } : []
+        String held = heldApps ? _naRowNames(heldApps) : null
+        String lost = page ? _naChildren([childApps: (page.childApps ?: []) - heldApps, childDevices: page.childDevices]) : null
         String noRestore = backup.rollbackScope?.toString()?.startsWith('This backup cannot restore') ? backup.rollbackScope : null
         // After the backup, whose own refusal names an app that is missing or broken.
         if (unread && !force) return [success: false, appId: appId, mode: "delete", backup: backup,
@@ -2692,14 +2714,14 @@ def toolDeleteNativeApp(args) {
                 }
                 // The hub answers HTTP 200 with plain text either way.
                 String answer = null
-                Exception lost = null
+                Exception failure = null
                 // A form page opened before the clear shows the old state.
                 _nfForgetApp(appId, true)
-                try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { lost = failed }
+                try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { failure = failed }
                 if (answer != 'state deleted') {
-                    mcpLogError("rm-native", "hub_delete_native_app: clearing the state of app ${appId} was not confirmed (answer: ${answer?.take(200)})", lost)
+                    mcpLogError("rm-native", "hub_delete_native_app: clearing the state of app ${appId} was not confirmed (answer: ${answer?.take(200)})", failure)
                     return [success: false, appId: appId, mode: "clearState", hubMessage: answer, backup: backup,
-                        error: "The hub did not confirm that it cleared the state of app ${appId}${lost ? ": ${lost.message ?: lost}" : ''}".toString(),
+                        error: "The hub did not confirm that it cleared the state of app ${appId}${failure ? ": ${failure.message ?: failure}" : ''}".toString(),
                         note: "The state may or may not be cleared. Read appState with hub_get_app_config(appId=${appId}, includeStatus=true) before you retry.".toString()]
                 }
                 String enableFirst = app?.disabled == true ? " The rule is disabled: enable it with hub_set_app_disabled(disabled=false) before the restore, then disable it again." : ""
@@ -2707,7 +2729,7 @@ def toolDeleteNativeApp(args) {
                     note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
                         "hub_restore_backup with backup.backupKey brings the state back." + enableFirst + (backup.inPlaceOnly ? "" : " If it refuses because the rule was left unfinished, delete the rule and restore again: it comes back under a new id.") :
                         _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
-                        "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
+                        "A restore of this app in place puts back its settings only, not the cleared state.${backup.settingsOnly || backup.nativeExportSkipped ? ' The backup file keeps a copy of that state to read.' : ' hub_restore_backup with preserveRuleId:false brings both back, as a new app that replaces this one.'}")]
             }
             if (force) {
                 _rmForceDeleteApp(appId)
@@ -2735,10 +2757,10 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: force ? "forcedelete" : "delete",
                 backup: backup,
-                note: ((force ? "App force-deleted. " : "App deleted. ") + (children ? "Deleted with it, and not in this backup: ${children}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add it again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings from the backup (hub_get_backup shows them)." :
+                note: ((force ? "App force-deleted. " : "App deleted. ") + (held ? "Deleted with it, and held by this backup: ${held}. " : "") + (lost ? "Deleted with it, and not in this backup: ${lost}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add it again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings from the backup (hub_get_backup shows them)." :
                     noRestore ?:
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
-                        (backup.nativeExportSkipped ? " The backup holds the rule's settings but no full copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : "")) + (noRestore ? "" : _rmRetentionSuffix(backup))).toString()
+                        (backup.nativeExportSkipped ? (backup.containsKey('ruleId') ? " The backup holds the rule's settings but no full copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : " The backup holds the app's settings but no full copy (${backup.nativeExportSkipped}), so what the app keeps outside them does not come back.") : "")) + (noRestore ? "" : _rmRetentionSuffix(backup))).toString()
             ]
         } catch (Exception e) {
             mcpLogError("rm-native", "hub_delete_native_app failed for app ${appId}", e)

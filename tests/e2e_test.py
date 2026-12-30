@@ -7004,6 +7004,7 @@ def updated() {}
                 f"luxOff should hold the page default 100, not blank: {off_settings.get('luxOff')}"
 
             self._room_lighting_oversized_page(app_id)
+            self._room_lighting_restore_keeps_level()
         finally:
             dw = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_native_rules_and_apps", {
@@ -7046,6 +7047,53 @@ def updated() {}
                 found[label] = dev_id
             ids.append(found[label])
         return ids
+
+    def _room_lighting_restore_keeps_level(self) -> None:
+        # Room Lights keeps its light levels and its pause in app state, which a settings replay cannot write: a
+        # deleted app comes back from the hub's own export in its backup. The dimmer is at another level by then,
+        # because a new Room Lights app takes the lights' current levels.
+        dimmer = self._ensure_scaffold_dimmers(1)[0]
+
+        def level(value: int) -> None:
+            self._write_once(None, "hub_call_device_command", {
+                "deviceId": dimmer, "command": "setLevel", "parameters": [str(value)]}, f"dimmer level {value}")
+
+        def app_state(app: Any) -> dict:
+            cfg = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_app_config", "args": {"appId": app, "summary": True, "includeStatus": True}})
+            return {row.get("name"): row.get("value") for row in cfg.get("appState") or []}
+
+        made = self._write_once("hub_manage_native_rules_and_apps", "hub_set_native_app", {
+            "operation": "create", "args": {"appType": "Room Lighting", "name": f"{PREFIX}RoomLightsLevel"}, "confirm": True},
+            "room lights level create")
+        app_id = made.get("appId")
+        assert app_id, made
+        self.created_native_app_ids.append(str(app_id))
+        wr = self._native_app("update", {"fields": {"roomDevsL": [dimmer]}}, app_id)
+        assert wr.get("success") is True, wr
+        level(20)
+        # Capture stores the light's level in the app; the page's own Pause button pauses it.
+        self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
+                              {"kind": "submit", "expectPage": "onDevicesPage", "activate": "capture.0||"},
+                              {"kind": "submit", "expectPage": "onDevicesPage", "activate": "_action_previous|Done|"},
+                              {"kind": "submit", "expectPage": "mainPage", "activate": "pause||"},
+                              {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
+        level(70)
+        before = app_state(app_id)
+        assert before["capDevs0"][dimmer]["dimVal"] == 20 and before.get("paused") is True, before
+        deleted = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "confirm": True})
+        assert deleted.get("success") is True, deleted
+        self._untrack_native_app(app_id)
+        restored = self.client.call_tool_result("hub_restore_backup", {
+            "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+        if restored.get("ruleId"):
+            self.created_native_app_ids.append(str(restored["ruleId"]))
+        assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
+        after = app_state(restored["ruleId"])
+        assert after["capDevs0"] == before["capDevs0"] and after.get("paused") is True, (before, after)
+        gone = self.client.call_tool("hub_delete_native_app", {"appId": restored["ruleId"], "force": True, "confirm": True})
+        assert gone.get("success") is True, gone
+        self._untrack_native_app(restored["ruleId"])
 
     def _room_lighting_oversized_page(self, app_id: Any) -> None:
         # With enough devices and modes, onDevicesPage is past the form engine's per-page bounds (256 controls /
@@ -8107,19 +8155,23 @@ def updated() {}
             assert copied.get("success") is True and copy_id, copied
             copied_rules = rules_of(copy_id)
             assert copied_rules and {str(copy_id), *copied_rules} <= set(map(str, copied.get("stagedDisabled", []))), copied
-            # A controller's restore replays settings only, so clearing its state must not promise the state back.
+            # A controller's restore in place replays settings only, so clearing its state must not promise the state back.
             cleared = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "stateOnly": True, "confirm": True})
             assert cleared.get("success") is True and "settings only" in cleared.get("note", ""), cleared
-            # The hub deletes the rule with its controller, and the controller's restore says the rule is not back.
+            # The hub deletes the rule with its controller. The controller's backup holds both, so the restore brings
+            # both back, with the rule still disabled.
+            disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": True})
+            assert disabled.get("success") is True, disabled
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "force": True, "confirm": True})
-            assert deleted.get("success") is True and f"child app(s): {copied_rules[0]} '" in deleted["note"], deleted
+            assert deleted.get("success") is True and f"held by this backup: {copied_rules[0]} '" in deleted["note"], deleted
             made.remove(str(copy_id))
             self._untrack_native_app(copy_id)
             restored = self.client.call_tool_result("hub_restore_backup", {
                 "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
             track(restored.get("ruleId"))
-            assert restored.get("success") is True and restored.get("partial") is True and "had child apps, which this backup does not hold" in restored["note"] \
-                and f"{copied_rules[0]} '" in restored["note"], restored
+            assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
+            back = rules_of(restored["ruleId"])
+            assert len(back) == len(copied_rules) and f"Child app(s) {back[0]} were disabled" in restored["note"], (restored, back)
         finally:
             for app in made:
                 with self._teardown_step(f"deleting controller {app}"):

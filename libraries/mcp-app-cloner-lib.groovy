@@ -459,7 +459,11 @@ Map _rmNativeExportForBackup(Integer appId) {
     Map result = [:]
     try {
         live.putAll(_appClonerLiveApps())
+        Map above = live.get(live.get(appId)?.parentId)
+        if (above?.parentId != null) throw new IllegalStateException("Hubitat does not export it alone, because it belongs to a '${above.type}' app".toString())
         result.json = _appClonerExportJson(appId, live)
+        // The export does not say which apps are disabled.
+        result.disabledChildren = _appFamily(live, appId).findAll { it.toString() != appId.toString() && live.get(it)?.disabled == true }.collect { it.toString() }
     } catch (Exception e) {
         mcpLog("warn", "rm-native", "Backup for app ${appId}: the hub's export failed (${e.message}); this backup restores by settings replay")
         result.error = e.message ?: e.toString()
@@ -470,13 +474,14 @@ Map _rmNativeExportForBackup(Integer appId) {
 
 // The copy an earlier native restore of this backup produced, when it still exists: returned rather
 // than importing or recreating again. Null when there is none.
-Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileName) {
+Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileName, boolean rule = true) {
     def recorded = entry?.restoredAppId
     Integer priorCopy = recorded?.toString()?.isInteger() ? (recorded.toString() as Integer) : null
     if (priorCopy == null || priorCopy == savedId) return null
     // The hub answers {} for an id that no longer exists.
     def copyState = _rmReadRuleState(priorCopy)
-    if (!copyState) return null
+    if (!copyState && (rule || getAppByAppId(priorCopy as Long) == null)) return null
+    String noun = rule ? 'rule' : 'app'
     boolean keepStopped = entry?.restoredKeepStopped == true
     boolean keepDisabled = entry?.restoredKeepDisabled == true
     String stopLater = keepStopped ? " The backed-up rule was stopped: once app ${priorCopy} is enabled, stop it with hub_call_rule(action='stop')." : ""
@@ -484,8 +489,8 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
     if (exists) {
         out.success = false
         out.partial = true
-        out.error = "This backup was already imported as app ${priorCopy}, and rule ${savedId} still exists.".toString()
-        out.note = "Nothing was created. Keep one of the two: delete rule ${savedId} and enable app ${priorCopy} (hub_set_app_disabled(disabled=false)), or delete app ${priorCopy}, then retry the restore.${stopLater}".toString()
+        out.error = "This backup was already imported as app ${priorCopy}, and ${noun} ${savedId} still exists.".toString()
+        out.note = "Nothing was created. Keep one of the two: delete ${noun} ${savedId} and enable app ${priorCopy} (hub_set_app_disabled(disabled=false)), or delete app ${priorCopy}, then retry the restore.${stopLater}".toString()
     } else if (keepStopped && _rmIsAppDisabled(priorCopy) != true && !_rmIsStopped(priorCopy)) {
         // The earlier run did not stop the copy, it was started or enabled since, or its state cannot be read.
         out.success = false
@@ -496,14 +501,14 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         // The earlier run stopped before it enabled or disabled the copy, it was changed since, or its state could not be read.
         out.success = false
         out.partial = true
-        out.error = "This backup was already restored as app ${priorCopy}, but that app is not confirmed ${keepDisabled ? 'disabled, as the rule was when it was backed up' : 'enabled'}.".toString()
+        out.error = "This backup was already restored as app ${priorCopy}, but that app is not confirmed ${keepDisabled ? "disabled, as the ${noun} was when it was backed up" : 'enabled'}.".toString()
         out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and set it with hub_set_app_disabled(disabled=${keepDisabled}).${stopLater}".toString()
     } else {
         out.success = true
         out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
     }
     // With the old rule still there the copy may go, so what it lacks is not listed.
-    if (exists) return out
+    if (exists || !rule) return out
     // The copy can have been repaired since, so its own state is judged, not the backup's.
     try {
         _rmUnfinishedNoted(out,_rmUnfinishedModel([state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false))
@@ -532,7 +537,8 @@ private boolean _rmIsStopped(Integer ruleId) {
 // when the old rule cannot be deleted because of app protection, or when the import itself refuses, for example
 // a protected parent or an export with no app data.
 // leftNotes gets a note for each temporary app the hub would not remove, from the import and from the backup each delete makes.
-private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null, List leftNotes = []) {
+private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null, List leftNotes = [], boolean rule = true) {
+    String noun = rule ? 'rule' : 'app'
     def parsed
     try { parsed = new groovy.json.JsonSlurper().parseText(snapshot.nativeExport.toString()) } catch (Exception e) {
         mcpLog("warn", "rm-native", "Restore of app ${savedId}: the export in the backup does not parse (${e.message}); restoring by settings replay")
@@ -541,7 +547,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     // A rule that is still there is not replaced by one with an unfinished expression, the settings replay included; a deleted rule
     // comes back as it was, and the result says so.
     Map models = parsed instanceof Map && parsed.appData instanceof Map ? parsed.appData : [:]
-    List unfinished = _rmUnfinishedModel(models.get(savedId.toString()), exists)
+    List unfinished = rule ? _rmUnfinishedModel(models.get(savedId.toString()), exists) : []
     def gone = [:]
     def deadDevices = ((parsed?.deviceReplacements instanceof Map) ? (parsed.deviceReplacements as Map).keySet() : [])
         .collect { it.toString() }.findAll { _rmDeviceGone(it, gone) }
@@ -552,10 +558,10 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     // The old rule is deleted after the import, so its protection is checked before anything is created.
     if (exists) {
         try { _requireUnprotectedAppDeletion(savedId) } catch (IllegalArgumentException protExc) {
-            throw new IllegalArgumentException("Cannot restore rule ${savedId} as a new copy, because the old rule could not then be deleted: ${protExc.message} Pass preserveRuleId:true to restore it in place instead.".toString(), protExc)
+            throw new IllegalArgumentException("Cannot restore ${noun} ${savedId} as a new copy, because the old ${noun} could not then be deleted: ${protExc.message} Pass preserveRuleId:true to restore it in place instead.".toString(), protExc)
         }
     }
-    def label = snapshot?.appLabel ?: "rule ${savedId}"
+    def label = snapshot?.appLabel ?: "${noun} ${savedId}"
     def imp
     try {
         // An edit backup holds the rule's plain JSON, so it is put in the form of an export file first.
@@ -576,19 +582,19 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         def out = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName]
         if (imp?.partial != true) {
             out.error = "The import of the backup created nothing: ${imp?.error ?: imp?.note}".toString()
-            out.note = (exists ? "Nothing was created or deleted. Retry, or pass preserveRuleId:true to restore rule ${savedId} in place by settings replay." :
+            out.note = (exists ? "Nothing was created or deleted. Retry, or pass preserveRuleId:true to restore ${noun} ${savedId} in place by settings replay." :
                 "Nothing was created. Retry the restore.").toString()
             return out
         }
         // The import ran, but its copy was not found: it may exist, enabled and running.
         out.partial = true
         out.error = "The import of the backup ran, but its new app could not be identified: ${imp?.error ?: imp?.note}".toString()
-        out.note = ("A copy labelled '${label}' may now exist under Rule Machine, enabled. Find it with hub_list_apps(scope='instances') and disable or delete it before anything else. " +
-            (exists ? "Rule ${savedId} was NOT deleted. " : "") + "Do not retry the restore until you have checked.").toString()
+        out.note = ("A copy labelled '${label}' may now exist, enabled. Find it with hub_list_apps(scope='instances') and disable or delete it before anything else. " +
+            (exists ? "${noun.capitalize()} ${savedId} was NOT deleted. " : "") + "Do not retry the restore until you have checked.").toString()
         return out
     }
     // The import keeps a paused rule paused, but a stopped one comes back running.
-    boolean wasStopped = parsed?.appData?.get(savedId.toString())?.state?.stopped == true
+    boolean wasStopped = rule && parsed?.appData?.get(savedId.toString())?.state?.stopped == true
     String stopLater = wasStopped ? " The backed-up rule was stopped: once app ${newId} is enabled, stop it with hub_call_rule(action='stop')." : ""
     if (imp?.success != true) {
         // A copy exists but may not be disabled, so the caller decides what stays.
@@ -596,13 +602,13 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
                       restoredVia: "nativeImport", backupFile: fileName,
                       error: "The backup was imported as app ${newId}, but the import did not finish cleanly: ${imp?.error ?: imp?.note}".toString(),
                       note: ((exists ?
-                          "Rule ${savedId} was NOT deleted, and app ${newId} may be running alongside it. Delete app ${newId} (hub_delete_native_app) to go back to rule ${savedId}, or delete rule ${savedId} to keep the copy. Do not retry the restore before one of them is gone." :
-                          "App ${newId} is the restored rule, but it may not be disabled as intended. Check it with hub_get_app_config(appId=${newId}); do not retry the restore, which would create another copy.") + (wasStopped ? " The backed-up rule was stopped: if app ${newId} is enabled, stop it with hub_call_rule(action='stop')." : "")).toString()]
+                          "${noun.capitalize()} ${savedId} was NOT deleted, and app ${newId} may be running alongside it. Delete app ${newId} (hub_delete_native_app) to go back to ${noun} ${savedId}, or delete ${noun} ${savedId} to keep the copy. Do not retry the restore before one of them is gone." :
+                          "App ${newId} is the restored ${noun}, but it may not be disabled as intended. Check it with hub_get_app_config(appId=${newId}); do not retry the restore, which would create another copy.") + (wasStopped ? " The backed-up rule was stopped: if app ${newId} is enabled, stop it with hub_call_rule(action='stop')." : "")).toString()]
         if (imp?.stageFailures) failed.stageFailures = imp.stageFailures
         return _rmUnfinishedNoted(failed, unfinished)
     }
     // The copy replaces the old rule only once it matches the backup: same triggers and actions, not broken.
-    String mismatch = _rmNativeCopyMismatch(newId, snapshot)
+    String mismatch = rule ? _rmNativeCopyMismatch(newId, snapshot) : _rmAppCopyMismatch(newId, models.get(savedId.toString()))
     if (mismatch) {
         // A setting the backup left out can leave the copy broken; with no original to fall back on, it is kept to be completed.
         String leftOut = _rmRedactedSettings(snapshot).join(', ')
@@ -616,15 +622,16 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             if (!dropped) notDropped = " (it could not be deleted: ${removed?.hubMessage ?: removed?.error})"
             if (removed?.backup?.note) leftNotes << removed.backup.note
         }
+        if (!rule && !exists && dropped) return [fallback: "the copy the hub's import made did not match the backup and was deleted: ${mismatch}".toString()]
         def failed = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName,
                       error: "The copy made from the backup does not match it: ${mismatch}.${leftOut ? " The backup does not hold the value of ${leftOut}, which can be why." : ''}".toString(),
                       note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut} (a setting's number is its action's id) with hub_set_rule(operation:'form') from page selectActions or in the Hubitat UI (operation:'update' refuses a broken rule), then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled${notDropped}; delete it with hub_delete_native_app") +
-                          (exists ? ", and rule ${savedId} was not changed. Pass preserveRuleId:true to restore by settings replay instead." : ".")).toString()]
+                          (exists ? ", and ${noun} ${savedId} was not changed. Pass preserveRuleId:true to restore by settings replay instead." : ".")).toString()]
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return _rmUnfinishedNoted(failed, dropped ? [] : unfinished)
     }
     // Before the copy can run: a rule that pauses itself would otherwise act on the old id.
-    Map own = _rmRepointOwnId(newId, savedId, (snapshot.statusJson?.appSettings ?: parsed?.appData?.get(savedId.toString())?.appSettings ?: []) as List)
+    Map own = !rule ? [:] : _rmRepointOwnId(newId, savedId, (snapshot.statusJson?.appSettings ?: parsed?.appData?.get(savedId.toString())?.appSettings ?: []) as List)
     // A rule disabled now stays disabled through the restore.
     boolean liveDisabled = exists && _rmIsAppDisabled(savedId) == true
     boolean stayDisabled = liveDisabled || snapshot?.configJson?.app?.disabled == true
@@ -650,8 +657,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         if (del?.success != true) {
             out.success = false
             out.partial = true
-            out.error = "The backup was imported as app ${newId}, but the old rule ${savedId} could not be deleted: ${del?.hubMessage ?: del?.error}".toString()
-            out.note = "App ${newId} is the restored copy and is left DISABLED so the two never run together. Delete rule ${savedId} (hub_delete_native_app, force:true if it has children), then enable ${newId} with hub_set_app_disabled(disabled=false).${stopLater}".toString()
+            out.error = "The backup was imported as app ${newId}, but the old ${noun} ${savedId} could not be deleted: ${del?.hubMessage ?: del?.error}".toString()
+            out.note = "App ${newId} is the restored copy and is left DISABLED so the two never run together. Delete ${noun} ${savedId} (hub_delete_native_app, force:true if it has children), then enable ${newId} with hub_set_app_disabled(disabled=false).${stopLater}".toString()
             return out
         }
         out.replacedRuleBackup = del?.backup?.backupKey
@@ -659,21 +666,34 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     // The import is staged disabled; leave it disabled when the app was disabled at backup time or before the restore.
     def reenableFailed = []
     if (liveDisabled) out.leftDisabled = true
-    if (!stayDisabled) {
-        List reasons = []
-        def failed = (imp.stagedDisabled ?: [newId]).findAll { id ->
-            def enabled
-            try { enabled = toolSetAppDisabled([appId: id, disabled: false]) } catch (Exception enableExc) { enabled = [error: enableExc.message ?: enableExc.toString()] }
-            if (enabled?.success != true) reasons << "${id}: ${enabled?.error}"
-            enabled?.success != true
-        }
-        if (failed) {
-            reenableFailed = failed
-            out.success = false
-            out.partial = true
-            out.error = "The backup was restored as app ${newId}, but app(s) ${failed} could not be re-enabled (${reasons.join('; ')}).".toString()
+    Map kids = rule ? [disabled: [], stopped: [], unknown: null] : _rmImportedChildren(parsed as Map, savedId, newId, (imp.stagedDisabled ?: []) as List, (snapshot.disabledChildApps ?: []) as List)
+    List enable = (imp.stagedDisabled ?: [newId]).findAll { id -> id.toString() == newId.toString() ? !stayDisabled : !kids.unknown && !(id.toString() in kids.disabled) }
+    List reasons = []
+    enable.each { id ->
+        def enabled
+        try { enabled = toolSetAppDisabled([appId: id, disabled: false]) } catch (Exception enableExc) { enabled = [error: enableExc.message ?: enableExc.toString()] }
+        if (enabled?.success == true) return
+        reasons << "${id}: ${enabled?.error}"
+        reenableFailed << id
+    }
+    if (reenableFailed) {
+        out.success = false
+        out.partial = true
+        out.error = "The backup was restored as app ${newId}, but app(s) ${reenableFailed} could not be re-enabled (${reasons.join('; ')}).".toString()
+    }
+    List notStopped = kids.stopped.findAll { id ->
+        if (reenableFailed.any { it.toString() == id }) return true
+        try { return _rmToggleStopped(id as Integer, "stop")?.success != true } catch (Exception stopExc) {
+            mcpLogError("rm-native", "Restore of app ${savedId}: stopping child rule ${id} failed", stopExc)
+            return true
         }
     }
+    if (notStopped) {
+        out.success = false
+        out.partial = true
+        out.error = [out.error, "Child rule(s) ${notStopped.join(', ')} were stopped when they were backed up and could not be stopped."].findAll { it }.join(' ').toString()
+    }
+    if (kids.unknown) out.partial = true
     // A disabled rule cannot be stopped, so the note says to do it later.
     boolean stopFailed = false
     boolean copyDisabled = stayDisabled || reenableFailed.any { it.toString() == newId.toString() }
@@ -688,21 +708,42 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             out.error = "The backup was restored as app ${newId}, but the rule was stopped when it was backed up and the copy could not be stopped: ${stop?.error}".toString()
         }
     }
-    out.note = ("Restored with the hub's own import as a NEW app ${newId} -- an exact copy of the backup, triggers and actions included" +
-        (exists ? "; the old rule ${savedId} was deleted" : "") +
-        ". Update anything that referenced rule ${savedId} (Run Rule actions, dashboards)." +
+    out.note = ("Restored with the hub's own import as a NEW app ${newId} -- an exact copy of the backup, ${rule ? 'triggers and actions' : 'the data it keeps outside its settings'} included" +
+        (exists ? "; the old ${noun} ${savedId} was deleted" : "") +
+        ". Update anything that referenced ${noun} ${savedId} (${rule ? 'Run Rule actions' : 'rules'}, dashboards)." +
         (exists ? " Pass preserveRuleId:true to restore in place by settings replay instead." : "") +
         (reenableFailed ? " Re-enable app(s) ${reenableFailed} with hub_set_app_disabled(disabled=false)." : "") +
-        (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
+        (liveDisabled ? " ${noun.capitalize()} ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
         (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
         (copyDisabled ? stopLater : "")).toString()
     _rmReportOwnId(out, own, savedId)
     def saved = models.get(savedId.toString())
-    String blockHint = saved?.state instanceof Map ? _nmBlockHint(saved.state) : null
+    String blockHint = rule && saved?.state instanceof Map ? _nmBlockHint(saved.state) : null
     if (blockHint) out.note = "${out.note} ${blockHint}".toString()
     _rmUnfinishedNoted(out, unfinished)
+    if (kids.disabled) out.note = "${out.note} Child app(s) ${kids.disabled.join(', ')} were disabled when they were backed up, so they are left disabled.".toString()
+    if (kids.unknown) out.note = "${out.note} Its child apps are left disabled, because the new ones could not be told apart, and these were disabled or stopped: ${kids.unknown}. Enable the others with hub_set_app_disabled(disabled=false).".toString()
+    if (!rule) _rmNoteLostDevices(out, snapshot)
     _rmReportPasswords(out, snapshot, newId)
+    if (snapshot.redactedChildSettings) out.note = "${out.note} Secret settings of its child apps are not stored in backups; enter them again on those apps' pages: ${snapshot.redactedChildSettings.join(', ')}.".toString()
     return out
+}
+
+// The new ids of the child apps that were disabled or stopped when the app was backed up: the import enables the one and
+// starts the other. It makes the apps in the order of their old ids. unknown names them when the new apps do not line up with that.
+private Map _rmImportedChildren(Map parsed, Integer savedId, Integer newId, List family, List disabledIds) {
+    return { wrapped ->
+        Map types = parsed.appReplacements instanceof Map ? parsed.appReplacements : [:]
+        List old = parsed.appData.keySet().collect { it.toString() }.findAll { it != savedId.toString() }.sort { it as Long }
+        List stopped = old.findAll { !(it in disabledIds) && _rmIsRuleAppType(types.get(it)?.appTypeNamespace, types.get(it)?.appTypeName) && parsed.appData.get(it)?.state?.stopped == true }
+        List disabled = old.findAll { it in disabledIds }
+        if (!stopped && !disabled) return [disabled: [], stopped: [], unknown: null]
+        List made = family.collect { it.toString() }.findAll { it != newId.toString() }.sort { it as Long }
+        Map live = _collectLiveApps() ?: [:]
+        boolean same = made.size() == old.size() && (0..<old.size()).every { live.get(made[it] as Integer)?.type == types.get(old[it])?.appTypeName }
+        if (!same) return [disabled: [], stopped: [], unknown: (disabled + stopped).collect { "'${stripAppConfigHtml(types.get(it)?.appLabel) ?: it}'" }.join(', ')]
+        [disabled: disabled.collect { made[old.indexOf(it)] }, stopped: stopped.collect { made[old.indexOf(it)] }, unknown: null]
+    }.call(null)
 }
 
 // The settings of a rule's own actions on rules (pause, resume, run, cancel timers, private boolean) that name the rule
@@ -956,6 +997,19 @@ String _rmNativeCopyMismatch(Integer copyId, Map snapshot) {
         if (keys(copy.capabstrue) != keys(snap.capabstrue)) problems << "triggers ${keys(copy.capabstrue)} vs the backup's ${keys(snap.capabstrue)}".toString()
         if (list(copy.actionList) != list(snap.actionList)) problems << "actions ${list(copy.actionList)} vs the backup's ${list(snap.actionList)}".toString()
         return problems ? problems.join("; ") : null
+    }.call(null)
+}
+
+// Null when the imported copy of an app that is not a rule holds every setting of the export. Its state is not compared:
+// an app works part of it out again when it is installed.
+String _rmAppCopyMismatch(Integer copyId, exported) {
+    return { wrapped ->
+        List rows
+        try { rows = _rmFetchStatusJson(copyId)?.appSettings as List } catch (Exception unread) { return "app ${copyId}'s settings could not be read (${unread.message})".toString() }
+        if (rows == null) return "app ${copyId}'s settings could not be read".toString()
+        Set held = rows.findAll { it instanceof Map && it.name != null }.collect { it.name.toString() } as Set
+        List missing = (exported?.appSettings ?: []).findAll { it instanceof Map && it.value != null && it.value.toString() != '' && it.type != 'button' }.collect { it.name.toString() } - held
+        missing ? "app ${copyId} lacks the settings ${missing.join(', ')}".toString() : null
     }.call(null)
 }
 
@@ -1332,6 +1386,25 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             exists = false
         }
         if (!exists && !savedTypeName && !(savedAppType in ["rule_machine", "button_rule"])) throw new IllegalArgumentException("This backup of app ${savedId} does not say what type of app it was, so it cannot be restored".toString())
+        String nativeSkipped = null
+        def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString(), savedAppType == "rule_machine")
+        if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
+        // The caller recreates it (_rmRecreateButtonRule).
+        if (!exists && savedAppType == 'button_rule') return [recreateButtonRule: savedId]
+        // A deleted app gets a new id either way, so it comes back through the exact copy when the backup has one.
+        if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
+            List leftNotes = []
+            def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey, leftNotes, savedAppType == "rule_machine")
+            if (nativeOut?.fallback && snapshot.captureFormat == 'native-rule-edit-v1') return [success: false, type: 'rm-rule', originalRuleId: savedId, error: "Exact native recovery is unavailable: ${nativeOut.fallback}".toString()]
+            if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
+            else {
+                if (leftNotes) nativeOut.note = ([nativeOut.note] + leftNotes).findAll { it }.join(' ')
+                return nativeOut
+            }
+        } else if ((!preserveRuleId || !exists) && snapshot?.nativeExportSkipped) {
+            nativeSkipped = "the backup holds none (${snapshot.nativeExportSkipped})".toString()
+        }
+
         List unreadable = []
         // Room Occupancy Lighting has one app per room, which the room's own switch makes.
         boolean roomApp = savedTypeName == 'Room Occupancy Lighting' && snapshot.configJson?.app?.appType?.namespace == 'hubitat'
@@ -1343,30 +1416,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
         if (parentType == null && !exists && !roomApp && savedAppType != 'button_rule') {
             return [success: false, type: "rm-rule", originalRuleId: savedId,
-                    error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it. Nothing was created.".toString(),
+                    error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it${nativeSkipped ? " (its export was not used: ${nativeSkipped})" : ''}. Nothing was created.".toString(),
                     note: "Add the app again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
-        }
-        String nativeSkipped = null
-        def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
-        if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
-        // The caller recreates it (_rmRecreateButtonRule).
-        if (!exists && savedAppType == 'button_rule') return [recreateButtonRule: savedId]
-        // A deleted rule gets a new id either way, so it comes back through the exact copy when the backup has one.
-        if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
-            if (savedAppType != "rule_machine") {
-                nativeSkipped = "the hub's import is used for Rule Machine rules only"
-            } else {
-                List leftNotes = []
-                def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey, leftNotes)
-                if (nativeOut?.fallback && snapshot.captureFormat == 'native-rule-edit-v1') return [success: false, type: 'rm-rule', originalRuleId: savedId, error: "Exact native recovery is unavailable: ${nativeOut.fallback}".toString()]
-                if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
-                else {
-                    if (leftNotes) nativeOut.note = ([nativeOut.note] + leftNotes).findAll { it }.join(' ')
-                    return nativeOut
-                }
-            }
-        } else if ((!preserveRuleId || !exists) && snapshot?.nativeExportSkipped) {
-            nativeSkipped = "the backup holds none (${snapshot.nativeExportSkipped})".toString()
         }
 
         // Nor does the settings replay overwrite a rule with an unfinished expression; every backup holds the App Status state.
@@ -1554,7 +1605,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             settingsSkipped: skippedButtons.collect { key -> [key: key, reason: "button input excluded from replay"] }
                 + skippedMaps.collect { key -> [key: key, reason: "map value without a device-picker schema; not replayable through the settings endpoint"] }
                 + skippedDevices.collect { sd -> [key: sd.key, reason: "device(s) ${sd.ids.join(', ')} no longer exist on the hub; left out of the replay".toString()] },
-            note: exists ? "Settings restored in place." : "Rule was deleted; recreated with new id ${ruleId} and replayed settings."
+            note: exists ? "Settings restored in place." : "${isRm ? 'Rule' : 'App'} was deleted; recreated with new id ${ruleId} and replayed settings."
         ]
         if (newParentId != null) {
             out.newParentAppId = newParentId
@@ -1571,8 +1622,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             out.partial = true
             out.note = "${out.note} The app had child apps, which this backup does not hold: ${_naRowNames(lostChildren)}. Restore each from a backup of its own (hub_list_backups) or create it again.".toString()
         }
-        List lostDevices = !exists && snapshot?.configJson?.childDevices instanceof List ? snapshot.configJson.childDevices : []
-        if (lostDevices) out.note = "${out.note} The app had child devices: ${_naRowNames(lostDevices)}. A device the app made again has a new id, so rules, dashboards and apps that used the old one need it picked again.".toString()
+        if (!exists) _rmNoteLostDevices(out, snapshot)
         if (settingsCleared) {
             out.settingsCleared = settingsCleared
             out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()
@@ -1592,13 +1642,17 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             out.error = [out.error, "Not put back from the backup: ${finished.left.join(' and ')}."].findAll { it }.join(" ").toString()
             out.note = "${out.note} Set what was not put back on the app's page with hub_set_native_app.".toString()
         }
+        if (!exists && !isRm && !roomApp) {
+            out.partial = true
+            out.note = "${out.note} Only its settings were replayed: what the app keeps outside them, such as the light levels of a Room Lights app, is not back. Check the app's page.".toString()
+        }
         if (nativeSkipped) {
             out.nativeImportSkipped = nativeSkipped
             out.note = "${out.note} The hub's export in the backup was not used: ${nativeSkipped}.".toString()
         }
         if (skippedDevices) {
             out.partial = true
-            out.note = "${out.note} Device(s) deleted since the backup were left out: ${skippedDevices.collect { "${it.key} (${it.ids.join(', ')})" }.join(', ')}. Pick replacements using the native device choices returned by hub_set_rule if the rule needs them.".toString()
+            out.note = "${out.note} Device(s) deleted since the backup were left out: ${skippedDevices.collect { "${it.key} (${it.ids.join(', ')})" }.join(', ')}. Pick replacements using the native device choices returned by ${isRm ? 'hub_set_rule if the rule' : 'hub_set_native_app if the app'} needs them.".toString()
         }
         if (skippedMaps) {
             out.partial = true
@@ -1667,6 +1721,11 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         if (!exists) _rmDisableRestored(out, snapshot, " Do not repeat the restore, which would create another copy.")
         return _rmUnfinishedNoted(out, openBlocks)
     }.call(null)
+}
+
+private void _rmNoteLostDevices(Map out, Map snapshot) {
+    List lost = snapshot?.configJson?.childDevices instanceof List ? snapshot.configJson.childDevices : []
+    if (lost) out.note = "${out.note} The app had child devices: ${_naRowNames(lost)}. A device the app made again has a new id, so rules, dashboards and apps that used the old one need it picked again.".toString()
 }
 
 // Disables the app a restore made again when the backed-up one was disabled.

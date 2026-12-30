@@ -362,6 +362,27 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
     }
 
     @Unroll
+    def "the export for a backup names the disabled child apps, and is not made for an app under a child app (#appId)"() {
+        given:
+        hub.apps.putAll([101: [name: 'Kid', type: 'Button Rule-5.1', parentId: 100, disabled: true], 102: [name: 'Kid 2', type: 'Button Rule-5.1', parentId: 100]])
+
+        when:
+        // The harness replaces this method on the metaClass; reflection reaches the script's own.
+        Map nat = script.class.getMethod('_rmNativeExportForBackup', Integer).invoke(script, appId) as Map
+
+        then:
+        (nat.json != null) == works
+        nat.disabledChildren == (works ? ['101'] : null)
+        (nat.error == null) == works
+        works || nat.error.contains("does not export it alone, because it belongs to a 'Rule-5.1' app")
+
+        where:
+        appId || works
+        100   || true
+        101   || false
+    }
+
+    @Unroll
     def "a backup's reply names the temporary app its export left, and its file does not (export works: #works)"() {
         given:
         hub.apps[100].disabled = true
