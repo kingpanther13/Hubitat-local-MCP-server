@@ -702,7 +702,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         then:
         first.nextCursor.endsWith('n') == !firstOk
         second.success == false
-        second.error == "The hub's own events read differently than on the first page, so this page cannot continue it. Start again with cursor ''."
+        second.error == "The hub's own events could be read on one page but not the other, so this page cannot continue it. Start again with cursor ''."
         same.events*.description == ['event 3', 'event 4']
         same.nextCursor.endsWith('n') == !firstOk
 

@@ -2400,7 +2400,7 @@ private Map _eventsPage(Map result, Map cur, int pageSize) {
             int late = times.count { it == anchor } - anchorRows
             // Location rows merge two lists, so a late row at the pinned time cannot be told apart from served ones, and
             // an offset into the merge holds only while the hub events read the same way.
-            String restart = result.source != 'location' ? null : late > 0 ? "An event arrived at the first page's newest time" : (result.hubEventsError != null) != cur.noHub ? "The hub's own events read differently than on the first page" : null
+            String restart = result.source != 'location' ? null : late > 0 ? "An event arrived at the first page's newest time" : (result.hubEventsError != null) != cur.noHub ? "The hub's own events could be read on one page but not the other" : null
             if (restart) return [success: false, error: "${restart}, so this page cannot continue it. Start again with cursor ''.".toString(), source: 'location']
             List kept = []
             rows.eachWithIndex { row, i ->
