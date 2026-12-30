@@ -1010,11 +1010,12 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
 
         then: "the status in the saved name is never put back as part of it"
-        out.success == true && !out.error
+        out.success == (left == null)
+        out.error == (left == null ? null : "Not put back from the backup: ${left}.")
         now.done && now.saves.every { !it }
         now.presses == presses
         (out.partial == true) == (left != null)
-        out.note.contains(left ?: (presses ? "Put back from the backup: ${was ? 'paused' : 'running'} state." : 'Settings restored in place.'))
+        out.note.contains(left ? 'Set what was not put back' : (presses ? "Put back from the backup: ${was ? 'paused' : 'running'} state." : 'Settings restored in place.'))
 
         where:
         scenario                | name    | was   | live  | opts                          || presses | left
@@ -1022,9 +1023,9 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'resumed'               | 'First' | false | true  | [button: true]                || 1       | null
         'already paused'        | 'First' | true  | true  | [button: true]                || 0       | null
         'not named yet'         | ''      | true  | false | [button: true]                || 1       | null
-        'no Pause button'       | 'First' | true  | false | [:]                           || 0       | 'is not paused now: pause it if it should not run'
-        'the press did nothing' | 'First' | true  | false | [button: true, ignored: true] || 1       | 'is not paused now: pause it if it should not run'
-        'the press failed'      | 'First' | false | true  | [button: true, fails: true]   || 1       | 'is paused now: resume it if it should run'
+        'no Pause button'       | 'First' | true  | false | [:]                           || 0       | 'paused state (the app is running now)'
+        'the press did nothing' | 'First' | true  | false | [button: true, ignored: true] || 1       | 'paused state (the app is running now)'
+        'the press failed'      | 'First' | false | true  | [button: true, fails: true]   || 1       | 'running state (the app is paused now)'
     }
 
     @spock.lang.Unroll
@@ -1039,10 +1040,11 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
 
         then:
+        out.success == true && !out.error
         now.done && now.presses == presses
         (out.partial == true) == (was != null)
         out.note.contains('whether it is paused now could not be read') == (was != null)
-        !out.note.contains('is not paused now') && !out.note.contains('Put back')
+        !out.note.contains('Put back')
         was == null || out.note.contains("was ${was ? 'paused' : 'running'} when it was backed up")
 
         where:

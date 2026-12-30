@@ -7791,7 +7791,7 @@ def updated() {}
             read = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance}})
             inputs = {i["name"]: i for sect in (read.get("page") or {}).get("sections", []) for i in sect.get("inputs", [])}
             assert inputs["exportText"].get("filename") == "export.json" and inputs["mail"].get("value") == "b@example.com", inputs
-            assert (read.get("page") or {}).get("hrefs") == [{"url": "https://example.com/docs", "title": "Docs"}], read.get("page")
+            assert (read.get("page") or {}).get("hrefs") == [{"url": "https://example.com/docs", "title": "Docs", "description": "Click to show"}], read.get("page")
         finally:
             self._delete_throwaway_app(made, defer=True)
 

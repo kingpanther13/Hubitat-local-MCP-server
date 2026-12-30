@@ -850,7 +850,7 @@ private Map _rmButtonRuleResult(Map plan, Map snapshot, Map made, Map restored, 
 // from the backup, then its Pause button when the app is not paused, or running, as the backup has it. The page posts the
 // name and modes beside the settings, so a settings replay never carries them.
 // Returns [reason: why the Done did not commit, left: what still differs after it, restored: what was put back,
-// pause: what to tell the caller when the app is not known to be paused, or running, as the backup has it].
+// pause: what to tell the caller when whether the app is paused could not be read].
 private Map _rmFinishAppRestore(Integer appId, Map snapshot) {
     return { wrapped ->
         Long id = appId as Long
@@ -907,17 +907,16 @@ private Map _rmFinishAppRestore(Integer appId, Map snapshot) {
                 } catch (Exception failed) { mcpLogError('rm-native', "Restore of app ${id}: pressing its Pause button failed", failed) }
             }
             String pause = null
-            if (paused == null) {
-                if (_rmStateValue(snapshot.statusJson, 'paused') != null) pause = "The app was ${wasPaused ? 'paused' : 'running'} when it was backed up, and whether it is paused now could not be read: check it with hub_get_app_config(appId:${id}, includeStatus:true).".toString()
-            } else if (snapshot.statusJson?.appState != null && paused != wasPaused) {
-                pause = "The app was ${paused ? 'running when it was backed up and is paused now: resume it if it should run' : 'paused when it was backed up and is not paused now: pause it if it should not run'}.".toString()
+            boolean pauseLeft = snapshot.statusJson?.appState != null && paused != null && paused != wasPaused
+            if (paused == null && _rmStateValue(snapshot.statusJson, 'paused') != null) {
+                pause = "The app was ${wasPaused ? 'paused' : 'running'} when it was backed up, and whether it is paused now could not be read: check it with hub_get_app_config(appId:${id}, includeStatus:true).".toString()
             }
             return [reason: reason, pause: pause,
                 restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' } + (pressed ? [wasPaused ? 'paused state' : 'running state'] : []),
                 left: left.collect { String key ->
                     def was = _nfAppValue(backup, key != 'label')
                     (key == 'label' ? "name (backup: '${was}')" : "mode restriction (backup: ${was ? 'mode ids ' + was.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
-                }]
+                } + (pauseLeft ? ["${wasPaused ? 'paused' : 'running'} state (the app is ${paused ? 'paused' : 'running'} now)".toString()] : [])]
         } finally {
             _nfForgetApp(id, true)
             _nfRelease(id)
