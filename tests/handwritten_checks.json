@@ -426,12 +426,16 @@
  },
  "libraries/mcp-system-lib.groovy": {
   "_meshAlwaysFetch | (!(answer in [\"true\", \"false\"]": "reads-hub",
+  "_requireTrueFalse | !(from[f]?.toString()?.toLowerCase() in [\"true\", \"false\"]": "arg",
+  "_validateAccessLimit | !(it in [\"mode\", \"entries\"]": "arg",
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
-  "toolGetHubInfo | /\\((\\d+)\\)/": "reads-hub",
   "toolSetHsm | cmd in [\"armAway\", \"armHome\", \"armNight\"]": "arg",
   "_hsmAppId | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "toolGetHubMesh | (!(k in [\"hubMeshToken\", \"privateDevices\", \"localHubVariables\"]": "arg",
-  "toolSetSystemSettings | !(args.temperatureScale?.toString() in [\"F\", \"C\"]": "arg"
+  "toolSetSystemSettings | !(args.dateFormat?.toString() in [\"MDY\", \"DMY\", \"YMD\"]": "arg",
+  "toolSetSystemSettings | !(args.temperatureScale?.toString() in [\"F\", \"C\"]": "arg",
+  "toolSetSystemSettings | !(args.timeFormat?.toString() in [\"12\", \"24\"]": "arg",
+  "toolSetSystemSettings | !(it in [\"key\", \"version\"]": "arg"
  },
  "libraries/mcp-variables-lib.groovy": {
   "_createOneVariable | (expectedType in [\"integer\", \"bigdecimal\"]": "copies-hub",

@@ -31,7 +31,7 @@ Authorized code maintenance retains its existing gates. The optional `hub_update
 
 ### Intentional change: `hub_get_info` PII default
 
-`hub_get_info` returns personally identifiable / location data — hub name, local IP, time zone, latitude, longitude, zip code, and hub data. As of the universal-masters change, this PII is returned **by default whenever the Read master is ON** (the default state). Previously it required an explicit opt-in toggle. This is an intentional change: because the local network is the trusted zone and the Read master already governs all read access, PII rides with the Read master rather than a separate gate. To withhold this PII, turn the **Read master OFF** — `hub_get_info` then omits those fields and includes a `readDisabledNote` explaining the exclusion. (Non-PII hardware/health/MCP-stats fields remain available regardless.)
+`hub_get_info` returns personally identifiable / location data — hub name, LAN (mDNS) name, local IP, time zone, latitude, longitude, zip code, and hub data. As of the universal-masters change, this PII is returned **by default whenever the Read master is ON** (the default state). Previously it required an explicit opt-in toggle. This is an intentional change: because the local network is the trusted zone and the Read master already governs all read access, PII rides with the Read master rather than a separate gate. To withhold this PII, turn the **Read master OFF**, which refuses `hub_get_info` as a whole along with every other read tool, or turn off `hub_get_info` alone under **Per-tool Overrides**.
 
 ## Reporting a Vulnerability
 

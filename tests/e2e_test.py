@@ -3821,10 +3821,9 @@ class TestRunner:
             else:
                 assert details.get("zigbeeChannel") not in (None, "unavailable"), \
                     f"zigbeeChannel must be filled when the details carry channel {zb_channel}: {details}"
-            info = self.client.call_tool("hub_get_info")
-            expected_channels = ("unavailable",) if zb_channel == 0 else (zb_channel, "unavailable")
-            assert info.get("zigbeeChannel") in expected_channels, \
-                f"hub_get_info must report the same Zigbee channel as the radio details ({zb_channel}): {info.get('zigbeeChannel')}"
+            # hub_get_info no longer repeats the channel; hubData carries it.
+            assert "zigbeeChannel" not in self.client.call_tool("hub_get_info"), \
+                "hub_get_info must leave the Zigbee channel to hubData and hub_get_radio_details"
         # pairing_start counts only a hub that then reads joining. ZIGBEE3 is no mode the hub has, so it opens
         # nothing a nearby device could join; pairing_status then only reads the join state.
         zb_data = details.get("zigbeeData")
@@ -12726,13 +12725,32 @@ def updated() {}
         while cursor is not None and hpm is None:
             page = self.client.call_tool("hub_list_apps", {"scope": "instances", "filter": "user", "cursor": cursor})
             hpm = next((a for a in (page.get("apps") or [])
-                        if "package manager" in f"{a.get('name') or ''} {a.get('label') or ''}".lower()), None)
+                        if a.get("type") == "Hubitat Package Manager"), None)
             cursor = page.get("nextCursor")
+        if ephemeral_lane():
+            self._expect_tool_refusal("hub_list_hpm_packages", {"includeDrift": "true"}, "includeDrift must be true or false")
+            self._expect_tool_refusal("hub_list_hpm_packages", {"packageFilter": "x"}, "packageFilter needs includeDrift=true")
         if hpm is None:
+            self._expect_tool_refusal("hub_list_hpm_packages", {}, "HPM not found in installed apps")
             print("    Hubitat Package Manager not installed on this hub -- only the MCP server app checked")
             return
         count = check(hpm.get("id"), "Hubitat Package Manager")
         print(f"    Hubitat Package Manager: {count} settings read, no credential-named value exposed")
+
+        # hub_list_hpm_packages reads the same HPM's own package records, bundles included.
+        listed = self.client.call_tool("hub_list_hpm_packages", {"hpmAppId": str(hpm.get("id")), "includeDrift": True})
+        assert listed.get("success") is True and listed.get("hpmAppId") == str(hpm.get("id")), \
+            f"hub_list_hpm_packages failed on the HPM found: {str(listed)[:400]}"
+        for pkg in listed.get("packages") or []:
+            assert {"manifestUrl", "packageName", "apps", "drivers", "bundles", "files"} <= set(pkg), \
+                f"package record missing fields: {sorted(pkg)}"
+            assert all("location" not in c for c in pkg["apps"] + pkg["drivers"]), \
+                f"app/driver records carry only what a caller acts on: {pkg['apps'][:1]}"
+        drift = listed.get("drift") or {}
+        assert {"packagesChecked", "packagesWithDrift", "totalDriftSignals", "packages"} <= set(drift), \
+            f"drift block shape wrong: {sorted(drift)}"
+        assert not {"summary", "dataQualityWarnings", "limitations"} & set(drift), f"dropped drift keys came back: {sorted(drift)}"
+        print(f"    hub_list_hpm_packages: {listed.get('count')} packages, {drift.get('totalDriftSignals')} drift signals")
 
     # -----------------------------------------------------------------------
     # GROUP 4g: device_swap -- hub_call_device_swap over the hub's own swap endpoints
@@ -13734,6 +13752,13 @@ def updated() {}
         for key in ("staticGateway", "staticSubnetMask", "ethernetAutoneg", "wifiSsid",
                     "hasEthernet", "hasWiFi", "currentWifiAddress"):
             assert key in net, f"network block missing {key}: {sorted(net.keys())}"
+        # UI access limits and HTTPS come from the hub's own pages; only the switch, never the certificate.
+        limit = net.get("accessLimit")
+        assert isinstance(limit, dict) and limit.get("mode") in ("unrestricted", "addresses", "subnets") \
+            and isinstance(limit.get("entries"), list), f"accessLimit not read: {type(limit).__name__}"
+        assert isinstance(net.get("uiSslEnabled"), bool), f"uiSslEnabled not read: {net.get('uiSslEnabled')!r}"
+        assert not {"certificate", "privateKey", "clientAddress"} & (set(net) | set(limit)), \
+            f"network block passed on a field it must drop: {sorted(net)}"
         # The block never carries a currentLanAddress field (the LAN address is the top-level localIP).
         assert "currentLanAddress" not in net, \
             f"network block must not carry the LAN address (it is the top-level localIP): {sorted(net.keys())}"
@@ -14381,9 +14406,41 @@ def updated() {}
         # #12/#13 -- platformUpdate + safeMode resolve from /hub2/hubData; the full alerts block stays out.
         assert "platformUpdate" in result, f"hub_get_info missing platformUpdate: {sorted(result)}"
         pu = result["platformUpdate"]
-        assert "currentVersion" in pu, f"platformUpdate missing currentVersion: {pu}"
-        # Firmware 2.5.2.129+ no longer reports a pending update in /hub2/hubData; available is then
-        # null with a note, never a guessed false.
+        assert "currentVersion" not in pu and result.get("firmwareVersion"), \
+            f"the running version is firmwareVersion, not repeated in platformUpdate: {pu}"
+        assert "installStatus" not in pu, f"installStatus is opt-in (includeUpdateStatus): {pu}"
+        # Hub Details settings hub_set_system_settings writes, and nothing of the details' PII.
+        for key in ("ttsVoice", "timeFormat", "dateFormat", "mdnsName"):
+            assert key in result, f"hub_get_info missing {key}: {sorted(result)}"
+        assert result["timeFormat"] in ("12", "24") and result["dateFormat"] in ("MDY", "DMY", "YMD"), \
+            f"unexpected time/date format: {result['timeFormat']!r} {result['dateFormat']!r}"
+        assert not {"users", "macAddress", "ttsVoices", "timeZones", "zigbeeChannel"} & set(result), \
+            f"hub_get_info passed on details it must not: {sorted(result)}"
+        # The MCP log count never waits on the history: null until hub_get_logs has loaded it.
+        self.client.call_tool("hub_get_logs", {"mode": "mcp", "limit": 1})
+        counted = self.client.call_tool("hub_get_info").get("mcpLogEntries")
+        assert isinstance(counted, int), f"mcpLogEntries must be a count once hub_get_logs has run: {counted!r}"
+        assert "mcpLogReadError" not in result, f"hub_get_info no longer reads the log history: {sorted(result)}"
+        with_status = self.client.call_tool("hub_get_info", {"includeUpdateStatus": True})
+        status = with_status["platformUpdate"].get("installStatus")
+        assert isinstance(status, dict) and status.get("status"), \
+            f"includeUpdateStatus must return the hub's install status: {status!r}"
+        if status["status"] in ("IDLE", "RUNNING_LATEST"):
+            check = with_status["platformUpdate"].get("updateCheck")
+            assert check == "unavailable" or (isinstance(check, dict) and check.get("status") and "accountEmails" not in check), \
+                f"an idle hub must give its update check, without the account emails: {check if isinstance(check, str) else sorted(check or [])}"
+            if check != "unavailable" and (check["status"] == "NO_UPDATE_AVAILABLE" or "upgrade" in check):
+                newer = check["status"] == "UPDATE_AVAILABLE" and str(check["upgrade"]).lower() == "true"
+                assert with_status["platformUpdate"].get("available") is newer, \
+                    f"available must agree with the hub's own update check: {with_status['platformUpdate']}"
+        try:
+            answered = self.client.call_tool("hub_get_info", {"includeUpdateStatus": "true"})
+        except McpToolError as exc:
+            assert "includeUpdateStatus must be true or false" in str(exc), f"unexpected refusal: {exc}"
+        else:
+            raise AssertionError(f"a text option must be refused, not left out: {sorted(answered)}")
+        # Firmware 2.5.2.129+ has no pending-update flag: available comes from the alert item or the
+        # platform's latest version, and is null with a note only when neither answers.
         assert isinstance(pu.get("available"), bool) or (pu.get("available") is None and pu.get("note")), \
             f"platformUpdate.available not resolved -- /hub2/hubData unreadable? {pu}"
         if pu["available"]:
@@ -14978,18 +15035,51 @@ def updated() {}
             raise AssertionError(
                 f"{label}: hub_update_hub_mesh({args}) must be rejected by validation, got: {detail}")
 
+    def _settings_refusal_variants(self, fmt: str, net: dict) -> None:
+        """More values hub_set_system_settings refuses. The access-limit, HTTPS and network cases send no confirm,
+        so a broken check still could not cut off the hub."""
+        cases: list[tuple[dict, str]] = [
+            ({"dismissAlert": {"key": "x", "versoin": "1"}}, "dismissAlert has unknown key(s) versoin"),
+            ({"zipCode": {"a": 1}, "latitude": 999}, "zipCode must be a string"),
+            ({"hubName": "   "}, "hubName must be a non-empty string"),
+            ({"accessLimit": {"mode": "subnets", "subnet": "10.0.0.0/8"}}, "accessLimit has unknown key(s) subnet"),
+            ({"accessLimit": {"mode": "unrestricted", "entries": ["192.0.2.1"]}}, "entries cannot be used with mode 'unrestricted'"),
+            ({"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0", "gateway": "192.0.2.1"}}, "requires nameserver"),
+            ({"uiSsl": "yes"}, "uiSsl must be true or false"),
+            ({"uiSsl": net["uiSslEnabled"]}, "confirm"),
+            ({"restartBonjour": "yes"}, "restartBonjour must be true or false"),
+            ({"timeFormat": "13"}, "timeFormat must be '12' or '24'"),
+            ({"dateFormat": "DDMM"}, "dateFormat must be 'MDY', 'DMY' or 'YMD'"),
+            ({"mdnsName": " "}, "mdnsName must be a non-empty string"),
+            ({"darkMode": "on"}, "darkMode must be true or false"),
+            ({"ttsVoice": "NoSuchVoice-e2e", "dateFormat": fmt}, "ttsVoice 'NoSuchVoice-e2e' is not one the hub offers"),
+            ({"network": {"ethernetAutoneg": True}}, "network.ethernetAutoneg must be a non-empty string"),
+            ({"network": {"nameserver": ["1.1.1.1"]}}, "network.nameserver must be a string"),
+            ({"network": {"nameserver": "1.1.1.1"}}, "confirm"),
+            ({"network": {"ipMode": "dhcp", "address": "192.0.2.1"}},
+             "network.address cannot be used with network.ipMode='dhcp'"),
+            ({"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0",
+                          "gateway": "192.0.2.1", "nameserver": "192.0.2.1", "useDNSFallover": True}},
+             "network.useDNSFallover cannot be used with network.ipMode='static'"),
+            ({"network": {"ethernetAutoneg": "AUTONEG", "wifiSsid": ""}}, "network.wifiSsid must be a non-empty string"),
+            ({"network": {"ethernetAutoneg": "AUTONEG", "address": "192.0.2.1"}},
+             "network.address can only be set with network.ipMode='static'"),
+        ]
+        if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
+            cases.append(({"accessLimit": {"mode": "unrestricted"}}, "confirm"))
+        for args, expected in cases:
+            self._expect_tool_refusal("hub_set_system_settings", args, expected)
+
     @test("system_tools")
     def test_set_system_settings(self) -> None:
         # hub_set_system_settings writes hub-GLOBAL location/identity settings via a read-merge of
         # GET /hub/details/json -> POST /location/update. To keep the sacrificial e2e hub usable
-        # mid-suite this test NEVER changes timeZone (a tz change reboots the hub). It proves EVERY
-        # aspect of the tool:
-        #   1 ALL settable non-tz fields (temperatureScale, hubName, latitude, longitude, zipCode)
-        #     round-trip to their CURRENT values in ONE atomic no-op POST -> success + each in applied
-        #     (the read-merge preserves everything; nothing actually changes)
-        #   2 out-of-range latitude is rejected by validation (-32602) before any hub write
-        #   3 the timeZone leg's confirm gate REJECTS without confirm AND the hub's timeZone is
-        #     unchanged afterward (no reboot, nothing mutated)
+        # mid-suite this test NEVER changes timeZone (schedules on the hub follow it). Its steps:
+        #   1 every readable non-tz location field round-trips to its CURRENT value in one POST
+        #   2 date/time format and restartBonjour are changed, read back and restored; an mdnsName the hub
+        #     cleans up is reported; uiSsl and an absent access limit are set to what they already are
+        #   3 bad values are refused: one per check here, the other variants on the JVM lane
+        #   4 the timeZone leg's confirm gate refuses without confirm and the hub's timeZone is unchanged
         # Every write goes through _set_call so an "excessive hub load" limiter trip resets the runtime
         # statistics via the watchdog and retries once -- the same contract the mode-lifecycle test uses.
         def _set_call(args: dict, label: str) -> Any:
@@ -15000,14 +15090,12 @@ def updated() {}
                     return self.client.call_tool("hub_set_system_settings", args)
                 raise
 
-        # Read current settings to round-trip them (no-op writes -- nothing actually changes).
+        # The values to round-trip and restore.
         before = self.client.call_tool("hub_get_info")
         assert isinstance(before, dict), f"hub_get_info returned {type(before)}"
         cur_tz = before.get("timeZone")
 
         # 1 -- every readable settable non-tz field, set back to its CURRENT value in ONE atomic POST.
-        # (name/latitude/longitude/zipCode are PII -> present only when the Read master is ON, the
-        # default; include each only when readable so the test still works with Read OFF.)
         roundtrip: dict = {}
         if before.get("temperatureScale") in ("F", "C"):
             roundtrip["temperatureScale"] = before["temperatureScale"]
@@ -15019,13 +15107,66 @@ def updated() {}
             roundtrip["longitude"] = before["longitude"]
         if before.get("zipCode"):
             roundtrip["zipCode"] = before["zipCode"]
+        # The Hub Details settings hub_get_info reports.
+        for key in ("ttsVoice", "timeFormat", "dateFormat", "mdnsName"):
+            if before.get(key):
+                roundtrip[key] = before[key]
         if roundtrip:
             r1 = _set_call(roundtrip, "settings round-trip")
             assert isinstance(r1, dict) and r1.get("success") is True, f"settings round-trip failed: {r1}"
             for k in roundtrip:
                 assert k in (r1.get("applied") or []), f"applied did not include {k}: {r1}"
 
-        # 2 -- out-of-range latitude must be rejected by validation (-32602) before any hub write.
+        # 2 -- a change that reads back proves the hub took the field, which writing the current value cannot.
+        fmt = before.get("dateFormat")
+        clock = before.get("timeFormat")
+        assert fmt and clock, f"date and time format not readable, so they could not be restored: {fmt!r}, {clock!r}"
+        other = {"dateFormat": "DMY" if fmt != "DMY" else "YMD", "timeFormat": "24" if clock == "12" else "12"}
+        try:
+            changed = _set_call(other, "date and time format change")
+            assert changed.get("success") is True, f"date and time format change failed: {changed}"
+            got = self.client.call_tool("hub_get_info")
+            assert {k: got.get(k) for k in other} == other, f"formats did not read back {other}: {got.get('dateFormat')}, {got.get('timeFormat')}"
+        finally:
+            restored = _set_call({"dateFormat": fmt, "timeFormat": clock}, "date and time format restore")
+        assert restored.get("success") is True, f"formats not restored: {restored}"
+
+        # The hub drops the '!' from a LAN name, so this stores the current name; the result must say so.
+        if before.get("mdnsName"):
+            try:
+                cleaned = _set_call({"mdnsName": before["mdnsName"] + "!"}, "mdnsName the hub cleans up")
+            finally:
+                if self.client.call_tool("hub_get_info").get("mdnsName") != before["mdnsName"]:
+                    _set_call({"mdnsName": before["mdnsName"]}, "mdnsName restore")
+            assert cleaned.get("success") is True and f"stored mdnsName as '{before['mdnsName']}'" in cleaned.get("note", ""), \
+                f"the result must name the LAN name the hub stored: {cleaned}"
+
+        # restartBonjour flipped and put back; uiSsl and an absent access limit set to what they already are.
+        net = self.client.call_tool("hub_get_info", {"includeNetwork": True}).get("network") or {}
+        bonjour = net.get("restartBonjourOnSchedule")
+        if isinstance(bonjour, bool):
+            try:
+                rb = _set_call({"restartBonjour": not bonjour}, "restartBonjour flip")
+                assert rb.get("success") is True and rb.get("applied") == ["restartBonjour"], f"restartBonjour failed: {rb}"
+                after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+                assert after.get("restartBonjourOnSchedule") is (not bonjour), \
+                    f"restartBonjour did not read back {not bonjour}: {after.get('restartBonjourOnSchedule')!r}"
+            finally:
+                _set_call({"restartBonjour": bonjour}, "restartBonjour restore")
+            after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+            assert after.get("restartBonjourOnSchedule") is bonjour, f"restartBonjour not restored: {after}"
+        if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
+            opened = _set_call({"accessLimit": {"mode": "unrestricted"}, "confirm": True}, "accessLimit unrestricted")
+            assert opened.get("success") is True and opened.get("applied") == ["accessLimit"], f"accessLimit failed: {opened}"
+            after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+            assert after["accessLimit"]["mode"] == "unrestricted", f"accessLimit did not stay unrestricted: {after['accessLimit']}"
+        ssl = net.get("uiSslEnabled")
+        assert isinstance(ssl, bool), f"uiSslEnabled not read: {ssl!r}"
+        same = _set_call({"uiSsl": ssl, "confirm": True}, "uiSsl already set")
+        assert same.get("success") is True and same.get("alreadySet") == ["uiSsl"] and same.get("applied") == [], \
+            f"uiSsl in its current state must send nothing: {same}"
+
+        # 3 -- out-of-range latitude must be rejected by validation (an isError result) before any hub write.
         rejected_lat = False
         lat_detail = None
         try:
@@ -15039,8 +15180,49 @@ def updated() {}
         assert rejected_lat, f"out-of-range latitude (999) must be rejected by validation, got: {lat_detail}"
         # dismissAlert without a key is refused before anything reaches /hub/dismissAlert.
         self._expect_tool_refusal("hub_set_system_settings", {"dismissAlert": {"version": "1"}}, "dismissAlert must be {key")
+        # The hub itself refuses a malformed entry and keeps the limit it had.
+        self._expect_tool_refusal("hub_set_system_settings",
+                                  {"accessLimit": {"mode": "addresses", "entries": ["banana"]}, "confirm": True},
+                                  "Invalid IPv4 address: banana")
+        # So does a bad Ethernet mode, which the hub answers with HTTP 200 and the modes it takes.
+        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": "e2e-no-such-mode"}, "confirm": True},
+                                  "valid modes are")
+        # A DNS-only save flips the fallback and nothing else about the network; the hub refuses a bad address.
+        # A hub with neither a saved nor a router DNS server refuses fallback off, so save one first where none is.
+        dns_keys = ("ipMode", "dhcpNameServers", "staticNameServers", "useDNSFallover", "ethernetAutoneg")
+        dns_before = {k: net.get(k) for k in dns_keys}
+        fallback = net["useDNSFallover"]
+        servers_key = f"{net['ipMode']}NameServers"
+        dns_restore = {"useDNSFallover": fallback, "nameserver": ", ".join(net[servers_key])}
+        expected = {**dns_before, "useDNSFallover": not fallback}
+        try:
+            if not net[servers_key]:
+                _set_call({"network": {"nameserver": "1.1.1.1"}, "confirm": True}, "DNS server save")
+                expected[servers_key] = ["1.1.1.1"]
+            saved = _set_call({"network": {"useDNSFallover": not fallback}, "confirm": True}, "DNS fallback flip")
+            assert saved.get("success") is True and saved.get("applied") == ["network.dns"], f"DNS save failed: {saved}"
+            assert ("undoing it then takes LAN access" in saved["note"]) is (self._client_source() == "cloud"), f"cloud warning wrong for this connection: {saved}"
+            after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+            assert {k: after.get(k) for k in dns_keys} == expected, f"DNS save read back wrong: {after}"
+            self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True},
+                                      "Enter valid DNS server addresses")
+        finally:
+            _set_call({"network": dns_restore, "confirm": True}, "DNS restore")
+        after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+        assert {k: after.get(k) for k in dns_keys} == dns_before, f"DNS settings not restored: {after}"
+        if ephemeral_lane():
+            self._settings_refusal_variants(fmt, net)
+        # A value checked against the hub's own list. It carries confirm, so it is the list check that refuses.
+        try:
+            self._expect_tool_refusal("hub_set_system_settings", {"timeZone": "Mars/Olympus", "confirm": True},
+                                      "timeZone 'Mars/Olympus' is not one the hub offers")
+        except Exception:
+            # The hub saves an unknown zone as GMT, so a broken list check would leave it there.
+            if cur_tz:
+                _set_call({"timeZone": cur_tz, "confirm": True}, "timeZone restore")
+            raise
 
-        # 3 -- the timeZone confirm gate: a tz change WITHOUT confirm must be refused (no reboot). The
+        # 4 -- the timeZone confirm gate: a tz change WITHOUT confirm must be refused. The
         # refusal surfaces as a raised McpError/-32602 ("confirm"/"backup"/"safety check"), OR an
         # isError result raised as McpToolError -- accept either. The tz value passed equals the CURRENT
         # tz so that even if the gate were (wrongly) bypassed, nothing would actually change.
@@ -15184,13 +15366,13 @@ def updated() {}
                 f"healthAlerts.items must mirror the alert items: {redact_hub_payload(ha.get('items'), 'healthAlerts')}"
             assert all(isinstance(i.get("dismissible"), bool) for i in ha.get("items") or []), \
                 f"alert items must carry a dismissible flag: {redact_hub_payload(ha.get('items'), 'healthAlerts')}"
-        # includeSubscriptions (same opt-in call): the four subscriptions, or an explicit error on old firmware.
+        # includeSubscriptions (same opt-in call): every service the hub lists, or an explicit error on old firmware.
         subs = info.get("subscriptions") or {}
         assert "error" in subs or "hubProtect" in subs, f"subscriptions block has neither data nor an error: {subs}"
         if self._hub_fw_at_least("2.5.2"):
             assert "hubProtect" in subs, f"subscriptions unreadable on 2.5.2+: {subs}"
         if "hubProtect" in subs:
-            assert all(isinstance(subs[k].get("active"), bool) for k in ("hubProtect", "remoteAdmin", "cloudBackup", "fullLocalBackup") if k in subs), \
+            assert all(isinstance(subs[k].get("active"), bool) for k in subs if isinstance(subs[k], dict)), \
                 f"subscription entries must carry active: {subs}"
 
     @test("system_tools")
@@ -15241,16 +15423,30 @@ def updated() {}
                 )
 
     @test("system_tools")
-    def test_hub_update_firmware_status_only(self) -> None:
-        # hub_update_firmware(statusOnly) polls install progress WITHOUT applying anything — safe on
-        # the e2e hub (it never triggers a real firmware install/reboot). status is IDLE when idle.
-        res = self.client.call_tool("hub_update_firmware", {"statusOnly": True})
-        assert res.get("success") is True, f"statusOnly poll failed: {res}"
-        assert res.get("statusOnly") is True, f"not flagged statusOnly: {res}"
+    def test_hub_update_firmware_refusals(self) -> None:
+        # The install progress read moved to hub_get_info(includeUpdateStatus=true); statusOnly is gone.
+        self._expect_tool_refusal("hub_update_firmware", {"statusOnly": True}, "statusOnly")
+        if ephemeral_lane():
+            self._expect_tool_refusal("hub_update_firmware", {"confirm": "yes"}, "confirm must be true or false")
+            self._expect_tool_refusal("hub_update_firmware", {"version": " ", "confirm": False},
+                                      "version must be a firmware version string")
+        # A version no pending update can carry: refused with nothing sent whatever the hub's state
+        # (install running, low disk space, nothing pending, a downgrade offered, or a different pending version),
+        # so this never installs firmware on the e2e hub.
+        try:
+            result = self.client.call_tool("hub_update_firmware", {"confirm": True, "version": "0.0.0.0"})
+        except McpToolError as exc:
+            text = str(exc)
+            assert "SAFETY CHECK" not in text, f"the e2e hub has no recent backup, so the refusal was not reached: {text}"
+            assert any(s in text for s in ("firmware update is already in progress", "cannot install an update now", "No firmware update is pending", "gave no usable answer",
+                                           "not newer than the running firmware", "not the requested 0.0.0.0")), \
+                f"hub_update_firmware refused for an unexpected reason: {text}"
+        else:
+            raise AssertionError(f"hub_update_firmware must refuse version 0.0.0.0, got: {str(result)[:400]}")
 
     @test("system_tools")
     def test_hub_update_firmware_requires_confirm(self) -> None:
-        # Applying (no statusOnly) without confirm MUST be refused by the destructive gate, so the
+        # Applying without confirm MUST be refused by the destructive gate, so the
         # e2e hub is never actually firmware-updated by the test.
         refused = False
         detail = None
@@ -16847,18 +17043,44 @@ def updated() {}
             assert result.get("success") is True, f"flip to {value} did not succeed: {result}"
             assert result.get("updated") == {"debugLogging": value}, f"updated field mismatch for {value}: {result}"
             assert "Updated 1 setting" in (result.get("message") or ""), f"message missing 'Updated 1 setting': {result}"
-        # With traffic logging on, an argument with a line break makes a request row of two lines. The hub
+        # With it on, the hub log gets each request. A password argument must not go with it. An unknown tool changes
+        # nothing, and its unique name finds this request's own line.
+        stamp = str(int(time.time()))
+        marker, canary = f"hub_e2e_log_{stamp}x", f"e2eCanary{stamp}"
+        try:
+            refused = self.client.call_tool(marker, {"wifiPassword": canary})
+        except McpError as exc:
+            assert "Unknown tool" in str(exc), f"{marker} was refused for another reason: {exc}"
+        else:
+            raise AssertionError(f"an unknown tool must be refused, got: {refused}")
+        rows: list = []
+        for _ in range(5):
+            # The search is logged too: [x] keeps it from matching itself.
+            page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
+                "mode": "past", "pattern": f"MCP Request.*hub_e2e_log_{stamp}[x]", "since": "5m", "fresh": True, "limit": 20}})
+            rows = page.get("entries") or []
+            if rows:
+                break
+            time.sleep(2.0)
+        assert rows, "the refused call was not logged"
+        logged = json.dumps(rows)
+        assert canary not in logged, "a password argument reached the hub log unmasked"
+        assert "<redacted>" in logged, f"the logged request must show the password as masked: {logged[:400]}"
+        # A notification's method is logged as sent, so one with a line break makes a row of two lines. The hub
         # sends each line as its own row; the second carries no time and must come back inside the first.
         first, second = (f"E2E{time.time_ns()}{part}" for part in ("first", "second"))
-        self.client.call_tool("hub_read_diagnostics", {
-            "tool": "hub_get_logs", "args": {"mode": "mcp", "pattern": f"{first}\n{second}", "limit": 1}})
-        rows: list = []
+        sent = self.client.raw_request(
+            {"jsonrpc": "2.0", "method": f"notifications/{first}\n{second}"},
+            headers={"MCP-Protocol-Version": MODERN_PROTOCOL_VERSION, "Mcp-Method": "notifications/cancelled"})
+        assert sent.status_code == 202, f"the notification was not accepted: {sent.status_code} {sent.text[:200]!r}"
+        rows = []
         deadline = time.monotonic() + 45
         while not rows and time.monotonic() < deadline:
             page = self.client.call_tool("hub_read_diagnostics", {
                 "tool": "hub_get_logs", "args": {"mode": "past", "pattern": second, "fresh": True, "limit": 20}})
-            # The polls log requests of their own that name only the second line's text.
-            rows = [r for r in page.get("entries") or [] if first in str(r.get("message"))]
+            # The requests logged beside it, as JSON on one line, hold the same text.
+            rows = [r for r in page.get("entries") or []
+                    if "MCP Notification" in str(r.get("message")) and first in str(r.get("message"))]
             if not rows:
                 time.sleep(3)
         assert any(f"{first}\n{second}" in r["message"] and r.get("time")
@@ -16948,6 +17170,8 @@ def updated() {}
         recompiles the running server mid-call (issue #237), which is exactly what the watchdog exists
         to drive; only the no-write dryRun is safe to exercise here.
         """
+        # dryRun sent as text is refused; confirm is left out so this call can never start a deploy.
+        self._expect_tool_refusal("hub_update_package", {"ref": "main", "dryRun": "true"}, "dryRun must be true or false")
         result = self.client.call_tool("hub_update_package", {"ref": "main", "dryRun": True})
         assert result.get("success") is True, f"dry-run did not succeed: {result}"
         assert result.get("dryRun") is True, f"dryRun flag not echoed: {result}"
@@ -18031,7 +18255,7 @@ def updated() {}
     @test("best_practice_gating")
     def test_guide_full_call_pages_instead_of_hitting_the_size_guard(self) -> None:
         """Issue #392: the documented no-section call used to return the responseTooLarge
-        envelope and nothing else -- ~188 KB of guide against the then 120 KB cap. It now pages."""
+        envelope and nothing else. It now pages."""
         first = self.client.call_tool("hub_get_tool_guide", {})
         assert isinstance(first, dict), f"unexpected shape: {first!r}"
         assert not first.get("responseTooLarge"), f"full-guide call still trips the size guard: {first!r}"
@@ -18045,6 +18269,12 @@ def updated() {}
         assert "set_rule_reference" in (first.get("availableSections") or [])
         sub_map = first.get("availableSubSections") or {}
         assert "builtin_app_tools_rules" in (sub_map.get("builtin_app_tools") or [])
+        assert "hub_admin_settings" in (first.get("availableSections") or [])
+        settings = self.client.call_tool("hub_get_tool_guide", {"section": "hub_admin_settings"})
+        text = settings.get("content", "")
+        assert "### hub_get_info" in text and "### hub_set_system_settings" in text, text[:200]
+        admin = self.client.call_tool("hub_get_tool_guide", {"section": "hub_admin_write"}).get("content", "")
+        assert "### hub_get_info" not in admin and "### hub_set_system_settings" not in admin
 
         cursor = first.get("nextCursor")
         assert cursor, f"guide is larger than one page but no nextCursor was returned: {first.keys()}"

@@ -24,6 +24,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         // Representative writes; stubbed so a past-the-gate dispatch returns a sentinel instead
         // of touching the hub. The base setup() wiped the metaClass first, so stubs are fresh.
         script.metaClass.toolSetSystemSettings = { m -> [success: true, stubbed: true] }
+        script.metaClass.toolSetVariable = { Map m -> [success: true, stubbed: true] }
         script.metaClass.toolSetHsm = { m -> [success: true, stubbed: true] }
         script.metaClass.toolUpdateRuleDocument = { Map m -> [success: true, stubbed: true] }
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1']] }
@@ -41,7 +42,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = true
 
         when:
-        script.executeTool("hub_set_system_settings", [hubName: "Hub"])
+        script.executeTool("hub_set_variable", [name: "V", value: "1"])
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -59,7 +60,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = true
 
         when:
-        script.executeTool("hub_set_system_settings", [hubName: "Hub", bestPracticeKey: "not-the-key"])
+        script.executeTool("hub_set_variable", [name: "V", value: "1", bestPracticeKey: "not-the-key"])
 
         then:
         thrown(IllegalArgumentException)
@@ -70,7 +71,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = true
 
         when:
-        def result = script.executeTool("hub_set_system_settings", [hubName: "Hub", bestPracticeKey: key('best_practice_reference')])
+        def result = script.executeTool("hub_set_variable", [name: "V", value: "1", bestPracticeKey: key('best_practice_reference')])
 
         then:
         noExceptionThrown()
@@ -97,7 +98,8 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         'hub_set_rule'       | SET_RULE_ARGS                            || 'set_rule_reference'
         'hub_set_rule' | [operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true]     || 'set_rule_reference'
         'hub_set_native_app' | [operation: 'update', appId: 42, args: [fields: [comments: 'x']], confirm: true] || 'set_native_app_reference'
-        'hub_set_system_settings' | [hubName: 'Hub']                    || 'best_practice_reference'
+        'hub_set_system_settings' | [hubName: 'Hub']                    || 'hub_admin_settings'
+        'hub_set_variable'   | [name: 'V', value: '1']                  || 'best_practice_reference'
         'hub_set_hsm'        | [armCommand: 'armHome']                  || 'hub_admin_write_modes'
         'hub_delete_logs'    | [mode: 'mcp']                            || 'performance_diagnostics'
         'hub_delete_bundle'  | [bundleId: '9', confirm: true]           || 'bundles'
@@ -127,7 +129,8 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         where:
         tool                 | args                                 | own                       | other
         'hub_set_rule'       | SET_RULE_ARGS                        | 'set_rule_reference'      | 'best_practice_reference'
-        'hub_set_system_settings' | [hubName: 'Hub']                | 'best_practice_reference' | 'set_rule_reference'
+        'hub_set_system_settings' | [hubName: 'Hub']                | 'hub_admin_settings'      | 'best_practice_reference'
+        'hub_set_variable'   | [name: 'V', value: '1']              | 'best_practice_reference' | 'set_rule_reference'
         'hub_set_hsm'        | [armCommand: 'armHome']              | 'hub_admin_write_modes'   | 'best_practice_reference'
         'hub_set_rule' | [operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true] | 'set_rule_reference' | 'builtin_app_tools_rules'
         'hub_set_native_app' | [operation: 'form', appId: 42, args: [steps: [[kind: 'open']]], confirm: true] | 'set_native_app_reference' | 'builtin_app_tools_crud'
@@ -196,7 +199,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = true
 
         expect:
-        script.executeTool("hub_set_system_settings", [hubName: "Hub", args: [bestPracticeKey: key('best_practice_reference')]]).stubbed == true
+        script.executeTool("hub_set_system_settings", [hubName: "Hub", args: [bestPracticeKey: key('hub_admin_settings')]]).stubbed == true
     }
 
     def "a wrong or misplaced key inside args is still refused -- #label"() {
@@ -217,7 +220,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message == script._bpsBlockMessage('best_practice_reference', offered)
+        e.message == script._bpsBlockMessage('hub_admin_settings', offered)
 
         where:
         label << ['wrong key', 'other section', 'list args', 'string args']
@@ -276,7 +279,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.remove('enableMandatoryBPS')
 
         when:
-        script.executeTool("hub_set_system_settings", [hubName: "Hub"])
+        script.executeTool("hub_set_variable", [name: "V", value: "1"])
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -288,7 +291,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.remove('enableMandatoryBPS')
 
         expect:
-        script.executeTool("hub_set_system_settings", [hubName: "Hub", bestPracticeKey: key('best_practice_reference')]).stubbed == true
+        script.executeTool("hub_set_variable", [name: "V", value: "1", bestPracticeKey: key('best_practice_reference')]).stubbed == true
     }
 
     def "gate OFF (explicit false) leaves writes reachable without a key"() {
@@ -296,7 +299,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = false
 
         expect:
-        script.executeTool("hub_set_system_settings", [hubName: "Hub"]).stubbed == true
+        script.executeTool("hub_set_variable", [name: "V", value: "1"]).stubbed == true
     }
 
     def "hub_get_tool_guide (read) is exempt -- always reachable to discover the key"() {
@@ -376,7 +379,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = true
 
         when: "a numeric bestPracticeKey -> coerced to '12345' != the key -> blocked"
-        script.executeTool("hub_set_system_settings", [hubName: "Hub", bestPracticeKey: 12345])
+        script.executeTool("hub_set_variable", [name: "V", value: "1", bestPracticeKey: 12345])
 
         then:
         thrown(IllegalArgumentException)

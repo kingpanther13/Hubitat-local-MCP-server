@@ -268,13 +268,13 @@ Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_stat
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_info` | Comprehensive hub info: hardware, health, MCP stats. PII (name, IP, location) is included whenever the Read master is ON (the default) |
+| `hub_get_info` | Comprehensive hub info: hardware, health, MCP stats. PII (name, IP, location) is always included; with the Read master OFF the call is refused |
 | `hub_list_modes` | List location modes (with the active one) + Mode Manager state |
 | `hub_manage_mode` | Create, rename, delete, or activate a location mode (`action` enum; delete needs `confirm`) |
 | `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app/none) + update its per-mode conditions |
 | `hub_get_hsm_status` | Get Hubitat Safety Monitor (HSM) arm status, active alert and last alert |
 | `hub_set_hsm` | Arm or disarm HSM, or send it another command |
-| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, admin-UI dark mode, and network config (static IP / DHCP / Ethernet autoneg / WiFi). A timeZone change reboots the hub and any network change can disconnect it; both need `confirm` |
+| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, TTS voice, time and date format, mDNS name, admin-UI dark mode, scheduled Bonjour restart, network config (static IP / DHCP / DNS / Ethernet mode / WiFi), UI access limits and UI HTTPS; also dismisses a hub alert. A timeZone change needs no reboot, though the hub's settings page recommends one; a network change can disconnect the hub, and access limits or HTTPS can cut off browsers and LAN clients; all four need `confirm` |
 
 </details>
 
@@ -327,7 +327,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_list_backups` | List auto-created source code backups |
 | `hub_get_backup` | Get source from a backup |
 | `hub_get_app_config` | Read an installed app's configuration page (Rule Machine, Room Lighting, Basic Rules, HPM, etc.) — sections, inputs, values, and the pages it links to (`page.hrefs`); read a linked page with `pageName`; `includeStatus=true` adds the app's state, event subscriptions and scheduled jobs. Read-only. Read master. |
-| `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps, drivers, files with heIDs). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; surfaces `orphanDetection` / `orphanDriverDetection` when registry fetches fail; data-quality warning types: `heid-whitespace-normalized`, `heid-non-scalar-dropped`, `empty-heid`, `skipped-malformed-component` — see `hub_get_tool_guide` for full details). Read master. |
+| `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps and drivers with heIDs, bundles, files). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; when a code registry cannot be read the list still returns and `drift` holds `success: false` with the error). Read master. |
 
 `hub_get_app_config` and `hub_list_hpm_packages` are gated by the Read master (ON by default). HPM itself must be installed on the hub.
 
@@ -1037,6 +1037,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.7** - chore(deps): update dependency renovate to v45.57.3 ([#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), @app/renovate); test: size the tool list with the legacy rule engine hidden; feat: rework the hub admin and update tools. PRs: [#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), [#699](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/699), [#676](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/676)
 - **v6.2.6** - feat: Thread radio tool and the remaining radio actions; Zigbee channel scan completes over the cloud. PRs: [#629](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/629)
 - **v6.2.5** - chore: approve a review whose only findings are nitpicks; ci: ask the hub host over a fixed route; ci: check for a hub write in flight with the fast app list; fix: read app page buttons and page rules from the hub instead of hand-written patterns. PRs: [#694](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/694), [#697](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/697), [#698](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/698), [#696](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/696)
 - **v6.2.4** - fix: faster MCP settings updates and native app backups; e2e suite trimmed to one live case per mechanism. PRs: [#692](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/692)
