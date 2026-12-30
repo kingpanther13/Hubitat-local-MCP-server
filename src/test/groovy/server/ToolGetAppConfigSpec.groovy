@@ -19,7 +19,7 @@ import support.ToolSpecBase
  *  - includeSettings=true: settings key populated
  *  - includeStatus=true: appState, eventSubscriptions and scheduledJobs from the one App Status read,
  *    credential-named appState values masked; a failed status read leaves the page read standing
- *  - childAppGroups, and config (with configStatus) of a Climate Scheduler or Room Occupancy Lighting app: a failed read
+ *  - childAppGroups, and config (with configStatus) of a Climate Scheduler app: a failed read
  *    leaves a note, and past the response limit they are left out first
  *  - summary=true: identity-only fast path via /installedapp/json (pass-through + namespace + error paths)
  *  - Empty hub response: returns success=false

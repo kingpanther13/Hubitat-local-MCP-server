@@ -985,7 +985,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
             groovy.json.JsonOutput.toJson(page)
         } }
         hubGet.register('/installedapp/statusJson/100') { params ->
-            if (opts.unread) throw new IOException('status lost')
+            if (opts.unread || opts.lostAfterPress && now.presses) throw new IOException('status lost')
             groovy.json.JsonOutput.toJson([appSettings: [], appState: [[name: 'appName', value: now.label], [name: 'paused', value: now.paused]]])
         }
         script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
@@ -1027,19 +1027,30 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'the press failed'      | 'First' | false | true  | [button: true, fails: true]   || 1       | 'is paused now: resume it if it should run'
     }
 
-    def "an app whose state cannot be read still gets its Done, and is not called paused"() {
+    @spock.lang.Unroll
+    def "a paused state that cannot be read is reported as unread, not guessed (#scenario)"() {
         given:
-        Map now = pausable([label: 'First', paused: false, saves: [], presses: 0], [button: true, unread: true])
+        Map now = pausable([label: 'First', paused: false, saves: [], presses: 0], [button: true] + opts)
         def snapshot = communitySnapshot()
         snapshot.configJson.app.label = 'First'
-        snapshot.statusJson = (snapshot.statusJson ?: [:]) + [appState: [[name: 'paused', value: true]]]
+        snapshot.statusJson = (snapshot.statusJson ?: [:]) + [appState: was == null ? [] : [[name: 'paused', value: was]]]
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, true)
 
         then:
-        now.done && now.presses == 0
-        out.partial && out.note.contains('is not paused now')
+        now.done && now.presses == presses
+        (out.partial == true) == (was != null)
+        out.note.contains('whether it is paused now could not be read') == (was != null)
+        !out.note.contains('is not paused now') && !out.note.contains('Put back')
+        was == null || out.note.contains("was ${was ? 'paused' : 'running'} when it was backed up")
+
+        where:
+        scenario                 | was   | opts                   || presses
+        'paused in the backup'   | true  | [unread: true]         || 0
+        'running in the backup'  | false | [unread: true]         || 0
+        'lost after the press'   | true  | [lostAfterPress: true] || 1
+        'an app with no Pause'   | null  | [unread: true]         || 0
     }
 
     private Map roomSnapshot(Map extra = [:]) {
@@ -1073,12 +1084,13 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         order.take(steps.size()) == steps
         order.any { it instanceof List && it[0] == 200 } == (error == null)
         error == null ? out.ruleId == 200 && out.recreated : out.error.contains(error)
+        error != 'still off' || out.note.startsWith('The settings in the backup were not restored. Repeat the restore;')
 
         where:
         scenario               | turned                                     | roomless | unread || steps                                                              | error
         'room was off'         | [success: true, appId: 200]                | false    | false  || [[3, [enabled: true]], 'page', [200, [offDelayMinutes: '7']], [200, 'cleared']] | null
         'room is on already'   | [success: true, changed: false, appId: 50] | false    | false  || [[3, [enabled: true]]]                                             | 'is on in room 3 already, as app 50. Nothing was restored.'
-        'the hub refused'      | [success: false, error: 'still off']       | false    | false  || [[3, [enabled: true]]]                                             | 'still off'
+        'the hub refused'      | [success: false, error: 'still off', note: 'Call config again'] | false    | false  || [[3, [enabled: true]]]                                             | 'still off'
         'its page is lost'     | [success: true, appId: 200]                | false    | true   || [[3, [enabled: true]], 'page']                                     | 'its settings were not restored: page lost'
         'the room is not known' | null                                      | true     | false  || []                                                                 | 'does not name its room, so it cannot recreate it. Nothing was created.'
     }

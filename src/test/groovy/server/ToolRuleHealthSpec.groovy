@@ -806,6 +806,14 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         h.ok == false
     }
 
+    def "a Basic Rule's name comes from its state, which has no setting for it"() {
+        given:
+        seed(100, [appName: 'Away', paused: true], [label: "Away <span  class='text-hubitat-danger'>Paused</span>", typeName: 'Basic Rule-1.0'])
+
+        expect:
+        script._rmCheckRuleHealth(100).label == 'Away'
+    }
+
     @spock.lang.Unroll
     def "the label drops only real runtime decoration markup (#label)"() {
         given:

@@ -4260,6 +4260,7 @@ def updated() {}
                 try:
                     refusal({"enabled": True}, f"Room Occupancy Lighting app {live} of room {room_id} is disabled")
                     gone = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": live, "force": True, "confirm": True}})
+                    assert "hub_restore_backup" in gone["note"], gone
                     again = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
                         "scope": "source", "backupKey": gone["backup"]["backupKey"], "confirm": True}})
                     assert again.get("success") is True and again.get("recreated") is True, again

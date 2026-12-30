@@ -353,6 +353,31 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def 'a second app that cannot be finished is removed, and the first one is left alone: #scenario'() {
+        given:
+        addable([], [], true)
+        existing(40L, 'Notifications')
+        existing(42L, 'Notifications')
+        pages['/hub2/appsList'].apps = [[data: [id: 40, name: 'Notifications', type: 'Notifications', user: false, hidden: false], children: []]]
+        if (!lost) pages['/installedapp/configure/json/42'] = pages['/installedapp/configure/json/42/mainPage'] = page(42L, [input('logging', 'bool')], [installed: true])
+        replies.added = 42
+
+        when:
+        def result
+        try { result = create([appType: 'Notifications'] + args) }
+        catch (Exception refused) { result = [success: false, error: refused.message] }
+
+        then:
+        !result.success
+        deleted == [42]
+
+        where:
+        scenario           | args                | lost
+        'a field refused'  | [fields: [nope: 1]] | false
+        'its page is lost' | [:]                 | true
+    }
+
+    @Unroll
     def 'an app of its own is removed once when its #scenario is refused'() {
         given:
         addable([input('logging', 'bool')], [])

@@ -850,7 +850,7 @@ private Map _rmButtonRuleResult(Map plan, Map snapshot, Map made, Map restored, 
 // from the backup, then its Pause button when the app is not paused, or running, as the backup has it. The page posts the
 // name and modes beside the settings, so a settings replay never carries them.
 // Returns [reason: why the Done did not commit, left: what still differs after it, restored: what was put back,
-// paused: whether the app is paused now, when that differs from the backup].
+// pause: what to tell the caller when the app is not known to be paused, or running, as the backup has it].
 private Map _rmFinishAppRestore(Integer appId, Map snapshot) {
     return { wrapped ->
         Long id = appId as Long
@@ -892,20 +892,28 @@ private Map _rmFinishAppRestore(Integer appId, Map snapshot) {
             Map after = _nfPage(id)
             status = state(null)
             List left = ['label', 'mode[mode]'].findAll { String key -> differs(after, key, status) != null }
-            boolean paused = _appStateFlag(_rmStateValue(status, 'paused')) == true, pressed = false
-            boolean otherwise = snapshot.statusJson?.appState != null && _rmSnapshotFlag(snapshot, 'paused') != paused
-            if (otherwise && status != null) {
-                Map shown = _nfContext(id, after)
-                if (shown.controls.containsKey('btnDefault||')) {
-                    try {
+            Closure isPaused = { read -> read == null ? null : _appStateFlag(_rmStateValue(read, 'paused')) == true }
+            boolean wasPaused = _rmSnapshotFlag(snapshot, 'paused') == true, pressed = false
+            Boolean paused = isPaused(status)
+            if (snapshot.statusJson?.appState != null && paused != null && paused != wasPaused) {
+                try {
+                    // btnDefault is the Pause button of Basic Rule, Motion Lighting and Simple Automation Rule apps. It toggles.
+                    Map shown = _nfContext(id, after)
+                    if (shown.controls.containsKey('btnDefault||')) {
                         _nfExecute(id, _nfPrepare(id, shown, [:], 'btnDefault||', 'hub_restore_backup'))
-                        def now = state(null)
-                        pressed = now != null && (_appStateFlag(_rmStateValue(now, 'paused')) == true) != paused
-                    } catch (Exception failed) { mcpLogError('rm-native', "Restore of app ${id}: pressing its Pause button failed", failed) }
-                }
+                        paused = isPaused(state(null))
+                        pressed = paused == wasPaused
+                    }
+                } catch (Exception failed) { mcpLogError('rm-native', "Restore of app ${id}: pressing its Pause button failed", failed) }
             }
-            return [reason: reason, paused: otherwise && !pressed ? paused : null,
-                restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' } + (pressed ? [paused ? 'running state' : 'paused state'] : []),
+            String pause = null
+            if (paused == null) {
+                if (_rmStateValue(snapshot.statusJson, 'paused') != null) pause = "The app was ${wasPaused ? 'paused' : 'running'} when it was backed up, and whether it is paused now could not be read: check it with hub_get_app_config(appId:${id}, includeStatus:true).".toString()
+            } else if (snapshot.statusJson?.appState != null && paused != wasPaused) {
+                pause = "The app was ${paused ? 'running when it was backed up and is paused now: resume it if it should run' : 'paused when it was backed up and is not paused now: pause it if it should not run'}.".toString()
+            }
+            return [reason: reason, pause: pause,
+                restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' } + (pressed ? [wasPaused ? 'paused state' : 'running state'] : []),
                 left: left.collect { String key ->
                     def was = _nfAppValue(backup, key != 'label')
                     (key == 'label' ? "name (backup: '${was}')" : "mode restriction (backup: ${was ? 'mode ids ' + was.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
@@ -1095,7 +1103,7 @@ private boolean _rmLabelCarriesName(label, String name) {
 }
 
 // The label also shows status spans, so the name comes from the setting Rule Machine keeps it in. The state the spans
-// display is verified on its own.
+// display is verified on its own. A backup without that setting has only the label it was saved with.
 private String _rmRestoredRuleName(List plan, Map identity) {
     (plan.find { it.name == 'origLabel' }?.value ?: identity.appLabel)?.toString()
 }
@@ -1385,7 +1393,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             Map on = _naRoomSwitch(room, [enabled: true])
             // Its settings would be overwritten, and nothing holds a copy of them.
             if (on.changed == false) throw new IllegalArgumentException("Room Occupancy Lighting is on in room ${room} already, as app ${on.appId}. Nothing was restored. Turn it off with hub_set_native_app(operation:'config', args:{roomId:${room}, config:{enabled:false}}), which backs it up, and repeat the restore; or set what hub_get_backup shows with operation:'update'.".toString())
-            if (!on.success) return on + [type: "rm-rule", originalRuleId: savedId]
+            if (!on.success) return on + [type: "rm-rule", originalRuleId: savedId,
+                note: "The settings in the backup were not restored. Repeat the restore; if it then says the room is on already, turn it off with hub_set_native_app(operation:'config', args:{roomId:${room}, config:{enabled:false}}) first.".toString()]
             ruleId = on.appId.toString().toInteger()
             // The first render of a new room app's page writes its defaults, over anything saved before it.
             try { _rmFetchConfigJson(ruleId) }
@@ -1501,7 +1510,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             _rmUpdateAppSettings(ruleId, replaySettings, savedSchema)
             if ((exists || roomApp) && !isRm) {
                 // A replay writes back only the backup's keys; a key the app gained later would stay and
-                // mix with the restored values. Rule Machine's own removal handles its rows (reconcile below).
+                // mix with the restored values. A room app just turned on holds its page's defaults. Rule Machine's own removal handles its rows (reconcile below).
                 try { settingsCleared = _rmClearSettingsNotInBackup(ruleId, savedSettings, _rmRedactedSettings(snapshot)) } catch (Exception clearExc) {
                     mcpLog("warn", "rm-native", "restore of app ${ruleId}: emptying settings the backup did not have failed (${clearExc.message})")
                     clearMiss = clearExc.message ?: clearExc.toString()
@@ -1554,9 +1563,9 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
         _rmReportOwnId(out, [settings: own.keySet().toList()], savedId)
         if (!isRm && finished.restored) out.note = "${out.note} Put back from the backup: ${finished.restored.join(' and ')}.".toString()
-        if (!isRm && finished.paused != null) {
+        if (!isRm && finished.pause) {
             out.partial = true
-            out.note = "${out.note} The app was ${finished.paused ? 'running when it was backed up and is paused now: resume it if it should run' : 'paused when it was backed up and is not paused now: pause it if it should not run'}.".toString()
+            out.note = "${out.note} ${finished.pause}".toString()
         }
         List lostChildren = !exists && snapshot?.configJson?.childApps instanceof List ? snapshot.configJson.childApps : []
         if (lostChildren) {

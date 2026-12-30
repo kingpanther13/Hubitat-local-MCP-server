@@ -346,6 +346,22 @@ class AppCopyDiscoverySpec extends ToolSpecBase {
     }
 
     @Unroll
+    def "a backup without a parent is settings only, unless it is a room app that names its room (#type, #state)"() {
+        given:
+        script.metaClass.uploadHubFile = { String name, byte[] bytes -> }
+
+        expect:
+        (script._rmWriteRuleSnapshotLocked(100, 'test', [schemaVersion: 1, ruleId: 100, appType: 'app', appTypeName: type, reason: 'test',
+            timestamp: 1234567890000L, statusJson: [appState: state]]).settingsOnly == true) == settingsOnly
+
+        where:
+        type                      | state                        || settingsOnly
+        'Room Occupancy Lighting' | [[name: 'roomId', value: 3]] || false
+        'Room Occupancy Lighting' | []                           || true
+        'Maker API'               | [[name: 'roomId', value: 3]] || true
+    }
+
+    @Unroll
     def "a backup's reply names the temporary app its export left, and its file does not (export works: #works)"() {
         given:
         hub.apps[100].disabled = true

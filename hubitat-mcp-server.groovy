@@ -11141,7 +11141,7 @@ private List _rmDisabledRowIds(Map compiled, String key, List checkErrors) {
 
 // RM's fixAppLabel derives the label from origLabel plus HTML status spans ((Stopped), (Paused), *BROKEN*, ...),
 // sometimes well after the state changes. The name alone is in a setting (origLabel, or name in a Group or Scene) or, for a
-// Basic Rule or Simple Automation Rule, in appName of its state (status: the App Status read). An app with none shows no status.
+// Basic Rule or Simple Automation Rule, in appName of its state (status: the App Status read). With none of them, the label is returned as it is, status included.
 private String _rmLabelName(label, settings = null, status = null) {
     List kept = (settings instanceof Map ? [settings.get('origLabel'), settings.get('name')] : []) + [_rmStateValue(status, 'appName')]
     def own = kept.find { it != null && _rmLabelCarriesName(label, it.toString()) }
@@ -11209,8 +11209,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
         else labelPaused = true
         label = label.substring(0, decoration.start()).trim()
     }
-    // Every status span then goes (*BROKEN*, (Not Installed), (Required Expression false), (Repeating), and any
-    // (Paused) or (Stopped) the loop above left), so the label is the rule's name.
+    // The name comes from the rule's own setting or state. When neither was read, the label keeps its other status text.
     result.label = label == null ? null : _rmLabelName(label, stored, status).replaceAll(/<[^>]+>/, "").trim()
     Map compiled = null
     if (ruleType) result.ruleFormat = "rm"
