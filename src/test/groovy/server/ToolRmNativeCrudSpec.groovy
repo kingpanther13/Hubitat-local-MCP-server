@@ -2244,7 +2244,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.note.contains(restores)
         // An in-place restore refuses a disabled rule, so the note names the step.
         result.note.contains('enable it with hub_set_app_disabled') == enableFirst
-        result.note.contains('preserveRuleId:false brings both back') == (restores == 'settings only')
+        result.note.contains('preserveRuleId:false brings both back') == (restores == 'settings only' && type != 'Room Occupancy Lighting')
 
         where:
         namespace | type                  | disabled || restores                            | enableFirst
@@ -2253,6 +2253,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'hubitat' | 'Button Rule-5.1'     | true     || 'brings the state back'             | true
         'hubitat' | 'Visual Rule Builder 2.0' | false || "brings the rule's definition back" | false
         'hubitat' | 'Notifier'            | true     || 'settings only'                     | false
+        'hubitat' | 'Room Occupancy Lighting' | false || ''                                 | false
         'someone' | 'Rule-5.1'            | false    || 'settings only'                     | false
     }
 

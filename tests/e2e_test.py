@@ -8158,6 +8158,16 @@ def updated() {}
             # A controller's restore in place replays settings only, so clearing its state must not promise the state back.
             cleared = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "stateOnly": True, "confirm": True})
             assert cleared.get("success") is True and "settings only" in cleared.get("note", ""), cleared
+            # Asked for a new id, it replaces the controller by the copy its backup holds, rule included.
+            replaced = self.client.call_tool_result("hub_restore_backup", {
+                "scope": "source", "backupKey": cleared["backup"]["backupKey"], "preserveRuleId": False, "confirm": True})
+            assert replaced.get("success") is True and replaced.get("restoredVia") == "nativeImport", replaced
+            track(replaced["ruleId"])
+            assert str(copy_id) not in {str(r.get("id")) for r in self._installed_app_rows()}, replaced
+            made.remove(str(copy_id))
+            self._untrack_native_app(copy_id)
+            copy_id, copied_rules = replaced["ruleId"], rules_of(replaced["ruleId"])
+            assert len(copied_rules) == 1, (replaced, copied_rules)
             # The hub deletes the rule with its controller. The controller's backup holds both, so the restore brings
             # both back, with the rule still disabled.
             disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": True})

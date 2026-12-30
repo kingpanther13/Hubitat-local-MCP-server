@@ -128,7 +128,7 @@ Manage gateways (`hub_manage_*`, contain at least one write):
 | `hub_manage_variables` | 7 | Hub and rule engine variables (CRUD + connector + Hub Mesh variable share/link/unlink) |
 | `hub_manage_rooms` | 5 | Room CRUD (list, get, create, update name and devices, delete) |
 | `hub_manage_destructive_ops` | 4 | Hub reboot, shutdown, device deletion, and destructive ops by target via `hub_call_destructive_ops` (radio reset/wipe + firmware, network disconnect, cloud-controller disable/enable) (write) |
-| `hub_manage_backup` | 4 | Backup management — list code + whole-hub DB backups (+ auto-backup schedule), get code-backup source, restore (apps/drivers/rule snapshots), delete whole-hub DB backups (write) |
+| `hub_manage_backup` | 4 | Backup management — list code + whole-hub DB backups (+ auto-backup schedule), get code-backup source, restore (apps/drivers/rule and app snapshots), delete whole-hub DB backups (write) |
 | `hub_manage_code` | 10 | Install/update apps+drivers+libraries, install/delete/export HPM-style bundles (delete optionally with the code it delivered), delete item (app/driver/library) (write) |
 | `hub_manage_devices` | 10 | Device command/swap/replace/create/update (writes, incl. Hub Mesh device link/unlink) + list/get devices (with an optional attribute wait), events, Hub Mesh (reads) |
 | `hub_manage_logs` | 3 | Logs page and MCP log read, delete (MCP log, past logs, one scheduled job or every job of one app or device, app or device runtime statistics), MCP log level |

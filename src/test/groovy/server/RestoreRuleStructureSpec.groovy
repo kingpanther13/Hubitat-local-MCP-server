@@ -519,7 +519,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass._rmUpdateAppSettings = { Integer id, Map st, Map schema -> rec.replays << st }
         script.metaClass._rmNativeCopyMismatch = { Integer id, Map snap -> opts.mismatch }
         script.metaClass._rmIsAppDisabled = { Integer id -> opts.liveDisabled == true }
-        script.metaClass._rmRecordNativeRestore = { String key, Integer id, boolean keep = false, boolean stopped = false -> rec.recorded << [key, id, keep]; rec.recordedStopped = stopped }
+        script.metaClass._rmRecordNativeRestore = { String key, Integer id, boolean keep = false, boolean stopped = false, String left = null -> rec.recorded << [key, id, keep]; rec.recordedStopped = stopped; rec.recordedLeft = left }
         script.metaClass._rmRestoreRequiredExpression = { Integer id, Map snap -> [:] }
         script.metaClass._rmReconcileRuleStructure = { Integer id, Map snap -> [:] }
         hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100},"configPage":{"sections":[]},"settings":{}}' }
@@ -825,7 +825,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         out.success == false
-        out.error.contains("is not one this server can create")
+        out.error.contains("is not one a restore can add")
         out.error.contains("BAT555 Stateful Wizard")
         out.note.contains("a user app with hub_create_app")
         created.isEmpty()
@@ -1899,7 +1899,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a Room Lights app comes back from the hub's export with its levels and pause (deleted: #deleted, keep the id: #keep)"() {
+    def "a Room Lights app comes back by an import of its export, unchanged (deleted: #deleted, keep the id: #keep)"() {
         given:
         def rec = nativeStubs()
         if (deleted) appGone()
@@ -1941,7 +1941,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         hubGet.register('/installedapp/statusJson/200') { params -> if (copy == null) throw new IOException('Read timed out'); copy }
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], appSnapshot(['100': [state: [:], appSettings: [[name: 'roomDevsL', type: 'text', value: '8'], [name: 'unset', type: 'text', value: null]]]]), true)
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], appSnapshot(['100': [state: [:], appSettings: [[name: 'roomDevsL', type: 'capability.switch', value: null, deviceList: ['8': 'Lamp']], [name: 'unset', type: 'text', value: null]]]]), true)
 
         then: 'no parent is stubbed, so the replay names why the export was not used'
         rec.imports.size() == 1
@@ -1952,39 +1952,143 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         where:
         scenario               | copy                                 || why
+        'lost its light'       | '{"appSettings":[{"name":"roomDevsL","deviceList":{"9":"x"}}]}' || 'lacks the settings roomDevsL'
         'lacks a setting'      | '{"appSettings":[],"appState":[]}'   || 'lacks the settings roomDevsL'
         'cannot be read'       | null                                 || 'could not be read (Read timed out)'
         'has no settings list' | '{}'                                 || 'could not be read'
     }
 
     @spock.lang.Unroll
-    def "child apps that were #scenario come back that way"() {
+    def "child apps that were #scenario come back that way, found by their settings"() {
         given:
         def rec = nativeStubs(importResult: [success: true, newAppId: 200, stagedDisabled: [200, 203, 202, 201]])
         appGone()
         List stops = []
-        script.metaClass._rmToggleStopped = { Integer id, String action -> stops << [id, action]; stopWorks ? [success: true] : [success: false, error: 'no'] }
-        def row = { id, type, List children = [] -> [data: [id: id, name: "App ${id}".toString(), type: type, installed: true], children: children] }
-        hubGet.register('/hub2/appsList') { params -> groovy.json.JsonOutput.toJson([apps: [row(200, 'Room Lights', [row(201, 'Button Rule-5.1'), row(202, 'Button Rule-5.1'), row(203, lastType)])]]) }
-        Map data = ['100': [state: [:], appSettings: []], '99': [state: [stopped: stopped], appSettings: []], '102': [state: [:], appSettings: []], '1000': [state: [:], appSettings: []]]
+        script.metaClass._rmToggleStopped = { Integer id, String action -> stops << [id, action]; stopWorks ? [success: true] : [success: false, error: 'hub busy'] }
+        def rows = { Map values -> values.collect { k, v -> v instanceof Map ? [name: k, type: 'capability.switch', value: null, deviceList: v] : [name: k, type: 'text', value: v] } }
+        Map data = ['100': [state: [:], appSettings: []], '99': [state: [stopped: stopped], appSettings: rows(button: '1')],
+                    '102': [state: [:], appSettings: rows(button: '1', lamp: ['8': 'Lamp'])], '1000': [state: [:], appSettings: rows(button: '1', lamp: ['9': 'Fan'])]]
+        def live = { id, values -> hubGet.register("/installedapp/statusJson/${id}".toString()) { params -> groovy.json.JsonOutput.toJson([appSettings: rows(values) + [name: 'extra', type: 'text', value: 'x']]) } }
+        live(201, [button: '1', lamp: ['9': 'Fan']])
+        live(202, [button: '1', lamp: ['8': 'Lamp']])
+        live(203, [button: button203])
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], appSnapshot(data, [disabledChildApps: disabled]), true)
 
-        then: 'the import makes them in the order of their old ids: 99, 102, 1000'
+        then: 'the hub made them in another order: 1000 is 201, 102 is 202 and 99 is 203'
         rec.enables as Set == enabled as Set
         stops == stopCalls
+        (rec.recordedLeft ?: '').contains(said) == partial
         out.success == success
         (out.partial == true) == partial
         (out.note + (out.error ?: '')).contains(said)
 
         where:
-        scenario                  | disabled | stopped | stopWorks | lastType          || enabled              | stopCalls       | success | partial | said
-        'running'                 | []       | false   | true      | 'Button Rule-5.1' || [200, 201, 202, 203] | []              | true    | false   | 'as a NEW app 200'
-        'disabled'                | ['1000'] | false   | true      | 'Button Rule-5.1' || [200, 201, 202]      | []              | true    | false   | 'Child app(s) 203 were disabled'
-        'stopped'                 | []       | true    | true      | 'Button Rule-5.1' || [200, 201, 202, 203] | [[201, 'stop']] | true    | false   | 'as a NEW app 200'
-        'stopped, and will not'   | []       | true    | false     | 'Button Rule-5.1' || [200, 201, 202, 203] | [[201, 'stop']] | false   | true    | 'Child rule(s) 201 were stopped'
-        'disabled, out of order'  | ['1000'] | true    | true      | 'Other'           || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000', 'App 99'"
+        scenario               | disabled | stopped | stopWorks | button203 || enabled              | stopCalls       | success | partial | said
+        'running'              | []       | false   | true      | '1'       || [200, 201, 202, 203] | []              | true    | false   | 'as a NEW app 200'
+        'disabled'             | ['1000'] | false   | true      | '1'       || [200, 202, 203]      | []              | true    | false   | 'Child app(s) 201 were disabled'
+        'stopped'              | []       | true    | true      | '1'       || [200, 201, 202, 203] | [[203, 'stop']] | true    | false   | 'as a NEW app 200'
+        'stopped, and will not'| []       | true    | false     | '1'       || [200, 201, 202, 203] | [[203, 'stop']] | false   | true    | 'Child rule(s) 203 (hub busy) were stopped'
+        'disabled and stopped' | ['99']   | true    | true      | '1'       || [200, 201, 202]      | []              | true    | false   | "Child rule(s) 203 were stopped: once enabled, stop them with hub_call_rule(action='stop')"
+        'not told apart'       | ['1000'] | true    | true      | '2'       || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000', 'App 99'"
+    }
+
+    def "a repeat of a restore whose child rule would not stop says so again"() {
+        given:
+        nativeStubs()
+        appGone()
+        script.metaClass.getAppByAppId = { Object id -> id.toString() == '200' ? [id: 200] : null }
+        hubGet.register('/app/ruleBuilderJson/200') { params -> '{}' }
+
+        when:
+        def again = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200, restoredChildrenLeft: ' Stop child rule 203.'], appSnapshot(['100': [state: [:], appSettings: []]]), true)
+
+        then:
+        again.alreadyRestored == true
+        again.partial == true
+        again.note.endsWith('if it is not done yet: Stop child rule 203.')
+    }
+
+    @spock.lang.Unroll
+    def "an app that still exists is replaced only when the copy has all its children (#scenario)"() {
+        given:
+        def rec = nativeStubs(importResult: [success: true, newAppId: 200, stagedDisabled: [200, 201]])
+        int seen = 0
+        List deletes = []
+        script.metaClass.toolDeleteNativeApp = { Map args -> deletes << args; deleteWorks ? [success: true, backup: [backupKey: 'k2']] : [success: false, error: 'hub busy'] }
+        script.metaClass._rmToggleStopped = { Integer id, String action -> [success: true] }
+        if (page == null) hubGet.register('/installedapp/configure/json/100') { params -> if (seen++) throw new IOException('hub busy'); '{"app":{"id":100},"configPage":{"sections":[]},"settings":{}}' }
+        else hubGet.register('/installedapp/configure/json/100') { params -> groovy.json.JsonOutput.toJson([app: [id: 100, label: 'Lights'], configPage: [sections: []], settings: [:]] + page) }
+        hubGet.register('/installedapp/statusJson/201') { params -> '{"appSettings":[{"name":"button","type":"text","value":"1"}]}' }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"],
+            appSnapshot(['100': [state: [:], appSettings: []], '101': [state: [stopped: true], appSettings: [[name: 'button', type: 'text', value: '1']]]]), false)
+
+        then:
+        rec.imports.size() == (replaced ? 1 : 0)
+        deletes*.appId == (replaced ? [100] : [])
+        deletes*.force == (replaced ? [true] : [])
+        out.success == (replaced && deleteWorks)
+        ((out.error ?: '') + out.note).contains(said)
+
+        where:
+        scenario                 | page                                        | deleteWorks || replaced | said
+        'it has them'            | [childApps: [[id: 101, label: 'Desk']]]     | true        || true     | 'the old app 100 was deleted'
+        'a newer child app'      | [childApps: [[id: 105, label: 'New']]]      | true        || false    | "does not hold: 1 child app(s): 105 'New'"
+        'a child device'         | [childDevices: [[id: 45, name: 'Movie']]]   | true        || false    | "does not hold: 1 child device(s): 45 'Movie'"
+        'children unread'        | null                                        | true        || false    | 'child apps or devices that could not be read'
+        'the delete fails'       | [childApps: [[id: 101, label: 'Desk']]]     | false       || true     | "Then enable its child app(s) 201 too. Child rule(s) 201 were stopped"
+    }
+
+    @spock.lang.Unroll
+    def "a deleted app whose import #scenario"() {
+        given:
+        def rec = nativeStubs()
+        appGone()
+        script.metaClass.getAppByAppId = { Object id -> null }
+        script.metaClass.toolImportNativeApp = { Map args -> if (thrown) throw new IllegalArgumentException("The hub holds only one 'Room Lights' app. Nothing was created."); [success: false, error: 'Read timed out'] }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], appSnapshot(['100': [state: [:], appSettings: []]]), true)
+
+        then: 'no parent is stubbed, so the settings replay stops there and names why the export was not used'
+        out.success == false
+        out.error.contains(error)
+        out.note.contains(note)
+
+        where:
+        scenario                                      | thrown || error                                                                            | note
+        'is refused gets its settings replayed'       | true   || "(its export was not used: The hub holds only one 'Room Lights' app)"            | 'Add the app again'
+        'the hub did not finish is not replayed'      | false  || 'The import of the backup created nothing: Read timed out'                       | 'If it fails again, add the app again'
+    }
+
+    @spock.lang.Unroll
+    def "an app restored by a settings replay because its light is gone is partial (deleted: #deleted)"() {
+        given:
+        nativeStubs(deviceGone: true)
+        if (deleted) appGone()
+        else hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100},"configPage":{"sections":[]},"settings":{}}' }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapp/configure/200"] }
+        script.metaClass._rmUpdateAppSettings = { Integer id, Map values, Map schema = null, Map cache = null -> [:] }
+        script.metaClass._naSave = { Long id, Map context, Map supplied, String from, boolean existing, List ok, List refused, Map seen -> [committed: true] }
+        hubGet.register('/installedapp/configure/json/200') { params -> '{"app":{"id":200},"configPage":{"sections":[]},"settings":{}}' }
+        def snapshot = appSnapshot(['100': [state: [:], appSettings: []]], [parentTypeName: 'Notifications', nativeExport: '{"deviceReplacements":{"8":{}},"appData":{"100":{}}}'])
+        snapshot.configJson.childApps = [[id: 251, label: 'Desk']]
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        out.restoredVia == 'settingsReplay'
+        out.partial == true
+        out.nativeImportSkipped.contains('device(s) 8')
+        out.note.contains('Only its settings were replayed')
+        out.note.contains("which were not restored: 251 'Desk'") == deleted
+
+        where:
+        deleted << [true, false]
     }
 
     def "a restore names child devices and the child apps' secrets the backup lacks, and a repeat makes no second copy"() {
@@ -2049,7 +2153,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         saved                                                      | works | partial | note
         [disabled: true]                                           | true  | true    | 'so it is disabled again'
         [disabled: true]                                           | false | true    | 'hub_set_app_disabled(appId=200, disabled=true). Do not repeat the restore'
-        [childApps: [[id: 251, label: "Desk <b>1</b> pushed"]]]    | true  | true    | "does not hold: 251 'Desk 1 pushed'"
+        [childApps: [[id: 251, label: "Desk <b>1</b> pushed"]]]    | true  | true    | "were not restored: 251 'Desk 1 pushed'"
         [childDevices: [[id: 45, name: "Movie scene"]]]            | true  | true    | "child devices: 45 'Movie scene'"
         [:]                                                        | true  | true    | "App was deleted; recreated with new id 200 and replayed settings. Only its settings were replayed"
     }
@@ -2082,8 +2186,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         how                       | installed | app                                                                              || parent | said
         'its backup names'        | true      | [parentAppId: 22, appType: [name: 'Notifier', namespace: 'hubitat']]             || 22     | 'stop here'
         'whose page offers it'    | false     | [parentAppId: 9, appType: [name: 'Notifier', namespace: 'hubitat']]              || 22     | 'stop here'
-        'nothing offers'          | false     | [parentAppId: 9, appType: [name: 'Unknown App', namespace: 'hubitat']]           || null   | "its type 'Unknown App' is not one this server can create"
-        'of a user app'           | true      | [parentAppId: 22, appType: [name: 'Notifier', namespace: 'someDeveloper']]       || null   | "its type 'Notifier' is not one this server can create"
+        'nothing offers'          | false     | [parentAppId: 9, appType: [name: 'Unknown App', namespace: 'hubitat']]           || null   | "its type 'Unknown App' is not one a restore can add"
+        'of a user app'           | true      | [parentAppId: 22, appType: [name: 'Notifier', namespace: 'someDeveloper']]       || null   | "its type 'Notifier' is not one a restore can add"
         'of a backup with no type' | true     | [parentAppId: 22]                                                                || null   | 'does not say what type of app it was'
     }
 
@@ -2422,7 +2526,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
         Map export = [appReplacements: ['100': [appTypeName: 'Broker', appTypeNamespace: 'x'], '101': [appTypeName: 'Kid', appTypeNamespace: 'x', appLabel: 'Desk']],
             appData: ['100': [state: state, appSettings: [[name: 'brokerPw', type: 'password', value: 'hunter42x'], [name: 'note', type: 'text', value: 'hi']]],
-                      '101': [state: [:], appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-2']]]]]
+                      '101': [state: childState, appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-2']]]]]
         script.metaClass._rmNativeExportForBackup = { Integer id -> [json: groovy.json.JsonOutput.toJson(export)] }
         hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100,"label":"r","appType":{"name":"Broker","namespace":"x"}},"configPage":{"sections":[]},"settings":{}}' }
         hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[{"name":"brokerPw","type":"password","value":"hunter42x"}],"appState":[]}' }
@@ -2442,8 +2546,11 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         backup.settingsOnly == (stored ? null : true)
 
         where:
-        where          | state                      || stored
-        'nowhere else' | [x: 'y']                   || true
-        'in its state' | [login: 'sent hunter42x']  || false
+        where                      | state                     | childState                || stored
+        'nowhere else'             | [x: 'y']                  | [:]                       || true
+        'in its state'             | [login: 'sent hunter42x'] | [:]                       || false
+        "in a child app's state"   | [:]                       | [login: 'sent hunter42x'] || false
+        "a child's, in its state"  | [login: 'ak-live-2']      | [:]                       || false
+        "a child's, in the child's"| [:]                       | [login: 'ak-live-2']      || false
     }
 }
