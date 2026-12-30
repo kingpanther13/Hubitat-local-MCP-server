@@ -267,6 +267,25 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def 'a protected parent gets no child app, whatever Developer Mode says (#developerMode)'() {
+        given:
+        settingsMap.enableDeveloperMode = developerMode
+        settingsMap.protectedAppIds = ['48']
+        pages['/installedapp/configure/json/48'] = page(48L, ['Group-2.1', 'Scene-1.2'].collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 48L] })
+
+        when:
+        create([appType: 'Groups and Scenes', childType: 'Scene-1.2', name: 'S'])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('App 48 is protected: cannot create a child app under')
+        raws.isEmpty() && posts.isEmpty()
+
+        where:
+        developerMode << [false, true]
+    }
+
+    @Unroll
     def 'a parent installed for a create it cannot do is reported: page offers #offers, delete fails #fails'() {
         given:
         pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
