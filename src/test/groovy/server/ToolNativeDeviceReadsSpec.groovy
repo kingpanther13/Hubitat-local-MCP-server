@@ -6,7 +6,8 @@ import support.TestDevice
 import support.ToolSpecBase
 
 // Native device reads (libraries/mcp-devices-lib.groovy): allowlist gating before any fetch, hub_get_device
-// waitFor polling, numeric and credential values, hub_list_device_events row provenance, and its hoursBack window.
+// waitFor polling, numeric and credential values, hub_list_device_events row provenance, its hoursBack window and
+// its cursor pages in the recent, device-window, app and location modes.
 class ToolNativeDeviceReadsSpec extends ToolSpecBase {
     private Map nativeModel
 
@@ -564,5 +565,207 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         then:
         tool.inputSchema.properties.hoursBack.type == 'number'
         tool.description.contains('A command an app sends is not an event of that app')
+    }
+
+    // hub_list_device_events cursor: pages in every mode, a pinned first page, pages sized to the response, refusals.
+
+    // Five rows a minute apart, newest first, in the shape each endpoint returns.
+    private List eventRows(String mode, int n = 5, int textChars = 0) {
+        (1..n).collect { int i ->
+            String text = "event ${i}".toString() + ('x' * textChars)
+            Map row = [name: 'switch', value: i % 2 ? 'on' : 'off', descriptionText: text, date: ago(i)]
+            if (mode == 'location') row += [name: 'mode', unit: null, isStateChange: true, type: null]
+            if (mode in ['recent', 'device']) row += [unit: null, isStateChange: true, type: 'digital', producedBy: '', triggered: '', deviceId: 10]
+            row
+        }
+    }
+
+    private void serve(String mode, List rows) {
+        if (mode in ['recent', 'device']) {
+            fixture('selected')
+            hubGet.register('/device/eventsJson/10') { JsonOutput.toJson(rows) }
+        } else if (mode == 'app') {
+            script.metaClass.getAppByAppId = { Long id -> id == 974L ? [id: id] : null }
+            hubGet.register('/installedapp/eventsJson/974') { JsonOutput.toJson(rows) }
+        } else {
+            hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
+            hubGet.register('/hub/eventsJson') { '[]' }
+        }
+    }
+
+    private Map events(String mode, Map extra) {
+        switch (mode) {
+            case 'recent': return script.toolGetDeviceEvents('10', extra.limit, extra.cursor)
+            case 'device': return script.toolGetDeviceHistory([deviceId: '10', hoursBack: 1] + extra)
+            case 'app': return script.toolGetDeviceHistory([appId: 974, hoursBack: 1] + extra)
+            default: return script.toolGetDeviceHistory([hoursBack: 1] + extra)
+        }
+    }
+
+    private List follow(String mode, int limit) {
+        List pages = []
+        def cursor = ''
+        while (cursor != null) {
+            Map page = events(mode, [limit: limit, cursor: cursor])
+            pages << page
+            cursor = page.nextCursor
+            assert pages.size() < 50
+        }
+        pages
+    }
+
+    @Unroll
+    def 'cursor pages #mode events in order without gaps or repeats'() {
+        given:
+        serve(mode, eventRows(mode))
+
+        when:
+        List pages = follow(mode, 2)
+        Map whole = events(mode, [limit: 500])
+
+        then:
+        pages*.count == [2, 2, 1]
+        pages.every { it.matchedCount == 5 && !it.containsKey('truncated') }
+        pages[0].nextCursor ==~ /2@\d+\.1/
+        pages.collectMany { it.events } == whole.events
+        whole.events*.description == (1..5).collect { "event ${it}".toString() }
+        !whole.containsKey('nextCursor') && !whole.containsKey('matchedCount')
+
+        where:
+        mode << ['recent', 'device', 'app', 'location']
+    }
+
+    @Unroll
+    def 'later #mode pages leave out events that arrived after the first page'() {
+        given:
+        List rows = eventRows(mode)
+        serve(mode, rows)
+        Map first = events(mode, [limit: 2, cursor: ''])
+        // One newer event, and one more at the first page's newest time, arrive between pages.
+        Map late = rows[0] + [descriptionText: 'late', date: rows[0].date]
+        Map newer = rows[0] + [descriptionText: 'newer', date: new Date(script.now()).format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")]
+        rows.add(0, late)
+        rows.add(0, newer)
+
+        when:
+        Map second = events(mode, [limit: 2, cursor: first.nextCursor])
+        Map third = events(mode, [limit: 2, cursor: second.nextCursor])
+
+        then:
+        (first.events + second.events + third.events)*.description == (1..5).collect { "event ${it}".toString() }
+        third.nextCursor == null
+        events(mode, [limit: 2, cursor: '']).events*.description == ['newer', 'late']
+
+        where:
+        mode << ['recent', 'device', 'app', 'location']
+    }
+
+    @Unroll
+    def 'a #mode page that would not fit the response holds fewer rows and nextCursor continues'() {
+        given:
+        serve(mode, eventRows(mode, 30, 5000))
+
+        when:
+        List pages = follow(mode, 50)
+
+        then:
+        pages.size() > 1
+        pages[0].count < 30
+        pages.every { script._toolResultEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 2048 }
+        pages.collectMany { it.events }*.description*.take(8) == (1..30).collect { "event ${it}".toString().padRight(8, 'x') }
+        pages*.count.sum() == 30
+
+        where:
+        mode << ['recent', 'device', 'app', 'location']
+    }
+
+    def 'one event too large for the response alone has its text cut and the paging goes on'() {
+        given:
+        serve('location', eventRows('location', 2, 150000))
+
+        when:
+        Map first = events('location', [limit: 10, cursor: ''])
+        Map second = events('location', [limit: 10, cursor: first.nextCursor])
+
+        then:
+        first.count == 1
+        first.events[0].description.length() == 200
+        first.note.contains('cut to 200 characters')
+        script._toolResultEnvelopeBytes(first) <= script._responseSizeLimitBytes()
+        second.count == 1 && second.events[0].description.startsWith('event 2')
+        second.nextCursor == null
+    }
+
+    def 'a cursor past the rows left says so and returns no rows'() {
+        given:
+        serve('location', eventRows('location', 2))
+        Map first = events('location', [limit: 1, cursor: ''])
+
+        when:
+        Map past = events('location', [limit: 1, cursor: first.nextCursor.replaceFirst(/^1@/, '9@')])
+
+        then:
+        past.events == [] && past.count == 0 && past.matchedCount == 2
+        past.note.contains("Start again with cursor ''")
+        past.nextCursor == null
+    }
+
+    @Unroll
+    def 'a #mode call refuses cursor #cursor before any read'() {
+        given:
+        serve(mode, eventRows(mode))
+        hubGet.calls.clear()
+
+        when:
+        events(mode, [limit: 2, cursor: cursor])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("cursor must be '' for the first page or the nextCursor")
+        e.message.contains("Start again with cursor ''")
+        hubGet.calls.isEmpty()
+
+        where:
+        [mode, cursor] << [['recent', 'device', 'app', 'location'], ['2', 'abc', '2@x.1', '-1@5.1', 7, ' 2@5.1']].combinations()
+    }
+
+    @Unroll
+    def 'without a cursor a #mode read keeps its limit, truncated and matchedCount and has no nextCursor'() {
+        given:
+        serve(mode, eventRows(mode))
+
+        when:
+        Map result = events(mode, [limit: 2])
+
+        then:
+        result.count == 2 && result.truncated == true && result.matchedCount == 5
+        !result.containsKey('nextCursor')
+
+        where:
+        mode << ['recent', 'device', 'app', 'location']
+    }
+
+    @Unroll
+    def 'dispatch pages #mode events and refuses a bad cursor as isError (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        serve(mode, eventRows(mode))
+        settingsMap.bypassDeviceAllowlist = true
+        Map scope = mode == 'location' ? [hoursBack: 1] : [deviceId: '10']
+
+        when:
+        def first = mcpDriver.parseInner(mcpDriver.callTool('hub_list_device_events', scope + [limit: 3, cursor: '']))
+        def second = mcpDriver.parseInner(mcpDriver.callTool('hub_list_device_events', scope + [limit: 3, cursor: first.nextCursor]))
+        def bad = mcpDriver.callTool('hub_list_device_events', scope + [cursor: 'abc'])
+
+        then:
+        first.count == 3 && first.nextCursor
+        second.count == 2 && second.nextCursor == null
+        (first.events + second.events)*.description == (1..5).collect { "event ${it}".toString() }
+        bad.result.isError == true
+        mcpDriver.parseInner(bad).error.contains("cursor must be ''")
+
+        where:
+        [mode, useGateways] << [['location', 'recent'], [true, false]].combinations()
     }
 }

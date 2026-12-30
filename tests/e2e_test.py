@@ -3321,12 +3321,32 @@ class TestRunner:
                                   "No app with id 999999999 is installed")
 
         # Location mode also carries the hub's own events (reboots, low memory, startup), each row
-        # tagged with its kind; the hub events read must not fail.
-        loc = self.client.call_tool("hub_list_device_events", {"hoursBack": 168, "limit": 50})
-        assert isinstance(loc, dict) and loc.get("source") == "location" and "hubEventsError" not in loc, \
+        # tagged with its kind; the hub events read must not fail. A week of them can be larger than one
+        # response, so the read pages: each page fits, and the next one continues without overlap.
+        loc_args = {"hoursBack": 168, "limit": 50}
+        loc = self.client.call_tool("hub_list_device_events", {**loc_args, "cursor": ""})
+        assert isinstance(loc, dict) and not loc.get("responseTooLarge"), \
+            f"a location page was replaced for its size: {str(loc)[:500]}"
+        assert loc.get("source") == "location" and "hubEventsError" not in loc, \
             f"location events must include the hub events: {loc}"
         assert all(e.get("kind") in ("location", "hub") for e in loc.get("events") or []), \
             f"every location-mode row must say its kind: {loc.get('events')}"
+        assert 0 < len(loc.get("events") or []) <= 50 and loc.get("count") == len(loc["events"]), \
+            f"a location page must hold 1 to 50 rows and count them: {str(loc)[:500]}"
+        if loc.get("nextCursor"):
+            nxt = self.client.call_tool("hub_list_device_events", {**loc_args, "cursor": loc["nextCursor"]})
+            assert isinstance(nxt, dict) and not nxt.get("responseTooLarge") and nxt.get("source") == "location", \
+                f"the next location page failed: {str(nxt)[:500]}"
+            assert all(e.get("kind") in ("location", "hub") for e in nxt.get("events") or []), \
+                f"every location-mode row must say its kind: {nxt.get('events')}"
+            # The second page starts where the first ended: its first row is no newer than the first page's last.
+            first_rows = [json.dumps(e, sort_keys=True) for e in loc["events"]]
+            later = nxt.get("events") or []
+            assert later and not set(first_rows) & {json.dumps(e, sort_keys=True) for e in later}, \
+                f"the next location page must continue without repeating rows: {str(nxt)[:500]}"
+            if loc["events"][-1].get("date") and later[0].get("date"):
+                assert _iso_epoch_ms(later[0]["date"]) <= _iso_epoch_ms(loc["events"][-1]["date"]), \
+                    f"the next location page must hold older rows: {loc['events'][-1]} then {later[0]}"
 
         # Read the scaffold's history (relative/hoursBack mode). Also pins the
         # relative-mode envelope: sinceMode=relative, echoes hoursBack not since.

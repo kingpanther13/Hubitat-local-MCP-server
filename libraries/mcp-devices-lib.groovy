@@ -2354,7 +2354,8 @@ def convertParamElements(List params, List declaredTypes = []) {
     }
 }
 
-def toolGetDeviceEvents(deviceId, limit) {
+def toolGetDeviceEvents(deviceId, limit, cursor = null) {
+    Map cur = _eventsCursorArg(cursor)
     int capped = Math.min((limit == null ? 10 : limit) as double, 500) as int
     _requireDeviceToolAccess(deviceId)
     def full = _fetchDeviceFullJson(deviceId)
@@ -2362,10 +2363,70 @@ def toolGetDeviceEvents(deviceId, limit) {
     def label = _bypassDeviceLabel(full, deviceId)
     def rows = _fetchBypassDeviceEvents(deviceId)
     if (rows == null) return [success: false, error: "Device event history fetch failed (/device/eventsJson/${deviceId})", device: label, note: 'Check the native device Events page and retry.']
+    if (cur != null) return _eventsPage([device: label, events: rows.collect { _mapBypassEventRow(it) }], cur, capped)
     def events = rows.take(capped).collect { _mapBypassEventRow(it) }
     Map recent = [device: label, events: events, count: events.size()]
     if (rows.size() > events.size()) recent.putAll([truncated: true, matchedCount: rows.size()])
     return recent
+}
+
+// hub_list_device_events cursor: '' or <offset>@<newestMs>.<rowsAtNewest>, as a Map; null without one. A bad one
+// is refused before any read.
+private Map _eventsCursorArg(cursor) {
+    return { wrapped ->
+        if (cursor == null) return null
+        def m = cursor instanceof CharSequence ? cursor.toString() =~ /^(?:(\d{1,9})@(\d{1,15})\.(\d{1,9}))?$/ : null
+        if (m == null || !m.matches()) {
+            throw new IllegalArgumentException("cursor must be '' for the first page or the nextCursor the previous page returned, with the other arguments unchanged (got: ${_describeValueForError(cursor)}). Start again with cursor ''.")
+        }
+        return m.group(1) == null ? [offset: 0] : [offset: m.group(1) as int, anchor: m.group(2) as long, anchorRows: m.group(3) as int]
+    }.call(null)
+}
+
+// One cursor page of a result whose events are every matching row, newest first. The hub's lists are read again
+// for each page, so the first page pins its newest event time: later pages leave out newer events and any that
+// arrived later at that same time, and the offset still counts from the same row. A page ends early when its rows
+// would not fit the response; a row too large alone has its text cut to 200 characters.
+private Map _eventsPage(Map result, Map cur, int pageSize) {
+    return { wrapped ->
+        List rows = result.events
+        List times = rows.collect { it.date != null ? _parseSinceArg(it.date)?.time : null }
+        Long anchor = cur.anchor
+        int anchorRows = cur.anchorRows ?: 0
+        if (anchor == null) {
+            anchor = times.findAll { it != null }.max() ?: 0L
+            anchorRows = times.count { it == anchor }
+        } else {
+            int late = times.count { it == anchor } - anchorRows
+            List kept = []
+            rows.eachWithIndex { row, i ->
+                Long at = times[i]
+                if (at == null || at < anchor || (at == anchor && late-- <= 0)) kept << row
+            }
+            rows = kept
+        }
+        int start = cur.offset, total = rows.size()
+        Closure page = { int n -> result + [events: new ArrayList(rows.subList(Math.min(start, total), Math.min(start + n, total))), count: Math.max(0, Math.min(n, total - start)), matchedCount: total] }
+        int budget = _responseSizeLimitBytes() - 2048
+        int fits = Math.max(1, Math.min(pageSize, total - start)), most = fits
+        if (_toolResultEnvelopeBytes(page(most)) > budget) {
+            fits = 1
+            while (fits < most) {
+                int half = (fits + most + 1).intdiv(2)
+                if (_toolResultEnvelopeBytes(page(half)) <= budget) fits = half
+                else most = half - 1
+            }
+        }
+        Map out = page(fits)
+        if (start + fits < total) out.nextCursor = "${start + fits}@${anchor}.${anchorRows}".toString()
+        if (_toolResultEnvelopeBytes(out) > budget) {
+            out.events = out.events.collect { Map row -> row.collectEntries { k, v -> [(k): v instanceof String ? v.take(200) : v] } }
+            out.note = "This event alone is over the response size limit, so its text is cut to 200 characters."
+        } else if (start > 0 && start >= total) {
+            out.note = "No events are left for this page: the oldest ones have left the window or the hub's history since the first page. Start again with cursor '' for what is left."
+        }
+        return out
+    }.call(null)
 }
 
 // The per-value match logic of every waitFor. Returns [matched, numeric]: matched is the boolean
@@ -2651,223 +2712,230 @@ def _resolveSinceWindow(args, hoursBack) {
 }
 
 def toolGetDeviceHistory(args) {
-    def hoursBack = 24
-    // since bounds the window on its own, so hoursBack is ignored there rather than refused.
-    if (args.hoursBack != null && args.since == null) {
-        if (!(args.hoursBack instanceof Number) || args.hoursBack <= 0 || args.hoursBack > 168) {
-            throw new IllegalArgumentException("hoursBack must be a number greater than 0 and at most 168 (7 days), e.g. 0.5 for 30 minutes (got: ${_describeValueForError(args.hoursBack)})")
+    // The body runs in a closure, whose class carries its call sites: the server class sits at its constant-pool limit.
+    return { wrapped ->
+        Map cur = _eventsCursorArg(args.cursor)
+        def hoursBack = 24
+        // since bounds the window on its own, so hoursBack is ignored there rather than refused.
+        if (args.hoursBack != null && args.since == null) {
+            if (!(args.hoursBack instanceof Number) || args.hoursBack <= 0 || args.hoursBack > 168) {
+                throw new IllegalArgumentException("hoursBack must be a number greater than 0 and at most 168 (7 days), e.g. 0.5 for 30 minutes (got: ${_describeValueForError(args.hoursBack)})")
+            }
+            hoursBack = args.hoursBack
         }
-        hoursBack = args.hoursBack
-    }
-    int limit = Math.min((args.limit ?: 100) as double, 500) as int
-    def attributeFilter = args.attribute
-    def (sinceDate, sinceMode, effectiveHoursBack, sinceEcho) = _resolveSinceWindow(args, hoursBack)
-    // Optional window END (inclusive), in the same formats as since: a bounded history slice.
-    Date untilDate = null
-    if (args.until != null) {
-        untilDate = _parseSinceArg(args.until)
-        if (untilDate == null) throw new IllegalArgumentException("until is not a valid timestamp: '${args.until}'. Use the ISO-8601 form this tool emits in 'date' or epoch milliseconds.")
-        if (!untilDate.after(sinceDate)) throw new IllegalArgumentException("until must be later than the window start (${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")}).")
-    }
-    def untilEcho = (untilDate != null) ? untilDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ") : null
+        int limit = Math.min((args.limit ?: 100) as double, 500) as int
+        // A cursor call keeps every matching row here and pages them afterwards.
+        int pageSize = limit
+        if (cur != null) limit = Integer.MAX_VALUE
+        def attributeFilter = args.attribute
+        def (sinceDate, sinceMode, effectiveHoursBack, sinceEcho) = _resolveSinceWindow(args, hoursBack)
+        // Optional window END (inclusive), in the same formats as since: a bounded history slice.
+        Date untilDate = null
+        if (args.until != null) {
+            untilDate = _parseSinceArg(args.until)
+            if (untilDate == null) throw new IllegalArgumentException("until is not a valid timestamp: '${args.until}'. Use the ISO-8601 form this tool emits in 'date' or epoch milliseconds.")
+            if (!untilDate.after(sinceDate)) throw new IllegalArgumentException("until must be later than the window start (${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")}).")
+        }
+        def untilEcho = (untilDate != null) ? untilDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ") : null
 
-    // App-scope branch: events an installed app/rule emitted, read from the same
-    // endpoint the admin UI's per-app Events page uses. The endpoint takes no
-    // query params and its row cap is server-side, so attribute/hoursBack/limit
-    // are applied client-side exactly like the location branch below -- limit
-    // enforced while collecting so an oversized event store can't balloon the
-    // response. Rows carry {name, value, descriptionText, date}.
-    if (args.appId != null) {
-        def appIdStr = args.appId.toString().trim()
-        if (!appIdStr.isInteger()) {
-            throw new IllegalArgumentException("appId must be numeric: ${appIdStr}")
-        }
-        // The hub answers an empty list for an id with no app, which would read as "no events".
-        if (getAppByAppId(appIdStr as Long) == null) throw new IllegalArgumentException("${_rmNoAppText([appIdStr])}; find app ids with hub_list_apps(scope:'instances').")
-        def rawJson
-        try {
-            rawJson = hubInternalGet("/installedapp/eventsJson/${appIdStr}")
-        } catch (Exception e) {
-            mcpLogError("monitoring", "/installedapp/eventsJson/${appIdStr} fetch failed", e)
-            return [success: false, error: "App event history fetch failed: ${e.message}", source: "app", appId: appIdStr as Integer,
-                    note: "Likely a transient hub blip -- retry. Verify the appId with hub_list_apps if it persists."]
-        }
-        def appRows
-        try {
-            def parsed = new groovy.json.JsonSlurper().parseText(rawJson?.toString() ?: "[]")
-            appRows = (parsed instanceof List) ? parsed : []
-        } catch (Exception e) {
-            mcpLogError("monitoring", "/installedapp/eventsJson/${appIdStr} parse failed", e)
-            return [success: false, error: "App event history parse failed: ${e.message}", source: "app", appId: appIdStr as Integer,
-                    note: "Retry; if persistent, firmware may have changed the /installedapp/eventsJson format -- report with hub_report_issue."]
-        }
+        // App-scope branch: events an installed app/rule emitted, read from the same
+        // endpoint the admin UI's per-app Events page uses. The endpoint takes no
+        // query params and its row cap is server-side, so attribute/hoursBack/limit
+        // are applied client-side exactly like the location branch below -- limit
+        // enforced while collecting so an oversized event store can't balloon the
+        // response. Rows carry {name, value, descriptionText, date}.
+        if (args.appId != null) {
+            def appIdStr = args.appId.toString().trim()
+            if (!appIdStr.isInteger()) {
+                throw new IllegalArgumentException("appId must be numeric: ${appIdStr}")
+            }
+            // The hub answers an empty list for an id with no app, which would read as "no events".
+            if (getAppByAppId(appIdStr as Long) == null) throw new IllegalArgumentException("${_rmNoAppText([appIdStr])}; find app ids with hub_list_apps(scope:'instances').")
+            def rawJson
+            try {
+                rawJson = hubInternalGet("/installedapp/eventsJson/${appIdStr}")
+            } catch (Exception e) {
+                mcpLogError("monitoring", "/installedapp/eventsJson/${appIdStr} fetch failed", e)
+                return [success: false, error: "App event history fetch failed: ${e.message}", source: "app", appId: appIdStr as Integer,
+                        note: "Likely a transient hub blip -- retry. Verify the appId with hub_list_apps if it persists."]
+            }
+            def appRows
+            try {
+                def parsed = new groovy.json.JsonSlurper().parseText(rawJson?.toString() ?: "[]")
+                appRows = (parsed instanceof List) ? parsed : []
+            } catch (Exception e) {
+                mcpLogError("monitoring", "/installedapp/eventsJson/${appIdStr} parse failed", e)
+                return [success: false, error: "App event history parse failed: ${e.message}", source: "app", appId: appIdStr as Integer,
+                        note: "Retry; if persistent, firmware may have changed the /installedapp/eventsJson format -- report with hub_report_issue."]
+            }
 
-        def appResults = []
-        int appMatched = 0
-        def timeFilterUnparseable = 0
-        for (evt in appRows) {
-            if (!(evt instanceof Map)) continue
-            if (attributeFilter && evt.name != attributeFilter) continue
-            // Strictly-after window, mirroring the location branch: drop events at or
-            // before sinceDate when the date parses (so re-passing a returned `date`
-            // as `since` never replays that same event); keep rows whose date doesn't
-            // parse (don't silently lose history), counting them so the caller can see
-            // the window was not fully enforced.
-            def evtDate = null
-            try { evtDate = Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", evt.date?.toString()) }
-            catch (Exception ignored) { timeFilterUnparseable++ }
-            // Strictly-after (exclusive) -- uniform across relative and explicit windows so a
-            // returned `date` fed back as `since` never replays itself. At the exact-millisecond
-            // boundary this is a deliberate tightening from the prior inclusive behaviour.
-            if (evtDate != null && !evtDate.after(sinceDate)) continue
-            if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
-            if (++appMatched > limit) continue
-            appResults << [
-                name: evt.name,
-                value: _devicePublicAttributeValue(evt.name, evt.value),
-                description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
-                date: evt.date
-            ]
-        }
-
-        mcpLog("info", "monitoring", "Retrieved ${appResults.size()} app history event${appResults.size() == 1 ? '' : 's'} for app ${appIdStr} (${sinceMode} window since ${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")}) from /installedapp/eventsJson")
-        def appResult = [
-            source: "app",
-            appId: appIdStr as Integer,
-            attributeFilter: attributeFilter,
-            events: appResults,
-            count: appResults.size(),
-            sinceMode: sinceMode,
-            sinceTimestamp: sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
-        ]
-        // Echo only the field that actually bounded the window: hoursBack for a
-        // relative window, the verbatim caller bookmark for an absolute one. Mixing
-        // both would imply hoursBack bounded the result when `since` did.
-        if (sinceMode == "relative") appResult.hoursBack = effectiveHoursBack
-        else appResult.since = sinceEcho
-        if (untilEcho) appResult.untilTimestamp = untilEcho
-        // Mirror the hub-log path: surface rows that escaped the time window
-        // because their date would not parse (the window is always active here).
-        if (timeFilterUnparseable > 0) appResult.timeFilterUnparseable = timeFilterUnparseable
-        if (appMatched > appResults.size()) {
-            appResult.truncated = true
-            appResult.matchedCount = appMatched
-        }
-        return appResult
-    }
-
-    // Location-scope branch: when deviceId is omitted, return location history
-    // (mode / HSM / hub-variable / sunrise-sunset / system events). There is NO
-    // Groovy accessor for this -- neither location.eventsSince(Date, Map) nor
-    // getLocationEventsSince(Date) exist on the hub (both NoSuchMethod live). The
-    // hub's own Logs page reads it from /logs/eventsJson (per the hub2 frontend),
-    // so we hit the same endpoint and parse it. Each row is
-    // {name, value, unit, descriptionText, isStateChange, type, date(ISO+offset)}.
-    if (args.deviceId == null) {
-        def rawJson
-        try {
-            rawJson = hubInternalGet("/logs/eventsJson")
-        } catch (Exception e) {
-            mcpLogError("monitoring", "/logs/eventsJson fetch failed", e)
-            return [success: false, error: "Location event history fetch failed: ${e.message}", source: "location",
-                    note: "Likely a transient hub blip (the same endpoint feeds the hub's Logs page) -- retry."]
-        }
-        def rows
-        try {
-            def parsed = new groovy.json.JsonSlurper().parseText(rawJson?.toString() ?: "[]")
-            rows = (parsed instanceof List) ? parsed : []
-        } catch (Exception e) {
-            mcpLogError("monitoring", "/logs/eventsJson parse failed", e)
-            return [success: false, error: "Location event history parse failed: ${e.message}", source: "location",
-                    note: "Retry; if persistent, firmware may have changed the /logs/eventsJson format -- report with hub_report_issue."]
-        }
-
-        // The Logs page's Hub events tab (/hub/eventsJson: reboots, lowMemory, startup) shares
-        // the row shape; those rows are merged in newest first and carry kind:'hub'. A failed
-        // read of it leaves the location events intact and says so.
-        def hubRows = []
-        String hubEventsError = null
-        try {
-            String hubText = hubInternalGet("/hub/eventsJson")?.toString()
-            def parsedHub = hubText?.trim() ? new groovy.json.JsonSlurper().parseText(hubText) : null
-            if (parsedHub == null) hubEventsError = "the hub returned an empty response"
-            else if (parsedHub instanceof List) hubRows = parsedHub
-            else hubEventsError = "the hub events list was not a JSON array"
-        } catch (Exception e) {
-            hubEventsError = (e.message ?: e.toString()).take(200)
-        }
-
-        def locResults = []
-        def timeFilterUnparseable = 0
-        def addRows = { List source, String kind ->
-            for (evt in source) {
+            def appResults = []
+            int appMatched = 0
+            def timeFilterUnparseable = 0
+            for (evt in appRows) {
                 if (!(evt instanceof Map)) continue
                 if (attributeFilter && evt.name != attributeFilter) continue
-                // Strictly-after window: drop events at or before sinceDate when the
-                // ISO+offset date parses (so re-passing a returned `date` as `since` never
-                // replays that same event); keep rows whose date doesn't parse (don't
-                // silently lose history), counting them. The numeric offset (e.g. -0400)
-                // parses via the 'Z' pattern.
+                // Strictly-after window, mirroring the location branch: drop events at or
+                // before sinceDate when the date parses (so re-passing a returned `date`
+                // as `since` never replays that same event); keep rows whose date doesn't
+                // parse (don't silently lose history), counting them so the caller can see
+                // the window was not fully enforced.
                 def evtDate = null
                 try { evtDate = Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", evt.date?.toString()) }
                 catch (Exception ignored) { timeFilterUnparseable++ }
+                // Strictly-after (exclusive) -- uniform across relative and explicit windows so a
+                // returned `date` fed back as `since` never replays itself. At the exact-millisecond
+                // boundary this is a deliberate tightening from the prior inclusive behaviour.
                 if (evtDate != null && !evtDate.after(sinceDate)) continue
                 if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
-                locResults << [
+                if (++appMatched > limit) continue
+                appResults << [
                     name: evt.name,
                     value: _devicePublicAttributeValue(evt.name, evt.value),
-                    unit: evt.unit,
                     description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
-                    date: evt.date,
-                    type: evt.type,
-                    isStateChange: evt.isStateChange,
-                    kind: kind,
-                    _at: evtDate?.time
+                    date: evt.date
                 ]
             }
+
+            mcpLog("info", "monitoring", "Retrieved ${appResults.size()} app history event${appResults.size() == 1 ? '' : 's'} for app ${appIdStr} (${sinceMode} window since ${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")}) from /installedapp/eventsJson")
+            def appResult = [
+                source: "app",
+                appId: appIdStr as Integer,
+                attributeFilter: attributeFilter,
+                events: appResults,
+                count: appResults.size(),
+                sinceMode: sinceMode,
+                sinceTimestamp: sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
+            ]
+            // Echo only the field that actually bounded the window: hoursBack for a
+            // relative window, the verbatim caller bookmark for an absolute one. Mixing
+            // both would imply hoursBack bounded the result when `since` did.
+            if (sinceMode == "relative") appResult.hoursBack = effectiveHoursBack
+            else appResult.since = sinceEcho
+            if (untilEcho) appResult.untilTimestamp = untilEcho
+            // Mirror the hub-log path: surface rows that escaped the time window
+            // because their date would not parse (the window is always active here).
+            if (timeFilterUnparseable > 0) appResult.timeFilterUnparseable = timeFilterUnparseable
+            if (appMatched > appResults.size()) {
+                appResult.truncated = true
+                appResult.matchedCount = appMatched
+            }
+            return cur != null ? _eventsPage(appResult, cur, pageSize) : appResult
         }
-        addRows(rows, "location")
-        int hubCount = locResults.size()
-        addRows(hubRows, "hub")
-        hubCount = locResults.size() - hubCount
-        if (hubCount > 0) locResults = locResults.sort { a, b -> (b._at ?: 0L) <=> (a._at ?: 0L) }
-        locResults.each { it.remove("_at") }
-        int matchedCount = locResults.size()
-        if (matchedCount > limit) locResults = locResults.take(limit)
 
-        mcpLog("info", "monitoring", "Retrieved ${locResults.size()} location history event${locResults.size() == 1 ? '' : 's'} (${sinceMode} window since ${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")}) from /logs/eventsJson")
-        def locResult = [
-            source: "location",
-            attributeFilter: attributeFilter,
-            events: locResults,
-            count: locResults.size(),
-            sinceMode: sinceMode,
-            sinceTimestamp: sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
-        ]
-        if (sinceMode == "relative") locResult.hoursBack = effectiveHoursBack
-        else locResult.since = sinceEcho
-        if (untilEcho) locResult.untilTimestamp = untilEcho
-        if (matchedCount > locResults.size()) {
-            locResult.truncated = true
-            locResult.matchedCount = matchedCount
+        // Location-scope branch: when deviceId is omitted, return location history
+        // (mode / HSM / hub-variable / sunrise-sunset / system events). There is NO
+        // Groovy accessor for this -- neither location.eventsSince(Date, Map) nor
+        // getLocationEventsSince(Date) exist on the hub (both NoSuchMethod live). The
+        // hub's own Logs page reads it from /logs/eventsJson (per the hub2 frontend),
+        // so we hit the same endpoint and parse it. Each row is
+        // {name, value, unit, descriptionText, isStateChange, type, date(ISO+offset)}.
+        if (args.deviceId == null) {
+            def rawJson
+            try {
+                rawJson = hubInternalGet("/logs/eventsJson")
+            } catch (Exception e) {
+                mcpLogError("monitoring", "/logs/eventsJson fetch failed", e)
+                return [success: false, error: "Location event history fetch failed: ${e.message}", source: "location",
+                        note: "Likely a transient hub blip (the same endpoint feeds the hub's Logs page) -- retry."]
+            }
+            def rows
+            try {
+                def parsed = new groovy.json.JsonSlurper().parseText(rawJson?.toString() ?: "[]")
+                rows = (parsed instanceof List) ? parsed : []
+            } catch (Exception e) {
+                mcpLogError("monitoring", "/logs/eventsJson parse failed", e)
+                return [success: false, error: "Location event history parse failed: ${e.message}", source: "location",
+                        note: "Retry; if persistent, firmware may have changed the /logs/eventsJson format -- report with hub_report_issue."]
+            }
+
+            // The Logs page's Hub events tab (/hub/eventsJson: reboots, lowMemory, startup) shares
+            // the row shape; those rows are merged in newest first and carry kind:'hub'. A failed
+            // read of it leaves the location events intact and says so.
+            def hubRows = []
+            String hubEventsError = null
+            try {
+                String hubText = hubInternalGet("/hub/eventsJson")?.toString()
+                def parsedHub = hubText?.trim() ? new groovy.json.JsonSlurper().parseText(hubText) : null
+                if (parsedHub == null) hubEventsError = "the hub returned an empty response"
+                else if (parsedHub instanceof List) hubRows = parsedHub
+                else hubEventsError = "the hub events list was not a JSON array"
+            } catch (Exception e) {
+                hubEventsError = (e.message ?: e.toString()).take(200)
+            }
+
+            def locResults = []
+            def timeFilterUnparseable = 0
+            def addRows = { List source, String kind ->
+                for (evt in source) {
+                    if (!(evt instanceof Map)) continue
+                    if (attributeFilter && evt.name != attributeFilter) continue
+                    // Strictly-after window: drop events at or before sinceDate when the
+                    // ISO+offset date parses (so re-passing a returned `date` as `since` never
+                    // replays that same event); keep rows whose date doesn't parse (don't
+                    // silently lose history), counting them. The numeric offset (e.g. -0400)
+                    // parses via the 'Z' pattern.
+                    def evtDate = null
+                    try { evtDate = Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", evt.date?.toString()) }
+                    catch (Exception ignored) { timeFilterUnparseable++ }
+                    if (evtDate != null && !evtDate.after(sinceDate)) continue
+                    if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
+                    locResults << [
+                        name: evt.name,
+                        value: _devicePublicAttributeValue(evt.name, evt.value),
+                        unit: evt.unit,
+                        description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
+                        date: evt.date,
+                        type: evt.type,
+                        isStateChange: evt.isStateChange,
+                        kind: kind,
+                        _at: evtDate?.time
+                    ]
+                }
+            }
+            addRows(rows, "location")
+            int hubCount = locResults.size()
+            addRows(hubRows, "hub")
+            hubCount = locResults.size() - hubCount
+            if (hubCount > 0) locResults = locResults.sort { a, b -> (b._at ?: 0L) <=> (a._at ?: 0L) }
+            locResults.each { it.remove("_at") }
+            int matchedCount = locResults.size()
+            if (matchedCount > limit) locResults = locResults.take(limit)
+
+            mcpLog("info", "monitoring", "Retrieved ${locResults.size()} location history event${locResults.size() == 1 ? '' : 's'} (${sinceMode} window since ${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")}) from /logs/eventsJson")
+            def locResult = [
+                source: "location",
+                attributeFilter: attributeFilter,
+                events: locResults,
+                count: locResults.size(),
+                sinceMode: sinceMode,
+                sinceTimestamp: sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
+            ]
+            if (sinceMode == "relative") locResult.hoursBack = effectiveHoursBack
+            else locResult.since = sinceEcho
+            if (untilEcho) locResult.untilTimestamp = untilEcho
+            if (matchedCount > locResults.size()) {
+                locResult.truncated = true
+                locResult.matchedCount = matchedCount
+            }
+            // Mirror the hub-log path: surface rows that escaped the always-active
+            // time window because their date would not parse.
+            if (timeFilterUnparseable > 0) locResult.timeFilterUnparseable = timeFilterUnparseable
+            if (hubEventsError != null) locResult.hubEventsError = "Hub events (reboots, low memory) could not be read: ${hubEventsError}".toString()
+            return cur != null ? _eventsPage(locResult, cur, pageSize) : locResult
         }
-        // Mirror the hub-log path: surface rows that escaped the always-active
-        // time window because their date would not parse.
-        if (timeFilterUnparseable > 0) locResult.timeFilterUnparseable = timeFilterUnparseable
-        if (hubEventsError != null) locResult.hubEventsError = "Hub events (reboots, low memory) could not be read: ${hubEventsError}".toString()
-        return locResult
-    }
 
-    def deviceId = _canonicalDeviceIdArg(args.deviceId)
-    if (deviceId == null) {
-        throw new IllegalArgumentException("deviceId must be a non-empty string or integral number (got: ${_describeValueForError(args.deviceId)})")
-    }
-    args = args + [deviceId: deviceId]
-    _requireDeviceToolAccess(deviceId)
-    def full = _fetchDeviceFullJson(deviceId)
-    if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
-    return _deviceHistoryBypass(args, full, sinceDate, sinceMode, effectiveHoursBack, sinceEcho, attributeFilter, limit, untilDate)
-
+        def deviceId = _canonicalDeviceIdArg(args.deviceId)
+        if (deviceId == null) {
+            throw new IllegalArgumentException("deviceId must be a non-empty string or integral number (got: ${_describeValueForError(args.deviceId)})")
+        }
+        args = args + [deviceId: deviceId]
+        _requireDeviceToolAccess(deviceId)
+        def full = _fetchDeviceFullJson(deviceId)
+        if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
+        Map deviceResult = _deviceHistoryBypass(args, full, sinceDate, sinceMode, effectiveHoursBack, sinceEcho, attributeFilter, limit, untilDate)
+        return cur != null && deviceResult.success != false ? _eventsPage(deviceResult, cur, pageSize) : deviceResult
+    }.call(null)
 }
 
 private Map _deviceHistoryBypass(args, Map fj, sinceDate, sinceMode, effectiveHoursBack, sinceEcho, attributeFilter, limit, Date untilDate = null) {
@@ -4684,7 +4752,8 @@ If no exact device match: suggest similar devices and get user confirmation befo
                     since: [type: ["string", "integer"], description: "Window start (exclusive): ISO-8601 with offset or epoch ms"],
                     until: [type: ["string", "integer"], description: "Window end (inclusive), same formats"],
                     attribute: [type: "string", description: "Device attribute, e.g. switch; location: mode, hsmStatus, hsmAlert or variable:<name> for a hub variable"],
-                    limit: [type: "integer", description: "Default 10 recent, 100 for a window; max 500", default: 10]
+                    limit: [type: "integer", description: "Default 10 recent, 100 for a window; max 500", default: 10],
+                    cursor: [type: "string", description: "'' pages; then nextCursor[[FLAT_TRIM]], same other arguments. A page that would not fit the response holds fewer rows[[/FLAT_TRIM]]"]
                 ]
             ]
         ],
