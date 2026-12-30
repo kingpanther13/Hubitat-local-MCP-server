@@ -570,8 +570,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     if (exists && !rule) {
         String lost
         try {
-            Map page = _rmFetchConfigJson(savedId)
-            lost = _naChildren([childApps: (page?.childApps ?: []).findAll { !models.containsKey(it.id?.toString()) }, childDevices: page?.childDevices])
+            Map page = _naTree(_rmFetchConfigJson(savedId))
+            lost = _naChildren([childApps: page.childApps.findAll { !models.containsKey(it.id?.toString()) }, childDevices: page.childDevices])
         } catch (Exception unread) { lost = "child apps or devices that could not be read (${unread.message})" }
         if (lost) return [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, backupFile: fileName,
             error: "App ${savedId} was not replaced, because the hub would delete with it what this backup does not hold: ${lost}.".toString(),
@@ -766,8 +766,10 @@ private Map _rmImportedChildren(Map parsed, Integer savedId, Integer newId, List
         Map found = [:]
         try {
             family.collect { it.toString() }.findAll { it != newId.toString() }.each { made.put(it, _rmSettingValues(_rmFetchStatusJson(it as Integer)?.appSettings)) }
-            // The one with the most settings first: another's settings can be a part of them.
-            old.collectEntries { [(it): _rmSettingValues(data.get(it)?.appSettings)] }.sort { -it.value.size() }.each { id, wanted ->
+            // The one with the most settings first: another's settings can be a part of them. Two with the same settings cannot be told apart.
+            Map held = old.collectEntries { [(it): _rmSettingValues(data.get(it)?.appSettings)] }
+            boolean twins = held.keySet().groupBy { held.get(it) }.values().any { same -> same.collect { [it in stopped, it in disabled] }.unique().size() > 1 }
+            if (!twins) held.sort { -it.value.size() }.each { id, wanted ->
                 String match = made.keySet().find { copy -> !found.containsValue(copy) && wanted.every { name, value -> made.get(copy).get(name) == value } }
                 if (match) found.put(id, match)
             }
@@ -1065,7 +1067,7 @@ String _rmAppCopyMismatch(Integer copyId, exported) {
         Map held = _rmSettingValues(rows)
         List picks = (exported?.appSettings ?: []).findAll { it instanceof Map && it.deviceList }.collect { it.name.toString() }
         List missing = _rmSettingValues(exported?.appSettings).findAll { name, value -> !held.containsKey(name) || (name in picks && held.get(name) != value) }.keySet() as List
-        missing ? "app ${copyId} lacks the settings ${missing.join(', ')}".toString() : null
+        missing ? "app ${copyId} does not have the backup's settings ${missing.join(', ')}".toString() : null
     }.call(null)
 }
 
@@ -1444,7 +1446,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
         if (!exists && !savedTypeName && !(savedAppType in ["rule_machine", "button_rule"])) throw new IllegalArgumentException("This backup of app ${savedId} does not say what type of app it was, so it cannot be restored".toString())
         String nativeSkipped = null
-        def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString(), savedAppType == "rule_machine")
+        def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString(), savedAppType in ['rule_machine', 'button_rule'])
         if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
         // The caller recreates it (_rmRecreateButtonRule).
         if (!exists && savedAppType == 'button_rule') return [recreateButtonRule: savedId]
@@ -1782,7 +1784,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
 
 private void _rmNoteLostDevices(Map out, Map snapshot) {
     List lost = snapshot?.configJson?.childDevices instanceof List ? snapshot.configJson.childDevices : []
-    if (lost) out.note = "${out.note} The app had child devices: ${_naRowNames(lost)}. A device the app made again has a new id, so rules, dashboards and apps that used the old one need it picked again.".toString()
+    if (lost) out.note = "${out.note} The app, or an app under it, had child devices: ${_naRowNames(lost)}. A device made again has a new id, so rules, dashboards and apps that used the old one need it picked again.".toString()
 }
 
 // Disables the app a restore made again when the backed-up one was disabled.

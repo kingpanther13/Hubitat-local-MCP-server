@@ -1960,7 +1960,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, pageOrName = nul
                 if (nat.disabledChildren) snapshot.disabledChildApps = nat.disabledChildren
             }
             catch (IllegalStateException secret) { snapshot.nativeExportSkipped = secret.message }
-            catch (Exception unreadable) { snapshot.nativeExportSkipped = "the hub's export could not be parsed (${unreadable.message})".toString() }
+            catch (Exception unreadable) { snapshot.nativeExportSkipped = "the hub's export could not be read and checked for secrets (${unreadable.message})".toString() }
         } else if (nat?.error) snapshot.nativeExportSkipped = nat.error.toString()
         if (nat?.note) snapshot.exportNote = nat.note
     }
@@ -2640,6 +2640,19 @@ Map _rmRestoreRequiredExpression(Integer appId, Map snapshot) {
 }
 
 // The child apps and child devices of an app's page read, for a message; null when it has none.
+// The page with every app under this one as its childApps and all their devices as its childDevices. Throws when one cannot be read.
+private Map _naTree(Map page) {
+    List apps = [], devices = []
+    List left = [page]
+    while (left) {
+        Map one = left.remove(0)
+        devices.addAll(one?.childDevices instanceof List ? one.childDevices : [])
+        List below = (one?.childApps instanceof List ? one.childApps : []).findAll { !(it.id in apps*.id) }
+        apps.addAll(below)
+        left.addAll(below.collect { _rmFetchConfigJson(it.id as Integer) })
+    }
+    page + [childApps: apps, childDevices: devices]
+}
 private String _naChildren(Map read) {
     // A closure, so its literals count against its own class and not the app's.
     return { wrapped ->
@@ -2677,6 +2690,8 @@ def toolDeleteNativeApp(args) {
         if (!stateOnly) try {
             page = _rmFetchConfigJson(appId)
             children = _naChildren(page)
+            // The backup keeps this page, so a restore names the devices of the child apps too.
+            if (children && force) page = _naTree(page)
         } catch (Exception failed) { unread = failed.message ?: failed.toString() }
         if (children && !force) return [success: false, appId: appId, mode: "delete",
             error: "App ${appId} has ${children}. The hub would delete them with it.".toString(),
@@ -2765,7 +2780,7 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: force ? "forcedelete" : "delete",
                 backup: backup,
-                note: ((force ? "App force-deleted. " : "App deleted. ") + (held ? "Deleted with it, and held by this backup: ${held}. " : "") + (lost ? "Deleted with it, and not in this backup: ${lost}. " : unread ? "Its child apps and devices could not be listed first (${unread}); any it had are deleted too. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add it again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings from the backup (hub_get_backup shows them)." :
+                note: ((force ? "App force-deleted. " : "App deleted. ") + (held ? "Deleted with it, and held by this backup: ${held}. " : "") + (lost ? "Deleted with it, and not in this backup: ${lost}. " : "") + (unread ? "Its child apps and devices could not all be listed first (${unread}); any others it had are deleted too. " : "") + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add it again (a built-in app with hub_set_native_app(operation:'create', args:{appType}), a user app with hub_create_app), then set its settings from the backup (hub_get_backup shows them)." :
                     noRestore ?:
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id)." +
                         (backup.nativeExportSkipped ? (backup.containsKey('ruleId') ? " The backup holds the rule's settings but no full copy (${backup.nativeExportSkipped}), so check the triggers and actions of what comes back." : " The backup holds the app's settings but no full copy (${backup.nativeExportSkipped}), so what the app keeps outside them does not come back.") : "")) + (noRestore ? "" : _rmRetentionSuffix(backup))).toString()

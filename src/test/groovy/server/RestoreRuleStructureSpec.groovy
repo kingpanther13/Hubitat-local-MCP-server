@@ -1642,7 +1642,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[]}]}' }
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200], nativeSnapshot(nativeExport: unfinishedExport()))
+        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200], nativeSnapshot(nativeExport: unfinishedExport(), appType: type))
 
         then:
         out.success == true && out.alreadyRestored == true
@@ -1652,10 +1652,11 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.note.contains("Whether it is finished could not be read (HTTP 500): check its health with hub_get_rule.") == unread
 
         where:
-        tokens       | unread | issues
-        ["4", "AND"] | false  | 1
-        ["4"]        | false  | null
-        ["4", "AND"] | true   | null
+        type           | tokens       | unread | issues
+        'rule_machine' | ["4", "AND"] | false  | 1
+        'rule_machine' | ["4"]        | false  | null
+        'rule_machine' | ["4", "AND"] | true   | null
+        'button_rule'  | ["4", "AND"] | false  | 1
     }
 
     def "a deleted rule that was unfinished is recreated and says what to repair"() {
@@ -1952,8 +1953,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         where:
         scenario               | copy                                 || why
-        'lost its light'       | '{"appSettings":[{"name":"roomDevsL","deviceList":{"9":"x"}}]}' || 'lacks the settings roomDevsL'
-        'lacks a setting'      | '{"appSettings":[],"appState":[]}'   || 'lacks the settings roomDevsL'
+        'lost its light'       | '{"appSettings":[{"name":"roomDevsL","deviceList":{"9":"x"}}]}' || "does not have the backup's settings roomDevsL"
+        'lacks a setting'      | '{"appSettings":[],"appState":[]}'   || "does not have the backup's settings roomDevsL"
         'cannot be read'       | null                                 || 'could not be read (Read timed out)'
         'has no settings list' | '{}'                                 || 'could not be read'
     }
@@ -1968,6 +1969,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rows = { Map values -> values.collect { k, v -> v instanceof Map ? [name: k, type: 'capability.switch', value: null, deviceList: v] : [name: k, type: 'text', value: v] } }
         Map data = ['100': [state: [:], appSettings: []], '99': [state: [stopped: stopped], appSettings: rows(button: '1')],
                     '102': [state: [:], appSettings: rows(button: '1', lamp: ['8': 'Lamp'])], '1000': [state: [:], appSettings: rows(button: '1', lamp: ['9': 'Fan'])]]
+        if (button203 == 'twin') data['102'].appSettings = data['1000'].appSettings
         def live = { id, values -> hubGet.register("/installedapp/statusJson/${id}".toString()) { params -> groovy.json.JsonOutput.toJson([appSettings: rows(values) + [name: 'extra', type: 'text', value: 'x']]) } }
         live(201, [button: '1', lamp: ['9': 'Fan']])
         live(202, [button: '1', lamp: ['8': 'Lamp']])
@@ -1991,6 +1993,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'stopped'              | []       | true    | true      | '1'       || [200, 201, 202, 203] | [[203, 'stop']] | true    | false   | 'as a NEW app 200'
         'stopped, and will not'| []       | true    | false     | '1'       || [200, 201, 202, 203] | [[203, 'stop']] | false   | true    | 'Child rule(s) 203 (hub busy) were stopped'
         'disabled and stopped' | ['99']   | true    | true      | '1'       || [200, 201, 202]      | []              | true    | false   | "Child rule(s) 203 were stopped: once enabled, stop them with hub_call_rule(action='stop')"
+        'with a twin'          | ['1000'] | false   | true      | 'twin'    || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000'"
         'not told apart'       | ['1000'] | true    | true      | '2'       || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000', 'App 99'"
     }
 
@@ -2020,11 +2023,13 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass._rmToggleStopped = { Integer id, String action -> [success: true] }
         if (page == null) hubGet.register('/installedapp/configure/json/100') { params -> if (seen++) throw new IOException('hub busy'); '{"app":{"id":100},"configPage":{"sections":[]},"settings":{}}' }
         else hubGet.register('/installedapp/configure/json/100') { params -> groovy.json.JsonOutput.toJson([app: [id: 100, label: 'Lights'], configPage: [sections: []], settings: [:]] + page) }
+        [101, 105].each { id -> hubGet.register("/installedapp/configure/json/${id}".toString()) { params -> '{"app":{"id":101},"configPage":{"sections":[]},"settings":{}}' } }
+        hubGet.register('/installedapp/configure/json/102') { params -> '{"app":{"id":102},"configPage":{"sections":[]},"settings":{},"childDevices":[{"id":46,"name":"Den lamp"}]}' }
         hubGet.register('/installedapp/statusJson/201') { params -> '{"appSettings":[{"name":"button","type":"text","value":"1"}]}' }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"],
-            appSnapshot(['100': [state: [:], appSettings: []], '101': [state: [stopped: true], appSettings: [[name: 'button', type: 'text', value: '1']]]]), false)
+            appSnapshot(['100': [state: [:], appSettings: []], '101': [state: [stopped: true], appSettings: [[name: 'button', type: 'text', value: '1']]]] + (scenario.contains('device') && page.childApps ? ['102': [state: [:], appSettings: []]] : [:])), false)
 
         then:
         rec.imports.size() == (replaced ? 1 : 0)
@@ -2038,6 +2043,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'it has them'            | [childApps: [[id: 101, label: 'Desk']]]     | true        || true     | 'the old app 100 was deleted'
         'a newer child app'      | [childApps: [[id: 105, label: 'New']]]      | true        || false    | "does not hold: 1 child app(s): 105 'New'"
         'a child device'         | [childDevices: [[id: 45, name: 'Movie']]]   | true        || false    | "does not hold: 1 child device(s): 45 'Movie'"
+        "its child app's device" | [childApps: [[id: 102, label: 'Den']]]      | true        || false    | "does not hold: 1 child device(s): 46 'Den lamp'"
         'children unread'        | null                                        | true        || false    | 'child apps or devices that could not be read'
         'the delete fails'       | [childApps: [[id: 101, label: 'Desk']]]     | false       || true     | "Then enable its child app(s) 201 too. Child rule(s) 201 were stopped"
     }

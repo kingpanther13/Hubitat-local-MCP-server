@@ -761,14 +761,19 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         force << [false, true]
     }
 
-    def "a forced delete tells the child apps its backup holds from what it does not hold"() {
+    @spock.lang.Unroll
+    def "a forced delete tells the child apps its backup holds from what it does not hold (one unread: #unread)"() {
         given:
         enableWrite()
         def config = new groovy.json.JsonSlurper().parseText(ruleConfigJson(201, "parent"))
         config.childApps = [[id: 251, label: "Desk"], [id: 252, label: "Lamp"]]
         config.childDevices = [[id: 42, name: "Scene switch"]]
         hubGet.register('/installedapp/configure/json/201') { params -> JsonOutput.toJson(config) }
-        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k', childAppsHeld: ['251']] }
+        hubGet.register('/installedapp/configure/json/251') { params -> JsonOutput.toJson([app: [id: 251], configPage: [sections: []], childApps: [[id: 253, label: 'Shelf']], childDevices: [[id: 43, name: 'Desk scene']]]) }
+        hubGet.register('/installedapp/configure/json/252') { params -> if (unread) throw new IOException('hub busy'); JsonOutput.toJson([app: [id: 252], configPage: [sections: []]]) }
+        hubGet.register('/installedapp/configure/json/253') { params -> JsonOutput.toJson([app: [id: 253], configPage: [sections: []]]) }
+        def saved = null
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> saved = readPage; [backupKey: 'k', childAppsHeld: ['251']] }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> gone << 201; [status: 302, location: '/installedapps', data: ''] }
 
         when:
@@ -777,7 +782,14 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         result.success == true
         result.note.contains("held by this backup: 251 'Desk'. ")
-        result.note.contains("not in this backup: 1 child app(s): 252 'Lamp'; 1 child device(s): 42 'Scene switch'. ")
+        result.note.contains("not in this backup: ${lost}. ")
+        result.note.contains('could not all be listed first (') == unread
+        saved.childDevices*.id == (unread ? [42] : [42, 43])
+
+        where:
+        unread | lost
+        false  | "2 child app(s): 252 'Lamp', 253 'Shelf'; 2 child device(s): 42 'Scene switch', 43 'Desk scene'"
+        true   | "1 child app(s): 252 'Lamp'; 1 child device(s): 42 'Scene switch'"
     }
 
     @Unroll
