@@ -3464,7 +3464,7 @@ private Map _writeOutcome(result) {
                 : [outcome: "partial", error: "paused with remaining work in the result"]
         }
         if (r.partial == true) return [outcome: "partial", error: _writeOutcomeCode(r, r.outcomeUnknown == true ? "some items applied and the hub did not confirm the rest" : "some items did not apply")]
-        if (r.outcomeUnknown == true || r.outcome == "unknown") return [outcome: "unknown", error: "the hub did not confirm the write"]
+        if (r.outcomeUnknown == true || r.outcome == "unknown") return [outcome: "unknown", error: _writeOutcomeCode(r, "the hub did not confirm the write")]
         if (_isFailureResult(r)) {
             // A failure that lists applied work changed the hub before it failed.
             boolean appliedSome = r.applied instanceof List && !r.applied.isEmpty()
@@ -3480,8 +3480,8 @@ private Map _writeOutcome(result) {
 }
 
 private String _writeOutcomeCode(Map r, String fallback) {
-    // Only an isError result puts an error code in status; elsewhere it is the target's own state, such as the HSM status.
-    def status = r.isError == true ? r.status : null
+    // hub_set_hsm (armCommand) puts HSM's own status there, not an error code.
+    def status = r.armCommand ? null : r.status
     if (status instanceof CharSequence && status.toString() ==~ /[A-Za-z0-9_.-]{1,64}/) return status.toString()
     return fallback
 }

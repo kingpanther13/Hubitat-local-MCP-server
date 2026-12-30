@@ -102,14 +102,15 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'partial flag'         | 'partial'   | { Map a -> [success: false, partial: true] }                           | { it == 'some items did not apply' }
         'partial, rest unknown' | 'partial'  | { Map a -> [success: false, partial: true, outcomeUnknown: true] }     | { it == 'some items applied and the hub did not confirm the rest' }
         'isError'              | 'failed'    | { Map a -> [isError: true, error: 'token=abc leaked text'] }           | { it == 'tool returned a failure result' }
-        'an error code'        | 'failed'    | { Map a -> [success: false, isError: true, status: 'schedule_failed', error: 'x'] } | { it == 'schedule_failed' }
-        'the target state'     | 'failed'    | { Map a -> [success: false, status: 'disarmed', error: 'x'] }          | { it == 'tool returned a failure result' }
+        'success false'        | 'failed'    | { Map a -> [success: false, status: 'not_found', error: 'x'] }         | { it == 'not_found' }
+        'a deploy running'     | 'failed'    | { Map a -> [success: false, status: 'duplicate_in_flight', error: 'x'] } | { it == 'duplicate_in_flight' }
+        'the HSM status'       | 'failed'    | { Map a -> [success: false, armCommand: 'armAway', status: 'disarmed', error: 'x'] } | { it == 'tool returned a failure result' }
         'failed after applying' | 'partial'  | { Map a -> [success: false, error: 'x', applied: ['darkMode']] }       | { it == 'tool returned a failure result' }
         'failed, none applied' | 'failed'    | { Map a -> [success: false, error: 'x', applied: []] }                 | { it == 'tool returned a failure result' }
         'validation throw'     | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }    | { it == 'validation refused the call' }
         'runtime throw'        | 'unknown'   | { Map a -> throw new IllegalStateException('hub said no') }            | { it == 'tool threw IllegalStateException' }
         'outcomeUnknown'       | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }         | { it == 'the hub did not confirm the write' }
-        'sent, unconfirmed'    | 'unknown'   | { Map a -> [success: true, outcomeUnknown: true, status: 'disarmed'] } | { it == 'the hub did not confirm the write' }
+        'sent, unconfirmed'    | 'unknown'   | { Map a -> [success: true, armCommand: 'disarm', outcomeUnknown: true, status: 'disarmed'] } | { it == 'the hub did not confirm the write' }
         'outcome unknown'      | 'unknown'   | { Map a -> [success: false, outcome: 'unknown', error: 'x'] }           | { it == 'the hub did not confirm the write' }
         'state readback error' | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }         | { it?.contains('resulting state failed') }
         'null result'          | 'unknown'   | { Map a -> null }                                                      | { it == 'tool returned no result' }

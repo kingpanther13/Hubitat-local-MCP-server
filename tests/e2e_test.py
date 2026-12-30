@@ -13707,7 +13707,8 @@ def updated() {}
         else:
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
             assert "stateError" not in hsm and "activeAlert" in hsm, f"HSM's own state not read: {hsm}"
-            assert isinstance(hsm.get("rulesArmed"), bool), f"rulesArmed is not a boolean: {hsm}"
+            assert isinstance(hsm.get("rules"), list) and all({"id", "name"} <= set(r) and isinstance(r.get("armed"), bool)
+                                                             for r in hsm["rules"]), f"HSM rules: {hsm}"
             if hsm["lastAlert"] is not None:
                 assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
             # An arming... status is skipped: its exit delay can end before the command.
@@ -13720,14 +13721,14 @@ def updated() {}
             elif status in ("disarmed", "allDisarmed") and hsm["activeAlert"] is None:
                 # These are sent although nothing changes. disarm arms the HSM rules when none is armed, so it is
                 # sent only when one is; disarmRules is sent only when none is.
-                noop = "disarmRules" if not hsm["rulesArmed"] else "disarm" if status == "disarmed" else None
+                noop = "disarmRules" if not any(r["armed"] for r in hsm["rules"]) else "disarm" if status == "disarmed" else None
                 for command in filter(None, (noop, "cancelAlerts")):
                     sent = self.client.call_tool("hub_set_hsm", {"armCommand": command})
                     assert sent.get("success") is True and sent.get("status") == status, f"{command}: {sent}"
                     assert "outcomeUnknown" not in sent, f"{command} was not confirmed: {sent}"
                     assert "nothing was sent" not in (sent.get("note") or ""), f"{command} was not sent: {sent}"
                 after = self.client.call_tool("hub_get_hsm_status", {})
-                assert (after["status"], after["rulesArmed"], after["activeAlert"]) == (status, hsm["rulesArmed"], None), \
+                assert (after["status"], after["rules"], after["activeAlert"]) == (status, hsm["rules"], None), \
                     f"HSM changed: before {hsm}, after {after}"
             else:
                 print(f"    [SKIP] HSM is {status!r} with alert {hsm['activeAlert']}; set_hsm round-trip skipped")
@@ -14326,6 +14327,14 @@ def updated() {}
             assert off.get("success") is True and off.get("manager") == "none", f"selecting none failed: {off}"
             off_block = _mode_call("hub_list_modes", {}, "read back none").get("modeManager") or {}
             assert off_block.get("selected") == "none", f"the hub does not show none after selecting it: {off_block}"
+            # Neither writes anything: the first is the hub's own answer, the second a condition it would never act on.
+            for args, wanted in (({"manager": "BAT bogus"}, "Invalid mode manager"),
+                                 ({"conditions": {created_id: [{"triggerType": "timeOfDay", "timeOfDay": "10:48"}]}}, "HHmm")):
+                try:
+                    refused = _mode_call("hub_set_mode_manager", args, "refused call")
+                except McpToolError as exc:
+                    refused = str(exc)
+                assert wanted in str(refused), f"hub_set_mode_manager {args}: {refused}"
             both = _mode_call("hub_set_mode_manager",
                               {"manager": target_mgr, "conditions": {**conds, created_id: []}},
                               "set manager + conditions")
