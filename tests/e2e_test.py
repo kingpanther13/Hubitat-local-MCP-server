@@ -13721,7 +13721,7 @@ def updated() {}
             elif status in ("disarmed", "allDisarmed") and hsm["activeAlert"] is None:
                 # These are sent although nothing changes. disarm arms the HSM rules when none is armed, so it is
                 # sent only when one is; disarmRules is sent only when none is.
-                noop = "disarmRules" if not any(r["armed"] for r in hsm["rules"]) else "disarm" if status == "disarmed" else None
+                noop = "disarmRules" if not any(r["armed"] and not r.get("disabled") for r in hsm["rules"]) else "disarm" if status == "disarmed" else None
                 for command in filter(None, (noop, "cancelAlerts")):
                     sent = self.client.call_tool("hub_set_hsm", {"armCommand": command})
                     assert sent.get("success") is True and sent.get("status") == status, f"{command}: {sent}"

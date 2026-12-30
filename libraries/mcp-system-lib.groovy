@@ -1841,6 +1841,7 @@ def toolSetHsm(args) {
             result.outcomeUnknown = true
             notes << "HSM is disarmed with no active alert. HSM also arms its rules on disarm when none is armed, but these are not armed yet: ${names(unchanged)}; check rules in hub_get_hsm_status."
         } else if (cmd == "disarm" && ok && (before ? arms && after.rules.any { it.armed && !it.disabled } : after.rules != [])) {
+            if (!before && !after.rules?.any { it.armed && !it.disabled }) result.outcomeUnknown = true
             notes << "${before ? "No HSM rule was armed, so disarm also armed the HSM rules." : "Whether an HSM rule was armed before could not be read (${unchecked}). If none was, disarm also arms the HSM rules."} Send disarmRules to disarm them again."
         }
         if (cmd == "armAll" && ok != false && status == "allDisarmed" && before?.raw?.hasSmokeWater != false) {

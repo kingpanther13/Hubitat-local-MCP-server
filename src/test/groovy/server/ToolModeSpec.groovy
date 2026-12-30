@@ -1834,7 +1834,7 @@ class ToolModeSpec extends ToolSpecBase {
         'cancelAlerts' | null
     }
 
-    def "hub_set_hsm #cmd is confirmed when HSM's state could be read only after sending (rule armed after: #armed)"() {
+    def "hub_set_hsm #cmd when HSM's state could be read only after sending (rule armed after: #armed, unknown=#unknown)"() {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
@@ -1847,14 +1847,14 @@ class ToolModeSpec extends ToolSpecBase {
 
         then:
         result.success == true
-        !result.containsKey('outcomeUnknown')
+        result.outcomeUnknown == unknown
         (result.note?.contains('before could not be read (the state is busy)') ?: false) == noted
 
         where:
-        cmd        | armed | noted
-        'armRules' | true  | false
-        'disarm'   | true  | true
-        'disarm'   | false | true
+        cmd        | armed | noted | unknown
+        'armRules' | true  | false | null
+        'disarm'   | true  | true  | null
+        'disarm'   | false | true  | true
     }
 
     def "hub_set_hsm #cmd reaches its status but is not confirmed when HSM's state cannot be read"() {
