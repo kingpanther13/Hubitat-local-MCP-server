@@ -1442,7 +1442,7 @@ def toolSetModeManager(args) {
                 throw new IllegalArgumentException("Unknown conditions key(s): ${unknown.join(', ')}. Use a mode id, alt-<modeId> or exitAway; the mode ids are ${current.modes.collect { "${it.id} (${it.name})" }.join(', ')}. Nothing was changed.")
             }
         }
-        // The hub stores these forms without an error and does not act on them.
+        // The hub stores these forms without an error. It does not act on them, or the Modes page cannot show them.
         def dead = []
         def deviceIds = current.existingDeviceIds  // only while builtIn is selected
         conditions?.each { key, list ->
@@ -1454,14 +1454,14 @@ def toolSetModeManager(args) {
                     if (!wrong && deviceIds instanceof List && !v.any { it.toString() in deviceIds*.toString() }) wrong = v
                     if (wrong) dead << "${key}: ${k} needs the ids of devices on the hub as numbers, not ${groovy.json.JsonOutput.toJson(wrong)}"
                 }
-                if (lists.deviceIds && lists.size() == 1) dead << "${key}: deviceIds must be repeated in the list for the device type, such as switches"
+                if (lists.deviceIds && !lists.any { k, v -> k != "deviceIds" && v }) dead << "${key}: deviceIds must be repeated in the list for the device type, such as switches"
                 ["timeOfDay", "startTime", "endTime"].each { k ->
                     def v = cond.get(k)
                     if (v != null && !(v instanceof String && v ==~ /([01]\d|2[0-3])[0-5]\d/)) dead << "${key}: ${k} must be HHmm text such as \"1430\", not ${groovy.json.JsonOutput.toJson(v)}"
                 }
             }
         }
-        if (dead) throw new IllegalArgumentException("The hub would store these conditions without an error but not act on them: ${dead.join('; ')}. Nothing was changed.")
+        if (dead) throw new IllegalArgumentException("The hub would store these conditions without an error, but they are not in a form it can use: ${dead.join('; ')}. Nothing was changed.")
         def result = [success: true]
         if (manager) {
             try {
@@ -1737,9 +1737,16 @@ def toolSetHsm(args) {
         String unread = null
         def readState = {
             try {
-                findHsm()
-                def read = _hsmState(hsmId) + [rules: _hsmRuleStates(rules)]
+                hsmId = hsmId ?: _hsmAppId()
+                def read = _hsmState(hsmId)
                 unread = null
+                // A rule that cannot be read must not hide an alert that is still active.
+                if (cmd != "cancelAlerts") {
+                    try {
+                        findHsm()
+                        read.rules = _hsmRuleStates(rules)
+                    } catch (Exception e) { unread = _hubErrorMessage(e) }
+                }
                 return read
             } catch (Exception e) {
                 unread = _hubErrorMessage(e)
@@ -1778,10 +1785,11 @@ def toolSetHsm(args) {
             if (armsIntrusion) return targets.contains(status)
             after = readState()
             if (after == null) return (targets == null || targets.contains(status)) ? null : false
-            unchanged = arms == null ? [] : after.rules.findAll { it.armed != arms }
             if (targets != null && !targets.contains(status)) return false
             if (endsAlert && after.activeAlert) return false
             if (cmd == "disarmAll" && after.raw.allDisarmed != true || cmd == "armAll" && after.raw.allDisarmed == true) return false
+            if (arms != null && after.rules == null) return null
+            unchanged = arms == null ? [] : after.rules.findAll { it.armed != arms }
             // HSM clears this after its rules are disarmed, and a disarm sent before that would not arm them.
             if (cmd == "disarmRules" && after.raw.rulesArmed == true) return false
             return unchanged.every { it.disabled }
@@ -1823,7 +1831,7 @@ def toolSetHsm(args) {
             }
         } else if (ok == null) {
             result.outcomeUnknown = true
-            notes << "${cmd} was sent and HSM reports '${status}', but HSM's own state could not be read (${unread}), so its alerts and rules are not confirmed; check hub_get_hsm_status."
+            notes << "${cmd} was sent and HSM reports '${status}', but ${after ? "the HSM rules" : "HSM's own state"} could not be read (${unread}), so its ${after ? "" : "alerts and "}rules are not confirmed; check hub_get_hsm_status."
         } else {
             if (status.toString().startsWith("arming")) notes << exitDelay
             if (arms && cmd != "disarm" && !after.rules) notes << "HSM has no rules, so ${cmd} had none to arm."
@@ -1832,8 +1840,8 @@ def toolSetHsm(args) {
         if (rulesUnseen) {
             result.outcomeUnknown = true
             notes << "HSM is disarmed with no active alert. HSM also arms its rules on disarm when none is armed, but these are not armed yet: ${names(unchanged)}; check rules in hub_get_hsm_status."
-        } else if (cmd == "disarm" && ok && after.rules.any { it.armed } && !before?.rules?.any { it.armed }) {
-            notes << "${before ? "No HSM rule was armed, so disarm also armed the HSM rules." : "HSM rules are armed, and whether one was before could not be read (${unchecked}). If none was, disarm armed them."} Send disarmRules to disarm them again."
+        } else if (cmd == "disarm" && ok && (before ? arms && after.rules.any { it.armed && !it.disabled } : after.rules != [])) {
+            notes << "${before ? "No HSM rule was armed, so disarm also armed the HSM rules." : "Whether an HSM rule was armed before could not be read (${unchecked}). If none was, disarm also arms the HSM rules."} Send disarmRules to disarm them again."
         }
         if (cmd == "armAll" && ok != false && status == "allDisarmed" && before?.raw?.hasSmokeWater != false) {
             result.partial = true
@@ -2193,7 +2201,7 @@ Configure the hub's Mode Manager — select which manager runs and/or set its pe
 
 A manager that is not installed is refused, because the hub would accept it and then run no Mode Manager. Switching enables the chosen Mode Manager app and disables the others, so it is refused when either app is on the Protected apps list.
 
-**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`), both in `deviceIds` and in the list for the device type (such as `switches`), and times as `HHmm` text (`"1430"`, not `"14:30"`). Any other form, or a list with no device that is on the hub, is refused before any change, because the hub would save it and not act on it. Ids can be checked against the hub's devices only while `builtIn` is selected. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
+**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`), both in `deviceIds` and in the list for the device type (such as `switches`), and times as `HHmm` text (`"1430"`, not `"14:30"`). Any other form, or a list with no device that is on the hub, is refused before any change, because the hub would save it without an error although it cannot use it. Ids can be checked against the hub's devices only while `builtIn` is selected. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
 
 When both are passed and the manager selection fails, the conditions are not applied; when only the conditions fail, the result has `partial: true` and the manager stays changed. Read state back with `hub_list_modes`.
 

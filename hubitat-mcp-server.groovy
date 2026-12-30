@@ -3480,8 +3480,8 @@ private Map _writeOutcome(result) {
 }
 
 private String _writeOutcomeCode(Map r, String fallback) {
-    // hub_set_hsm (armCommand) puts HSM's own status there, not an error code.
-    def status = r.armCommand ? null : r.status
+    // hub_set_hsm (armCommand) and the Thread switch (enabled) put the target's own state there, not an error code.
+    def status = r.armCommand || r.containsKey("enabled") ? null : r.status
     if (status instanceof CharSequence && status.toString() ==~ /[A-Za-z0-9_.-]{1,64}/) return status.toString()
     return fallback
 }

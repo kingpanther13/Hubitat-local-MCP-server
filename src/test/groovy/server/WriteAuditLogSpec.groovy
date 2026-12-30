@@ -104,6 +104,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'isError'              | 'failed'    | { Map a -> [isError: true, error: 'token=abc leaked text'] }           | { it == 'tool returned a failure result' }
         'success false'        | 'failed'    | { Map a -> [success: false, status: 'not_found', error: 'x'] }         | { it == 'not_found' }
         'a deploy running'     | 'failed'    | { Map a -> [success: false, status: 'duplicate_in_flight', error: 'x'] } | { it == 'duplicate_in_flight' }
+        'the Thread state'     | 'failed'    | { Map a -> [success: false, enabled: false, status: 'Disabled', error: 'x'] } | { it == 'tool returned a failure result' }
         'the HSM status'       | 'failed'    | { Map a -> [success: false, armCommand: 'armAway', status: 'disarmed', error: 'x'] } | { it == 'tool returned a failure result' }
         'failed after applying' | 'partial'  | { Map a -> [success: false, error: 'x', applied: ['darkMode']] }       | { it == 'tool returned a failure result' }
         'failed, none applied' | 'failed'    | { Map a -> [success: false, error: 'x', applied: []] }                 | { it == 'tool returned a failure result' }

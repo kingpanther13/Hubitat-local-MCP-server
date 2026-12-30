@@ -1104,7 +1104,7 @@ class ToolModeSpec extends ToolSpecBase {
 
     // Live: the hub stores all of these and answers success, and the condition never fires. deviceIds is what the
     // Modes page shows; the list for the device type is what the hub acts on.
-    def "hub_set_mode_manager refuses a condition the hub would not act on: #reason"() {
+    def "hub_set_mode_manager refuses a condition the hub cannot use: #reason"() {
         given:
         enableWrite()
         seedManagers()
@@ -1116,7 +1116,7 @@ class ToolModeSpec extends ToolSpecBase {
 
         then:
         def error = thrown(IllegalArgumentException)
-        error.message.contains("not act on them: 2: ${reason}")
+        error.message.contains("not in a form it can use: 2: ${reason}")
         error.message.contains('Nothing was changed')
         hubGet.calls*.path == ['/modes/json']
         !posted
@@ -1126,6 +1126,8 @@ class ToolModeSpec extends ToolSpecBase {
         [triggerType: 'switch', deviceIds: ['110'], switches: [110]]                 | 'deviceIds needs the ids of devices on the hub as numbers, not ["110"]'
         [triggerType: 'switch', deviceIds: [110], switches: [110, '111']]            | 'switches needs the ids of devices on the hub as numbers, not ["111"]'
         [triggerType: 'switch', deviceIds: [110], switches: [999]]                   | 'switches needs the ids of devices on the hub as numbers, not [999]'
+        [triggerType: 'switch', deviceIds: ['110'], switches: [110]]                 | 'deviceIds needs the ids of devices on the hub as numbers, not ["110"]'
+        [triggerType: 'switch', deviceIds: [110], switches: []]                      | 'deviceIds must be repeated in the list for the device type'
         [triggerType: 'switch', deviceIds: [110]]                                    | 'deviceIds must be repeated in the list for the device type'
         [triggerType: 'timeOfDay', deviceIds: [], timeOfDay: '10:48']                | 'timeOfDay must be HHmm text such as "1430", not "10:48"'
         [triggerType: 'timeOfDay', deviceIds: [], timeOfDay: 1048]                   | 'timeOfDay must be HHmm text such as "1430", not 1048'
@@ -1790,13 +1792,55 @@ class ToolModeSpec extends ToolSpecBase {
         'disarm'       | 'allDisarmed' | [:]                                     | "not disarmed"             | null
     }
 
-    def "hub_set_hsm #cmd is confirmed when HSM's state could be read only after sending"() {
+    def "hub_set_hsm #cmd still fails on an active alert when an HSM rule cannot be read"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        recordHsmEventsWithState([alerting: true, which: 'Water'], [:])
+        hubGet.register('/installedapp/statusJson/28') { params -> throw new HubHttpException(500, 'Error', '{"message":"the rule is busy"}') }
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        result.success == false
+        result.outcomeUnknown == true
+        result.error.contains('an alert is still active')
+        result.activeAlert.type == 'Water'
+
+        where:
+        cmd << ['disarm', 'cancelAlerts']
+    }
+
+    def "hub_set_hsm #cmd when only the HSM rules cannot be read (unknown=#unknown)"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        recordHsmEventsWithState([:], [:])
+        hubGet.register('/installedapp/statusJson/28') { params -> throw new HubHttpException(500, 'Error', '{"message":"the rule is busy"}') }
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        result.success == true
+        result.outcomeUnknown == unknown
+        (result.note?.contains('the HSM rules could not be read (the rule is busy), so its rules are not confirmed') ?: false) == (unknown == true)
+
+        where:
+        cmd            | unknown
+        'armRules'     | true
+        'disarm'       | true
+        'cancelAlerts' | null
+    }
+
+    def "hub_set_hsm #cmd is confirmed when HSM's state could be read only after sending (rule armed after: #armed)"() {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
         stubHsmApp()
         def events = recordHsmEvents { null }
-        stubHsmReads { if (!events) throw new HubHttpException(500, 'Error', '{"message":"the state is busy"}'); [rules: ['28': true]] }
+        stubHsmReads { if (!events) throw new HubHttpException(500, 'Error', '{"message":"the state is busy"}'); [rules: ['28': armed]] }
 
         when:
         def result = script.toolSetHsm([armCommand: cmd])
@@ -1807,9 +1851,10 @@ class ToolModeSpec extends ToolSpecBase {
         (result.note?.contains('before could not be read (the state is busy)') ?: false) == noted
 
         where:
-        cmd        | noted
-        'armRules' | false
-        'disarm'   | true
+        cmd        | armed | noted
+        'armRules' | true  | false
+        'disarm'   | true  | true
+        'disarm'   | false | true
     }
 
     def "hub_set_hsm #cmd reaches its status but is not confirmed when HSM's state cannot be read"() {
