@@ -21881,17 +21881,16 @@ private Map _rmFinishAppRestore(Integer appId, Map snapshot) {
                 } catch (Exception failed) { mcpLogError('rm-native', "Restore of app ${id}: pressing its Pause button failed", failed) }
             }
             String pause = null
-            if (paused == null) {
-                if (_rmStateValue(snapshot.statusJson, 'paused') != null) pause = "The app was ${wasPaused ? 'paused' : 'running'} when it was backed up, and whether it is paused now could not be read: check it with hub_get_app_config(appId:${id}, includeStatus:true).".toString()
-            } else if (snapshot.statusJson?.appState != null && paused != wasPaused) {
-                pause = "The app was ${paused ? 'running when it was backed up and is paused now: resume it if it should run' : 'paused when it was backed up and is not paused now: pause it if it should not run'}.".toString()
+            boolean pauseLeft = snapshot.statusJson?.appState != null && paused != null && paused != wasPaused
+            if (paused == null && _rmStateValue(snapshot.statusJson, 'paused') != null) {
+                pause = "The app was ${wasPaused ? 'paused' : 'running'} when it was backed up, and whether it is paused now could not be read: check it with hub_get_app_config(appId:${id}, includeStatus:true).".toString()
             }
             return [reason: reason, pause: pause,
                 restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' } + (pressed ? [wasPaused ? 'paused state' : 'running state'] : []),
                 left: left.collect { String key ->
                     def was = _nfAppValue(backup, key != 'label')
                     (key == 'label' ? "name (backup: '${was}')" : "mode restriction (backup: ${was ? 'mode ids ' + was.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
-                }]
+                } + (pauseLeft ? ["${wasPaused ? 'paused' : 'running'} state (the app is ${paused ? 'paused' : 'running'} now)".toString()] : [])]
         } finally {
             _nfForgetApp(id, true)
             _nfRelease(id)
@@ -38427,7 +38426,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - **force=false (default)** — soft delete via `/installedapp/delete`. An app with child apps or child devices is refused before any backup or delete, and the error lists them: the hub deletes them with the app, and its backup does not hold them. If the hub itself refuses, `hubMessage` says why.
 - **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. The app's child apps and child devices are deleted too, and the note lists them, or says they could not be read. Without force, an app whose children cannot be read is not deleted.
 
-`stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule 2.0 its definition; a Visual Rule 1.0, and a Visual Rule whose backup could not be restored (no document, or one the hub refuses or, as for a disabled rule, cannot check), is refused with nothing cleared. A restore of any other app puts back its settings, not its state. An unfinished rule (an IF or Repeat with no end) whose backup holds no export, as for every Button Rule, is refused with nothing cleared. Enable a disabled rule before it is restored in place, then disable it again. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
+`stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule 2.0 its definition; a Visual Rule 1.0, and a Visual Rule whose backup could not be restored (no document, or one the hub refuses or, as for a disabled rule, cannot check), is refused with nothing cleared. A restore of any other app puts back its settings, not its state. A rule with an unfinished expression (a condition not completed) whose backup holds no export, as for every Button Rule, is refused with nothing cleared; an IF or Repeat with no end is not refused, and the restore puts it back as it was. Enable a disabled rule before it is restored in place, then disable it again. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
 
 ### hub_list_hpm_packages
 
