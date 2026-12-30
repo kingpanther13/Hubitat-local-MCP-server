@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * and lets AI assistants control devices and create automations.
  *
- * Version: 6.2.6 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.2.7 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -3548,7 +3548,8 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             errorMsg = "Unexpected response shape from ${savePath}: ${parsed.toString().take(200)}"
         }
         boolean unconfirmed = !success && (parsed == null || (parsed instanceof Map && parsed._unparseable))
-        if (isSelfRestore) _stashSelfRestore(success, success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"), unconfirmed, source, success && parsed == null)
+        if (isSelfRestore) _stashSelfRestore(success, success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"), unconfirmed, source,
+            success && parsed == null ? [assumed: true] + (currentVersion != null ? [status: "saving", startedVersion: currentVersion, appId: entry.id.toString()] : [:]) : [:])
         if (success) {
             if (undoAvailable) {
                 _itemBackupManifest().findAll { it.key.startsWith("prerestore_${entry.type}_${entry.id}_") && it.key.contains("_earlier") && it.key != args.backupKey }
@@ -3574,7 +3575,7 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             }
             if (isSelfRestore && parsed == null) {
                 restoreResult.assumed = true
-                restoreResult.note = "This restored the MCP server's own code, so the hub's response was dropped by the recompile -- success is inferred, not hub-confirmed. Read the source back with hub_get_source to verify it; lastSelfDeploy holds the same inference."
+                restoreResult.note = "This restored the MCP server's own code, so the hub's response was dropped by the recompile -- success is inferred, not hub-confirmed. Read hub_get_info.lastSelfDeploy until confirmedVersion appears, or read the source back with hub_get_source."
             }
             return restoreResult
         } else {
@@ -3586,16 +3587,15 @@ private Map _toolRestoreSourceBackup(args, Map live) {
         Integer status = _httpStatusOf(e)
         boolean unconfirmed = status == null || status >= 500
         String hubError = _hubErrorMessage(e)
-        if (isSelfRestore) _stashSelfRestore(false, "Restore failed: ${hubError}", unconfirmed, source, false)
+        if (isSelfRestore) _stashSelfRestore(false, "Restore failed: ${hubError}", unconfirmed, source, [:])
         return _restoreSaveFailed(entry, args.backupKey, hubError, unconfirmed, undoAvailable ? preRestoreBackupKey : null, heldUndo)
     }
 }
-private void _stashSelfRestore(boolean success, error, boolean unconfirmed, source, boolean assumed) {
+private void _stashSelfRestore(boolean success, error, boolean unconfirmed, source, Map inferred) {
     try {
         def stash = [success: success, error: unconfirmed ? "The save may have landed; read the source back with hub_get_source. ${error}" : error,
-                     sourceMode: "restore", importUrl: null, sourceLength: (source != null ? source.length() : 0), at: now()]
-        if (unconfirmed) stash.outcome = "unknown"
-        if (assumed) stash.assumed = true
+                     sourceMode: "restore", importUrl: null, sourceLength: (source != null ? source.length() : 0), at: now()] + inferred
+        if (unconfirmed) stash.outcomeUnknown = true
         atomicState.lastSelfDeploy = stash
     } catch (Exception stashErr) {
         mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
@@ -3687,8 +3687,7 @@ private Map _restoreRuleSnapshotFile(Map args) {
 }
 void _validateCreateBackupArgs(args) {
     args = args ?: [:]
-    def notBoolean = ["cloud", "full", "mock", "scheduleOnly", "testNetworkBackup"].findAll { args.get(it) != null && !(args.get(it) instanceof Boolean) }
-    if (notBoolean) throw new IllegalArgumentException("${notBoolean.join(', ')} must be true or false.")
+    _requireBooleanOptions(args, ["cloud", "full", "mock", "scheduleOnly", "testNetworkBackup"])
     if (args.mockEpoch != null) {
         if (args.mock != true) throw new IllegalArgumentException("mockEpoch applies only with mock=true.")
         if (!(args.mockEpoch.toString() ==~ /\d{1,18}/)) throw new IllegalArgumentException("mockEpoch must be a whole number of epoch milliseconds.")
@@ -4319,10 +4318,6 @@ private Map _restoreRequestFailed(String type, String location, Exception e) {
     }
     return [success: false, type: type, location: location, outcome: "unknown", error: "The restore was not confirmed: ${_hubErrorMessage(e)}",
             note: "The hub may be rebooting into the restore. Do not resend: wait a few minutes, then check hub_get_info (uptime) before deciding."]
-}
-private _parseJsonOrNull(String raw) {
-    if (!raw) return null
-    try { return new groovy.json.JsonSlurper().parseText(raw) } catch (Exception e) { return null }
 }
 private Map _restoreLocalFullBackup(String fileName, Map opts) {
     def listed = _localBackupSize(fileName)
@@ -9393,27 +9388,27 @@ def _platformUpdateFromHub2(hub2) {
     def alerts = (hub2 instanceof Map && hub2.alerts instanceof Map) ? hub2.alerts : null
     def pa = alerts?.platformUpdateAvailable
     if (alerts == null || (pa != null && !(pa instanceof Boolean))) {
-        return [available: null, currentVersion: current,
+        return [available: null,
                 note: "Pending-firmware status unreadable (/hub2/hubData missing, or its alerts block has an unrecognized shape)."]
     }
     if (pa == null) {
         def item = (alerts.alertItems instanceof List) ? alerts.alertItems.find { it instanceof Map && it.key == "PLATFORM_UPDATE_AVAILABLE" } : null
-        if (item != null) return [available: true, currentVersion: current, availableVersion: item.version?.toString()]
+        if (item != null) return [available: true, availableVersion: item.version?.toString()]
         def latest = null
         try { latest = getLatestAvailablePlatformVersion()?.toString() } catch (Exception e) {
             mcpLog("warn", "server", "getLatestAvailablePlatformVersion failed: ${e.message}")
         }
         Integer cmp = (latest && current) ? _compareVersions(latest, current) : null
         if (cmp != null) {
-            def out = [available: cmp > 0, currentVersion: current]
+            def out = [available: cmp > 0]
             if (cmp > 0) out.availableVersion = latest
             return out
         }
-        return [available: null, currentVersion: current,
+        return [available: null,
                 note: "The hub data has no pending-update flag and the platform's latest-version check did not answer. Check Settings > Check for Updates in the Hubitat web UI."]
     }
     boolean avail = (pa == true)
-    def out = [available: avail, currentVersion: current]
+    def out = [available: avail]
     if (avail) out.availableVersion = alerts.platformUpdateVersion?.toString()
     return out
 }
@@ -9464,9 +9459,8 @@ private Map _hubSubscriptions() {
     }
     if (!(raw instanceof Map)) return [error: "/hub/subscriptions/json returned an unexpected shape."]
     def out = [:]
-    ["hubProtect", "remoteAdmin", "cloudBackup", "fullLocalBackup"].each { k ->
-        def v = raw[k]
-        if (v instanceof Map) out[k] = [active: v.isActive == true, pendingCancellation: v.pendingCancellation == true, endsAt: v.end_ts, trialAvailable: v.trialAvailable == true]
+    raw.each { k, v ->
+        if (v instanceof Map && v.containsKey("isActive")) out.put(k, [active: v.isActive == true, pendingCancellation: v.pendingCancellation == true, endsAt: v.end_ts, trialAvailable: v.trialAvailable == true])
     }
     out.fullLocalBackupSupported = raw.fullLocalBackupSupported
     out.hasAvailableTrial = raw.hasAvailableTrial
@@ -9474,16 +9468,27 @@ private Map _hubSubscriptions() {
     out.updatedAt = raw.updatedAt instanceof Number ? formatTimestamp(raw.updatedAt as Long) : raw.updatedAt
     return out
 }
-def _hubHardwareModel() {
+private Map _hubDetailsJson(String caller) {
     try {
         def raw = hubInternalGet("/hub/details/json")
         def details = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-        def hw = (details instanceof Map) ? details.hardwareVersion : null
-        if (hw instanceof String && hw.trim()) return hw.trim()
-        mcpLog("warn", "server", "_hubHardwareModel: /hub/details/json has no usable hardwareVersion")
+        if (details instanceof Map) return details
+        mcpLog("warn", "server", "${caller}: /hub/details/json did not return a JSON object")
     } catch (Exception e) {
-        mcpLog("warn", "server", "_hubHardwareModel: /hub/details/json read/parse failed: ${e.message}")
+        mcpLog("warn", "server", "${caller}: /hub/details/json read/parse failed: ${e.message}")
     }
+    return null
+}
+def _hubHardwareModel(details = _hubDetailsJson("_hubHardwareModel")) {
+    def hw = (details instanceof Map) ? details.hardwareVersion : null
+    if (hw instanceof String && hw.trim()) return hw.trim()
+    if (details instanceof Map) mcpLog("warn", "server", "_hubHardwareModel: /hub/details/json has no usable hardwareVersion")
+    return null
+}
+private Map _firmwareRead(String path) {
+    def parsed = _parseJsonOrNull(hubInternalGet(path, null, 30))
+    if (parsed instanceof Map) return parsed
+    mcpLog("warn", "hub-admin", "${path} did not answer with a JSON object")
     return null
 }
 String _hubUptimeText(seconds) {
@@ -9492,24 +9497,20 @@ String _hubUptimeText(seconds) {
     return "${s.intdiv(86400)}d ${(s % 86400).intdiv(3600)}h ${(s % 3600).intdiv(60)}m".toString()
 }
 def toolGetHubInfo(args = null) {
-    def logHistory = getDebugLogReadResult(args ?: [:])
-    if (logHistory.status == "in_progress") return logHistory + [tool: "hub_get_info"]
+    _requireBooleanOptions(args, ["identifyHub", "includeUpdateStatus", "includeHealthAlerts", "includeAppUpdate", "includeNetwork", "includeSubscriptions"])
     def hub = location.hub
+    def details = _hubDetailsJson("hub_get_info")
     def info = [
         temperatureScale: location.temperatureScale
     ]
-    try { info.platformHardwareId = hub?.hardwareID } catch (Exception e) { info.platformHardwareId = null }
-    info.model = _hubHardwareModel()
-    try { info.firmwareVersion = hub?.firmwareVersionString } catch (Exception e) { info.firmwareVersion = "unavailable" }
-    def zbChannel = null
-    try { zbChannel = hub?.zigbeeChannel } catch (Exception e) { zbChannel = null }
-    if (zbChannel == null) {
-        def dataChannel = null
-        try { dataChannel = hub?.data?.zigbeeChannel } catch (Exception e) { dataChannel = null }
-        def decimal = (dataChannel?.toString() =~ /\((\d+)\)/)
-        zbChannel = decimal.find() ? (decimal.group(1) as Integer) : dataChannel
+    if (details != null) {
+        info.ttsVoice = details.ttsCurrent
+        info.timeFormat = details.timeFormat
+        info.dateFormat = details.dateFormat
     }
-    info.zigbeeChannel = zbChannel ?: "unavailable"
+    try { info.platformHardwareId = hub?.hardwareID } catch (Exception e) { info.platformHardwareId = null }
+    info.model = _hubHardwareModel(details)
+    try { info.firmwareVersion = hub?.firmwareVersionString } catch (Exception e) { info.firmwareVersion = "unavailable" }
     try { def zv = hub?.zwaveVersion; if (zv != null) info.zwaveVersion = zv } catch (Exception e) { }
     try { info.zigbeeId = hub?.zigbeeId } catch (Exception e) { info.zigbeeId = "unavailable" }
     try { info.type = hub?.type } catch (Exception e) { info.type = "unavailable" }
@@ -9543,11 +9544,8 @@ def toolGetHubInfo(args = null) {
     info.mcpDeviceCount = reach.count
     boolean legacyShown = _legacyEngineShown()
     if (legacyShown) info.mcpRuleCount = getChildApps()?.size() ?: 0
-    info.mcpLogEntries = logHistory.entries == null ? null : logHistory.entries.size()
-    if (logHistory.error) {
-        info.mcpLogReadError = logHistory.error
-        info.mcpLogReadRetryable = logHistory.retryable
-    }
+    def logBuffer = initDebugLogs()
+    synchronized (logBuffer) { info.mcpLogEntries = logBuffer.hydrated ? logBuffer.entries.size() : null }
     if (legacyShown) info.mcpCapturedStates = countCapturedStates()
     info.lastBackupEpoch = state.lastBackupTimestamp ?: null
     info.hubSecurityRetired = (state.hubSecurityRetired == true)
@@ -9573,17 +9571,14 @@ def toolGetHubInfo(args = null) {
         }
         info.headerValidation = hv
     }
-    if (settings.enableRead != false) {
-        info.name = hub?.name
-        info.localIP = hub?.localIP
-        info.timeZone = location.timeZone?.ID
-        info.latitude = location.latitude
-        info.longitude = location.longitude
-        info.zipCode = location.zipCode
-        try { info.hubData = hub?.data } catch (Exception e) { info.hubData = null }
-    } else {
-        info.readDisabledNote = "The Read master is OFF. The following personally identifiable data is excluded: hub name, local IP, time zone, latitude, longitude, zip code, and hub data. Enable 'Read Tools' in MCP Rule Server app settings to include this data."
-    }
+    info.name = hub?.name
+    if (details != null) info.mdnsName = details.mdnsName
+    info.localIP = hub?.localIP
+    info.timeZone = location.timeZone?.ID
+    info.latitude = location.latitude
+    info.longitude = location.longitude
+    info.zipCode = location.zipCode
+    try { info.hubData = hub?.data } catch (Exception e) { info.hubData = null }
     if (args?.identifyHub == true) {
         try {
             hubInternalGet("/hub/advanced/blinkLED")
@@ -9597,6 +9592,32 @@ def toolGetHubInfo(args = null) {
     }
     def hub2 = _getHub2HubData()
     info.platformUpdate = _platformUpdateFromHub2(hub2)
+    if (args?.includeUpdateStatus == true) ({ Map update ->
+        def read = { String path ->
+            try { return _firmwareRead(path) } catch (Exception e) {
+                mcpLog("warn", "hub-admin", "${path} read failed: ${e.message}")
+                return null
+            }
+        }
+        update.installStatus = read("/hub/cloud/checkUpdateStatus") ?: "unavailable"
+        def busy = read("/hub/cloud/firmwareStorage")?.busy
+        if (!(busy instanceof Boolean)) update.updateCheck = "unavailable"
+        if (busy == false) {
+            def check = null
+            try { check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 5)) } catch (Exception e) {
+                check = [parseError: e.message]
+            }
+            if (check.parseError) mcpLog("warn", "hub-admin", "/hub/cloud/checkForUpdate read failed: ${check.parseError}")
+            update.updateCheck = check.parseError ? "unavailable" : check
+            boolean offered = check.status == "UPDATE_AVAILABLE" && check.version
+            String upgrade = check.upgrade?.toString()
+            if (check.status == "NO_UPDATE_AVAILABLE" || (offered && upgrade != null)) {
+                ["availableVersion", "note"].each { update.remove(it) }
+                update.available = offered && upgrade == "true"
+                if (update.available) update.availableVersion = check.version.toString()
+            }
+        }
+    }).call(info.platformUpdate)
     if (hub2 instanceof Map) info.safeMode = (hub2.safeMode == true)
     info.activeAlerts = _activeHubAlerts(hub2 instanceof Map ? hub2.alerts : null)
     if (args?.includeHealthAlerts == true) {
@@ -9624,6 +9645,8 @@ def toolGetHubInfo(args = null) {
     }
     if (args?.includeNetwork == true) {
         info.network = _readHubNetworkSettings()
+        info.network.accessLimit = _readAccessLimit()
+        info.network.uiSslEnabled = _readUiSslEnabled()
     }
     if (args?.includeSubscriptions == true) info.subscriptions = _hubSubscriptions()
     info.recentWrites = _mrtrRecentOperations()
@@ -9632,104 +9655,280 @@ def toolGetHubInfo(args = null) {
     return info
 }
 def toolSetSystemSettings(args) {
-    args = args ?: [:]
-    def locationFields = ["hubName", "timeZone", "latitude", "longitude", "zipCode", "temperatureScale"]
-    def settable = locationFields + ["darkMode", "network", "dismissAlert"]
-    if (!settable.any { args.containsKey(it) }) {
-        throw new IllegalArgumentException("Provide at least one field to change: ${settable.join(', ')}. All are optional; pass only what changes.")
-    }
-    if (args.containsKey("temperatureScale") && !(args.temperatureScale?.toString() in ["F", "C"])) {
-        throw new IllegalArgumentException("temperatureScale must be 'F' or 'C' (uppercase), got: ${args.temperatureScale}")
-    }
-    _validateCoordinate("latitude", args, -90, 90)
-    _validateCoordinate("longitude", args, -180, 180)
-    if (args.containsKey("network")) _validateNetworkArgs(args.network)
-    if (args.containsKey("dismissAlert") && !(args.dismissAlert instanceof Map && args.dismissAlert.key)) {
-        throw new IllegalArgumentException("dismissAlert must be {key, version?}: an alert key from hub_get_info(includeHealthAlerts=true) healthAlerts.items (only items with dismissible:true), plus its version when it has one.")
-    }
-    if (args.containsKey("timeZone") || args.containsKey("network")) {
-        requireDestructiveConfirm(args.confirm)
-    }
-    def applied = []
-    if (locationFields.any { args.containsKey(it) }) {
-        def cur
-        try {
-            def raw = hubInternalGet("/hub/details/json")
-            cur = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings could not read current settings", e)
-            return [success: false, error: "Could not read current hub settings (/hub/details/json): ${e.message}",
-                    applied: [], note: "Nothing was changed. Verify the hub is reachable and retry."]
+    args = args ? new LinkedHashMap(args) : [:]
+    String mdnsNote = ""
+    boolean networkSent = false
+    String cloudNote = args.containsKey("network") && _isCloudRequest() ? " This call came over the cloud: a network change can cut off this connection, possibly only after the next reboot, and undoing it then takes LAN access to the hub." : ""
+    def result = { wrapped ->
+        def locationFields = ["hubName", "timeZone", "latitude", "longitude", "zipCode", "temperatureScale",
+                              "ttsVoice", "timeFormat", "dateFormat", "mdnsName"]
+        def settable = locationFields + ["darkMode", "restartBonjour", "dismissAlert", "network", "accessLimit", "uiSsl"]
+        if (!settable.any { args.containsKey(it) }) {
+            throw new IllegalArgumentException("Provide at least one field to change: ${settable.join(', ')}. All are optional; pass only what changes.")
         }
-        if (!(cur instanceof Map)) {
-            return [success: false, error: "Unexpected /hub/details/json response; cannot safely merge.",
-                    applied: [], note: "Nothing was changed."]
+        if (args.containsKey("temperatureScale") && !(args.temperatureScale?.toString() in ["F", "C"])) {
+            throw new IllegalArgumentException("temperatureScale must be 'F' or 'C' (uppercase), got: ${args.temperatureScale}")
         }
-        def payload = [
-            name:             args.containsKey("hubName")          ? args.hubName          : cur.hubName,
-            timeZone:         args.containsKey("timeZone")         ? args.timeZone         : cur.timeZone,
-            latitude:         args.containsKey("latitude")         ? args.latitude         : cur.latitude,
-            longitude:        args.containsKey("longitude")        ? args.longitude        : cur.longitude,
-            clock:            cur.timeFormat,
-            dateFormat:       cur.dateFormat,
-            zipCode:          args.containsKey("zipCode")          ? args.zipCode          : cur.zipCode,
-            temperatureScale: args.containsKey("temperatureScale") ? args.temperatureScale : cur.tempScale,
-            voice:            cur.ttsCurrent,
-            mdnsName:         cur.mdnsName,
-        ]
-        def parsed
-        try {
-            parsed = hubInternalPostJson("/location/update", groovy.json.JsonOutput.toJson(payload))
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings /location/update failed", e)
-            return [success: false, error: "Failed to apply hub settings: ${e.message}",
-                    applied: [], note: "Nothing was changed (the update is one atomic POST). Read current values with hub_get_info."]
+        if (args.containsKey("timeFormat") && !(args.timeFormat?.toString() in ["12", "24"])) {
+            throw new IllegalArgumentException("timeFormat must be '12' or '24', got: ${args.timeFormat}")
         }
-        if (!(parsed instanceof Map && parsed.success == true)) {
-            def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
-            return [success: false, error: err ?: "/location/update did not report success", applied: [],
-                    note: "Nothing was changed. Read current values with hub_get_info."]
+        if (args.containsKey("dateFormat") && !(args.dateFormat?.toString() in ["MDY", "DMY", "YMD"])) {
+            throw new IllegalArgumentException("dateFormat must be 'MDY', 'DMY' or 'YMD', got: ${args.dateFormat}")
         }
-        applied.addAll(locationFields.findAll { args.containsKey(it) })
+        ["hubName", "mdnsName", "timeZone", "ttsVoice"].each { f ->
+            if (args.containsKey(f) && !(args[f] instanceof String && args[f].trim())) {
+                throw new IllegalArgumentException("${f} must be a non-empty string, got: ${args[f] == null ? 'null' : "'" + args[f] + "'"}")
+            }
+        }
+        if (args.containsKey("zipCode") && !(args.zipCode instanceof String || args.zipCode instanceof Number)) {
+            throw new IllegalArgumentException("zipCode must be a string, got: ${args.zipCode}")
+        }
+        _validateCoordinate("latitude", args, -90, 90)
+        _validateCoordinate("longitude", args, -180, 180)
+        if (args.containsKey("network")) _validateNetworkArgs(args.network)
+        if (args.containsKey("dismissAlert")) {
+            def da = args.dismissAlert
+            def usage = "dismissAlert must be {key, version?}: an alert key from hub_get_info(includeHealthAlerts=true) healthAlerts.items (only items with dismissible:true), plus its version when it has one."
+            if (!(da instanceof Map)) throw new IllegalArgumentException(usage)
+            def unknown = da.keySet().findAll { !(it in ["key", "version"]) }
+            if (unknown) throw new IllegalArgumentException("dismissAlert has unknown key(s) ${unknown.join(', ')}. ${usage}")
+            if (!(da.key instanceof String && da.key.trim())) throw new IllegalArgumentException(usage)
+            if (da.version != null && !(da.version instanceof String || da.version instanceof Number)) throw new IllegalArgumentException(usage)
+        }
+        _requireTrueFalse(args, "", ["darkMode", "restartBonjour", "uiSsl"])
+        ["darkMode", "restartBonjour", "uiSsl"].each { f -> if (args.containsKey(f)) args[f] = args[f].toString().equalsIgnoreCase("true") }
+        if (args.containsKey("accessLimit")) _validateAccessLimit(args.accessLimit)
+        if (["timeZone", "network", "accessLimit", "uiSsl"].any { args.containsKey(it) }) {
+            try { requireDestructiveConfirm(args.confirm) } catch (IllegalArgumentException e) {
+                throw cloudNote ? new IllegalArgumentException(e.message + cloudNote) : e
+            }
+        }
+        def cur = null
+        if (locationFields.any { args.containsKey(it) }) {
+            try {
+                def raw = hubInternalGet("/hub/details/json")
+                cur = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings could not read current settings", e)
+                return [success: false, error: "Could not read current hub settings (/hub/details/json): ${e.message}",
+                        applied: [], note: "Nothing was changed. Verify the hub is reachable and retry."]
+            }
+            if (!(cur instanceof Map)) {
+                return [success: false, error: "Unexpected /hub/details/json response; cannot safely merge.",
+                        applied: [], note: "Nothing was changed."]
+            }
+            def unchecked = [timeZone: cur.timeZones, ttsVoice: cur.ttsVoices].findAll { k, v ->
+                args.containsKey(k) && !(v instanceof List && v.any { it instanceof Map && it.id != null })
+            }.keySet()
+            if (unchecked) {
+                return [success: false, error: "The hub returned no list to check ${unchecked.join(' and ')} against.",
+                        applied: [], note: "Nothing was changed. Retry, or use Settings > Hub Details in the hub UI."]
+            }
+            _validateAgainstHubList(args, "timeZone", cur.timeZones, 5)
+            _validateAgainstHubList(args, "ttsVoice", cur.ttsVoices, 60)
+        }
+        Map dns = null
+        def net = args.network
+        if (net && (net.ipMode == null ? (net.containsKey("nameserver") || net.containsKey("useDNSFallover")) :
+                net.ipMode.toString() == "dhcp" && !(net.containsKey("nameserver") && net.containsKey("useDNSFallover")))) {
+            dns = _readHubNetworkSettings()
+            if (!dns.success || !(dns.useDNSFallover instanceof Boolean) || dns.ipMode == "unknown") {
+                return [success: false, error: "Could not read the hub's current DNS settings, which this change would overwrite. ${dns.error ?: 'The hub left out its IP mode or DNS fallback.'}",
+                        applied: [], note: "Nothing was changed. Retry" + (net.ipMode ? ", or name both network.nameserver and network.useDNSFallover." : " in a minute, or change DNS in the hub UI (Settings > Network).")]
+            }
+        }
+        def applied = []
+        if (cur != null) {
+            def payload = [
+                name:             args.containsKey("hubName")          ? args.hubName.trim()   : cur.hubName,
+                timeZone:         args.containsKey("timeZone")         ? args.timeZone         : cur.timeZone,
+                latitude:         args.containsKey("latitude")         ? args.latitude         : cur.latitude,
+                longitude:        args.containsKey("longitude")        ? args.longitude        : cur.longitude,
+                clock:            args.containsKey("timeFormat")       ? args.timeFormat.toString() : cur.timeFormat,
+                dateFormat:       args.containsKey("dateFormat")       ? args.dateFormat.toString() : cur.dateFormat,
+                zipCode:          args.containsKey("zipCode")          ? args.zipCode          : cur.zipCode,
+                temperatureScale: args.containsKey("temperatureScale") ? args.temperatureScale : cur.tempScale,
+                voice:            args.containsKey("ttsVoice")         ? args.ttsVoice         : cur.ttsCurrent,
+                mdnsName:         args.containsKey("mdnsName")         ? args.mdnsName.trim()  : cur.mdnsName,
+            ]
+            String unknownSave = _settingsLegNote(args, [], "location") + "The settings are saved together, so either all or none changed, and the save may still have landed: read the values with hub_get_info before retrying."
+            def parsed
+            try {
+                parsed = hubInternalPostJson("/location/update", groovy.json.JsonOutput.toJson(payload))
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings /location/update failed", e)
+                return [success: false, error: "Failed to apply hub settings: ${_hubErrorMessage(e)}",
+                        applied: [], note: unknownSave]
+            }
+            if (!(parsed instanceof Map && parsed.success == true)) {
+                def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
+                return [success: false, error: err ?: "/location/update did not report success", applied: [],
+                        note: parsed instanceof Map && !parsed._unparseable ? _settingsLegNote(args, [], "location") + "Nothing was changed. Read current values with hub_get_info." : unknownSave]
+            }
+            applied.addAll(locationFields.findAll { args.containsKey(it) })
+            if (args.containsKey("mdnsName")) {
+                def stored = null
+                try { stored = _parseJsonOrNull(hubInternalGet("/hub/details/json"))?.mdnsName } catch (Exception ignored) { }
+                if (!stored) mdnsNote = " mdnsName could not be read back; the hub may have altered it."
+                else if (stored != payload.mdnsName) mdnsNote = " The hub stored mdnsName as '${stored}', not '${payload.mdnsName}'."
+            }
+        }
+        if (args.containsKey("darkMode")) {
+            try {
+                hubInternalGet("/hub/applyDarkMode/${args.darkMode}")
+                applied << "darkMode"
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings /hub/applyDarkMode failed", e)
+                return [success: false, error: "Failed to apply dark mode: ${_hubErrorMessage(e)}", applied: applied,
+                        note: _settingsLegNote(args, applied, "darkMode") + "The change may still have landed; dark mode has no read-back, so check the hub UI."]
+            }
+        }
+        if (args.containsKey("restartBonjour")) {
+            try {
+                hubInternalGet("/hub/advanced/setRestartBonjour/${args.restartBonjour}")
+                applied << "restartBonjour"
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings setRestartBonjour failed", e)
+                return [success: false, error: "Failed to set restartBonjour: ${_hubErrorMessage(e)}", applied: applied,
+                        note: _settingsLegNote(args, applied, "restartBonjour") + "The change may still have landed: check hub_get_info(includeNetwork=true) network.restartBonjourOnSchedule before retrying."]
+            }
+        }
+        if (args.containsKey("dismissAlert")) {
+            def q = [key: args.dismissAlert.key.toString()]
+            if (args.dismissAlert.version != null && args.dismissAlert.version.toString()) q.version = args.dismissAlert.version.toString()
+            try {
+                hubInternalGet("/hub/dismissAlert", q)
+                applied << "dismissAlert"
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings /hub/dismissAlert failed", e)
+                return [success: false, error: "Failed to dismiss alert '${q.key}': ${_hubErrorMessage(e)}", applied: applied,
+                        note: _settingsLegNote(args, applied, "dismissAlert") + "Take key and version from a dismissible item in hub_get_info(includeHealthAlerts=true) healthAlerts.items."]
+            }
+        }
+        if (args.containsKey("network")) {
+            def netResult = _applyNetworkConfig(args.network, applied, dns)
+            networkSent = !(netResult?.remove("refused") && !applied.any { it.startsWith("network.") })
+            if (netResult != null) {
+                netResult.note = (netResult.note + " " + _settingsLegNote(args, [], "network")).trim()
+                return netResult
+            }
+        }
+        if (args.containsKey("accessLimit")) {
+            def failed = _applyAccessLimit(args, applied)
+            if (failed != null) return failed
+        }
+        def alreadySet = []
+        if (args.containsKey("uiSsl")) {
+            def failed = _applyUiSsl(args, applied, alreadySet)
+            if (failed != null) return failed
+        }
+        def out = [success: true, applied: applied,
+                note: "Read back the current values with hub_get_info." +
+                      (args.containsKey("timeZone") ? " Reboot the hub (hub_reboot) after a timeZone change, as its own settings page recommends; saving does not reboot it." : "") +
+                      (args.containsKey("network") && !cloudNote ? " A network change can briefly disconnect the hub." : "") +
+                      (applied.contains("accessLimit") && args.accessLimit.mode != "unrestricted" ? " Browsers and LAN clients outside the new access list can no longer open the hub UI." : "") +
+                      (applied.contains("uiSsl") ? " Browsers and LAN clients must now use ${args.uiSsl ? 'https' : 'http'} for the hub UI." : "")]
+        if (alreadySet) out.alreadySet = alreadySet
+        return out
+    }.call(null)
+    if (result.applied?.any { it == "network.staticIp" || it == "network.dhcp" }) result.note = result.note + " The IP-mode change takes effect at the next reboot (hub_reboot); until then the hub answers on its current address."
+    result.note = result.note + (networkSent ? cloudNote : "") + mdnsNote
+    return result
+}
+private void _requireTrueFalse(Map from, String prefix, List fields) {
+    fields.each { f ->
+        if (from.containsKey(f) && !(from[f]?.toString()?.toLowerCase() in ["true", "false"])) {
+            throw new IllegalArgumentException("${prefix}${f} must be true or false, got: ${from[f]}")
+        }
     }
-    if (args.containsKey("darkMode")) {
-        try {
-            def dmOn = "${args.darkMode}".equalsIgnoreCase("true")
-            hubInternalGet("/hub/applyDarkMode/${dmOn ? 'true' : 'false'}")
-            applied << "darkMode"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings /hub/applyDarkMode failed", e)
-            return [success: false, error: "Failed to apply dark mode: ${e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + "Dark mode was not changed."]
-        }
+}
+private String _settingsLegNote(Map args, List applied, String failedLeg) {
+    def order = ["location", "darkMode", "restartBonjour", "dismissAlert", "network", "accessLimit", "uiSsl"]
+    def notSent = order.drop(order.indexOf(failedLeg) + 1).findAll { args.containsKey(it) }
+    return (applied ? "Already applied: ${applied}. " : "") + (notSent ? "Not sent: ${notSent.join(', ')}. " : "")
+}
+private void _validateAccessLimit(al) {
+    def usage = "accessLimit must be {mode, entries}: mode 'unrestricted', 'addresses' or 'subnets'; entries a list of IP addresses or subnets (e.g. 192.168.1.0/24)."
+    if (!(al instanceof Map)) throw new IllegalArgumentException(usage)
+    def unknown = al.keySet().findAll { !(it in ["mode", "entries"]) }
+    if (unknown) throw new IllegalArgumentException("accessLimit has unknown key(s) ${unknown.join(', ')}. ${usage}")
+    if (al.mode == "unrestricted" && al.entries) throw new IllegalArgumentException("accessLimit.entries cannot be used with mode 'unrestricted', which lets every address in. ${usage}")
+}
+private Map _applyAccessLimit(Map args, List applied) {
+    def al = args.accessLimit
+    def entries = al.entries == null ? [] : al.entries instanceof List ? al.entries : [al.entries]
+    def reply = null
+    String failure = null
+    try {
+        def resp = hubInternalPostForm("/hub/advanced/limitAccessJson", [mode: "${al.mode ?: ''}".toString(), entries: entries.collect { "${it}".trim() }.join("\n")], 30)
+        reply = _parseJsonOrNull(resp?.data)
+    } catch (Exception e) {
+        mcpLogError("hub-admin", "hub_set_system_settings limitAccessJson failed", e)
+        failure = _hubErrorMessage(e)
     }
-    if (args.containsKey("dismissAlert")) {
-        def q = [key: args.dismissAlert.key.toString()]
-        if (args.dismissAlert.version) q.version = args.dismissAlert.version.toString()
-        try {
-            hubInternalGet("/hub/dismissAlert", q)
-            applied << "dismissAlert"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings /hub/dismissAlert failed", e)
-            def hubSays = null
-            try { hubSays = e.response?.data?.toString()?.trim()?.take(200) } catch (Exception ignored) { }
-            return [success: false, error: "Failed to dismiss alert '${q.key}': ${hubSays ?: e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + (args.containsKey("network") ? "The network settings in this call were not sent. " : "") +
-                          "Alert dismissal needs firmware 2.5.2.129 or later and a dismissible alert."]
-        }
+    if (reply instanceof Map && reply.success == true) {
+        applied << "accessLimit"
+        return null
     }
-    if (args.containsKey("network")) {
-        def netResult = _applyNetworkConfig(args.network, applied)
-        if (netResult != null) return netResult
+    return [success: false, error: "The hub did not save the access limit: ${(reply instanceof Map ? reply.message : null) ?: failure ?: 'no success in its reply'}",
+               applied: applied, note: _settingsLegNote(args, applied, "accessLimit") + (reply instanceof Map ? "The access limit is unchanged." : "Check it with hub_get_info(includeNetwork=true) before retrying.")]
+}
+private Map _applyUiSsl(Map args, List applied, List alreadySet) {
+    def current = _readUiSslEnabled()
+    if (!(current instanceof Boolean)) {
+        return [success: false, error: "Could not read the hub's HTTPS setting (/hub/advanced/certificateJson).", applied: applied,
+                note: _settingsLegNote(args, applied, "uiSsl") + "HTTPS was not changed."]
     }
-    return [success: true, applied: applied,
-            note: "Read back the current values with hub_get_info." +
-                  (args.containsKey("timeZone") ? " A timeZone change reboots the hub (1-3 min downtime)." : "") +
-                  (args.containsKey("network") ? " A network change can briefly disconnect the hub." : "")]
+    if (current == args.uiSsl) {
+        alreadySet << "uiSsl"
+        return null
+    }
+    def reply = null
+    try {
+        reply = hubInternalPostJson("/hub/toggleUISSLEnabled", groovy.json.JsonOutput.toJson([toggleSSLEnableFlag: args.uiSsl]), 30)
+    } catch (Exception e) {
+        mcpLogError("hub-admin", "hub_set_system_settings toggleUISSLEnabled failed", e)
+        return [success: false, error: "Failed to set uiSsl: ${_hubErrorMessage(e)}", applied: applied,
+                note: _settingsLegNote(args, applied, "uiSsl") + "Check hub_get_info(includeNetwork=true) uiSslEnabled before retrying."]
+    }
+    if (reply instanceof Map && reply.status == "success") {
+        applied << "uiSsl"
+        return null
+    }
+    return [success: false, error: "The hub did not confirm the HTTPS change (${(reply instanceof Map ? reply.message : null) ?: "status ${reply instanceof Map ? reply.status : 'missing'}"}).", applied: applied,
+            note: _settingsLegNote(args, applied, "uiSsl") + "Check hub_get_info(includeNetwork=true) uiSslEnabled."]
+}
+private _readUiSslEnabled() {
+    try {
+        def p = _parseJsonOrNull(hubInternalGet("/hub/advanced/certificateJson"))
+        if (p instanceof Map && p.sslEnabled instanceof Boolean) return p.sslEnabled
+        mcpLog("warn", "server", "certificateJson had no boolean sslEnabled")
+    } catch (Exception e) {
+        mcpLog("warn", "server", "certificateJson read failed: ${e.class.simpleName}")
+    }
+    return "unavailable"
+}
+private _readAccessLimit() {
+    try {
+        def p = _parseJsonOrNull(hubInternalGet("/hub/advanced/getLimitedAccessAddressesJson"))
+        if (p instanceof Map && p.mode) return [mode: p.mode, entries: p.entries ?: [], enabled: p.enabled]
+        mcpLog("warn", "server", "getLimitedAccessAddressesJson had no mode")
+    } catch (Exception e) {
+        mcpLog("warn", "server", "getLimitedAccessAddressesJson read failed: ${e.message}")
+    }
+    return "unavailable"
+}
+private void _validateAgainstHubList(Map args, String field, list, int maxShown) {
+    if (!args.containsKey(field)) return
+    def ids = list.findAll { it instanceof Map && it.id != null }.collect { it.id.toString() }
+    if (ids.contains(args[field].toString())) return
+    def shown = ids.size() <= maxShown ? "Valid: ${ids.join(', ')}." :
+        "The hub offers ${ids.size()}, e.g. ${ids.take(maxShown).join(', ')}; the full list is the dropdown in Settings > Hub Details."
+    throw new IllegalArgumentException("${field} '${args[field]}' is not one the hub offers. ${shown}")
 }
 private _validateNetworkArgs(network) {
     if (!(network instanceof Map)) {
-        throw new IllegalArgumentException("network must be an object, e.g. {ipMode:'static', address, netmask, gateway, nameserver} or {ipMode:'dhcp'} or {ethernetAutoneg:true} or {wifiSsid, wifiPassword}.")
+        throw new IllegalArgumentException("network must be an object, e.g. {ipMode:'static', address, netmask, gateway, nameserver}, {ipMode:'dhcp'}, {nameserver:'1.1.1.1'}, {ethernetAutoneg:'AUTONEG'} or {wifiSsid, wifiPassword}.")
     }
     def known = ["ipMode", "address", "netmask", "gateway", "nameserver", "useDNSFallover", "ethernetAutoneg", "wifiSsid", "wifiPassword"]
     def unknown = network.keySet().findAll { !(it in known) }
@@ -9737,73 +9936,88 @@ private _validateNetworkArgs(network) {
     if (network.isEmpty()) {
         throw new IllegalArgumentException("network is empty -- provide at least one of: ${known.join(', ')}.")
     }
+    _requireTrueFalse(network, "network.", ["useDNSFallover"])
+    if (network.containsKey("nameserver") && !(network.nameserver instanceof String)) {
+        throw new IllegalArgumentException("network.nameserver must be a string of DNS server addresses separated by commas ('' for none), got: ${network.nameserver}")
+    }
     if (network.containsKey("ipMode")) {
         def mode = network.ipMode?.toString()
         if (!(mode in ["dhcp", "static"])) {
             throw new IllegalArgumentException("network.ipMode must be 'dhcp' or 'static', got: ${network.ipMode}")
         }
         if (mode == "static") {
-            def missing = ["address", "netmask", "gateway"].findAll { !network.get(it) }
-            if (missing) throw new IllegalArgumentException("network.ipMode='static' requires ${missing.join(', ')} (address, netmask, gateway are all required for a static IP).")
+            def missing = ["address", "netmask", "gateway", "nameserver"].findAll { !network.get(it) }
+            if (missing) throw new IllegalArgumentException("network.ipMode='static' requires ${missing.join(', ')} (address, netmask, gateway and nameserver are all required for a static IP).")
         }
+    }
+    ["wifiSsid", "ethernetAutoneg"].each { f ->
+        if (network.containsKey(f) && !(network[f] instanceof String && network[f].trim())) {
+            throw new IllegalArgumentException("network.${f} must be a non-empty string${f == 'wifiSsid' ? '' : ", the hub's name for the Ethernet mode (e.g. AUTONEG)"}, got: ${network[f]}")
+        }
+    }
+    def unused = (network.ipMode?.toString() == "static" ? ["useDNSFallover"] : ["address", "netmask", "gateway"]).findAll { network.containsKey(it) }
+    if (unused && network.containsKey("ipMode")) {
+        throw new IllegalArgumentException("${unused.collect { 'network.' + it }.join(', ')} cannot be used with network.ipMode='${network.ipMode}': address, netmask and gateway need 'static', useDNSFallover needs 'dhcp'.")
+    }
+    if (unused) {
+        throw new IllegalArgumentException("${unused.collect { 'network.' + it }.join(', ')} can only be set with network.ipMode='static'.")
     }
     if (network.containsKey("wifiPassword") && !network.wifiSsid) {
         throw new IllegalArgumentException("network.wifiPassword requires network.wifiSsid (a password alone joins no network).")
     }
-    if ((network.containsKey("nameserver") || network.containsKey("useDNSFallover")) && !network.containsKey("ipMode")) {
-        throw new IllegalArgumentException("network.nameserver / network.useDNSFallover require network.ipMode (they are only applied as part of an IP-mode change).")
-    }
-    if (!network.containsKey("ipMode") && !network.containsKey("ethernetAutoneg") && !network.wifiSsid) {
-        throw new IllegalArgumentException("network forms no applicable change -- provide at least one of: ipMode, ethernetAutoneg, wifiSsid (the static fields address/netmask/gateway apply only with ipMode='static').")
-    }
 }
-private _applyNetworkConfig(network, List applied) {
-    if (network.containsKey("ipMode")) {
-        def mode = network.ipMode?.toString()
-        try {
-            if (mode == "static") {
-                hubInternalGet("/hub/advanced/switchToStaticIp", [
-                    address: network.address,
-                    netmask: network.netmask,
-                    gateway: network.gateway,
-                    nameserver: (network.nameserver ?: '')
-                ])
-                applied << "network.staticIp"
-            } else {
-                def fallover = network.containsKey("useDNSFallover") ? ("${network.useDNSFallover}".equalsIgnoreCase("true")) : false
-                hubInternalGet("/hub/advanced/switchToDhcp",
-                               [nameserver: (network.nameserver ?: ''), useDNSFallover: fallover])
-                applied << "network.dhcp"
-            }
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings switch IP mode (${mode}) failed", e)
-            return [success: false, error: "Failed to apply network IP mode '${mode}': ${e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + "The hub network was left partially changed; verify connectivity."]
-        }
+private Map _applyNetworkConfig(Map network, List applied, Map dns) {
+    def legs = []
+    def fallover = network.containsKey("useDNSFallover") ? "${network.useDNSFallover}".equalsIgnoreCase("true") : dns?.useDNSFallover
+    if (network.ipMode?.toString() == "static") {
+        legs << [name: "network.staticIp", keys: ["ipMode"], what: "apply network IP mode 'static'", path: "/hub/advanced/switchToStaticIp",
+                 query: [address: network.address, netmask: network.netmask, gateway: network.gateway, nameserver: network.nameserver]]
+    } else if (network.containsKey("ipMode")) {
+        legs << [name: "network.dhcp", keys: ["ipMode"], what: "apply network IP mode 'dhcp'", path: "/hub/advanced/switchToDhcp",
+                 query: [nameserver: network.containsKey("nameserver") ? network.nameserver : dns.dhcpNameServers.join(", "), useDNSFallover: fallover]]
+    } else if (dns) {
+        def form = [dhcpNameservers: dns.dhcpNameServers.join(", "), staticNameservers: dns.staticNameServers.join(", "), useDNSFallover: fallover]
+        if (network.containsKey("nameserver")) form[dns.ipMode + "Nameservers"] = network.nameserver
+        legs << [name: "network.dns", keys: ["nameserver", "useDNSFallover"].findAll { network.containsKey(it) }, what: "save the DNS settings",
+                 path: "/hub/advanced/dnsSettings", form: form]
     }
-    if (network.containsKey("ethernetAutoneg")) {
-        def on = "${network.ethernetAutoneg}".equalsIgnoreCase("true")
-        try {
-            hubInternalGet("/hub/advanced/network/ethernetMode/${on ? 'true' : 'false'}")
-            applied << "network.ethernetAutoneg"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings ethernetMode failed", e)
-            return [success: false, error: "Failed to set Ethernet autoneg: ${e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + "The hub network was left partially changed; verify connectivity."]
-        }
+    if (network.ethernetAutoneg) {
+        legs << [name: "network.ethernetAutoneg", keys: ["ethernetAutoneg"], what: "set the Ethernet mode", ok: "done",
+                 path: "/hub/advanced/network/ethernetMode/" + java.net.URLEncoder.encode(network.ethernetAutoneg.trim(), "UTF-8")]
     }
     if (network.wifiSsid) {
-        try {
-            hubInternalGet("/hub/advanced/setWiFiNetworkInfo",
-                           [ssid: network.wifiSsid, psk: (network.wifiPassword ?: '')])
-            applied << "network.wifi"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings setWiFiNetworkInfo failed", e)
-            return [success: false, error: "Failed to set WiFi network: ${e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + "The hub network was left partially changed; verify connectivity."]
-        }
+        legs << [name: "network.wifi", keys: ["wifiSsid"], what: "set WiFi network", path: "/hub/advanced/setWiFiNetworkInfo",
+                 query: [ssid: network.wifiSsid, psk: (network.wifiPassword ?: '')]]
     }
-    return null
+    return legs.findResult { leg ->
+        String failure = null
+        boolean refused = false
+        try {
+            if (leg.form) {
+                def reply = _parseJsonOrNull(hubInternalPostForm(leg.path, leg.form, 30)?.data)
+                refused = reply instanceof Map && reply.success != true
+                if (!(reply instanceof Map) || refused) failure = reply instanceof Map && reply.message ? reply.message : "no success in the hub's reply"
+            } else {
+                failure = hubInternalGet(leg.path, leg.query)?.toString()?.trim()
+                if (failure == leg.ok) failure = null
+                refused = failure as boolean
+            }
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "hub_set_system_settings could not ${leg.what}", e)
+            failure = _hubErrorMessage(e)
+        }
+        if (failure) {
+            if (network.wifiPassword) failure = failure.replace(network.wifiPassword.toString(), "***")
+            failure = failure.take(200)
+            def missing = legs.drop(legs.indexOf(leg)).collectMany { it.get("keys") }.collect { "network." + it }.join(", ")
+            return [success: false, error: "Failed to ${leg.what}: ${failure}", applied: applied, refused: refused,
+                    note: (applied ? "Already applied: ${applied}. " : "") + "Not applied: ${missing}" +
+                          (refused ? "; the hub refused the change." : " (the failed change may still have landed). Check hub_get_info(includeNetwork=true) before retrying." +
+                              (leg.get("keys") == ["ipMode"] ? " If the IP mode changed, it takes effect at the next reboot." : ""))]
+        }
+        applied << leg.name
+        return null
+    }
 }
 private _validateCoordinate(String key, Map args, Number lo, Number hi) {
     if (!args.containsKey(key)) return
@@ -10267,44 +10481,44 @@ private Map _readHubNetworkSettings() {
     try {
         raw = hubInternalGet("/hub2/networkConfiguration")
     } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration request failed: ${e.message}")
+        mcpLog("warn", "server", "/hub2/networkConfiguration request failed: ${e.message}")
         return [success: false,
                 error: "Could not read network configuration (/hub2/networkConfiguration): ${e.message}",
-                note: "The endpoint was unreachable or the firmware predates it; verify the hub responds. " +
-                      "See hub_get_tool_guide(section='hub_admin_write_system')."]
+                note: "The endpoint was unreachable; verify the hub responds. " +
+                      "See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     if (!raw?.trim()) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration returned an empty body")
+        mcpLog("warn", "server", "/hub2/networkConfiguration returned an empty body")
         return [success: false,
                 error: "The /hub2/networkConfiguration response was empty.",
                 note: "The hub may be busy or mid-reboot; retry shortly. " +
-                      "See hub_get_tool_guide(section='hub_admin_write_system')."]
+                      "See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     def parsed
     try {
         parsed = new groovy.json.JsonSlurper().parseText(raw)
     } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration body did not parse as JSON: ${e.message}")
+        mcpLog("warn", "server", "/hub2/networkConfiguration body did not parse as JSON: ${e.message}")
         return [success: false,
                 error: "The /hub2/networkConfiguration response did not parse as JSON: ${e.message}",
                 note: "The hub returned a non-JSON body (transient error or a changed response shape); retry. " +
-                      "See hub_get_tool_guide(section='hub_admin_write_system')."]
+                      "See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     if (!(parsed instanceof Map)) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration parsed to a non-object shape")
+        mcpLog("warn", "server", "/hub2/networkConfiguration parsed to a non-object shape")
         return [success: false,
                 error: "Unexpected /hub2/networkConfiguration response; it parsed as JSON but not as an object.",
-                note: "The endpoint returned an unrecognized shape. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                note: "The endpoint returned an unrecognized shape. See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     def knownKeys = ["usingStaticIP", "lanAddr", "wlanAddr", "dnsServers", "staticIP", "staticGateway",
                      "staticSubnetMask", "staticNameServers", "dhcpNameServers", "useDNSFallover",
                      "lanAutoneg", "hasEthernet", "hasWiFi", "wifiNetwork", "wifiDriversInstalled",
                      "restartBonjourOnSchedule", "hubVersion"]
     if (!knownKeys.any { parsed.containsKey(it) }) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration had none of the expected network keys")
+        mcpLog("warn", "server", "/hub2/networkConfiguration had none of the expected network keys")
         return [success: false,
                 error: "The /hub2/networkConfiguration response carried none of the expected network fields.",
-                note: "The hub returned an empty or unexpected object (transient error or a changed response shape); retry. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                note: "The hub returned an empty or unexpected object (transient error or a changed response shape); retry. See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     def dnsList = { v ->
         if (v instanceof List) return v.collect { it?.toString() }.findAll { it }
@@ -10332,7 +10546,7 @@ private Map _readHubNetworkSettings() {
         restartBonjourOnSchedule: parsed.restartBonjourOnSchedule,
         hubVersion: parsed.hubVersion,
         note: "The Wi-Fi password is never returned (wifiSsid only). The current LAN address is reported as localIP on hub_get_info. Change these with hub_set_system_settings(network:...). " +
-              "See hub_get_tool_guide(section='hub_admin_write_system')."
+              "See hub_get_tool_guide(section='hub_admin_settings')."
     ]
 }
 def toolSetHsm(armCommand) {
@@ -10349,23 +10563,18 @@ def toolSetHsm(armCommand) {
     ]
 }
 def toolRebootHub(args) {
-    ["rebuildDatabase", "purgeLogs"].each { String opt ->
-        if (args[opt] != null && !(args[opt] instanceof Boolean)) {
-            throw new IllegalArgumentException("${opt} must be true or false (got '${args[opt]}')")
-        }
-    }
+    _requireBooleanOptions(args, ["rebuildDatabase", "purgeLogs"])
     requireDestructiveConfirm(args.confirm)
     boolean rebuildDatabase = args.rebuildDatabase == true
     boolean purgeLogs = args.purgeLogs == true
     mcpLog("warn", "hub-admin", "Hub reboot initiated by MCP${rebuildDatabase ? ' with database rebuild' : ''}${purgeLogs ? ' with past-log purge' : ''}")
     try {
-        def responseText = _hubReboot(rebuildDatabase, purgeLogs)
+        _hubReboot(rebuildDatabase, purgeLogs)
         Map out = [
             success: true,
             message: "Hub reboot initiated. The hub will be unreachable for 1-3 minutes.",
             lastBackup: formatTimestamp(state.lastBackupTimestamp),
-            warning: "All automations and device communications will stop during reboot. The hub will restart automatically.",
-            response: responseText?.take(500)
+            warning: "All automations and device communications will stop during reboot. The hub will restart automatically."
         ]
         if (rebuildDatabase) out.rebuildDatabase = true
         if (purgeLogs) out.purgeLogs = true
@@ -10374,9 +10583,8 @@ def toolRebootHub(args) {
         mcpLogError("hub-admin", "Hub reboot failed", e)
         return [
             success: false,
-            isError: true,
             error: "Reboot failed: ${e.message}",
-            note: "If the request reached the hub it may already be restarting: wait 3 minutes and check hub_get_info before trying again. Otherwise check Hub Security credentials or reboot from the Hubitat web UI at Settings → Reboot Hub."
+            note: "If the request reached the hub it may already be restarting: wait 3 minutes and check hub_get_info before trying again. Otherwise reboot from the Hubitat web UI at Settings → Reboot Hub."
         ]
     }
 }
@@ -10388,20 +10596,19 @@ def toolShutdownHub(args) {
     requireDestructiveConfirm(args.confirm)
     mcpLog("warn", "hub-admin", "Hub SHUTDOWN initiated by MCP -- hub will NOT restart automatically")
     try {
-        def responseText = hubInternalPost("/hub/shutdown")
+        hubInternalPost("/hub/shutdown")
         return [
             success: true,
             message: "Hub shutdown initiated. The hub will power off and will NOT restart automatically.",
             lastBackup: formatTimestamp(state.lastBackupTimestamp),
-            warning: "The hub is powering down. To restart, you must physically unplug and replug the hub power cable. ALL smart home functionality will stop until the hub is manually restarted.",
-            response: responseText?.take(500)
+            warning: "The hub is powering down. To restart, you must physically unplug and replug the hub power cable. ALL smart home functionality will stop until the hub is manually restarted."
         ]
     } catch (Exception e) {
         mcpLogError("hub-admin", "Hub shutdown failed", e)
         return [
             success: false,
             error: "Shutdown failed: ${e.message}",
-            note: "The shutdown command could not be sent. Check Hub Security credentials or try shutting down manually from the Hubitat web UI."
+            note: "If the request reached the hub it may already be shutting down: check whether hub_get_info still answers. If it does, shut the hub down from the Hubitat web UI (Settings > Shutdown) instead."
         ]
     }
 }
@@ -10507,43 +10714,87 @@ def handleUpdateCheckResponse(resp, data) {
     }
 }
 def toolUpdateFirmware(args) {
-    if (args?.statusOnly == true) {
-        try {
-            def st = hubInternalGet("/hub/cloud/checkUpdateStatus", null, 30)
-            def parsed = st?.take(200)
-            try { if (st) parsed = new groovy.json.JsonSlurper().parseText(st) } catch (Exception ignore) { }
-            return [
-                success: true,
-                statusOnly: true,
-                status: parsed,
-                note: "Install progress (status is IDLE when none is running). The endpoint goes dark during the reboot; confirm the new firmwareVersion via hub_get_info afterwards."
-            ]
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "Firmware update status poll failed", e)
-            return [success: false, error: "Update status poll failed: ${e.message}", note: "Check Hub Security credentials."]
+    args = args ?: [:]
+    return { wrapped ->
+        if (args.containsKey("version") && !(args.version instanceof String && args.version.trim())) {
+            throw new IllegalArgumentException("version must be a firmware version string, e.g. '2.5.3.150' (hub_get_info platformUpdate.availableVersion), got: ${args.version}")
         }
-    }
-    requireDestructiveConfirm(args.confirm)
-    mcpLog("warn", "hub-admin", "Hub firmware update initiated by MCP (install + self-reboot)")
-    try {
-        def check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 60))
-        def resp = hubInternalGet("/hub/cloud/updatePlatform", null, 60)
-        return [
+        requireDestructiveConfirm(args.confirm)
+        String nothingSent = "Nothing was sent to the hub."
+        Map storage
+        try { storage = _firmwareRead("/hub/cloud/firmwareStorage") } catch (Exception e) {
+            mcpLogError("hub-admin", "Firmware storage read failed", e)
+            return [success: false, error: "Could not read whether the hub can update (/hub/cloud/firmwareStorage): ${e.message}",
+                    note: "${nothingSent} Retry in a minute, or update from the hub UI (Settings > Check for Updates)."]
+        }
+        if (storage?.busy == true) {
+            return [success: false, error: "The hub says a firmware update is already in progress.",
+                    note: "${nothingSent} Follow it with hub_get_info(includeUpdateStatus=true); the hub restarts on its own when it finishes."]
+        }
+        if (storage?.canUpdate != true) {
+            return [success: false, error: storage?.canUpdate == false ? "The hub says it cannot install an update now${storage.lowSpace == true ? ': its disk space is low' : ''}." :
+                        "The hub's reply did not say whether it can update.",
+                    note: "${nothingSent} Check the firmware storage in the hub UI (Settings > Check for Updates), then retry."]
+        }
+        def check = null
+        try { check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 60)) } catch (Exception e) {
+            mcpLogError("hub-admin", "Firmware update check failed", e)
+            return [success: false, error: "The hub's update check (/hub/cloud/checkForUpdate) failed: ${e.message}",
+                    note: "${nothingSent} The check reaches Hubitat's cloud; confirm the hub has internet access and retry."]
+        }
+        if (check.parseError) return [success: false, error: check.parseError, note: "${nothingSent} Retry, or update from the hub UI (Settings > Check for Updates)."]
+        def version = check.version?.toString()
+        if (check.status != "UPDATE_AVAILABLE" || !version) {
+            boolean none = check.status == "NO_UPDATE_AVAILABLE"
+            return [success: false, check: check,
+                    error: none ? "No firmware update is pending (the hub's check answered NO_UPDATE_AVAILABLE)." :
+                        "The hub's update check gave no usable answer (status ${check.status ?: 'missing'}), so whether an update is pending is unknown.",
+                    note: nothingSent + (none ? " The hub gives this answer without internet access too." : " Retry in a minute, or check from the hub UI (Settings > Check for Updates).")]
+        }
+        if (check.upgrade == false || check.upgrade == "false") {
+            return [success: false, error: "The version the hub is offered (${version}) is not newer than the running firmware; a downgrade is not installed by this tool.", check: check,
+                    note: "${nothingSent} Install a downgrade from the hub UI (Settings > Check for Updates) if it is really wanted."]
+        }
+        if (!(check.upgrade == true || check.upgrade == "true")) {
+            return [success: false, error: "The hub's update check did not say whether ${version} is newer than the running firmware.", check: check,
+                    note: "${nothingSent} Install it from the hub UI (Settings > Check for Updates)."]
+        }
+        if (args.version && args.version.trim() != version) {
+            return [success: false, error: "The pending update is ${version}, not the requested ${args.version.trim()}.", check: check,
+                    note: "${nothingSent} Confirm the version with the user, then call again with version '${version}' or without version."]
+        }
+        mcpLog("warn", "hub-admin", "Hub firmware update to ${version} initiated by MCP (install + self-reboot)")
+        def reply = null
+        try {
+            def raw = hubInternalGet("/hub/cloud/updatePlatform", [allHubs: "false", purgeLogs: "false", version: version], 60)
+            try { reply = raw ? new groovy.json.JsonSlurper().parseText(raw) : null } catch (Exception ignored) { }
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "Hub firmware update failed", e)
+            return [success: false, error: "The update request (/hub/cloud/updatePlatform) failed: ${_hubErrorMessage(e)}",
+                    note: "If it reached the hub the install may have started: check hub_get_info(includeUpdateStatus=true) before calling again."]
+        }
+        if (!(reply instanceof Map)) {
+            mcpLog("error", "hub-admin", "/hub/cloud/updatePlatform did not answer with a JSON object")
+            return [success: false, error: "The hub's reply to the update request could not be read; the install of ${version} may have started.",
+                    note: "Check hub_get_info(includeUpdateStatus=true) before calling again."]
+        }
+        if (!(reply.success == true || reply.success == "true")) {
+            def hubSays = reply.message ?: reply.error
+            return [success: false, error: "The hub did not accept the update to ${version}${hubSays ? ': ' + hubSays : '.'}",
+                    note: "Check hub_get_info(includeUpdateStatus=true); if no install is running, update from the hub UI (Settings > Check for Updates)."]
+        }
+        def out = [
             success: true,
-            message: "Firmware update initiated. The hub downloads and installs the pending update, then reboots itself (5-10 minutes total).",
-            available: check,
+            message: "Firmware ${version} is downloading and installing; the hub then reboots itself (5-10 minutes in all).",
+            version: version,
             lastBackup: formatTimestamp(state.lastBackupTimestamp),
-            warning: "All automations and device communications stop during the install and reboot. Poll progress with hub_update_firmware(statusOnly=true); confirm the new version via hub_get_info afterwards.",
-            response: resp?.take(500)
+            warning: "All automations and device communications stop during the install and reboot.",
+            note: "Follow progress with hub_get_info(includeUpdateStatus=true); once the hub is back, its firmwareVersion is ${version}."
         ]
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "Hub firmware update failed", e)
-        return [
-            success: false,
-            error: "Firmware update failed: ${e.message}",
-            note: "The update command could not be sent. Check Hub Security credentials, or apply it from the hub UI (Settings -> Check for Updates)."
-        ]
-    }
+        if (check.releaseNotesUrl) out.releaseNotesUrl = check.releaseNotesUrl
+        if (check.containsKey("beta")) out.beta = check.beta
+        return out
+    }.call(null)
 }
 private Map _parseFirmwareCheck(rawText) {
     try {
@@ -10558,11 +10809,105 @@ private Map _parseFirmwareCheck(rawText) {
         return [parseError: "The update check's answer could not be parsed as JSON."]
     }
 }
+private String _systemSettingsGuideSection() {
+    return '''## Hub Info & System Settings
+
+### hub_get_info
+
+Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime, memory, temperature, DB size, MCP stats, security/toggle settings), it always returns four extra fields and supports five optional `include*` flags (below). Use it for health checks, version lookups, or when triaging hub performance.
+
+**Hardware identity (part of the default payload):**
+- `model` — the hub HARDWARE model string (e.g. "C-7", "C-8 Pro"), read from /hub/details/json (hardwareVersion). Null if that read fails or hardwareVersion is missing or blank — never a placeholder.
+- `platformHardwareId` — the raw internal platform id (e.g. "000D"). It is the same on different hub models, so it is NOT the model.
+
+**After a reboot, and the self-deploy record:**
+- Right after a reboot the hub can take a few minutes to answer its internal reads: `model` may be null, readings such as `freeMemoryKB` missing or "unavailable", and the first call may fail. When `uptimeSeconds` is under about 300, wait and read again.
+- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `status: "saving"` means the compile is still running or its outcome is not known yet, and `assumed: true` that the hub's answer was lost, so `success` is inferred until `confirmedVersion` appears or the source is read back. `outcomeUnknown: true` means the server stopped waiting without learning whether the save landed: read the source back before trying again. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
+
+**Always returned (regardless of the flags below):**
+- `platformUpdate` — the pending hub FIRMWARE/platform update (hub_update_firmware installs it); the running version is `firmwareVersion`. On firmware 2.5.2.129 and later, which dropped the pending-update flag, `available` comes from the hub's PLATFORM_UPDATE_AVAILABLE alert, or from the platform's latest-version check when that alert is absent or dismissed (true only when that version is newer than the running one); it is null when the hub data is unreadable or neither answers.
+- `safeMode` — whether the hub is running in Safe Mode (from /hub2/hubData; absent if /hub2/hubData was unreadable).
+- `activeAlerts` — the hub's own firing alerts, each with the hub's `key` and `message` (low memory, load, database size and others); [] when none fires, "unavailable" if the hub data was unreadable. `includeHealthAlerts=true` adds the details.
+- `mcpClient` — the client that sent THIS request, derived from the request itself and never stored: under `client`, the name/version/title as this request declared them (all null when it declared none), `wrapper` (computed from that name and version) true when the name is a stdio-to-HTTP bridge rather than the host app, the protocol version and, on an `initialize` call, the version the client asked for, plus the era (modern/legacy) and the source (cloud/local). `client` is null when the request carried no message that could name one, and an `error` key is present instead when the read failed.
+
+**On a per-client access token only:** `clientAccess` -- what this token may use: `client` (the name the hub owner gave it), `readEnabled`, `writeEnabled`, `localAccessEnabled`, `cloudAccessEnabled`, and `tools` (the tools it can call right now). `recentWrites` then lists only this token's writes. A call the token may not make is refused with a message that names the client and what blocks it, so an agent can ask the hub owner for that access instead of retrying. A client token cannot read or change the MCP Rule Server app itself, and access tokens are always masked in its results.
+
+**Hub Details settings:** `ttsVoice`, `timeFormat` (`12`/`24`), `dateFormat` (`MDY`/`DMY`/`YMD`), and `mdnsName` (the hub's `<name>.local` LAN name) — the values `hub_set_system_settings` writes. Absent when /hub/details/json is unreadable. The Zigbee channel is in `hubData` and `hub_get_radio_details`.
+
+**`mcpLogEntries`** counts the MCP log history only once it is loaded (`hub_get_logs(mode='mcp')` loads it); before that it is null.
+
+**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While the hub's `/hub/cloud/firmwareStorage` says no update is in progress (`busy` false), it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails, takes over 5 seconds or the hub does not say whether it is busy; call again then, and if it repeats, check the hub's internet connection. A hub without internet can also answer NO_UPDATE_AVAILABLE. Once it answers, `available` and `availableVersion` follow it: true only for a version newer than the running one.
+
+**`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
+
+**`includeSubscriptions=true`** (default false): returns the hub's Hubitat subscriptions under `subscriptions`: one entry per service the hub lists, under the hub's own name (such as `hubProtect`, `remoteAdmin`, `cloudExtend`), each `{active, pendingCancellation, endsAt, trialAvailable}`, plus `fullLocalBackupSupported`, `hasAvailableTrial`, `loaded` and `updatedAt`.
+
+**`includeAppUpdate=true`** (default false): also checks GitHub for a newer MCP (Rule) Server APP version, returned under `appUpdate`. The check is ASYNCHRONOUS — the first call may return `latestVersion: 'unknown (check in progress)'`; call again in a few seconds. This is DISTINCT from `platformUpdate` (the hub's own firmware). To INSTALL a pending hub firmware update, use hub_update_firmware.
+
+**`includeNetwork=true`** (default false): attaches the hub's network config under `network` — the READ counterpart of `hub_set_system_settings(network:...)`, reading `/hub2/networkConfiguration`. Opt-in because it adds a round-trip. Fields:
+- `ipMode` — `dhcp` or `static`, or `unknown` when the hub did not report `usingStaticIP` (missing/null/non-Boolean).
+- `currentWifiAddress` — the hub's current Wi-Fi IP. (The current LAN address is NOT in this block — it is the top-level `localIP` field — so `network` does not duplicate it.)
+- `activeDnsServers` — the DNS servers in effect now (list).
+- `staticIp`, `staticGateway`, `staticSubnetMask`, `staticNameServers` — the SAVED static-IP config; reported whether or not static is the active mode.
+- `dhcpNameServers`, `useDNSFallover` — the saved DHCP DNS overrides.
+- `ethernetAutoneg` — the Ethernet mode by the hub's own name (`AUTONEG`, `FIXED_100` or `FIXED_10`), plus the `hasEthernet` / `hasWiFi` / `wifiDriversInstalled` capability flags.
+- `wifiSsid` — the joined Wi-Fi SSID.
+- `restartBonjourOnSchedule`, `hubVersion`.
+- `accessLimit` — `{mode, entries, enabled}`: which LAN addresses may open the hub UI (`/hub/advanced/getLimitedAccessAddressesJson`).
+- `uiSslEnabled` — whether the hub UI is served over HTTPS (`/hub/advanced/certificateJson`; only this flag, never the certificate or key).
+- Each of the last two is `"unavailable"` when its read fails.
+
+**SECURITY:** the Wi-Fi password is NEVER returned — only the SSID (`wifiSsid`). The `network` block is an explicit field allowlist, so a `psk`-like key is dropped even if a future firmware returns one. When the endpoint is unreadable, or its body is empty or not JSON, `network` is a structured `{success:false, error, note}` block, not a throw.
+
+**Location and identity data:** the result holds the hub name, mdnsName (when readable), local IP, time zone, coordinates, zip code and hub data. With the Read master off the whole call is refused.
+
+### hub_set_system_settings
+
+Set hub-GLOBAL settings: hub name, time zone, location (latitude/longitude), zip code, temperature scale, TTS voice, time and date format, LAN (mDNS) name, admin-UI dark mode, the scheduled Bonjour restart, network config, which LAN addresses may open the hub UI, and whether the UI is served over HTTPS. All fields optional — pass only what changes.
+
+**Write model:**
+- `hubName`, `latitude`, `longitude`, `timeZone`, `zipCode`, `temperatureScale`, `ttsVoice`, `timeFormat`, `dateFormat` and `mdnsName` are written together via ONE endpoint that read-merges the current values, so omitted fields keep their current value. `timeZone` and `ttsVoice` are checked against the hub's own lists first; a bad value is refused with valid ones before anything is applied.
+- `darkMode` and the network legs are each applied via SEPARATE setters. `darkMode` goes through `/hub/applyDarkMode` and has no read-back; read the network values with `hub_get_info(includeNetwork=true)`.
+- `restartBonjour` (boolean) sets the Settings > Network page's scheduled Bonjour (mDNS) restart; read it back as `hub_get_info(includeNetwork=true)` `network.restartBonjourOnSchedule`. No confirm needed.
+- `dismissAlert={key, version?}` dismisses one hub alert (firmware 2.5.2.129+, via `/hub/dismissAlert`). Take `key` and `version` (only when the item has one) from `hub_get_info(includeHealthAlerts=true)` `healthAlerts.items`; only items with `dismissible: true` can be dismissed. No confirm needed.
+- `accessLimit={mode, entries}` sets which LAN addresses may open the hub UI (Settings > Network). `mode` is `unrestricted`, `addresses` or `subnets`; `entries` lists IP addresses, or subnets such as `192.168.1.0/24`, for the last two; IPv4 only, subnets /24 to /32. The hub refuses an unknown mode, a missing list or a malformed entry with its own message, but it accepts a list that leaves out the owner's browser and LAN clients: confirm the user's own address is covered first. The server's own calls to the hub keep working under any list, because they come from the hub itself; an MCP client reaching the hub over the LAN must itself be covered by the list. Read the current limit with `hub_get_info(includeNetwork=true)` `network.accessLimit`.
+- `uiSsl` (boolean) serves the hub UI over HTTPS (true) or HTTP. The current value is read first and left alone when it already matches (reported in `alreadySet`). After a change, browsers and LAN clients must use the new scheme. A call made over the LAN may end in a redirect error instead of a result, because the hub changes scheme under it: read the value back at the new address before trying again. The hub's own certificate is self-signed, so a client that verifies certificates cannot use HTTPS on the LAN and is locked out. The cloud URL keeps working either way. Read it with `hub_get_info(includeNetwork=true)` `network.uiSslEnabled`; the certificate and private key are never returned.
+- Order: location fields → `darkMode` → `restartBonjour` → `dismissAlert` → `network` → `accessLimit` → `uiSsl`, so the lock-out risks run last. A failed leg stops the call; `applied` lists what already took effect and the note names the legs not sent.
+- Read back applied values with `hub_get_info`.
+- Command retry is set per device (`hub_update_device` `retryEnabled`); the hub UI has no hub-wide switch.
+
+**Safety gating:**
+- Changing `timeZone` does not reboot the hub; its own settings page recommends a reboot afterwards (`hub_reboot`, 1-3 min downtime). Ask the user before rebooting.
+- Any `network` change can DISCONNECT the hub. Made over the cloud, it can cut off that connection, possibly only after the next reboot (a DNS server that does not answer does this), and undoing it then takes LAN access to the hub. Ask the user whether they can reach the hub on its LAN first.
+- `accessLimit` and `uiSsl` can cut browsers and LAN clients off the hub UI, an MCP client on the LAN included; the cloud URL keeps working.
+- `timeZone`, `network`, `accessLimit` and `uiSsl` changes therefore require `confirm=true` plus a backup <24h. All other fields need only the Write master (no confirm). The `confirm` parameter (must be `true`) confirms a backup <24h exists and that the disruption is intended.
+
+**Network config (`network` object):**
+- All sub-fields optional; only the legs you provide are applied, in order — IP mode or DNS → Ethernet mode → WiFi — and the sequence is NOT atomic, so a mid-sequence failure leaves the earlier legs applied (see the `applied` array in the response).
+- `ipMode='static'` requires `address` + `netmask` + `gateway` + `nameserver`.
+- `ipMode='dhcp'` takes `nameserver` and `useDNSFallover` (the hub's well-known DNS services as a fallback); whichever is left out keeps its current value.
+- An IP-mode change takes effect at the next reboot (`hub_reboot`); until then the hub answers on its current address, although `hub_get_info` already shows the new mode. Ask the user before rebooting.
+- `nameserver` and/or `useDNSFallover` without `ipMode` change DNS only and leave the IP mode alone (applied as `network.dns`). The hub uses the fallback only with DHCP. `nameserver` sets the list of the mode the hub is in; what is left out keeps its current value.
+- `nameserver` is one string, addresses separated by commas; `''` clears the DHCP list.
+- `ethernetAutoneg` sets the Ethernet mode by the hub's own name: `AUTONEG`, `FIXED_100` or `FIXED_10`. The hub refuses any other value and lists the valid ones.
+- When the hub refuses a change, the result is a failure with the hub's own text. `address`, `netmask` and `gateway` are refused without `ipMode='static'`, and `useDNSFallover` with it.
+- `wifiSsid` (+ `wifiPassword`) joins a WiFi network.
+
+**Parameter examples / formats:**
+- `timeZone` — IANA time zone ID, e.g. `America/New_York`. The hub's settings page recommends a reboot afterwards. Requires `confirm=true` + a recent backup.
+- `latitude` — decimal degrees, e.g. `40.7128`.
+- `longitude` — decimal degrees, e.g. `-74.006`.
+- `zipCode` — postal/zip code, e.g. `10001`.
+- `temperatureScale` — `F` or `C`.
+- `ttsVoice` — a voice id the hub offers (current one: `hub_get_info` `ttsVoice`).
+- `timeFormat` — `12` or `24`; `dateFormat` — `MDY`, `DMY` or `YMD`.
+- `hubName`, `mdnsName` — non-blank strings. The hub lowercases `mdnsName`, drops characters it does not accept (spaces, dots, underscores) and shortens a long one; the result's `note` names what it stored when that differs.'''
+}
 def _getAllToolDefinitions_partSystem() {
     def defs = { [
         [
             name: "hub_get_info",
-            description: "Get comprehensive hub diagnostics in one call: model, firmware, uptime, memory, temperature, DB size, MCP stats, the calling MCP client, and security/toggle settings. See hub_get_tool_guide(section='hub_admin_write_system')[[FLAT_TRIM]] for the optional deep-dive flags and PII gating[[/FLAT_TRIM]].",
+            description: "Get hub diagnostics in one call: model, firmware, uptime, memory, temperature, DB size, MCP stats, the calling MCP client, and security/toggle settings. See hub_get_tool_guide(section='hub_admin_settings')[[FLAT_TRIM]] for the optional deep-dive flags[[/FLAT_TRIM]].",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -10570,7 +10915,8 @@ def _getAllToolDefinitions_partSystem() {
                     includeHealthAlerts: [type: "boolean", description: "Include the full health-alerts block.", default: false],
                     includeAppUpdate: [type: "boolean", description: "Also check GitHub for a newer MCP Rule Server APP version, returned under appUpdate.[[FLAT_TRIM]] The check is async, so appUpdate reflects the prior completed check and carries checkInProgress; call again in a few seconds for the freshest result.[[/FLAT_TRIM]]", default: false],
                     includeSubscriptions: [type: "boolean", description: "[[FLAT_TRIM]]Include Hubitat subscription status under `subscriptions`.[[/FLAT_TRIM]]", default: false],
-                    includeNetwork: [type: "boolean", description: "Include the hub's network config under `network`.[[FLAT_TRIM]] IP mode, the saved static IP/gateway/subnet (reported whether or not static is the active mode; null on DHCP-only hubs), DNS, Ethernet autoneg and Wi-Fi SSID (never the Wi-Fi password); the read counterpart of hub_set_system_settings(network:...).[[/FLAT_TRIM]]", default: false]
+                    includeUpdateStatus: [type: "boolean", description: "Add firmware install progress and the hub's update check[[FLAT_TRIM]] (platformUpdate.installStatus, updateCheck)[[/FLAT_TRIM]].", default: false],
+                    includeNetwork: [type: "boolean", description: "Include the hub's network config under `network`.[[FLAT_TRIM]] UI access limits (accessLimit), UI HTTPS (uiSslEnabled), IP mode, the saved static IP/gateway/subnet (reported whether or not static is the active mode; null on DHCP-only hubs), DNS, Ethernet mode and Wi-Fi SSID (never the Wi-Fi password); the read counterpart of hub_set_system_settings(network:...).[[/FLAT_TRIM]]", default: false]
                 ]
             ]
         ],
@@ -10626,30 +10972,43 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_system_settings",
-            description: """Set hub-GLOBAL settings: hub name, time zone, location, zip code, temperature scale, admin-UI dark mode, network config[[FLAT_TRIM]], and dismissing a hub alert[[/FLAT_TRIM]]. All optional — pass only what changes. See hub_get_tool_guide(section='hub_admin_write_system') for the per-field write model and reboot caveats.""",
+            description: """Set hub-GLOBAL settings: hub name, time zone, location, zip code, temperature scale, TTS voice, time/date format, LAN name, dark mode, network config, UI access limits and HTTPS[[FLAT_TRIM]], Bonjour restart, and dismissing a hub alert[[/FLAT_TRIM]].[[FLAT_TRIM]] All optional — pass only what changes.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_settings')[[FLAT_TRIM]] for the per-field write model[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    hubName: [type: "string", description: "New hub name."],
-                    timeZone: [type: "string", description: "IANA time zone ID, e.g. America/New_York. ⚠️ Reboots the hub."],
-                    latitude: [type: "number", description: "Latitude in decimal degrees, e.g. 40.7128."],
-                    longitude: [type: "number", description: "Longitude in decimal degrees, e.g. -74.006."],
-                    zipCode: [type: "string", description: "Postal/zip code, e.g. 10001."],
-                    temperatureScale: [type: "string", enum: ["F", "C"], description: "Temperature scale."],
-                    darkMode: [type: "boolean", description: "Hub admin UI dark mode (true) or light (false)."],
-                    dismissAlert: [type: "object", description: "[[FLAT_TRIM]]Dismiss a hub alert: {key, version?} from healthAlerts.items.[[/FLAT_TRIM]]"],
+                    hubName: [type: "string", description: "[[FLAT_TRIM]]New hub name.[[/FLAT_TRIM]]"],
+                    timeZone: [type: "string", description: "IANA time zone ID, e.g. America/New_York.[[FLAT_TRIM]] The hub's settings page recommends a reboot afterwards.[[/FLAT_TRIM]]"],
+                    latitude: [type: "number", description: "[[FLAT_TRIM]]Latitude in decimal degrees, e.g. 40.7128.[[/FLAT_TRIM]]"],
+                    longitude: [type: "number", description: "[[FLAT_TRIM]]Longitude in decimal degrees, e.g. -74.006.[[/FLAT_TRIM]]"],
+                    zipCode: [type: "string", description: "[[FLAT_TRIM]]Postal/zip code, e.g. 10001.[[/FLAT_TRIM]]"],
+                    temperatureScale: [type: "string", enum: ["F", "C"], description: "[[FLAT_TRIM]]Temperature scale.[[/FLAT_TRIM]]"],
+                    ttsVoice: [type: "string", description: "Text-to-speech voice id.[[FLAT_TRIM]] A bad id is refused with the valid ones.[[/FLAT_TRIM]]"],
+                    timeFormat: [type: "string", enum: ["12", "24"]],
+                    dateFormat: [type: "string", enum: ["MDY", "DMY", "YMD"]],
+                    mdnsName: [type: "string", description: "LAN (mDNS) name.[[FLAT_TRIM]] The hub answers at <mdnsName>.local.[[/FLAT_TRIM]]"],
+                    darkMode: [type: "boolean", description: "Hub admin UI dark mode[[FLAT_TRIM]] (true) or light (false)[[/FLAT_TRIM]]."],
+                    dismissAlert: [type: "object", description: "[[FLAT_TRIM]]Dismiss a hub alert from healthAlerts.items.[[/FLAT_TRIM]]", properties: [
+                        key: [type: "string", description: "[[FLAT_TRIM]]Alert key.[[/FLAT_TRIM]]"],
+                        version: [type: "string", description: "[[FLAT_TRIM]]Alert version, when it has one.[[/FLAT_TRIM]]"]
+                    ]],
                     network: [type: "object", description: "⚠️ Hub network config — can DISCONNECT the hub; needs confirm=true + a backup <24h.", properties: [
                         ipMode: [type: "string", enum: ["dhcp", "static"], description: "[[FLAT_TRIM]]IP mode.[[/FLAT_TRIM]]"],
                         address: [type: "string", description: "[[FLAT_TRIM]]Static IP address.[[/FLAT_TRIM]]"],
                         netmask: [type: "string", description: "[[FLAT_TRIM]]Static subnet mask.[[/FLAT_TRIM]]"],
                         gateway: [type: "string", description: "[[FLAT_TRIM]]Static gateway.[[/FLAT_TRIM]]"],
-                        nameserver: [type: "string", description: "[[FLAT_TRIM]]DNS nameserver(s).[[/FLAT_TRIM]]"],
-                        useDNSFallover: [type: "boolean", description: "[[FLAT_TRIM]]DHCP DNS failover.[[/FLAT_TRIM]]"],
-                        ethernetAutoneg: [type: "boolean", description: "[[FLAT_TRIM]]Ethernet autonegotiation.[[/FLAT_TRIM]]"],
+                        nameserver: [type: "string", description: "[[FLAT_TRIM]]DNS servers, comma-separated. Without ipMode, changes DNS only.[[/FLAT_TRIM]]"],
+                        useDNSFallover: [type: "boolean", description: "[[FLAT_TRIM]]DHCP DNS fallback.[[/FLAT_TRIM]]"],
+                        ethernetAutoneg: [type: "string", description: "Ethernet mode: AUTONEG, FIXED_100 or FIXED_10."],
                         wifiSsid: [type: "string", description: "[[FLAT_TRIM]]WiFi SSID to join.[[/FLAT_TRIM]]"],
                         wifiPassword: [type: "string", description: "[[FLAT_TRIM]]WiFi password (psk).[[/FLAT_TRIM]]"]
                     ]],
-                    confirm: [type: "boolean", description: "REQUIRED (true) for timeZone or network changes; both need a backup <24h (hub_create_backup)."],
+                    restartBonjour: [type: "boolean", description: "[[FLAT_TRIM]]Restart Bonjour (mDNS) on the hub's schedule (Settings > Network).[[/FLAT_TRIM]]"],
+                    accessLimit: [type: "object", description: "LAN addresses allowed to open the hub UI; can lock LAN clients out.[[FLAT_TRIM]] entries: IP addresses or subnets (e.g. 192.168.1.0/24), left out for unrestricted.[[/FLAT_TRIM]]", properties: [
+                        mode: [type: "string", enum: ["unrestricted", "addresses", "subnets"]],
+                        entries: [type: "array", items: [type: "string"]]
+                    ]],
+                    uiSsl: [type: "boolean", description: "Hub UI over HTTPS (true) or HTTP. Can lock out LAN clients[[FLAT_TRIM]]: they must switch scheme, the certificate is self-signed, and a LAN call may end in a redirect error. The cloud URL keeps working[[/FLAT_TRIM]]."],
+                    confirm: [type: "boolean", description: "REQUIRED (true) for timeZone, network, accessLimit, uiSsl; needs a backup <24h."],
                     args: [type: "object"]
                 ]
             ]
@@ -10715,16 +11074,17 @@ PRE-FLIGHT: 1) Ensure backup <24h old 2) Tell user it won't restart automaticall
         ],
         [
             name: "hub_update_firmware",
-            description: """⚠️ DESTRUCTIVE: Install the hub's pending platform/firmware update. The hub downloads + installs it and then REBOOTS ITSELF (5-10 min of full downtime; all automations and device communications stop).[[FLAT_TRIM]] Requires Write master.[[/FLAT_TRIM]][[FLAT_TRIM]]
+            description: """⚠️ DESTRUCTIVE: Install the hub's pending firmware update. The hub downloads and installs it, then REBOOTS ITSELF (5-10 min of full downtime).[[FLAT_TRIM]] Refused, with nothing sent, when no update is pending, it would be a downgrade, an install is already running, or the hub says it cannot update (e.g. low disk space). Progress: hub_get_info(includeUpdateStatus=true).
 
-PRE-FLIGHT (apply): 1) Ensure backup <24h old 2) Confirm an update is actually pending 3) Tell user about the downtime 4) Get explicit confirmation 5) Set confirm=true[[/FLAT_TRIM]]""",
+PRE-FLIGHT: 1) Backup <24h 2) Read the pending version from hub_get_info platformUpdate 3) Tell the user about the downtime and get explicit confirmation 4) confirm=true[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    statusOnly: [type: "boolean", description: "Poll the hub's update status only and return without applying anything. No confirm/backup needed. Default false."],
-                    confirm: [type: "boolean", description: "REQUIRED to apply (omit for statusOnly): must be true. Confirms a backup <24h exists and the user approved the install + reboot."],
+                    confirm: [type: "boolean", description: "REQUIRED: must be true. Confirms a backup <24h exists and the user approved the install and reboot."],
+                    version: [type: "string", description: "Optional: the version the user approved[[FLAT_TRIM]] (hub_get_info platformUpdate.availableVersion); refused if the pending update differs[[/FLAT_TRIM]]."],
                     args: [type: "object"]
-                ]
+                ],
+                required: ["confirm"]
             ]
         ],
     ] }
@@ -10753,7 +11113,7 @@ def _toolDisplayMeta_partSystem() {
         hub_set_mode_manager: [title: "Set Mode Manager", summary: "Pick the Mode Manager and update its per-mode conditions."],
         hub_get_hsm_status: [title: "Get HSM Status", summary: "Get the current Hubitat Safety Monitor arm status."],
         hub_set_hsm: [title: "Set HSM Arm Mode", summary: "Arm or disarm Hubitat Safety Monitor."],
-        hub_set_system_settings: [title: "Set System Settings", summary: "Set hub name, time zone, location, zip, temperature scale, dark mode, network config, or dismiss a hub alert."],
+        hub_set_system_settings: [title: "Set System Settings", summary: "Set hub name, time zone, location, formats, voice, dark mode, network config, UI access limits and HTTPS, or dismiss a hub alert."],
         hub_get_hub_mesh: [title: "Get Hub Mesh", summary: "Read Hub Mesh config: enabled state, peer hubs, shared and linked devices/variables, sync interval."],
         hub_update_hub_mesh: [title: "Update Hub Mesh", summary: "Change Hub Mesh settings and peer tokens, or sync, reconnect, regenerate the token or migrate linked devices."],
         hub_update_firmware: [title: "Update Hub Firmware", summary: "Install the hub's pending platform/firmware update (downloads, installs, and reboots the hub)."],
@@ -14408,7 +14768,7 @@ def toolCallDeviceSwap(args) {
         try {
             requireDestructiveConfirm(args?.confirm)
         } catch (IllegalArgumentException e) {
-            if (args?.confirm == true) throw e
+            if (args?.confirm != null && args.confirm != false) throw e
             throw new IllegalArgumentException("${e.message} Or pass review: true to preview the swap without changing anything.".toString())
         }
     }
@@ -18628,25 +18988,60 @@ private void _settleSelfDeploy(confirmedVersion) {
     }
 }
 Map _resolveSavingSelfDeploy(Map lsd) {
-    if (lsd?.status != "saving" || lsd.appId == null) return lsd
-    Integer cur = null
-    Integer started = null
-    try { cur = _itemRowVersion("app", lsd.appId) as Integer } catch (Exception ignored) { cur = null }
-    try { started = lsd.startedVersion as Integer } catch (Exception ignored) { started = null }
-    def done = null
-    if (cur != null && started != null && cur > started) {
-        done = [:] + lsd
+    def settle = {
+        if (lsd?.status != "saving" || lsd.appId == null) return lsd
+        Integer cur = null
+        Integer started = null
+        try { cur = _itemRowVersion("app", lsd.appId) as Integer } catch (Exception ignored) { cur = null }
+        try { started = lsd.startedVersion as Integer } catch (Exception ignored) { started = null }
+        if (cur == null || started == null) return lsd
+        Long at = lsd.at instanceof Number ? lsd.at as Long : null
+        def up = location?.hub?.uptime
+        Long bootAt = up instanceof Number ? now() - (up as long) * 1000L : null
+        boolean restarted = at != null && bootAt != null && bootAt > at
+        boolean expired = at != null && now() - at > 20L * 60L * 1000L
+        boolean unknown = false
+        String error = null
+        if (cur > started) {
+            if (restarted) {
+                Long savedAt = _appCodeSavedMs(lsd.appId)
+                if (savedAt == null && !expired) return lsd
+                if (savedAt != null && savedAt > bootAt && cur == started + 1) {
+                    error = "Self save did not land: the hub restarted while compiling it. App Code version ${cur} was saved after the restart, by another update."
+                } else if (savedAt == null || savedAt > bootAt) {
+                    unknown = true
+                    error = "Self save outcome unknown: the hub restarted after accepting it, and App Code went from version ${started} to ${cur}, but not every one of those saves can be traced to it. Read the running code with hub_get_source before updating again."
+                }
+            }
+        } else if (restarted) {
+            error = "Self save did not land: the hub restarted while compiling it, and the App Code version is still ${cur}."
+        } else if (expired) {
+            error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
+        } else {
+            return lsd
+        }
+        def done = [:] + lsd
         done.remove("assumed"); done.remove("status")
-        done.confirmedVersion = cur
-    } else if (cur != null && started != null && lsd.at instanceof Number && now() - (lsd.at as long) > 20L * 60L * 1000L) {
-        done = [:] + lsd
-        done.remove("assumed"); done.remove("status")
-        done.success = false
-        done.error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
+        if (error == null) done.confirmedVersion = cur
+        else { done.success = false; done.error = error.toString() }
+        if (unknown) done.outcomeUnknown = true
+        try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
+        return done
     }
-    if (done == null) return lsd
-    try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
-    return done
+    return settle()
+}
+private Long _appCodeSavedMs(appId) {
+    def read = {
+        try {
+            def rows = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/userAppTypes") ?: "null")
+            def saved = rows instanceof List ? rows.find { it?.id?.toString() == appId.toString() }?.lastModified : null
+            return saved ? toDateTime(saved.toString()).time : null
+        } catch (Exception e) {
+            mcpLog("warn", "hub-admin", "Could not read when app ${appId} was last saved: ${e.message}")
+            return null
+        }
+    }
+    return read()
 }
 private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packageWorkerContext = null) {
     def itemId = args[idParam]
@@ -19822,41 +20217,28 @@ private Map _fetchAppsListTree(String caller) {
     try {
         responseText = hubInternalGet("/hub2/appsList")
     } catch (Exception e) {
-        throw new IllegalArgumentException("Failed to fetch installed apps for ${caller} [${e.class.simpleName}]: ${e.message ?: e.toString()}")
+        throw new IllegalStateException("Failed to fetch installed apps for ${caller} [${e.class.simpleName}]: ${e.message ?: e.toString()}")
     }
     if (!responseText) {
-        throw new IllegalArgumentException("Empty response from /hub2/appsList during ${caller} -- hub internal API may be unavailable")
+        throw new IllegalStateException("Empty response from /hub2/appsList during ${caller} -- hub internal API may be unavailable")
     }
     try {
         return new groovy.json.JsonSlurper().parseText(responseText)
     } catch (Exception e) {
-        throw new IllegalArgumentException("Failed to parse /hub2/appsList for ${caller}: ${e.message ?: e.toString()}")
+        throw new IllegalStateException("Failed to parse /hub2/appsList for ${caller}: ${e.message ?: e.toString()}")
     }
 }
 private String _hpmDiscoverAppId() {
     def parsed = _fetchAppsListTree("HPM discovery")
-    def hpmMatches = []
     def workQueue = [] + (parsed?.apps ?: [])
     int qi = 0
     while (qi < workQueue.size()) {
         def node = workQueue[qi++]
         def d = node?.data ?: [:]
-        if (d.type?.toString() == "Hubitat Package Manager") {
-            if (d.id == null) throw new IllegalArgumentException("HPM entry found but has no id field -- cannot determine hpmAppId; pass hpmAppId explicitly")
-            hpmMatches << d.id.toString()
-        }
+        if (d.type?.toString() == "Hubitat Package Manager" && d.id != null) return d.id.toString()
         (node?.children ?: []).each { workQueue << it }
     }
-    if (hpmMatches.isEmpty()) {
-        throw new IllegalArgumentException("HPM not found in installed apps -- Hubitat Package Manager does not appear to be installed")
-    }
-    if (hpmMatches.size() > 1) {
-        def cap = 10
-        def shown = hpmMatches.take(cap).join(', ')
-        def extra = hpmMatches.size() > cap ? " and ${hpmMatches.size() - cap} more (total ${hpmMatches.size()})" : ""
-        throw new IllegalArgumentException("Multiple HPM instances found: [${shown}]${extra} -- pass hpmAppId explicitly to select one")
-    }
-    return hpmMatches[0]
+    throw new IllegalArgumentException("HPM not found in installed apps -- Hubitat Package Manager does not appear to be installed")
 }
 private void _hpmAssertAppIsHpm(String explicitAppId) {
     def parsed = _fetchAppsListTree("hpmAppId validation")
@@ -19900,464 +20282,153 @@ private Map _hpmFetchManifests(String hpmAppId) {
         def actualTypeName = (outer instanceof List) ? "List" : (outer == null ? "null" : "non-object")
         throw new IllegalArgumentException("Unexpected HPM statusJson shape: expected a JSON object, got ${actualTypeName}")
     }
-    def appState = outer.appState ?: []
-    def manifestsEntry = appState.find { it?.name?.toString() == "manifests" }
-    if (manifestsEntry == null) {
-        return [:]
-    }
-    def rawValue = manifestsEntry.value
-    if (rawValue == null) {
-        return [:]
-    }
-    def manifests
-    if (rawValue instanceof Map) {
-        manifests = rawValue
-    } else {
-        def rawStr = rawValue.toString().trim()
-        if (rawStr.isEmpty()) return [:]
-        try {
-            manifests = new groovy.json.JsonSlurper().parseText(rawStr)
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Failed to parse HPM manifests value [${e.class.simpleName}]: ${e.message ?: e.toString()}")
-        }
-    }
+    def manifestsEntry = (outer.appState ?: []).find { it?.name?.toString() == "manifests" }
+    def manifests = manifestsEntry?.value
+    if (manifests == null) return [:]
     if (!(manifests instanceof Map)) {
-        def actualTypeName = (manifests instanceof List) ? "List" : (manifests == null ? "null" : "non-object")
-        throw new IllegalArgumentException("Unexpected HPM manifests shape: expected a JSON object keyed by manifest URL, got ${actualTypeName}")
+        throw new IllegalArgumentException("Unexpected HPM manifests shape: expected a JSON object keyed by manifest URL, got ${_typeName(manifests)}")
     }
     return manifests
 }
-def toolListHpmPackages(args) {
-    def hpmAppId
+private List _hpmComponents(list, List keys, packageName) {
+    if (list != null && !(list instanceof List)) mcpLog("warn", "hpm", "hub_list_hpm_packages: component list in '${packageName}' is not a list -- read as empty")
+    return (list instanceof List) ? list.collect { c ->
+        if (c instanceof Map) return c.subMap(keys) + (keys.contains("heID") ? [heID: c.heID] : [:])
+        mcpLog("warn", "hpm", "hub_list_hpm_packages: non-object component in '${packageName}' (value: ${c?.toString()?.take(60) ?: 'null'}) -- returned as is")
+        return c
+    } : []
+}
+private String _hpmResolveAppId(args) {
     if (args?.hpmAppId != null && args.hpmAppId.toString().trim() != "") {
-        hpmAppId = args.hpmAppId.toString().trim()
-        if (!hpmAppId.isInteger()) {
-            throw new IllegalArgumentException("hpmAppId must be numeric: ${hpmAppId}")
-        }
+        def hpmAppId = args.hpmAppId.toString().trim()
+        if (!hpmAppId.isInteger()) throw new IllegalArgumentException("hpmAppId must be numeric: ${hpmAppId}")
         _hpmAssertAppIsHpm(hpmAppId)
-    } else {
-        hpmAppId = _hpmDiscoverAppId()
+        return hpmAppId
     }
-    mcpLog("info", "hpm", "hub_list_hpm_packages hpmAppId=${hpmAppId}")
-    def manifests
+    return _hpmDiscoverAppId()
+}
+private Map _hpmLoad(args) {
+    def hpmAppId
+    try { hpmAppId = _hpmResolveAppId(args) } catch (IllegalStateException e) {
+        return [success: false, error: e.message, note: "The hub's installed-app list could not be read, so HPM was not looked up. Retry in a minute."]
+    }
     try {
-        manifests = _hpmFetchManifests(hpmAppId)
+        return [hpmAppId: hpmAppId, manifests: _hpmFetchManifests(hpmAppId)]
     } catch (IllegalArgumentException e) {
-        return [success: false, error: e.message, hpmAppId: hpmAppId]
+        return [success: false, error: e.message, hpmAppId: hpmAppId, note: "HPM's own record could not be read. Retry; if it persists, open Hubitat Package Manager in the hub UI to check it loads."]
     }
-    def skippedMalformed = []
-    def packages = manifests.collect { manifestUrl, manifest ->
-        if (!(manifest instanceof Map)) {
-            mcpLog("warn", "hpm", "hub_list_hpm_packages: skipping malformed manifest entry for URL ${manifestUrl} -- value is not a Map")
-            skippedMalformed << manifestUrl?.toString()
-            return null
-        }
-        int skippedAppCount = 0
-        int skippedDriverCount = 0
-        int skippedFileCount = 0
-        def apps = (manifest.apps ?: []).collect { a ->
-            if (!(a instanceof Map)) { skippedAppCount++; mcpLog("warn", "hpm", "hub_list_hpm_packages: non-Map app component in '${manifest.packageName}' (value: ${a?.toString()?.take(60) ?: 'null'}) -- skipped"); return null }
-            def heId = a.heID
-            def heIdStr = null
-            def heIdWarning = null
-            if (heId instanceof String && heId.trim() == "") {
-                heIdWarning = "empty heID string '${heId}' normalized to null"
-                heId = null
-                mcpLog("warn", "hpm", "hub_list_hpm_packages: app '${a.name}' in '${manifest.packageName}' heID is empty/whitespace -- normalized to null")
-            }
-            if (heId instanceof String && heId.trim() != heId) {
-                def trimmed = heId.trim()
-                heIdWarning = "whitespace-padded heID '${heId}' normalized to '${trimmed}'"
-                mcpLog("warn", "hpm", "hub_list_hpm_packages: app '${a.name}' in '${manifest.packageName}' heID has surrounding whitespace -- normalized to '${trimmed}'")
-                heId = trimmed
-            }
-            if (heId != null) {
-                if (heId instanceof Number || heId instanceof String) {
-                    heIdStr = heId.toString()
-                } else {
-                    heIdWarning = "non-scalar heID (not Number or String) -- heID cleared"
-                    mcpLog("warn", "hpm", "hub_list_hpm_packages: app '${a.name}' in '${manifest.packageName}' heID is not a Number or String -- skipping heID")
-                }
-            }
-            def entry = [
-                id      : a.id?.toString(),
-                name    : a.name?.toString(),
-                required: a.required == true,
-                version : a.version?.toString(),
-                heID    : heIdStr
-            ]
-            if (heIdWarning) entry._warning = heIdWarning
-            entry
-        }.findAll { it != null }
-        def drivers = (manifest.drivers ?: []).collect { d ->
-            if (!(d instanceof Map)) { skippedDriverCount++; mcpLog("warn", "hpm", "hub_list_hpm_packages: non-Map driver component in '${manifest.packageName}' (value: ${d?.toString()?.take(60) ?: 'null'}) -- skipped"); return null }
-            def heId = d.heID
-            def heIdStr = null
-            def heIdWarning = null
-            if (heId instanceof String && heId.trim() == "") {
-                heIdWarning = "empty heID string '${heId}' normalized to null"
-                heId = null
-                mcpLog("warn", "hpm", "hub_list_hpm_packages: driver '${d.name}' in '${manifest.packageName}' heID is empty/whitespace -- normalized to null")
-            }
-            if (heId instanceof String && heId.trim() != heId) {
-                def trimmed = heId.trim()
-                heIdWarning = "whitespace-padded heID '${heId}' normalized to '${trimmed}'"
-                mcpLog("warn", "hpm", "hub_list_hpm_packages: driver '${d.name}' in '${manifest.packageName}' heID has surrounding whitespace -- normalized to '${trimmed}'")
-                heId = trimmed
-            }
-            if (heId != null) {
-                if (heId instanceof Number || heId instanceof String) {
-                    heIdStr = heId.toString()
-                } else {
-                    heIdWarning = "non-scalar heID (not Number or String) -- heID cleared"
-                    mcpLog("warn", "hpm", "hub_list_hpm_packages: driver '${d.name}' in '${manifest.packageName}' heID is not a Number or String -- skipping heID")
-                }
-            }
-            def entry = [
-                id      : d.id?.toString(),
-                name    : d.name?.toString(),
-                required: d.required == true,
-                version : d.version?.toString(),
-                heID    : heIdStr
-            ]
-            if (heIdWarning) entry._warning = heIdWarning
-            entry
-        }.findAll { it != null }
-        def files = (manifest.files ?: []).collect { f ->
-            if (!(f instanceof Map)) { skippedFileCount++; mcpLog("warn", "hpm", "hub_list_hpm_packages: non-Map file component in '${manifest.packageName}' (value: ${f?.toString()?.take(60) ?: 'null'}) -- skipped"); return null }
-            [
-                id  : f.id?.toString(),
-                name: f.name?.toString()
-            ]
-        }.findAll { it != null }
-        def pkg = [
-            manifestUrl : manifestUrl?.toString(),
-            packageName : manifest.packageName?.toString(),
-            version     : manifest.version?.toString(),
-            beta        : manifest.beta == true,
-            author      : manifest.author?.toString(),
-            apps        : apps,
-            drivers     : drivers,
-            files       : files
+}
+def toolListHpmPackages(args, Map loaded = _hpmLoad(args)) {
+    def hpmAppId = loaded.hpmAppId
+    mcpLog("info", "hpm", "hub_list_hpm_packages hpmAppId=${hpmAppId}")
+    if (loaded.success == false) return loaded
+    def manifests = loaded.manifests
+    def packages = manifests.collect { manifestUrl, m ->
+        def rec = (m instanceof Map) ? m : [:]
+        if (!(m instanceof Map)) mcpLog("warn", "hpm", "hub_list_hpm_packages: HPM record for ${manifestUrl} is not an object -- read as empty")
+        [
+            manifestUrl: manifestUrl?.toString(),
+            packageName: rec.packageName,
+            version    : rec.version,
+            beta       : rec.beta,
+            author     : rec.author,
+            apps       : _hpmComponents(rec.apps, ["id", "name", "required", "version", "heID"], rec.packageName),
+            drivers    : _hpmComponents(rec.drivers, ["id", "name", "required", "version", "heID"], rec.packageName),
+            bundles    : _hpmComponents(rec.bundles, ["id", "name", "location", "required", "version"], rec.packageName),
+            files      : _hpmComponents(rec.files, ["id", "name"], rec.packageName)
         ]
-        if (skippedAppCount > 0)    pkg.skippedAppCount    = skippedAppCount
-        if (skippedDriverCount > 0) pkg.skippedDriverCount = skippedDriverCount
-        if (skippedFileCount > 0)   pkg.skippedFileCount   = skippedFileCount
-        pkg
-    }.findAll { it != null }
+    }
     def cursor = args?.cursor
     def paged = _paginateList(packages, cursor, 25, "hub_list_hpm_packages")
-    def result = [
-        success   : true,
-        hpmAppId  : hpmAppId,
-        count     : paged.page.size(),
-        packages  : paged.page
-    ]
+    def result = [success: true, hpmAppId: hpmAppId, count: paged.page.size(), packages: paged.page]
     if (cursor != null) {
         result.total = packages.size()
         if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
     }
-    if (skippedMalformed) result.skippedMalformed = skippedMalformed
     return result
 }
-def toolGetHpmDrift(args) {
-    def hpmAppId
-    if (args?.hpmAppId != null && args.hpmAppId.toString().trim() != "") {
-        hpmAppId = args.hpmAppId.toString().trim()
-        if (!hpmAppId.isInteger()) {
-            throw new IllegalArgumentException("hpmAppId must be numeric: ${hpmAppId}")
-        }
-        _hpmAssertAppIsHpm(hpmAppId)
-    } else {
-        hpmAppId = _hpmDiscoverAppId()
-    }
-    def packageFilterRaw = args?.packageFilter?.toString()?.trim()
-    def packageFilter = packageFilterRaw ?: null
-    mcpLog("info", "hpm", "get_hpm_drift hpmAppId=${hpmAppId} packageFilter=${packageFilter ?: 'none'}")
-    def manifests
+private Map _hpmRegistryIds(String path, Closure fetch) {
+    def parsed
     try {
-        manifests = _hpmFetchManifests(hpmAppId)
-    } catch (IllegalArgumentException e) {
-        return [success: false, error: e.message, hpmAppId: hpmAppId]
-    }
-    def installedAppCodeIds = [] as Set
-    def orphanDetection = [enabled: true]
-    try {
-        def userAppTypesText = hubInternalGet("/hub2/userAppTypes")
-        if (!userAppTypesText) {
-            orphanDetection = [enabled: false, reason: "Empty response from /hub2/userAppTypes -- orphan-app signals were not evaluated this call"]
-            mcpLog("warn", "hpm", "get_hpm_drift: empty /hub2/userAppTypes response -- orphan detection disabled")
-        } else {
-            def userAppTypesParsed = new groovy.json.JsonSlurper().parseText(userAppTypesText)
-            if (!(userAppTypesParsed instanceof List)) {
-                def actualTypeName = _typeName(userAppTypesParsed)
-                def rawPreview = userAppTypesParsed?.toString() ?: ""
-                def actualPreview = rawPreview.length() > 200 ? rawPreview.take(200) + " (truncated)" : rawPreview
-                orphanDetection = [enabled: false, reason: "Unexpected /hub2/userAppTypes response shape (expected JSON array, got ${actualTypeName}: ${actualPreview}) -- orphan-app signals were not evaluated this call"]
-                mcpLog("warn", "hpm", "get_hpm_drift: /hub2/userAppTypes returned non-List shape (${actualTypeName}) -- orphan detection disabled")
-            } else {
-                userAppTypesParsed.each { t ->
-                    def typeId = t?.id?.toString()
-                    if (typeId) installedAppCodeIds << typeId
-                }
-            }
-        }
+        def text = fetch()
+        parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null
     } catch (Exception e) {
-        orphanDetection = [enabled: false, reason: "Failed to fetch /hub2/userAppTypes [${e.class.simpleName}]: ${e.message ?: e.toString()} -- orphan-app signals were not evaluated this call"]
-        mcpLog("warn", "hpm", "get_hpm_drift: could not fetch /hub2/userAppTypes for orphan-app detection: ${e.message ?: e.toString()}")
+        return [error: "Could not read ${path} for drift detection: ${e.message ?: e.toString()}"]
     }
-    def installedDriverCodeIds = [] as Set
-    def orphanDriverDetection = [enabled: true]
-    try {
-        def userDeviceTypesText = hubInternalGet("/hub2/userDeviceTypes")
-        if (!userDeviceTypesText) {
-            orphanDriverDetection = [enabled: false, reason: "Empty response from /hub2/userDeviceTypes -- orphan-driver signals were not evaluated this call"]
-            mcpLog("warn", "hpm", "get_hpm_drift: empty /hub2/userDeviceTypes response -- orphan driver detection disabled")
-        } else {
-            def userDeviceTypesParsed = new groovy.json.JsonSlurper().parseText(userDeviceTypesText)
-            if (!(userDeviceTypesParsed instanceof List)) {
-                def actualTypeName = _typeName(userDeviceTypesParsed)
-                def rawPreview = userDeviceTypesParsed?.toString() ?: ""
-                def actualPreview = rawPreview.length() > 200 ? rawPreview.take(200) + " (truncated)" : rawPreview
-                orphanDriverDetection = [enabled: false, reason: "Unexpected /hub2/userDeviceTypes response shape (expected JSON array, got ${actualTypeName}: ${actualPreview}) -- orphan-driver signals were not evaluated this call"]
-                mcpLog("warn", "hpm", "get_hpm_drift: /hub2/userDeviceTypes returned non-List shape (${actualTypeName}) -- orphan driver detection disabled")
-            } else {
-                userDeviceTypesParsed.each { t ->
-                    def typeId = t?.id?.toString()
-                    if (typeId) installedDriverCodeIds << typeId
-                }
-            }
-        }
-    } catch (Exception e) {
-        orphanDriverDetection = [enabled: false, reason: "Failed to fetch /hub2/userDeviceTypes [${e.class.simpleName}]: ${e.message ?: e.toString()} -- orphan-driver signals were not evaluated this call"]
-        mcpLog("warn", "hpm", "get_hpm_drift: could not fetch /hub2/userDeviceTypes for orphan-driver detection: ${e.message ?: e.toString()}")
+    if (!(parsed instanceof List)) return [error: "Unexpected ${path} reply for drift detection (expected a JSON array, got ${_typeName(parsed)})"]
+    return [ids: parsed.collect { it?.id?.toString() }.findAll { it } as Set]
+}
+def toolGetHpmDrift(args, Map loaded = _hpmLoad(args)) {
+    def hpmAppId = loaded.hpmAppId
+    def packageFilter = args?.packageFilter?.toString()?.trim() ?: null
+    mcpLog("info", "hpm", "hub_list_hpm_packages drift hpmAppId=${hpmAppId} packageFilter=${packageFilter ?: 'none'}")
+    if (loaded.success == false) return loaded
+    def manifests = loaded.manifests
+    def registries = [app   : _hpmRegistryIds("/hub2/userAppTypes") { hubInternalGet("/hub2/userAppTypes") },
+                      driver: _hpmRegistryIds("/hub2/userDeviceTypes") { hubInternalGet("/hub2/userDeviceTypes") }]
+    def failed = registries.values()*.error.findAll { it }
+    if (failed) {
+        mcpLog("warn", "hpm", failed.join(" "))
+        return [success: false, error: failed.join(" "), hpmAppId: hpmAppId,
+                note: "No drift was computed. Retry for the drift check."]
     }
-    def filteredManifests = packageFilter
+    def filtered = packageFilter
         ? manifests.findAll { url, m -> m instanceof Map && m.packageName?.toString()?.toLowerCase()?.contains(packageFilter.toLowerCase()) }
         : manifests
     def driftEntries = []
-    def driftSkippedMalformed = []
-    def driftDataQualityWarnings = []
     int totalSignals = 0
-    filteredManifests.each { manifestUrl, manifest ->
-        if (!(manifest instanceof Map)) {
-            mcpLog("warn", "hpm", "get_hpm_drift: skipping malformed manifest entry for URL ${manifestUrl} -- value is not a Map")
-            driftSkippedMalformed << manifestUrl?.toString()
-            return
-        }
+    filtered.each { manifestUrl, m ->
+        def rec = (m instanceof Map) ? m : [:]
         def signals = []
-        def dataQualityWarnings = []
-        int skippedAppCount = 0
-        int skippedDriverCount = 0
-        (manifest.apps ?: []).each { a ->
-            if (!(a instanceof Map)) {
-                skippedAppCount++
-                dataQualityWarnings << [
-                    type         : "skipped-malformed-component",
-                    componentType: "app",
-                    _warning     : "app component entry is not a Map -- skipped"
-                ]
-                mcpLog("warn", "hpm", "get_hpm_drift: non-Map app component in '${manifest.packageName}' (value: ${a?.toString()?.take(60) ?: 'null'}) -- skipped")
-                return
-            }
-            def heId = a.heID
-            if (heId instanceof String && heId.trim() == "") {
-                dataQualityWarnings << [
-                    type         : "empty-heid",
-                    componentType: "app",
-                    componentName: a.name?.toString(),
-                    componentId  : a.id?.toString(),
-                    _warning     : "empty heID string '${heId}' normalized to null"
-                ]
-                mcpLog("warn", "hpm", "get_hpm_drift: app '${a.name}' in '${manifest.packageName}' heID is empty/whitespace -- normalized to null")
-                heId = null
-            }
-            if (heId instanceof String && heId.trim() != heId) {
-                def trimmed = heId.trim()
-                dataQualityWarnings << [
-                    type         : "heid-whitespace-normalized",
-                    componentType: "app",
-                    componentName: a.name?.toString(),
-                    componentId  : a.id?.toString(),
-                    _warning     : "whitespace-padded heID '${heId}' normalized to '${trimmed}'"
-                ]
-                mcpLog("warn", "hpm", "get_hpm_drift: app '${a.name}' in '${manifest.packageName}' heID has surrounding whitespace ('${heId}') -- normalized to '${trimmed}'")
-                heId = trimmed
-            }
-            if (heId != null && !(heId instanceof Number) && !(heId instanceof String)) {
-                mcpLog("warn", "hpm", "get_hpm_drift: app '${a.name}' in '${manifest.packageName}' heID is not a Number or String (value: ${heId?.toString()?.take(60) ?: 'null'}) -- skipping component")
-                dataQualityWarnings << [
-                    type         : "heid-non-scalar-dropped",
-                    componentType: "app",
-                    componentName: a.name?.toString(),
-                    componentId  : a.id?.toString(),
-                    _warning     : "non-scalar heID (not Number or String) -- component skipped"
-                ]
-                return
-            }
-            def heIdNull = heId == null
-            if (a.required == true && heIdNull) {
-                signals << [
-                    type         : "missing-required",
-                    componentType: "app",
-                    componentName: a.name?.toString(),
-                    componentId  : a.id?.toString(),
-                    note         : "Component is required but heID is null/absent -- install never completed or component was removed."
-                ]
-            }
-            if (!heIdNull && orphanDetection.enabled) {
-                def heIdStr = heId.toString()
-                if (!installedAppCodeIds.contains(heIdStr)) {
-                    signals << [
-                        type         : "orphan-app",
-                        componentType: "app",
-                        componentName: a.name?.toString(),
-                        componentId  : a.id?.toString(),
-                        heID         : heIdStr,
-                        note         : "HPM tracks heID ${heIdStr} but the app code definition is no longer in Apps Code -- likely deleted via Apps Code without using HPM Uninstall."
-                    ]
+        [app: rec.apps, driver: rec.drivers].each { componentType, list ->
+            (list instanceof List ? list : []).findAll { it instanceof Map }.each { c ->
+                def base = [componentType: componentType, componentName: c.name?.toString(), componentId: c.id?.toString()]
+                def heId = c.heID?.toString()
+                if (c.required == true && !heId) {
+                    signals << [type: "missing-required"] + base +
+                        [note: "Required but HPM has no hub code id for it -- the install never finished or HPM removed the component."]
+                } else if (heId && !registries.get(componentType).ids.contains(heId)) {
+                    def where = componentType == "app" ? "Apps Code" : "Drivers Code"
+                    signals << [type: "orphan-${componentType}".toString()] + base +
+                        [heID: heId, note: "HPM tracks code id ${heId}, which is no longer in ${where} -- likely deleted there instead of through HPM Uninstall."]
                 }
             }
         }
-        (manifest.drivers ?: []).each { d ->
-            if (!(d instanceof Map)) {
-                skippedDriverCount++
-                dataQualityWarnings << [
-                    type         : "skipped-malformed-component",
-                    componentType: "driver",
-                    _warning     : "driver component entry is not a Map -- skipped"
-                ]
-                mcpLog("warn", "hpm", "get_hpm_drift: non-Map driver component in '${manifest.packageName}' (value: ${d?.toString()?.take(60) ?: 'null'}) -- skipped")
-                return
-            }
-            def heId = d.heID
-            if (heId instanceof String && heId.trim() == "") {
-                dataQualityWarnings << [
-                    type         : "empty-heid",
-                    componentType: "driver",
-                    componentName: d.name?.toString(),
-                    componentId  : d.id?.toString(),
-                    _warning     : "empty heID string '${heId}' normalized to null"
-                ]
-                mcpLog("warn", "hpm", "get_hpm_drift: driver '${d.name}' in '${manifest.packageName}' heID is empty/whitespace -- normalized to null")
-                heId = null
-            }
-            if (heId instanceof String && heId.trim() != heId) {
-                def trimmed = heId.trim()
-                dataQualityWarnings << [
-                    type         : "heid-whitespace-normalized",
-                    componentType: "driver",
-                    componentName: d.name?.toString(),
-                    componentId  : d.id?.toString(),
-                    _warning     : "whitespace-padded heID '${heId}' normalized to '${trimmed}'"
-                ]
-                mcpLog("warn", "hpm", "get_hpm_drift: driver '${d.name}' in '${manifest.packageName}' heID has surrounding whitespace ('${heId}') -- normalized to '${trimmed}'")
-                heId = trimmed
-            }
-            if (heId != null && !(heId instanceof Number) && !(heId instanceof String)) {
-                mcpLog("warn", "hpm", "get_hpm_drift: driver '${d.name}' in '${manifest.packageName}' heID is not a Number or String (value: ${heId?.toString()?.take(60) ?: 'null'}) -- skipping component")
-                dataQualityWarnings << [
-                    type         : "heid-non-scalar-dropped",
-                    componentType: "driver",
-                    componentName: d.name?.toString(),
-                    componentId  : d.id?.toString(),
-                    _warning     : "non-scalar heID (not Number or String) -- component skipped"
-                ]
-                return
-            }
-            def heIdNull = heId == null
-            if (d.required == true && heIdNull) {
-                signals << [
-                    type         : "missing-required",
-                    componentType: "driver",
-                    componentName: d.name?.toString(),
-                    componentId  : d.id?.toString(),
-                    note         : "Component is required but heID is null/absent -- install never completed or component was removed."
-                ]
-            }
-            if (!heIdNull && orphanDriverDetection.enabled) {
-                def heIdStr = heId.toString()
-                if (!installedDriverCodeIds.contains(heIdStr)) {
-                    signals << [
-                        type         : "orphan-driver",
-                        componentType: "driver",
-                        componentName: d.name?.toString(),
-                        componentId  : d.id?.toString(),
-                        heID         : heIdStr,
-                        note         : "HPM tracks heID ${heIdStr} but the driver code definition is no longer in Drivers Code -- likely deleted via Drivers Code without using HPM Uninstall."
-                    ]
-                }
-            }
-        }
-        if (signals || dataQualityWarnings) {
-            def entry = [
-                manifestUrl : manifestUrl?.toString(),
-                packageName : manifest.packageName?.toString(),
-                version     : manifest.version?.toString(),
-                signals     : signals
-            ]
-            if (dataQualityWarnings) entry.dataQualityWarnings = dataQualityWarnings
-            if (skippedAppCount > 0)    entry.skippedAppCount    = skippedAppCount
-            if (skippedDriverCount > 0) entry.skippedDriverCount = skippedDriverCount
-            driftEntries << entry
+        if (signals) {
+            driftEntries << [manifestUrl: manifestUrl?.toString(), packageName: rec.packageName, version: rec.version, signals: signals]
             totalSignals += signals.size()
-            if (dataQualityWarnings) driftDataQualityWarnings.addAll(dataQualityWarnings)
         }
     }
-    int checked = filteredManifests.size()
-    int packagesWithActionableDrift = driftEntries.count { it.signals }
-    def summary = packagesWithActionableDrift == 0
-        ? "No drift detected across ${checked} tracked package${checked == 1 ? '' : 's'}."
-        : "${packagesWithActionableDrift} of ${checked} tracked package${checked == 1 ? '' : 's'} ${packagesWithActionableDrift == 1 ? 'shows' : 'show'} drift (${totalSignals} total signal${totalSignals == 1 ? '' : 's'})."
-    def partialSuffixParts = []
-    if (!orphanDetection.enabled)       partialSuffixParts << "orphanDetection"
-    if (!orphanDriverDetection.enabled) partialSuffixParts << "orphanDriverDetection"
-    if (partialSuffixParts) {
-        def reasonNoun = partialSuffixParts.size() == 1 ? 'reason' : 'reasons'
-        summary += " (partial: ${partialSuffixParts.join('/')} disabled this call -- see ${partialSuffixParts.join('/')} ${reasonNoun})"
-    }
-    def result = [
-        success                     : true,
-        hpmAppId                    : hpmAppId,
-        packagesChecked             : checked,
-        packagesWithActionableDrift : packagesWithActionableDrift,
-        drift                       : driftEntries,
-        totalDriftSignals           : totalSignals,
-        summary                     : summary,
-        orphanDetection             : orphanDetection,
-        orphanDriverDetection       : orphanDriverDetection,
-        limitations                 : "Drift detection is heID-presence-only. Per-component source drift (e.g., post-hub_update_app edits) is NOT detected -- HPM stores no source hashes."
-    ]
-    if (driftSkippedMalformed) result.skippedMalformed = driftSkippedMalformed
-    if (driftDataQualityWarnings) result.dataQualityWarnings = driftDataQualityWarnings
-    if (packageFilter && checked == 0) {
-        result.filterMatchedZero = true
-        result.availablePackages = manifests.findAll { url, m -> m instanceof Map }
-            .collect { url, m -> m.packageName?.toString() }
-            .findAll { it }
-    }
-    return result
+    def out = [success: true, packagesChecked: filtered.size(), packagesWithDrift: driftEntries.size(),
+               totalDriftSignals: totalSignals, packages: driftEntries]
+    if (packageFilter && !filtered) out.note = "No package name contains '${packageFilter}', so nothing was checked."
+    return out
 }
 def toolListHpmPackagesWithDrift(args) {
-    def listResult = toolListHpmPackages(args)
-    if (args.includeDrift == true && listResult instanceof Map) {
-        listResult = listResult + [drift: toolGetHpmDrift(args)]
+    _requireBooleanOptions(args, ["includeDrift"])
+    if (args?.packageFilter != null && args?.includeDrift != true) {
+        throw new IllegalArgumentException("packageFilter needs includeDrift=true: it only narrows the drift check.")
     }
-    return listResult
+    def loaded = _hpmLoad(args)
+    def listResult = toolListHpmPackages(args, loaded)
+    if (args?.includeDrift != true || listResult?.success != true) return listResult
+    def drift = toolGetHpmDrift(args, loaded)
+    if (drift.success == true) drift.remove("success")
+    else drift.remove("hpmAppId")
+    return listResult + [drift: drift]
 }
 def _getAllToolDefinitions_partHpm() {
     return [
         [
             name: "hub_list_hpm_packages",
-            description: """List all packages tracked by Hubitat Package Manager (HPM): name, version, beta flag, author, and component inventory (apps/drivers/files) as HPM recorded at install/update time. Requires Read master; HPM must be installed.[[FLAT_TRIM]]
-Set includeDrift=true to ALSO cross-reference tracked state against what is actually installed and attach a `drift` block (missing-required / orphan signals). See `hub_get_tool_guide(section='builtin_app_tools_apps')` for the full drift-signal taxonomy, response-field reference, and caveats.[[/FLAT_TRIM]]""",
+            description: """List the packages Hubitat Package Manager (HPM) tracks, as HPM recorded them: name, version, beta, author, and the apps, drivers, bundles and files each installed[[FLAT_TRIM]] (heID = the hub code id)[[/FLAT_TRIM]]. HPM must be installed.[[FLAT_TRIM]] includeDrift=true also checks those records against Apps Code and Drivers Code. Guide: hub_get_tool_guide(section='builtin_app_tools_apps').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    hpmAppId: [type: "string", description: "HPM's installed-app ID (decimal). Auto-discovered if omitted.[[FLAT_TRIM]] Scans installed apps for type='Hubitat Package Manager'; pass explicitly to skip that discovery call.[[/FLAT_TRIM]]"],
-                    includeDrift: [type: "boolean", description: "Also attach a drift cross-reference under a `drift` key.[[FLAT_TRIM]] Signal types: missing-required/orphan-app/orphan-driver.[[/FLAT_TRIM]] Default false; adds 1-2 hub calls.", default: false],
-                    packageFilter: [type: "string", description: "Drift mode only (includeDrift=true): case-insensitive substring filter on packageName."],
-                    cursor: [type: "string", description: "Opt-in pagination cursor for the packages list. Omit for unbounded; pass \"\" for the first page, iterate nextCursor.[[FLAT_TRIM]] Page size 25 -- HPM entries carry full app/driver/file inventories so each entry can be large.[[/FLAT_TRIM]]"]
+                    hpmAppId: [type: "string", description: "HPM's installed-app ID (decimal). Auto-discovered if omitted.[[FLAT_TRIM]] Scans installed apps for type='Hubitat Package Manager'; an explicit id is checked to be HPM.[[/FLAT_TRIM]]"],
+                    includeDrift: [type: "boolean", description: "Also attach a `drift` block: missing-required, orphan-app and orphan-driver signals (2 more hub reads).", default: false],
+                    packageFilter: [type: "string", description: "With includeDrift: case-insensitive substring of packageName to check."],
+                    cursor: [type: "string", description: "Pagination cursor: pass \"\" for the first page (25 packages), then nextCursor. Omit for all."]
                 ]
             ]
         ],
@@ -20726,6 +20797,7 @@ def toolUpdatePackage(args) {
         throw new IllegalArgumentException("ref is required: a branch, tag, or commit SHA to deploy (e.g. 'main' or a PR head SHA).")
     }
     ref = ref.trim()
+    _requireBooleanOptions(args, ["dryRun"])
     if (args?.dryRun == true) return _updatePackageBody(args as Map, ref, true)
     requireDestructiveConfirm(args?.confirm)
     long startedAt = now()
@@ -20744,7 +20816,7 @@ def toolUpdatePackage(args) {
                 catch (Exception ignored) { }
             }
             refusal = [
-                success: false, isError: true, status: "duplicate_in_flight",
+                success: false, status: "duplicate_in_flight",
                 inFlight: summary,
                 error: "A package deploy (ref '${inFlight.ref}') is already running on this hub. Nothing was changed.",
                 note: "Do not re-run the deploy. Watch hub_get_info.lastSelfDeploy for a record whose requestId matches the original acceptance response."
@@ -20769,7 +20841,7 @@ def toolUpdatePackage(args) {
                 try { atomicState.remove("packageDeployInFlight") } catch (Exception ignored) { }
             }
         }
-        return [success: false, isError: true, status: "schedule_failed", ref: ref,
+        return [success: false, status: "schedule_failed", ref: ref,
                 error: "Package deploy could not be scheduled: ${scheduleErr.message}. Nothing was changed.",
                 note: "The in-flight marker was released, so this call is safe to retry with the same ref. If it keeps failing, the hub's scheduler is refusing jobs -- check hub_get_logs, then deploy each app with hub_update_app instead."]
     }
@@ -21114,17 +21186,13 @@ def _getAllToolDefinitions_partSelfAdmin() {
         ],
         [
             name: "hub_update_package",
-            description: """Developer Mode self-deploy: full HPM-repair of the MCP package at a git ref in one call -- OVERRIDES whatever is installed, anchored to packageManifest.json AT `ref` so an UNMERGED PR installs.[[FLAT_TRIM]] (Plain HPM Repair only reads the PUBLISHED manifest, so it can't reach an unmerged PR's artifacts.)[[/FLAT_TRIM]]
-
-Gated on enableDeveloperMode[[FLAT_TRIM]] (the tool is hidden from tools/list when Developer Mode is off)[[/FLAT_TRIM]] + the Write master + confirm=true + a recent backup. Use dryRun=true to fetch + parse + plan with ZERO writes (no confirm/backup needed)[[FLAT_TRIM]] and see exactly which bundles and apps would deploy[[/FLAT_TRIM]].
-
-A real deploy is accepted quickly with `status: "in_progress"` and runs in the background; do NOT submit it again while one is in flight.[[FLAT_TRIM]] The background run uses Hubitat's own scheduler, so neither the cloud relay nor the MCP client's request timeout has to stay open for the minutes-long repair; a concurrent second deploy is refused. Poll hub_get_info.lastSelfDeploy until its `requestId` matches the acceptance response; that bound record's `success`/`error` fields carry the outcome. No client extension or custom token is required.[[/FLAT_TRIM]]
+            description: """Developer Mode self-deploy: install the MCP package as packageManifest.json at git `ref` declares it[[FLAT_TRIM]] (an unmerged PR included)[[/FLAT_TRIM]], overriding what is installed. Needs Developer Mode, the Write master, confirm=true and a backup <24h; dryRun=true plans with no writes and no confirm. A real deploy answers `status: "in_progress"` and runs in the background; do not send it again while one runs.[[FLAT_TRIM]] Poll hub_get_info.lastSelfDeploy until its `requestId` matches; its `success`/`error` carry the outcome.[[/FLAT_TRIM]]
 """,
             inputSchema: [
                 type: "object",
                 properties: [
-                    ref: [type: "string", description: "Branch, tag, or commit SHA to deploy (e.g. 'main' or a PR head SHA)."],
-                    dryRun: [type: "boolean", description: "OPTIONAL. When true, report the deploy plan with NO writes (skips the confirm/backup gate). Default false."],
+                    ref: [type: "string", description: "Branch, tag, or commit SHA to deploy[[FLAT_TRIM]] (e.g. 'main' or a PR head SHA)[[/FLAT_TRIM]]."],
+                    dryRun: [type: "boolean", description: "OPTIONAL. When true, report the deploy plan with NO writes[[FLAT_TRIM]] (skips the confirm/backup gate). Default false[[/FLAT_TRIM]]."],
                     baseUrl: [type: "string", description: "OPTIONAL raw-source base override (no trailing slash); defaults to the canonical repo.[[FLAT_TRIM]] Per-call URLs are built as <baseUrl>/<ref>/<path>. Use for forks / CI branches on a different remote.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED for a real deploy (omit for dryRun). Must be true; confirms a recent backup exists and the user approved the self-deploy."],
                     args: [type: "object"]
@@ -23241,7 +23309,7 @@ def _getAllToolDefinitions_partDiscovery() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    section: [type: "string", description: "One section key from the enum. Omit to get the key list plus the first page of the full guide.", enum: ["set_rule_reference", "set_native_app_reference", "device_authorization", "best_practice_reference", "tool_access", "hub_admin_write", "hub_admin_write_overview", "hub_admin_write_destructive", "hub_admin_write_radios", "hub_admin_write_devices", "hub_admin_write_code", "hub_admin_write_system", "virtual_devices", "update_device", "rules", "backup", "file_manager", "performance", "performance_overview", "performance_devices", "performance_diagnostics", "builtin_app_tools", "builtin_app_tools_overview", "builtin_app_tools_apps", "builtin_app_tools_rules", "builtin_app_tools_crud", "visual_rule_reference", "variables", "dashboards", "bundles", "rooms", "slow_ops"]],
+                    section: [type: "string", description: "One section key from the enum. Omit to get the key list plus the first page of the full guide.", enum: ["set_rule_reference", "set_native_app_reference", "device_authorization", "best_practice_reference", "tool_access", "hub_admin_write", "hub_admin_write_overview", "hub_admin_write_destructive", "hub_admin_write_radios", "hub_admin_write_devices", "hub_admin_write_code", "hub_admin_write_system", "hub_admin_settings", "virtual_devices", "update_device", "rules", "backup", "file_manager", "performance", "performance_overview", "performance_devices", "performance_diagnostics", "builtin_app_tools", "builtin_app_tools_overview", "builtin_app_tools_apps", "builtin_app_tools_rules", "builtin_app_tools_crud", "visual_rule_reference", "variables", "dashboards", "bundles", "rooms", "slow_ops"]],
                     cursor: [type: "string", description: "Continue a paged payload: pass the prior call's nextCursor. Omit otherwise -- a cursor is rejected on a payload that fit one response."],
                     platformApiSearch: [type: "string", description: "[[FLAT_TRIM]]Instead of a section: search the hub's Groovy API docs, e.g. 'eventsBetween'.[[/FLAT_TRIM]]"],
                     platformApiPage: [type: "string", description: "[[FLAT_TRIM]]Instead of a section: one API docs class page by pageId.[[/FLAT_TRIM]]"]
@@ -25872,7 +25940,11 @@ operation:"form" with args:{steps:[...],optionsFor?,controlsFor?} runs the nativ
 
 ### Room Lighting
 
-The devices are the mainPage input roomDevsL: a list of device IDs, or the {id:label} map hub_get_app_config returns for it. Lighting periods are set on onDevicesPage: schedTypeL picks No Periods, Hub Modes or Time Periods, and Hub Modes reveals modes (required, mode IDs). What each device does in each period is not a setting but buttons on onDevicesPage, kept in the app's state, so update cannot set them. A form open of onDevicesPage lists each of them in buttons: a title naming the device and what the button sets, with the current state where the app shows it ("... Will Be Activated" or "... Will Not Be Activated"); the controlId names the device ID and the period, which under Hub Modes is the mode ID (sw%7E<device>%7E<mode>|| is the button that switches whether a device is activated in a mode). Each press flips the setting. When the reply shortens the titles or lists only controlIds, open the page again with the buttons you need, and its Done, named in controlsFor. Run them with form: open onDevicesPage with from:"mainPage", activate the controls, then _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage), activating those exact controlIds. When that open's step has retained:false (and the reply notRetained), the page is not kept between calls (see Native Rule Forms), so send all of those steps in one call; a call holds at most 16 steps, so more than 13 presses go in several calls, each with its own open and both Dones. After an interrupted call, read the page again before pressing: a press that already landed would be undone by pressing it again.'''
+The devices are the mainPage input roomDevsL: a list of device IDs, or the {id:label} map hub_get_app_config returns for it. Lighting periods are set on onDevicesPage: schedTypeL picks No Periods, Hub Modes or Time Periods, and Hub Modes reveals modes (required, mode IDs). What each device does in each period is not a setting but buttons on onDevicesPage, kept in the app's state, so update cannot set them. A form open of onDevicesPage lists each of them in buttons: a title naming the device and what the button sets, with the current state where the app shows it ("... Will Be Activated" or "... Will Not Be Activated"); the controlId names the device ID and the period, which under Hub Modes is the mode ID (sw%7E<device>%7E<mode>|| is the button that switches whether a device is activated in a mode). Each press flips the setting. When the reply shortens the titles or lists only controlIds, open the page again with the buttons you need, and its Done, named in controlsFor. Run them with form: open onDevicesPage with from:"mainPage", activate the controls, then _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage), activating those exact controlIds. When that open's step has retained:false (and the reply notRetained), the page is not kept between calls (see Native Rule Forms), so send all of those steps in one call; a call holds at most 16 steps, so more than 13 presses go in several calls, each with its own open and both Dones. After an interrupted call, read the page again before pressing: a press that already landed would be undone by pressing it again.
+
+### Hubitat Package Manager
+
+Search, install, update and uninstall packages through HPM's own pages with operation:'form' (hub_get_app_config on HPM lists them under page.hrefs). Read that list only before you start: it renders HPM's default page prefOptions, which clears HPM's pending wizard state, so never render it while a package job is under way. Open the page you need with page and from. Install and update pages poll while HPM works: open the page again until the job reports it has finished. hub_list_hpm_packages reads what HPM tracks. Do not update this MCP server's own package through HPM's pages: use hub_update_package, or let the user run HPM's update.'''
 }
 private Long _nrCreatedAppId(Object response) {
     String location = response?.location?.toString()?.trim()?.replaceFirst(/(?i)^Location:\s*/, '')
@@ -29031,7 +29103,7 @@ def mainPage() {
                   options: ["debug": "Debug (verbose)", "info": "Info (normal)", "warn": "Warnings only", "error": "Errors only (recommended)"],
                   defaultValue: "error", required: false
             input "debugLogging", "bool", title: "Log MCP request/response traffic", defaultValue: false,
-                  description: "Writes every MCP request, response and notification to Hubitat's log viewer. Other debug output follows the MCP Debug Log Level above."
+                  description: "Writes the start of every MCP request and response, and each notification, to Hubitat's log viewer, with passwords, codes and tokens hidden where they are recognized. Other debug output follows the MCP Debug Log Level above."
             if (_legacyEngineShown()) {
                 input "maxCapturedStates", "number", title: "Max Captured States",
                       description: "Maximum temporary legacy-rule captures (default: 20); lost on hub restart or app code reload",
@@ -30240,7 +30312,7 @@ def _handleMcpRequestBody() {
         def errResp = jsonRpcError(null, -32700, "Parse error: empty or invalid JSON body")
         return render(contentType: "application/json", data: groovy.json.JsonOutput.toJson(errResp))
     }
-    logMcpTraffic("MCP Request: ${requestBody.toString().take(500)}${requestBody.toString().length() > 500 ? '...[truncated]' : ''}")
+    logMcpTraffic("Request", requestBody)
     String headerVersion = _requestHeader("MCP-Protocol-Version")
     boolean bodyCarriesRequest = false
     if (requestBody instanceof List) {
@@ -30315,7 +30387,7 @@ def _handleMcpRequestBody() {
         jsonResponse = groovy.json.JsonOutput.toJson(errResp)
         httpStatus = null
     }
-    logMcpTraffic("MCP Response: ${jsonResponse.take(500)}${jsonResponse.length() > 500 ? '...[' + jsonResponse.length() + ' bytes total]' : ''}")
+    logMcpTraffic("Response", jsonResponse)
     def renderArgs = [contentType: "application/json", data: jsonResponse]
     if (httpStatus != null) renderArgs.status = httpStatus
     return render(renderArgs)
@@ -30648,7 +30720,7 @@ def _unwrapPreserialized(item) {
     return item
 }
 def handleNotification(msg) {
-    logMcpTraffic("MCP Notification: ${msg.method}")
+    logMcpTraffic("Notification", msg.method)
 }
 def _writeRecoveryHint(boolean modern) {
     String lead = "If a write returns a client-side error with no result body, its outcome is uncertain: the hub may still be running it or may already have finished it. Wait about 15 seconds. "
@@ -31315,7 +31387,7 @@ def _maxConcurrentWrites() {
 def _budgetAwareTools() {
     return ["hub_call_rule", "hub_clone_native_app",
             "hub_import_native_app", "hub_call_device_command",
-            "hub_get_logs", "hub_get_info",
+            "hub_get_logs",
             "hub_report_issue", "hub_get_custom_rule",
             "hub_get_device", "hub_list_devices", "hub_get_device_health",
             "hub_list_rules", "hub_get_rule", "hub_get_radio_details"] as Set
@@ -31369,7 +31441,6 @@ private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     def leafArgs = (args instanceof Map) ? _mrtrLeafArguments(outer, leaf, args as Map) : null
     def safeArgs = (leafArgs instanceof Map) ? leafArgs : [:]
     if (leaf == "hub_get_metrics") return safeArgs.recordSnapshot == true
-    if (leaf == "hub_update_firmware" && safeArgs.statusOnly == true) return false
     if (getReadOnlyToolNames().contains(leaf)) return false
     if (_isDeviceReplaceOptionsOnlyCall(leaf, safeArgs) || _isDeviceSwapReviewCall(leaf, safeArgs) || _isDeviceReadShapedCall(leaf, safeArgs) || _isRuleReadCall(leaf, safeArgs)) return false
     if (leaf == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(safeArgs)) return false
@@ -33176,7 +33247,7 @@ def getGatewayConfig() {
                     hub_list_backups: "List backups. scope=source (code and rule backups) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
                     hub_get_backup: "Get source from a backup. Args: backupKey",
                     hub_get_app_config: "Read an installed app's configuration page (sections, inputs, current values), its form controls and the pages it links to (page.hrefs). Works for Rule Machine, Room Lighting, Basic Rules, HPM, etc. includeStatus adds the app's state, subscriptions and scheduled jobs. Args: appId, pageName?, includeSettings?, includeStatus?, summary?",
-                    hub_list_hpm_packages: "List all HPM-tracked packages (name, version, beta flag, apps, drivers, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
+                    hub_list_hpm_packages: "List HPM-tracked packages (name, version, beta, apps, drivers, bundles, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
                 ],
                 searchHints: [
                     hub_list_apps: "show installed applications integrations apps list code types running instances builtin user parent child tree",
@@ -33187,7 +33258,7 @@ def getGatewayConfig() {
                     hub_list_backups: "list show backups code source whole hub database local cloud full backup restore points schedule frequency automatic daily time when backups run network share smb nas",
                     hub_get_backup: "view read saved previous version revision",
                     hub_get_app_config: "read inspect app configuration page settings inputs values rule machine room lighting hpm mode manager page names sub-pages pageName multi-page navigation discover hrefs buttons controls disabled actions",
-                    hub_list_hpm_packages: "package manager HPM tracked installed manifest version inventory community apps drivers drift orphan missing required"
+                    hub_list_hpm_packages: "package manager HPM tracked installed manifest version inventory community apps drivers bundles drift orphan missing required"
                 ]
             ],
             hub_manage_backup: [
@@ -34733,6 +34804,10 @@ def findDevice(deviceId) {
 def getSelectedDevices() {
     return settings.selectedDevices
 }
+private _parseJsonOrNull(body) {
+    if (body instanceof Map) return body
+    try { return body ? new groovy.json.JsonSlurper().parseText(body.toString()) : null } catch (Exception ignored) { return null }
+}
 def hubBaseUri() { "http://127.0.0.1:8080" }
 def _firmwareAtLeast(fw, String target) {
     if (fw == null || !fw.toString().trim()) return true
@@ -35388,7 +35463,17 @@ def _postMultipartBackup(String path, String field, String fileName, byte[] file
     }
     return result
 }
+private void _requireBooleanOptions(args, List options) {
+    options.each { String opt ->
+        if (args?.get(opt) != null && !(args.get(opt) instanceof Boolean)) {
+            throw new IllegalArgumentException("${opt} must be true or false (got '${args.get(opt)}')")
+        }
+    }
+}
 def requireDestructiveConfirm(confirmParam) {
+    if (confirmParam != null && !(confirmParam instanceof Boolean)) {
+        throw new IllegalArgumentException("confirm must be true or false (got '${confirmParam}'): send the JSON boolean, not text or a number.")
+    }
     if (confirmParam != true) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to use this tool. Did you create a backup with hub_create_backup first? Review the tool description for the mandatory pre-flight checklist, or call hub_get_tool_guide for the tool's full reference.")
     }
@@ -35878,10 +35963,10 @@ def jsonRpcError(id, code, message, data = null) {
     if (data) error.error.data = data
     return error
 }
-def logMcpTraffic(msg) {
-    if (settings.debugLogging) {
-        log.debug msg
-    }
+def logMcpTraffic(String kind, payload) {
+    if (!settings.debugLogging) return
+    String text = payload instanceof CharSequence ? payload.toString() : groovy.json.JsonOutput.toJson(payload)
+    log.debug "MCP ${kind}: ${_bugReportScrubSecrets(text).take(500)}${text.length() > 500 ? "...[${text.length()} characters total]" : ''}".toString()
 }
 def initDebugLogs() {
     String appId = app?.id?.toString() ?: "0"
@@ -37174,7 +37259,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "6.2.6"
+    return "6.2.7"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -37269,6 +37354,7 @@ def _guideSectionForTool(toolName) {
     if (t in ['hub_update_app', 'hub_update_driver', 'hub_update_library', 'hub_create_app', 'hub_create_driver',
               'hub_create_library', 'hub_update_package']) return 'hub_admin_write_code'
     if (t in ['hub_report_issue', 'hub_get_logs', 'hub_delete_logs']) return 'performance_diagnostics'
+    if (t == 'hub_set_system_settings') return 'hub_admin_settings'
     return null
 }
 def _reactiveBpsWarning(toolName, args, errorText) {
@@ -37356,6 +37442,7 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_update_dashboard -> dashboards
 - hub_delete_file -> file_manager
 - hub_write_file -> file_manager
+- hub_set_system_settings -> hub_admin_settings
 - hub_create_app -> hub_admin_write_code
 - hub_create_driver -> hub_admin_write_code
 - hub_create_library -> hub_admin_write_code
@@ -37419,7 +37506,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 ''',
         hub_admin_write: '''## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (hub info, location modes, HSM status, system settings) AND the destructive write tools. The read-only / non-destructive entries below (e.g. hub_get_info, hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions) need no confirm; only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (location modes, HSM status, Hub Mesh, MCP settings) AND the destructive write tools; hub_get_info and hub_set_system_settings are in section hub_admin_settings. The read-only / non-destructive entries below (e.g. hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions) need no confirm; only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 
@@ -37433,7 +37520,7 @@ The destructive/confirm-tier write tools require these steps (ordinary writes ne
 
 **hub_reboot** - 1-3 min downtime, all automations stop, scheduled jobs lost, radios restart. Only when user explicitly requests.
 
-**hub_update_firmware** - Installs the hub's pending platform/firmware update, then the hub self-reboots (5-10 min full downtime). Confirm a pending update via hub_get_info (platformUpdate.available / availableVersion; null when the hub data is unreadable or neither the hub's alerts nor its latest-version check answered, then use Settings > Check for Updates in the web UI) first; backup <24h + confirm=true required to apply; poll progress with statusOnly=true. Only when user explicitly requests.
+**hub_update_firmware** - Installs the hub's pending platform/firmware update, then the hub self-reboots (5-10 min full downtime). Confirm a pending update via hub_get_info (platformUpdate.available / availableVersion; null when the hub data is unreadable or neither the hub's alerts nor its latest-version check answered, then use Settings > Check for Updates in the web UI) first; backup <24h + confirm=true required; follow progress with hub_get_info(includeUpdateStatus=true). Refused, with nothing sent, when no update is pending, the offered version is not newer than the running one, an install is already running, or `version` is not the pending one. Only when user explicitly requests.
 
 **hub_shutdown** - Powers OFF completely, requires physical restart. NOT a reboot. Only when user explicitly requests.
 
@@ -37475,7 +37562,7 @@ Each action takes only the arguments listed for it besides `target`, `action` an
 ### hub_update_app (modify existing app code, and/or enable/configure OAuth)
 
 - **Self-update guard rationale:** the tool refuses to overwrite the MCP server's own app source or OAuth unless Developer Mode is on because a bad self-update bricks the MCP loop — the server app's own OAuth backs the live `/mcp` token.
-- **A self-update does not wait for the compile.** The save POST is given 20 s; the hub finishes the compile on its own (a 2.6 MB parent takes minutes, past the platform's 300 s request cap). The result then carries `status: "saving"` with `assumed: true`, and `hub_get_info.lastSelfDeploy` settles it: `status` disappears and `confirmedVersion` appears once the App Code version passes `startedVersion`; a record still saving after 20 minutes becomes `success: false`. Do not resend the update while it is saving.
+- **A self-update does not wait for the compile.** The save POST is given 20 s; the hub finishes the compile on its own (a 2.6 MB parent takes minutes, past the platform's 300 s request cap). The result then carries `status: "saving"` with `assumed: true`, and `hub_get_info.lastSelfDeploy` settles it: `status` disappears and `confirmedVersion` appears once the App Code version passes `startedVersion`; a record still saving after 20 minutes becomes `success: false`. If the hub restarts during the compile, the save is lost: the record becomes `success: false`, even when another update lands afterwards; with `outcomeUnknown: true` nothing shows whether it landed, so read the running code with hub_get_source. Do not resend the update while it is saving.
 - **`backup`** (default true): the current source is backed up to File Manager before the save (`hub_list_backups` scope=source). Pass `backup: false` to skip it. `importUrl` mode never takes one: the item's history lives where that URL is published. Same on hub_update_driver and hub_update_library.
 - **`triggerUpdated`:** OPTIONAL post-save lifecycle refresh. Set it to the running instance appId to fire `updated()` so subscriptions, schedules and atomicState re-initialize. UI Save does NOT fire `updated()`, so this is opt-in only. It submits the instance's mainPage Done form, re-sending every input from its live settings; if those cannot be read the submit is refused so device selections are not cleared. A protected instance requires Developer Mode. On a refusal or failure the new code stays deployed: `success:true, partial:true, updatedFired:false` plus `repairHints`.
 - **`oauth` param shape:** `{enabled (bool, default true), clientId?, clientSecret?, refreshSecret? (bool, regenerate the secret)}`; any other key, a quoted flag such as `"true"` or a non-string credential is refused. Omit `clientId`/`clientSecret` to preserve current values; if they are unreadable the tool refuses (`success:false`) rather than blanking them. Resulting credentials return under `result.oauth`.
@@ -37519,47 +37606,6 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 - `hub_get_source(type, id)` returns the code's `version` with the source, plus `name` for an app and `name` and `namespace` for a library. The hub does not share the source of its built-in apps and drivers, so those return success:false. An ID the hub does not have returns success:false naming the list tool to find it.
 - `hub_get_source` returns 30000 characters per call by default (`length` up to 64000; a larger one is cut to that); follow `nextOffset` while `hasMore`. Offsets count UTF-16 units, so most emoji take two; a pair that a chunk boundary falls in goes whole to the chunk it starts in, so `offset` and `chunkLength` can differ by one from what you asked. A source over 64000 characters is also saved whole to File Manager as `mcp-source-<app|driver|library>-<id>.groovy` and returned as `sourceFile`, ready for the update tools' `sourceFile` mode; when that save fails, `sourceFileError` says why and the source is still returned in chunks. Only the read at offset 0 writes that file, so an edit made to it survives later chunk reads. `offset` must be an integer of 0 or more and `length` one of 1 or more (whole numbers sent as decimals, like 3.0, are accepted); anything else is refused before the hub is read. An offset past the end returns an empty chunk.
 
-
-### hub_get_info
-
-Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime, memory, temperature, DB size, MCP stats, security/toggle settings), it always returns three extra fields and supports two optional deep-dive flags. Use it for health checks, version lookups, or when triaging hub performance.
-
-**Hardware identity (part of the default payload):**
-- `model` — the hub HARDWARE model string (e.g. "C-7", "C-8 Pro"), read from /hub/details/json (hardwareVersion). Null if that read fails or hardwareVersion is missing or blank — never a placeholder.
-- `platformHardwareId` — the raw internal platform id (e.g. "000D"). It is the same on different hub models, so it is NOT the model.
-
-**After a reboot, and the self-deploy record:**
-- Right after a reboot the hub can take a few minutes to answer its internal reads: `model` may be null, readings such as `freeMemoryKB` missing or "unavailable", and the first call may fail. When `uptimeSeconds` is under about 300, wait and read again.
-- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `outcome: "unknown"` (hub_restore_backup only) means the save was not confirmed (no answer, a server error or an unreadable one), so read the source back; `status: "saving"` means the compile is still running, and `assumed: true` that `success` is inferred: for an update until `confirmedVersion` appears, for a restore until you read the source back. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
-
-**Always returned (regardless of the flags below):**
-- `platformUpdate` — the pending hub FIRMWARE/platform update (see the hub_update_firmware entry above, which installs it). On firmware 2.5.2.129 and later, which dropped the pending-update flag, `available` comes from the hub's PLATFORM_UPDATE_AVAILABLE alert, or from the platform's latest-version check when that alert is absent or dismissed (true only when that version is newer than the running one); it is null when the hub data is unreadable or neither answers.
-- `safeMode` — whether the hub is running in Safe Mode (from /hub2/hubData; absent if /hub2/hubData was unreadable).
-- `activeAlerts` — the hub's own firing alerts, each with the hub's `key` and `message` (low memory, load, database size and others); [] when none fires, "unavailable" if the hub data was unreadable. `includeHealthAlerts=true` adds the details.
-- `mcpClient` — the client that sent THIS request, derived from the request itself and never stored: under `client`, the name/version/title as this request declared them (all null when it declared none), `wrapper` (computed from that name and version) true when the name is a stdio-to-HTTP bridge rather than the host app, the protocol version and, on an `initialize` call, the version the client asked for, plus the era (modern/legacy) and the source (cloud/local). `client` is null when the request carried no message that could name one, and an `error` key is present instead when the read failed.
-
-**On a per-client access token only:** `clientAccess` -- what this token may use: `client` (the name the hub owner gave it), `readEnabled`, `writeEnabled`, `localAccessEnabled`, `cloudAccessEnabled`, and `tools` (the tools it can call right now). `recentWrites` then lists only this token's writes. A call the token may not make is refused with a message that names the client and what blocks it, so an agent can ask the hub owner for that access instead of retrying. A client token cannot read or change the MCP Rule Server app itself, and access tokens are always masked in its results.
-
-**`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
-
-**`includeSubscriptions=true`** (default false): returns the hub's Hubitat subscriptions under `subscriptions`: `hubProtect`, `remoteAdmin`, `cloudBackup`, `fullLocalBackup`, each `{active, pendingCancellation, endsAt, trialAvailable}`, plus `fullLocalBackupSupported`, `hasAvailableTrial`, `loaded` and `updatedAt`.
-
-**`includeAppUpdate=true`** (default false): also checks GitHub for a newer MCP (Rule) Server APP version, returned under `appUpdate`. The check is ASYNCHRONOUS — the first call may return `latestVersion: 'unknown (check in progress)'`; call again in a few seconds. This is DISTINCT from `platformUpdate` (the hub's own firmware). To INSTALL a pending hub firmware update, use hub_update_firmware.
-
-**`includeNetwork=true`** (default false): attaches the hub's network config under `network` — the READ counterpart of `hub_set_system_settings(network:...)`, reading `/hub2/networkConfiguration`. Opt-in because it adds a round-trip. Fields:
-- `ipMode` — `dhcp` or `static`, or `unknown` when the hub did not report `usingStaticIP` (missing/null/non-Boolean).
-- `currentWifiAddress` — the hub's current Wi-Fi IP. (The current LAN address is NOT in this block — it is the top-level `localIP` field, PII-gated — so `network` does not duplicate it.)
-- `activeDnsServers` — the DNS servers in effect now (list).
-- `staticIp`, `staticGateway`, `staticSubnetMask`, `staticNameServers` — the SAVED static-IP config; reported whether or not static is the active mode.
-- `dhcpNameServers`, `useDNSFallover` — the saved DHCP DNS overrides.
-- `ethernetAutoneg`, plus the `hasEthernet` / `hasWiFi` / `wifiDriversInstalled` capability flags.
-- `wifiSsid` — the joined Wi-Fi SSID.
-- `restartBonjourOnSchedule`, `hubVersion`.
-
-**SECURITY:** the Wi-Fi password is NEVER returned — only the SSID (`wifiSsid`). The `network` block is an explicit field allowlist, so a `psk`-like key is dropped even if a future firmware returns one. On firmware without the endpoint (or an unreadable/empty/non-JSON body) `network` is a structured `{success:false, error, note}` block, not a throw.
-
-**PII / Read master gating:** Location/PII fields (name, local IP, timezone, coordinates, zip code) are returned ONLY when the Read master is enabled; otherwise they are omitted. `includeNetwork` is reached through the same Read master.
-
 ### hub_list_modes
 
 - Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.
@@ -37593,42 +37639,11 @@ Read state back with `hub_list_modes`.
 
 Use this to check the security-system state or to confirm a change made via hub_set_hsm.
 
-### hub_set_system_settings
-
-Set hub-GLOBAL settings: hub name, time zone, location (latitude/longitude), zip code, temperature scale, admin-UI dark mode, and network config. All fields optional — pass only what changes.
-
-**Write model:**
-- `latitude`, `longitude`, `timeZone`, `zipCode`, `temperatureScale` (plus `hubName`) are written together via ONE granular endpoint that read-merges the current values, so omitted fields keep their current value.
-- `darkMode` and the network legs are each applied via SEPARATE setters, with NO read-back of the current value. `darkMode` is applied via `/hub/applyDarkMode`.
-- `dismissAlert={key, version?}` dismisses one hub alert (firmware 2.5.2.129+, via `/hub/dismissAlert`). Take `key` and `version` (only when the item has one) from `hub_get_info(includeHealthAlerts=true)` `healthAlerts.items`; only items with `dismissible: true` can be dismissed. No confirm needed.
-- Read back applied values with `hub_get_info`.
-
-**Safety gating:**
-- Changing `timeZone` REBOOTS the hub (1-3 min downtime).
-- Any `network` change can DISCONNECT the hub.
-- `timeZone` and `network` changes therefore require `confirm=true` plus a backup <24h. All other fields need only the Write master (no confirm). The `confirm` parameter (must be `true`) confirms a backup <24h exists and that the disruption is intended.
-
-**Network config (`network` object):**
-- All sub-fields optional; only the legs you provide are applied, in order — IP mode → Ethernet autoneg → WiFi — and the sequence is NOT atomic, so a mid-sequence failure leaves the earlier legs applied (see the `applied` array in the response).
-- `ipMode='static'` requires `address` + `netmask` + `gateway` (`nameserver` optional).
-- `ipMode='dhcp'` uses `nameserver` + `useDNSFallover`.
-- `ethernetAutoneg` toggles Ethernet autonegotiation.
-- `wifiSsid` (+ `wifiPassword`) joins a WiFi network.
-
-**Parameter examples / formats:**
-- `timeZone` — IANA time zone ID, e.g. `America/New_York`. Changing it reboots the hub — requires `confirm=true` + a recent backup.
-- `latitude` — decimal degrees, e.g. `40.7128`.
-- `longitude` — decimal degrees, e.g. `-74.006`.
-- `zipCode` — postal/zip code, e.g. `10001`.
-- `temperatureScale` — `F` or `C`.
-
 ### hub_update_firmware
 
-Uses the hub's own cloud-update path (`/hub/cloud/checkForUpdate` + `/hub/cloud/updatePlatform`).
+Does what the hub's Settings > Check for Updates page does: asks the hub whether it is busy and can update (`/hub/cloud/firmwareStorage`), runs the cloud check (`/hub/cloud/checkForUpdate`), then starts the install of that version on this hub only (`/hub/cloud/updatePlatform`). Refused with nothing sent when an install is already running, the hub says it cannot update (for example, its disk space is low), no update is pending, the offered version is not newer, or `version` was given and differs from the pending one.
 
-On apply, the `available` field returns the checkForUpdate payload: `version`, `upgrade`, `status`, `releaseNotesUrl`, `beta`, `hubCount`. The hub owner's account email that the check also returns is dropped.
-
-Poll install progress with `statusOnly=true` (`status` is IDLE when none is running); the endpoint goes dark during the reboot, then confirm the new `firmwareVersion` via `hub_get_info`.
+A success returns `version`, plus `releaseNotesUrl` and `beta` when the update check gives them. Follow progress with `hub_get_info(includeUpdateStatus=true)`; it goes dark during the reboot, then confirm the new `firmwareVersion` with `hub_get_info`.
 
 
 ### hub_update_mcp_settings
@@ -37724,6 +37739,8 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 **Gating and dry run.** A top-level tool, not inside any gateway. It requires Developer Mode, the Write master, `confirm=true` and a backup <24h. `dryRun=true` fetches and parses the manifest and returns the plan (`plannedBundles`, then `plannedApps` with the self app last) with zero writes, and it needs no `confirm` or backup.
 
+**HPM's record:** a deploy here does not go through HPM, so HPM still lists the package at its old version. To bring its record in line, Un-Match the package in HPM (Package Manager Settings), then run Match Up; Match Up alone skips a package HPM already tracks. Match Up records the published release, not the `ref` you deployed: turn on "Assume that packages are up-to-date" only when the two are the same version. With it off, HPM offers the published release at its next update check.
+
 ### hub_update_mcp_settings — bypassDeviceAllowlist (DANGEROUS escape hatch)
 
 `bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. On firmware older than 2.5.0, native device operations use the MCP app's Hub Security credentials when Hub Security is enabled. On 2.5.0 and later no credentials are involved -- an app's loopback requests are exempt from the hub login. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Swap and replace both verify a bypass-only id against native metadata before any native request.[[LEGACY]] The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.[[/LEGACY]]
@@ -37734,6 +37751,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 ''',
         hub_admin_write_radios: _radioGuideSection(),
         hub_admin_write_devices: _deviceWriteGuideSection(),
+        hub_admin_settings: _systemSettingsGuideSection(),
         virtual_devices: '''## Virtual Device Types
 
 `deviceType` is the exact name of one of the hub's built-in virtual drivers: the system drivers whose name starts with `Virtual ` (Virtual Switch, Virtual Button, Virtual Contact Sensor, Virtual Motion Sensor, Virtual Dimmer, Virtual Omni Sensor and more; the set depends on the firmware). The tool reads that list when it creates a device, and an unknown name is refused with the hub's full list. hub_list_drivers(include='all', nameFilter='virtual') also lists them; a user-installed driver in that list goes through `customDriver`.
@@ -38241,18 +38259,13 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
 
 ### hub_list_hpm_packages — HPM package state introspection (in hub_read_apps_code; Read master required)
 
-- **hub_list_hpm_packages** — return all packages tracked by Hubitat Package Manager with full component inventory
-  - If hpmAppId is omitted, HPM is auto-discovered by scanning installed apps for type="Hubitat Package Manager"
-  - Each package: manifestUrl, packageName, version, beta, author, apps[], drivers[], files[]
-  - Each app/driver component: id (UUID), name, heID (Hubitat code ID or null), required, version
-  - files[] entries have no heID (File Manager assets tracked by name only)
-
-- **hub_list_hpm_packages with includeDrift=true** — also cross-reference HPM tracked state against what is installed on the hub (attached under a `drift` key)
-  - Surfaces missing-required (required=true but heID null), orphan-app (heID recorded but code no longer in Apps Code registry), and orphan-driver (heID recorded but code no longer in Drivers Code registry) signals
-  - Optional packageFilter (case-insensitive substring) narrows to specific packages
-  - Response: packagesChecked, packagesWithActionableDrift (packages with at least one actionable signal), totalDriftSignals (actionable drift only -- not data-quality warnings), drift[] array (one entry per package with signals or dataQualityWarnings; drift[].length may exceed packagesWithActionableDrift when data-quality-only packages exist), summary sentence, orphanDetection ({enabled, reason?}), orphanDriverDetection ({enabled, reason?}), limitations note
-  - Data-quality warning types in dataQualityWarnings[]: heid-whitespace-normalized (padded heID normalized; component KEPT), heid-non-scalar-dropped (non-scalar heID; component DROPPED), empty-heid, skipped-malformed-component
-  - Limitation: heID-presence-only; HPM stores no source hashes so post-install edits via hub_update_app are not detectable
+- **hub_list_hpm_packages** — the packages Hubitat Package Manager tracks, as HPM recorded them (auto-discovers HPM when hpmAppId is omitted)
+  - Each package: manifestUrl, packageName, version, beta, author, apps[], drivers[], bundles[], files[]
+  - apps/drivers entries: id, name, required, version (when the manifest gives one), heID (the hub code id; null when HPM has no code id recorded). bundles entries: id, name, location, required, version. files entries: id, name.
+- **includeDrift=true** — also checks those records against Apps Code and Drivers Code, under `drift`: packagesChecked, packagesWithDrift, totalDriftSignals, packages[] (one per package with signals)
+  - Signals: missing-required (required, no heID), orphan-app / orphan-driver (heID no longer in Apps Code / Drivers Code). Bundles and files are not checked.
+  - Optional packageFilter (case-insensitive packageName substring) narrows the check; a `note` says when it matched no package
+  - Only presence is checked: HPM stores no source hashes, so code edited after install is not detected
 
 ### hub_manage_native_rules_and_apps (11 tools) — read, trigger, AND full CRUD on native RM rules
 
@@ -38351,30 +38364,10 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 
 ### hub_list_hpm_packages
 
-**Component inventory detail (per app/driver component):**
-- `heID` (Hubitat's internal code ID) is null when the component was never installed OR was removed outside HPM.
-- Per-component `version` is present only if the manifest author included one -- many manifests do not.
-- **heID normalization, recorded via a per-entry `_warning` field on the component:**
-  - An empty/whitespace-only heID string -> heID is cleared to null and a `_warning` field is added to that entry (e.g. `"empty heID string '' normalized to null"`).
-  - A whitespace-padded heID (e.g. `' 142 '`) -> trimmed, heID stays non-null, and `_warning` records the normalization.
-  - A non-scalar heID (not a Number or String) -> cleared to null with a `_warning`.
-
-**Response fields (beyond `packages[]`):**
-- `count` -- packages returned.
-- `hpmAppId` -- HPM's installed-app ID, echoed so callers can cache it and skip discovery.
-- `skippedMalformed` -- manifest URLs whose top-level value was not a Map (the package is skipped).
-- per-package `skippedAppCount` / `skippedDriverCount` / `skippedFileCount` -- non-Map component entries skipped; each field is omitted when 0.
-
-**Errors (all surface as `isError: true` validation results):**
-- Multiple HPM instances -> `IllegalArgumentException` listing up to 10 instance IDs with `"and N more (total M)"`.
-- `hpmAppId` pointing at a non-HPM app -> `IllegalArgumentException` disclosing the actual app type.
-
-**Drift mode (`includeDrift=true`):** off by default; enabling it adds 1-2 hub calls.
-- Each `signals[]` entry has `type`, `componentType`, `componentName`, `componentId` and `note`. `orphan-app`/`orphan-driver` entries also carry the orphaned `heID`. Files are never drift-checked because HPM tracks them by name only.
-- `orphanDetection.enabled=false` (or `orphanDriverDetection.enabled=false`) means that registry read failed, so no orphan signals of that kind could fire. `reason` says why, and `summary` gets a "(partial: … disabled this call …)" suffix. A required component whose heID was dropped as non-scalar (`heid-non-scalar-dropped`) is also left out of the count. Check both before you read `packagesWithActionableDrift == 0` as clean.
-- If `packageFilter` matches nothing, the result has `filterMatchedZero:true` plus `availablePackages[]` (the tracked package names), so you can tell a misspelled filter from a clean hub.
-
-**Cursor pagination:** page size 25. Each package entry carries its full app/driver/file inventory, so individual entries can be large.
+- Records are HPM's own, passed through: a component `version` appears only when the manifest author gave one.
+- `hpmAppId` picks an HPM instance; leave it out to use the first one found. An id that is not HPM is refused, naming the app's type.
+- Drift needs both code registries: when either read fails, the package list still comes back and `drift` holds `success: false` with the error. Retry for the drift check.
+- Cursor pagination: page size 25.
 
 ### hub_clone_native_app
 
@@ -38687,9 +38680,9 @@ def getToolGuideSubSections() {
             hub_admin_write_destructive: ["Destructive Write Tools", "Tool-Specific Requirements",
                                           "hub_call_destructive_ops", "hub_update_firmware"],
             hub_admin_write_code: ["hub_update_app", "hub_create_app", "hub_update_package"],
-            hub_admin_write_system: ["hub_get_info", "hub_list_modes", "hub_manage_mode",
+            hub_admin_write_system: ["hub_list_modes", "hub_manage_mode",
                                      "hub_set_mode_manager", "hub_get_hsm_status",
-                                     "hub_set_system_settings", "hub_update_mcp_settings",
+                                     "hub_update_mcp_settings",
                                      "hub_get_hub_mesh", "hub_update_hub_mesh",
                                      "Per-device and per-variable Hub Mesh"]
         ],
