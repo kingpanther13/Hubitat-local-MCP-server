@@ -6893,12 +6893,11 @@ def updated() {}
             app_live = False
             back = self.client.call_tool("hub_manage_backup", {
                 "tool": "hub_restore_backup", "args": {"scope": "source", "backupKey": del_key, "confirm": True}})
-            recreated_id = back.get("ruleId")
+            recreated_id = back.get("importedAppId") or back.get("ruleId")
             assert back.get("success") is True and back.get("recreated") is True and recreated_id, \
                 f"the deleted Basic Rule was not recreated: {back}"
-            # It was paused, and the restore presses the page's Pause on the new rule.
-            assert not back.get("partial") and "paused state" in str(back.get("note")), \
-                f"the restore did not pause the Basic Rule again: {back}"
+            # It was paused, and it comes back paused from the hub's export in its backup.
+            assert not back.get("partial") and back.get("restoredVia") == "nativeImport", back
             assert self._rm_health(recreated_id).get("paused") is True, back
             rb = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_get_app_config", "args": {"appId": int(recreated_id)}})
@@ -7085,8 +7084,9 @@ def updated() {}
         self._untrack_native_app(app_id)
         restored = self.client.call_tool_result("hub_restore_backup", {
             "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
-        if restored.get("ruleId"):
-            self.created_native_app_ids.append(str(restored["ruleId"]))
+        # A failed restore names its copy importedAppId; ruleId is then the deleted app.
+        if restored.get("importedAppId") or restored.get("ruleId"):
+            self.created_native_app_ids.append(str(restored.get("importedAppId") or restored["ruleId"]))
         assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
         after = app_state(restored["ruleId"])
         assert after["capDevs0"] == before["capDevs0"] and after.get("paused") is True, (before, after)
@@ -7979,7 +7979,7 @@ def updated() {}
             refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(controller_id), "confirm": True})
             assert f"has 1 child app(s): {rule_id} '" in str(refused.get("error")) and "force=true" in refused["note"], refused
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": int(controller_id), "force": True, "confirm": True})
-            assert deleted.get("success") is True and f"child app(s): {rule_id} '" in deleted["note"], deleted
+            assert deleted.get("success") is True and f"held by this backup: {rule_id} '" in deleted["note"], deleted
             self._untrack_native_app(controller_id)
             controller_id = None
         except (McpError, McpToolError, requests.HTTPError) as exc:
@@ -8168,7 +8168,8 @@ def updated() {}
             copy_id, copied_rules = replaced["ruleId"], rules_of(replaced["ruleId"])
             assert len(copied_rules) == 1, (replaced, copied_rules)
             # The hub deletes the rule with its controller. The controller's backup holds both, so the restore brings
-            # both back, with the rule still disabled.
+            # both back, with the rule still disabled and its action that names it naming the new one.
+            self._rm_update(copied_rules[0], [self._rm_action("rulesActs", "getStopActions", [("stopAct", "enum", [copied_rules[0]])])])
             disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": True})
             assert disabled.get("success") is True, disabled
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "force": True, "confirm": True})
@@ -8177,10 +8178,11 @@ def updated() {}
             self._untrack_native_app(copy_id)
             restored = self.client.call_tool_result("hub_restore_backup", {
                 "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
-            track(restored.get("ruleId"))
+            track(restored.get("importedAppId") or restored.get("ruleId"))
             assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
             back = rules_of(restored["ruleId"])
             assert len(back) == len(copied_rules) and f"Child app(s) {back[0]} were disabled" in restored["note"], (restored, back)
+            assert [v for k, v in self._rm_values(back[0]).items() if k.startswith("stopAct.")] == [[back[0]]], restored
         finally:
             for app in made:
                 with self._teardown_step(f"deleting controller {app}"):
@@ -8849,10 +8851,10 @@ def updated() {}
                 self._untrack_native_app(scene)
                 restored = self.client.call_tool_result("hub_restore_backup", {
                     "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
-                if restored.get("ruleId"):
-                    copies.append(str(restored["ruleId"]))
+                if restored.get("importedAppId") or restored.get("ruleId"):
+                    copies.append(str(restored.get("importedAppId") or restored["ruleId"]))
                     self.created_native_app_ids.append(copies[-1])
-                assert restored.get("success") is True and "A device the app made again has a new id" in restored["note"], restored
+                assert restored.get("success") is True and "A device made again has a new id" in restored["note"], restored
                 # A rule from hub_set_native_app has no actions page state yet; its first hub_set_rule edit still lands.
                 bare = self._native_app("create", {"appType": "Rule Machine", "name": f"{PREFIX}BareRule"}).get("appId")
                 assert bare, "the rule create returned no appId"
@@ -13190,9 +13192,9 @@ def updated() {}
             restored = self.client.call_tool_result("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
                 "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True}})
             self._untrack_native_app(app_id)
-            app_id = restored.get("ruleId") or app_id
+            app_id = restored.get("importedAppId") or restored.get("ruleId") or app_id
             self.created_native_app_ids.append(str(app_id))
-            assert restored.get("success") is True and "so it is disabled again" in restored["note"], restored
+            assert restored.get("success") is True and "so it is left disabled" in restored["note"], restored
             back = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_get_app_config", "args": {"appId": app_id, "includeSettings": True}})
             assert back["app"].get("disabled") is True and sorted(map(str, back["settings"].get("modes") or [])) == sorted(want), back

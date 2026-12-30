@@ -895,8 +895,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
     def "only the settings of actions on rules that hold the rule's own id are its own references"() {
         expect:
-        script._rmOwnIdSettings(pauserRows(), 100, 200) == ["pauseRule.1": ["200", "55"], "stopAct.2": "200"]
-        script._rmOwnIdSettings([], 100, 200) == [:]
+        script._rmOwnIdSettings(pauserRows(), ['100': 200]) == ["pauseRule.1": ["200", "55"], "stopAct.2": "200"]
+        script._rmOwnIdSettings([], ['100': 200]) == [:]
     }
 
     @spock.lang.Unroll
@@ -1900,10 +1900,10 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         !out.containsKey("nativeImportSkipped")
     }
 
-    // A backup of a Room Lights app (or, with children, of an app that has some) that holds the hub's export.
+    // A backup of a Room Lights app (or, with children, of an app that has some) that holds the hub's export, in an export file's form.
     private Map appSnapshot(Map appData, Map extra = [:]) {
         def types = appData.collectEntries { id, data -> [(id): [appLabel: "App ${id}".toString(), appTypeNamespace: 'hubitat', appTypeName: id == '100' ? 'Room Lights' : 'Button Rule-5.1']] }
-        nativeSnapshot([appType: 'app', appTypeName: 'Room Lights', nativeExport: groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: types, appData: appData]),
+        nativeSnapshot([appType: 'app', appTypeName: 'Room Lights', nativeExport: groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: types, appData: appData]).replace('\\', '\\\\'),
             configJson: [app: [id: 100, appType: [name: 'Room Lights', namespace: 'hubitat']], configPage: [sections: []], settings: [:]]] + extra)
     }
 
@@ -1976,12 +1976,12 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass._rmToggleStopped = { Integer id, String action -> stops << [id, action]; stopWorks ? [success: true] : [success: false, error: 'hub busy'] }
         def rows = { Map values -> values.collect { k, v -> v instanceof Map ? [name: k, type: 'capability.switch', value: null, deviceList: v] : [name: k, type: 'text', value: v] } }
         Map data = ['100': [state: [:], appSettings: []], '99': [state: [stopped: stopped], appSettings: rows(button: '1')],
-                    '102': [state: [:], appSettings: rows(button: '1', lamp: ['8': 'Lamp'])], '1000': [state: [:], appSettings: rows(button: '1', lamp: ['9': 'Fan'])]]
+                    '102': [state: [:], appSettings: rows(button: '1', lamp: ['8': 'Lamp'])], '1000': [state: [:], appSettings: rows(button: '1', notes: 'two\nlines', lamp: ['9': 'Fan'])]]
         boolean twin = scenario == 'with a twin'
         if (twin) data['102'].appSettings = data['1000'].appSettings
         def live = { id, values -> hubGet.register("/installedapp/statusJson/${id}".toString()) { params -> groovy.json.JsonOutput.toJson([appSettings: rows(values) + [name: 'extra', type: 'text', value: 'x']]) } }
-        live(201, [button: '1', lamp: ['9': 'Fan']])
-        live(202, [button: '1', lamp: twin ? ['9': 'Fan'] : ['8': 'Lamp']])
+        live(201, [button: '1', notes: 'two\nlines', lamp: ['9': 'Fan']])
+        live(202, [button: '1', lamp: ['8': 'Lamp']] + (twin ? [notes: 'two\nlines', lamp: ['9': 'Fan']] : [:]))
         live(203, [button: button203])
 
         when:
@@ -2004,6 +2004,40 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'disabled and stopped' | ['99']   | true    | true      | '1'       || [200, 201, 202]      | []              | true    | false   | "Child rule(s) 203 were stopped: once enabled, stop them with hub_call_rule(action='stop')"
         'with a twin'          | ['1000'] | false   | true      | '1'       || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000'"
         'not told apart'       | ['1000'] | true    | true      | '2'       || [200]                | []              | true    | true    | "these were disabled or stopped: 'App 1000', 'App 99'"
+    }
+
+    @spock.lang.Unroll
+    def "child rules that name each other or their controller name the new ids after a restore (#scenario)"() {
+        given:
+        def rec = nativeStubs(importResult: [success: true, newAppId: 200, stagedDisabled: [200, 201, 202]])
+        appGone()
+        List writes = []
+        def rows = { String n, Map acts -> [[name: 'button', type: 'text', value: n]] + acts.collectMany { k, v -> [[name: "actType.${k.tokenize('.')[1]}".toString(), type: 'enum', value: 'rulesActs'], [name: k, type: 'enum', value: v]] } }
+        Map data = ['100': [state: [:], appSettings: []], '101': [state: [:], appSettings: rows('1', ['stopAct.1': '["101","102","7"]'])],
+                    '102': [state: [:], appSettings: rows('2', ['pauseRule.1': '["100"]', 'ruleAct.2': '["7"]'])]]
+        Map live = ['201': rows(button, ['pauseRule.1': '["100"]', 'ruleAct.2': '["7"]']), '202': rows('1', ['stopAct.1': '["101","102","7"]'])]
+        live.each { id, held ->
+            hubGet.register("/installedapp/statusJson/${id}".toString()) { params -> groovy.json.JsonOutput.toJson([appSettings: held]) }
+            hubGet.register("/installedapp/settings/${id}".toString()) { params -> groovy.json.JsonOutput.toJson([settings: held]) }
+        }
+        script.metaClass._nrHandle = { Long id -> [updateSetting: { String name, Map v -> writes << [id, name, v.value]; if (lands) live[id.toString()].find { it.name == name }.value = groovy.json.JsonOutput.toJson(v.value) }] }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], appSnapshot(data), true)
+
+        then: 'the hub made them in another order: 101 is 202 and 102 is 201; rule 7 is not in the backup'
+        writes as Set == (button == '2' ? [[202L, 'stopAct.1', ['202', '201', '7']], [201L, 'pauseRule.1', ['200']]] : []) as Set
+        rec.enables as Set == [200, 201, 202] as Set
+        out.success == true
+        (out.partial == true) == partial
+        out.note.contains(said)
+        (rec.recordedLeft ?: '').contains('may still name its old id') == partial
+
+        where:
+        scenario          | button | lands || partial | said
+        'told apart'      | '2'    | true  || false   | 'now name its new id, in child rule(s) 202 (stopAct.1), 201 (pauseRule.1).'
+        'the hub refuses' | '2'    | false || true    | 'may still name its old id, in child rule(s) 202 (stopAct.1: the hub kept the old id in stopAct.1)'
+        'not told apart'  | '3'    | true  || true    | "may still name its old id, in child rule(s) 'App 101', 'App 102'"
     }
 
     def "a repeat of a restore whose child rule would not stop says so again"() {

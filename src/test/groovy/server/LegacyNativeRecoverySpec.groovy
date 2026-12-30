@@ -159,13 +159,14 @@ class LegacyNativeRecoverySpec extends ToolSpecBase {
         script.metaClass.toolImportNativeApp = { Map args -> sent << args.jsonContent; [success: false, error: 'stop here'] }
         def edit = JsonOutput.toJson([appReplacements: [:], deviceReplacements: [:], appData: ['42': [appSettings: [[value: text]]]]])
         when:
-        script._rmRestoreViaNativeImport([ruleId: 42, nativeExport: edit] + format, 42, false, 'x.json')
+        script._rmRestoreViaNativeImport([ruleId: 42, nativeExport: edit, captureFormat: 'native-rule-edit-v1'], 42, false, 'x.json')
+        // Any other backup already holds that form, and goes in unchanged.
+        script._rmRestoreViaNativeImport([ruleId: 42, nativeExport: sent[0]], 42, false, 'x.json')
         then:
         new JsonSlurper().parseText(sent[0])
-        (sent[0] == edit) == format.isEmpty()
-        format.isEmpty() || new JsonSlurper().parseText(sent[0].replace('\\\\', '\\')).appData['42'].appSettings[0].value == text
-        where:
-        format << [[captureFormat: 'native-rule-edit-v1'], [:]]
+        sent[0] != edit
+        sent == [sent[0], sent[0]]
+        new JsonSlurper().parseText(sent[0].replace('\\\\', '\\')).appData['42'].appSettings[0].value == text
     }
 
     private static String legacyExport(Map actions) {

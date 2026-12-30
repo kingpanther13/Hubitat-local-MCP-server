@@ -520,7 +520,7 @@ Source code is automatically backed up before any modify/delete operation.
 |------|-------------|
 | `hub_list_backups` | List backups. Default `scope=source` lists auto-created code backups; `scope=hub_local`/`hub_cloud`/`hub`/`all` lists whole-hub database backups and the automatic-backup schedule (cloud password never returned) (also in `hub_read_apps_code`) |
 | `hub_get_backup` | Retrieve source from a code backup (also in `hub_read_apps_code`) |
-| `hub_restore_backup` | Restore app/driver to backed-up version (libraries: see `hub_update_library`). Rule and app snapshots (incl. Visual Rules) recreate a deleted rule or app. |
+| `hub_restore_backup` | Restore app/driver to backed-up version (libraries: see `hub_update_library`). Rule and app snapshots (incl. Visual Rules) recreate a deleted rule or app, except an app type the hub can neither export nor add from a restore: add that one again and set its settings from the backup. |
 | `hub_delete_backup` | Delete a whole-hub database backup (`location`: local or cloud) |
 
 Whole-hub backup *creation* is the flat core tool `hub_create_backup`.
