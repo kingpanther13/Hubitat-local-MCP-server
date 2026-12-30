@@ -44,6 +44,18 @@ class NativeFormsDispatchSpec extends ToolSpecBase {
         calls == [[ruleId: 42, steps: [[kind: 'open']], confirm: true], [ruleId: 42, steps: [[kind: 'open']], confirm: true]]
     }
 
+    def 'a form step takes removeMissingDevices through the flat and the gateway call'() {
+        given:
+        List calls = []
+        script.metaClass.toolCallAppForm = { Map args, String toolName -> calls << args.steps[0].removeMissingDevices; [success: true] }
+        Map args = openArgs() + [args: [steps: [[kind: 'submit', expectPage: 'edit', removeMissingDevices: [devices: ['552']]]]]]
+        expect:
+        script._ndOperationSchema('form').properties.steps.items.properties.removeMissingDevices.type == 'object'
+        script.executeTool('hub_set_rule', args).success
+        script.handleGateway('hub_manage_native_rules_and_apps', 'hub_set_rule', args).success
+        calls == [[devices: ['552']], [devices: ['552']]]
+    }
+
     def 'write master and guide acknowledgment block open before native dispatch'() {
         given:
         int calls = 0
