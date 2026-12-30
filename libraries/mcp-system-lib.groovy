@@ -1322,7 +1322,8 @@ private Map _hsmState(String hsmId) {
             if (all.alerting != true) alert.pending = true
         }
         if (all.childAlerting) alert = (alert ?: [type: "Rule"]) + [rules: all.alertingRules]
-        return [raw: all, rulesArmed: all.rulesArmed, allDisarmed: all.allDisarmed, activeAlert: alert]
+        // HSM has no rulesArmed value until its rules are first armed or disarmed.
+        return [raw: all, rulesArmed: all.rulesArmed == true, allDisarmed: all.allDisarmed, activeAlert: alert]
     }.call(null)
 }
 

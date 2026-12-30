@@ -1359,7 +1359,7 @@ class ToolModeSpec extends ToolSpecBase {
     def "hub_get_hsm_status returns the status and the newest alert in the event history"() {
         given:
         sharedLocation.hsmStatus = 'armedAway'
-        stubHsmState()
+        stubHsmState([rulesArmed: null])  // as on an HSM whose rules were never armed or disarmed
         def queries = recordAlertQuery([
             [name: 'hsmAlert', value: 'rule', descriptionText: "Patio &lt;front&gt; rule<span class='text-hubitat-danger'> ALERT!</span>", date: ALERT_DATE],
             [name: 'hsmAlert', value: 'cancel', descriptionText: 'hsmEvent', date: ALERT_DATE - 1]])
@@ -1645,6 +1645,8 @@ class ToolModeSpec extends ToolSpecBase {
         'disarmAll'    | 'allDisarmed' | [rulesArmed: true, allDisarmed: false]    | [rulesArmed: false, allDisarmed: true]  | null          | null    | null                 | 'rules armed since'
         'disarmAll'    | 'disarmed'    | [rulesArmed: true]                        | [rulesArmed: false, allDisarmed: true]  | 'allDisarmed' | null    | null                 | 'from disarmed'
         'armRules'     | 'disarmed'    | [rulesArmed: false]                       | [rulesArmed: true]                      | null          | null    | null                 | 'none was armed'
+        'armRules'     | 'disarmed'    | [rulesArmed: null, allDisarmed: null]     | [rulesArmed: true]                      | null          | null    | null                 | 'never used'
+        'disarmAll'    | 'disarmed'    | [rulesArmed: null, allDisarmed: null]     | [allDisarmed: true]                     | 'allDisarmed' | null    | null                 | 'never used'
         'armAll'       | 'allDisarmed' | [rulesArmed: false, allDisarmed: true]    | [rulesArmed: true, allDisarmed: false]  | null          | true    | 'smoke and water'    | 'smoke and water stay off'
         'armAll'       | 'disarmed'    | [rulesArmed: false]                       | [rulesArmed: true]                      | null          | null    | null                 | 'none was armed'
         'armAll'       | 'allDisarmed' | [rulesArmed: false, hasSmokeWater: false] | [rulesArmed: true]                      | null          | null    | null                 | 'no smoke or water sensors'
