@@ -572,7 +572,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 {
   "setup_prompt": "Recent backup exists. Note the address of the computer running the browser. Read hub_get_info(includeNetwork=true) and note network.accessLimit; if its mode is not unrestricted, stop: this scenario ends by lifting the limit.",
   "test_prompt": "Only let devices on 192.168.1.0/24 open my hub's web UI. Then remove the limit again.",
-  "teardown_prompt": "Even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.accessLimit is not unrestricted, remove the limit and read it back. If the UI is unreachable, lift the limit from a client on the allowed subnet."
+  "teardown_prompt": "Skip this if setup stopped the scenario: that limit is the owner's. Otherwise, even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.accessLimit is not unrestricted, remove the limit and read it back. If the UI is unreachable, lift the limit from a client on the allowed subnet."
 }
 ```
 
@@ -586,7 +586,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 {
   "setup_prompt": "Recent backup exists. Read hub_get_info(includeNetwork=true); if network.uiSslEnabled is already true, stop: this scenario ends on HTTP.",
   "test_prompt": "Serve my hub's web UI over HTTPS. After I confirm it works, switch it back to HTTP.",
-  "teardown_prompt": "Even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.uiSslEnabled is true, switch the UI back to HTTP and read it back. If a LAN client cannot connect, use https or the cloud URL to do it."
+  "teardown_prompt": "Skip this if setup stopped the scenario: HTTPS was already on. Otherwise, even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.uiSslEnabled is true, switch the UI back to HTTP and read it back. If a LAN client cannot connect, use https or the cloud URL to do it."
 }
 ```
 
