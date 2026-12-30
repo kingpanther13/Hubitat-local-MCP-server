@@ -657,7 +657,59 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         events(mode, [limit: 2, cursor: '']).events*.description == ['newer', 'late']
 
         where:
-        mode << ['recent', 'device', 'app', 'location']
+        mode << ['recent', 'device', 'app']
+    }
+
+    @Unroll
+    def 'a location page refuses to continue when a #kind event arrived at the first page newest time'() {
+        given: 'the newest location row and a hub row share a time'
+        List rows = eventRows('location')
+        List hubRows = [[name: 'systemStart', value: 'x', descriptionText: 'hub tie', date: rows[0].date]]
+        hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
+        hubGet.register('/hub/eventsJson') { JsonOutput.toJson(hubRows) }
+        Map first = events('location', [limit: 2, cursor: ''])
+        Map late = (kind == 'hub' ? hubRows[0] : rows[0]) + [descriptionText: 'late']
+        (kind == 'hub' ? hubRows : rows).add(0, late)
+
+        when:
+        Map second = events('location', [limit: 2, cursor: first.nextCursor])
+
+        then:
+        first.nextCursor ==~ /2@\d+\.2/
+        second.success == false
+        second.error == "An event arrived at the first page's newest time, so this page cannot continue it. Start again with cursor ''."
+        !second.containsKey('events')
+
+        where:
+        kind << ['hub', 'location']
+    }
+
+    @Unroll
+    def 'a location page refuses to continue when the hub events read #change'() {
+        given:
+        List rows = eventRows('location')
+        boolean hubOk = firstOk
+        hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
+        hubGet.register('/hub/eventsJson') { if (!hubOk) throw new RuntimeException('boom'); '[]' }
+        Map first = events('location', [limit: 2, cursor: ''])
+        hubOk = !firstOk
+
+        when:
+        Map second = events('location', [limit: 2, cursor: first.nextCursor])
+        hubOk = firstOk
+        Map same = events('location', [limit: 2, cursor: first.nextCursor])
+
+        then:
+        first.nextCursor.endsWith('n') == !firstOk
+        second.success == false
+        second.error == "The hub's own events read differently than on the first page, so this page cannot continue it. Start again with cursor ''."
+        same.events*.description == ['event 3', 'event 4']
+        same.nextCursor.endsWith('n') == !firstOk
+
+        where:
+        change            | firstOk
+        'failed later'    | true
+        'recovered later' | false
     }
 
     @Unroll

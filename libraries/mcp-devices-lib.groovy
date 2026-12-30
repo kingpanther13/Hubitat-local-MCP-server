@@ -2370,16 +2370,16 @@ def toolGetDeviceEvents(deviceId, limit, cursor = null) {
     return recent
 }
 
-// hub_list_device_events cursor: '' or <offset>@<newestMs>.<rowsAtNewest>, as a Map; null without one. A bad one
-// is refused before any read.
+// hub_list_device_events cursor: '' or <offset>@<newestMs>.<rowsAtNewest>, with a trailing n when a location page could
+// not read the hub's own events, as a Map; null without one. A bad one is refused before any read.
 private Map _eventsCursorArg(cursor) {
     return { wrapped ->
         if (cursor == null) return null
-        def m = cursor instanceof CharSequence ? cursor.toString() =~ /^(?:(\d{1,9})@(\d{1,15})\.(\d{1,9}))?$/ : null
+        def m = cursor instanceof CharSequence ? cursor.toString() =~ /^(?:(\d{1,9})@(\d{1,15})\.(\d{1,9})(n?))?$/ : null
         if (m == null || !m.matches()) {
             throw new IllegalArgumentException("cursor must be '' for the first page or the nextCursor the previous page returned, with the other arguments unchanged (got: ${_describeValueForError(cursor)}). Start again with cursor ''.")
         }
-        return m.group(1) == null ? [offset: 0] : [offset: m.group(1) as int, anchor: m.group(2) as long, anchorRows: m.group(3) as int]
+        return m.group(1) == null ? [offset: 0] : [offset: m.group(1) as int, anchor: m.group(2) as long, anchorRows: m.group(3) as int, noHub: m.group(4) == 'n']
     }.call(null)
 }
 
@@ -2398,6 +2398,10 @@ private Map _eventsPage(Map result, Map cur, int pageSize) {
             anchorRows = times.count { it == anchor }
         } else {
             int late = times.count { it == anchor } - anchorRows
+            // Location rows merge two lists, so a late row at the pinned time cannot be told apart from served ones, and
+            // an offset into the merge holds only while the hub events read the same way.
+            String restart = result.source != 'location' ? null : late > 0 ? "An event arrived at the first page's newest time" : (result.hubEventsError != null) != cur.noHub ? "The hub's own events read differently than on the first page" : null
+            if (restart) return [success: false, error: "${restart}, so this page cannot continue it. Start again with cursor ''.".toString(), source: 'location']
             List kept = []
             rows.eachWithIndex { row, i ->
                 Long at = times[i]
@@ -2418,7 +2422,7 @@ private Map _eventsPage(Map result, Map cur, int pageSize) {
             }
         }
         Map out = page(fits)
-        if (start + fits < total) out.nextCursor = "${start + fits}@${anchor}.${anchorRows}".toString()
+        if (start + fits < total) out.nextCursor = "${start + fits}@${anchor}.${anchorRows}${result.hubEventsError != null ? 'n' : ''}".toString()
         if (_toolResultEnvelopeBytes(out) > budget) {
             out.events = out.events.collect { Map row -> row.collectEntries { k, v -> [(k): v instanceof String ? v.take(200) : v] } }
             out.note = "This event alone is over the response size limit, so its text is cut to 200 characters."
