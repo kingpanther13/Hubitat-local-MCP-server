@@ -33687,7 +33687,27 @@ def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChec
     if (!config) {
         throw new IllegalArgumentException("Unknown gateway: ${_externalToolName(gatewayName as String)}")
     }
-    if (toolArgs != null && !(toolArgs instanceof Map) && !(toolArgs instanceof String)) _refuseGatewayArgs(toolArgs)
+    if (toolArgs instanceof String) {
+        def parsed
+        try {
+            parsed = new groovy.json.JsonSlurper().parseText(toolArgs as String)
+        } catch (Exception e) {
+            throw new IllegalArgumentException(
+                "Gateway arg 'args' was a String but not valid JSON. " +
+                "Expected either a JSON object or a JSON-encoded string of an object. " +
+                "Parse error: ${e.message ?: e.toString()}"
+            )
+        }
+        if (!(parsed instanceof Map)) {
+            def parsedType = (parsed instanceof List) ? "Array" : (parsed == null ? "null" : "non-object")
+            throw new IllegalArgumentException(
+                "Gateway arg 'args' was a String that parsed to a JSON ${parsedType}, not a JSON object. " +
+                "Expected either a JSON object or a JSON-encoded string of an object."
+            )
+        }
+        toolArgs = parsed as Map
+    }
+    if (toolArgs != null && !(toolArgs instanceof Map)) _refuseGatewayArgs(toolArgs)
     if (!toolName) {
         def hidden = getHiddenToolNames()
         def visibleSubTools = config.tools.findAll { !hidden.contains(it) }
@@ -33713,27 +33733,6 @@ def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChec
     if (gwConfig.containsKey(toolName)) {
         throw new IllegalArgumentException("Cannot call a gateway from within a gateway")
     }
-    if (toolArgs instanceof String) {
-        def parsed
-        try {
-            parsed = new groovy.json.JsonSlurper().parseText(toolArgs as String)
-        } catch (Exception e) {
-            throw new IllegalArgumentException(
-                "Gateway arg 'args' was a String but not valid JSON. " +
-                "Expected either a JSON object or a JSON-encoded string of an object. " +
-                "Parse error: ${e.message ?: e.toString()}"
-            )
-        }
-        if (!(parsed instanceof Map)) {
-            def parsedType = (parsed instanceof List) ? "Array" : (parsed == null ? "null" : "non-object")
-            throw new IllegalArgumentException(
-                "Gateway arg 'args' was a String that parsed to a JSON ${parsedType}, not a JSON object. " +
-                "Expected either a JSON object or a JSON-encoded string of an object."
-            )
-        }
-        toolArgs = parsed as Map
-    }
-    if (toolArgs != null && !(toolArgs instanceof Map)) _refuseGatewayArgs(toolArgs)
     def safeArgs = toolArgs ?: [:]
     if (reqT0 != null && safeArgs instanceof Map && safeArgs.__reqT0 == null
             && _budgetAwareTools().contains(toolName)) safeArgs.__reqT0 = reqT0
