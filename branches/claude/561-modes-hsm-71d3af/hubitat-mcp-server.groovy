@@ -10288,7 +10288,7 @@ private Map _hsmState(String hsmId) {
             if (all.alerting != true) alert.pending = true
         }
         if (all.childAlerting) alert = (alert ?: [type: "Rule"]) + [rules: all.alertingRules]
-        return [raw: all, rulesArmed: all.rulesArmed, allDisarmed: all.allDisarmed, activeAlert: alert]
+        return [raw: all, rulesArmed: all.rulesArmed == true, allDisarmed: all.allDisarmed, activeAlert: alert]
     }.call(null)
 }
 private String _hsmMissingNote() {
@@ -10434,17 +10434,22 @@ def toolSetHsm(args) {
         def status = null
         def after = null
         boolean noRules = false
+        boolean rulesUnseen = false
         def landed = {
             status = location.hsmStatus
             if (armsIntrusion) return targets.contains(status)
             after = readState()
             if (after == null) return (targets == null || targets.contains(status)) ? null : false
-            if (cmd == "disarm") return targets.contains(status) && !after.activeAlert
+            noRules = after.raw.containsKey("hasCustom") && !after.raw.hasCustom?.toString()?.trim()
+            if (cmd == "disarm") {
+                boolean disarmed = targets.contains(status) && !after.activeAlert
+                rulesUnseen = disarmed && !noRules && before?.rulesArmed == false && after.rulesArmed != true
+                return disarmed && !rulesUnseen
+            }
             if (cmd == "disarmAll") return targets.contains(status) && after.allDisarmed == true && after.rulesArmed == false
             if (cmd == "disarmRules") return after.rulesArmed == false
             if (cmd == "cancelAlerts") return !after.activeAlert
-            noRules = cmd == "armAll" && after.raw.containsKey("hasCustom") && !after.raw.hasCustom?.toString()?.trim()
-            return noRules ? after.allDisarmed == false : after.rulesArmed == true
+            return cmd == "armAll" && noRules ? after.allDisarmed == false : after.rulesArmed == true
         }
         def ok = landed()
         long giveUp = now() + 20000
@@ -10452,6 +10457,7 @@ def toolSetHsm(args) {
             pauseExecution(250)
             ok = landed()
         }
+        if (rulesUnseen) ok = true
         def result = [success: ok != false, armCommand: cmd, previousStatus: previous, status: status]
         if (after?.activeAlert) result.activeAlert = after.activeAlert
         def notes = []
@@ -10473,15 +10479,18 @@ def toolSetHsm(args) {
             notes << "${cmd} was sent and HSM reports '${status}', but HSM's own state could not be read (${unread}), so its alerts and rules are not confirmed; check hub_get_hsm_status."
         } else {
             if (status.toString().startsWith("arming")) notes << exitDelay
-            if (noRules) {
+            if (cmd == "armAll" && noRules) {
                 notes << "HSM has no rules, so armAll had none to arm."
             } else if (!armsIntrusion && cmd.startsWith("arm") && before?.rulesArmed != false) {
                 result.outcomeUnknown = true
                 notes << "${cmd} was sent. HSM shows only that at least one rule is armed, ${before ? "which was so before" : "and what it was before could not be read (${unchecked})"}, so it is not confirmed for every rule; check the HSM app in the hub UI."
             }
         }
-        if (cmd == "disarm" && ok != false && before?.rulesArmed != true) {
-            notes << "${before ? "No HSM rule was armed, so" : "Whether an HSM rule was armed before could not be read (${unchecked}). If none was,"} disarm also arms the HSM rules, if there are any. Send disarmRules to disarm them again."
+        if (rulesUnseen) {
+            result.outcomeUnknown = true
+            notes << "HSM is disarmed with no active alert. HSM also arms its rules on disarm when none is armed, but its state does not show them armed yet; check rulesArmed in hub_get_hsm_status."
+        } else if (cmd == "disarm" && ok != false && before?.rulesArmed != true && !noRules) {
+            notes << "${before ? "No HSM rule was armed, so disarm also armed the HSM rules." : "Whether an HSM rule was armed before could not be read (${unchecked}). If none was, disarm also arms the HSM rules."} Send disarmRules to disarm them again."
         }
         if (cmd == "armAll" && ok != false && status == "allDisarmed" && before?.raw?.hasSmokeWater != false) {
             result.partial = true
@@ -10755,7 +10764,7 @@ Arming or disarming Hubitat Safety Monitor runs the hub's security automations (
 
 - A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
 - When HSM is not set up, or `armAway`, `armHome` or `armNight` names a mode with no sensors chosen in the HSM app, the call returns `success: false` and sends nothing. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
-- After sending, the tool reads the HSM status and HSM's own state for a few seconds and returns `previousStatus` and `status`. When they do not show the command's effect the call returns `success: false` and `outcomeUnknown: true` with what was seen; check `hub_get_hsm_status` and the HSM app before retrying.
+- After sending, the tool reads the HSM status and HSM's own state for a few seconds and returns `previousStatus` and `status`. When they do not show the command's effect the call returns `success: false` and `outcomeUnknown: true` with what was seen. When the status is right but HSM's own state could not be read, or does not show the HSM rules armed after `disarm`, it returns `success: true` with `outcomeUnknown: true`. So go by `outcomeUnknown`, not `success`, and check `hub_get_hsm_status` and the HSM app before retrying.
 - When HSM refuses to arm because a sensor is open and its Arming Alerts are set up, `error` names the sensor and `activeAlert` holds the alert, which `cancelAlerts` ends. Without Arming Alerts, HSM arms with the sensor open.
 - An `arming...` status is an exit delay: HSM is not armed yet.
 - `armRules` and `armAll` are confirmed only when no HSM rule was armed before, because HSM shows only whether at least one is. Otherwise the result has `outcomeUnknown: true` with `success: true`. `armAll` from `allDisarmed` returns `partial: true`, because smoke and water stay off.
@@ -31462,7 +31471,7 @@ private Map _writeOutcome(result) {
             return r.requestId != null ? [outcome: "accepted"]
                 : [outcome: "partial", error: "paused with remaining work in the result"]
         }
-        if (r.partial == true) return [outcome: "partial", error: _writeOutcomeCode(r, "some items did not apply")]
+        if (r.partial == true) return [outcome: "partial", error: _writeOutcomeCode(r, r.outcomeUnknown == true ? "some items applied and the hub did not confirm the rest" : "some items did not apply")]
         if (r.outcomeUnknown == true || r.outcome == "unknown") return [outcome: "unknown", error: "the hub did not confirm the write"]
         if (_isFailureResult(r)) {
             boolean appliedSome = r.applied instanceof List && !r.applied.isEmpty()
@@ -32694,7 +32703,7 @@ def _mrtrRecentOperations(int limit = 10) {
         if (callerClient == null && rec.clientLabel) row.client = rec.clientLabel
         if (status == "terminal" && rec.terminalResult instanceof Map) {
             Map result = rec.terminalResult as Map
-            ["success", "outcomeUnknown", "appId", "ruleId", "newAppId", "deviceId", "driverId", "error"].each {
+            ["success", "partial", "outcomeUnknown", "appId", "ruleId", "newAppId", "deviceId", "driverId", "error"].each {
                 if (result.containsKey(it)) row.put(it, result.get(it))
             }
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
