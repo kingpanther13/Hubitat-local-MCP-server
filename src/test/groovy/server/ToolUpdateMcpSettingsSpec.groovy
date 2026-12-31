@@ -470,6 +470,22 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         result.message.contains('reconnect')
     }
 
+    def "the audit lines name each changed setting and its value at the default ERROR log level"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+        settingsMap.mcpLogLevel = 'error'
+        seedDebugLogHistory([entries: [], config: [logLevel: 'error', maxEntries: 100]])
+
+        when:
+        script.toolUpdateMcpSettings([settings: [debugLogging: true, maxConcurrentWrites: 3], confirm: true])
+
+        then:
+        def lines = script.getDebugLogEntries().findAll { it.component == 'developer-mode' }
+        lines*.level.unique() == ['warn']
+        lines*.message == ['hub_update_mcp_settings settings attempted: [debugLogging:true, maxConcurrentWrites:3]',
+                           'hub_update_mcp_settings settings applied: [debugLogging:true, maxConcurrentWrites:3]']
+    }
+
     def "writes multiple settings in one call"() {
         given:
         enableDeveloperModeAndAdminWrite()

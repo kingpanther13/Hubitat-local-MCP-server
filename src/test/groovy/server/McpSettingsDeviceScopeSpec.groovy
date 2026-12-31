@@ -269,8 +269,8 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['80', '81']]
     }
 
-    def "the deleted devices the hub keeps in the setting are listed in removedMissing"() {
-        given: 'the app page lists two missing selections on this input and one on another'
+    def "the deleted devices the hub keeps in the setting are listed in removedMissing with the hub's names"() {
+        given: 'the app page lists two missing selections on this input and one on another (live row shape)'
         enableDevModeAndWrite()
         settingsMap.selectedDevices = [dev(80)]
         registerHubDevices([80, 81])
@@ -284,12 +284,34 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         when:
         def result = setScopeStructured([mode: 'add', ids: ['81']])
 
-        then:
+        then: 'the name is kept: once the write lands the hub no longer lists it'
         result.success == true
-        result.selectedDevices.removedMissing == ['354', '355']
+        result.selectedDevices.removedMissing == [[id: '354', name: 'Gone A'], [id: '355', name: 'Gone B']]
         result.selectedDevices.removed == []
         !result.selectedDevices.containsKey('warning')
         result.message.contains('2 deleted devices cleared from the setting')
+    }
+
+    def "a scope-only write leaves audit lines with the scope change at the default ERROR log level"() {
+        given:
+        enableDevModeAndWrite()
+        settingsMap.mcpLogLevel = 'error'
+        seedDebugLogHistory([entries: [], config: [logLevel: 'error', maxEntries: 100]])
+        settingsMap.selectedDevices = [dev(80), dev(82)]
+        registerHubDevices([80, 81, 82])
+        hubGet.register('/installedapp/configure/json/1') {
+            JsonOutput.toJson([missingDeviceSelections: [[deviceId: '7', inputName: 'selectedDevices', displayName: 'ZZ685 Prefs']]])
+        }
+
+        when:
+        setScopeStructured([mode: 'replace', ids: ['80', '81']])
+
+        then: 'no empty settings line, and the scope lines say what changed, deleted devices included'
+        def lines = script.getDebugLogEntries().findAll { it.component == 'developer-mode' }
+        lines*.level.unique() == ['warn']
+        lines*.message == [
+            'hub_update_mcp_settings selectedDevices attempted: mode=replace resulting=[80, 81] added=[81] removed=[82] removedMissing=[7]',
+            'hub_update_mcp_settings selectedDevices applied: mode=replace resulting=[80, 81] added=[81] removed=[82] removedMissing=[7]']
     }
 
     def "an unreadable app page (#why) still writes the scope and says the deleted devices were not listed"() {

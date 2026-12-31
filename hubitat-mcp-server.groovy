@@ -341,7 +341,7 @@ def mainPage() {
                   description: "Exposes self-administration tools for MCP-managed configuration and lifecycle changes.",
                   defaultValue: false, submitOnChange: true
             if (settings.enableDeveloperMode) {
-                paragraph "<b style='color: red;'>⚠ WARNING: Developer Mode allows the AI assistant to modify which tools it can access (via toggle changes), what device scope it has, how verbose its logging is, and other operational settings. Only enable if you understand and trust the agent's authorization model. Every write is logged at WARN level for audit.</b>"
+                paragraph "<b style='color: red;'>⚠ WARNING: Developer Mode allows the AI assistant to modify which tools it can access (via toggle changes), what device scope it has, how verbose its logging is, and other operational settings. Only enable if you understand and trust the agent's authorization model. Every change it makes is logged at WARN for audit, whatever the MCP log level.</b>"
             }
         }
 
@@ -693,7 +693,8 @@ private boolean _targetsThisApp(Map args) {
 }
 
 // Client-token lifecycle shared by the token page buttons and hub_update_mcp_settings(clientToken).
-// Each returns [success: true, ...] or [success: false, error: <text for the page or the caller>].
+// Each returns [success: true, ...] or [success: false, error: <text for the page or the caller>],
+// the error ending with what the hub said when its call threw.
 Map _createClientToken(String rawLabel) {
     String label = rawLabel?.trim()
     if (!label || label.length() > 40 || label.contains(",") || _clientTokens().values().any { it?.label == label }) {
@@ -701,13 +702,15 @@ Map _createClientToken(String rawLabel) {
         return [success: false, error: "No token created: the client name must be 1-40 characters, contain no comma, and not already be used${named}."]
     }
     String token = null
+    String hubSaid = ""
     try {
         token = createAnotherAccessToken()?.toString()
     } catch (Exception e) {
+        hubSaid = _hubSaid(e)
         mcpLogError("server", "createAnotherAccessToken failed for client '${label}'", e)
     }
     if (!token || !_liveAccessTokens().contains(token)) {
-        return [success: false, error: "No token created for '${label}': the hub did not issue one. Nothing changed; check the hub logs for this app, then try again."]
+        return [success: false, error: "No token created for '${label}': the hub did not issue one. Nothing changed; try again.${hubSaid}".toString()]
     }
     int next = (state.nextClientTokenId instanceof Number) ? (state.nextClientTokenId as int) : 1
     String id = next.toString()
@@ -726,14 +729,16 @@ Map _revokeClientToken(String id) {
     // Fail closed: the client stays listed (and revocable) unless the token is gone from the hub's
     // token list, so a failed revoke never hides a token that still works.
     boolean revoked = false
+    String hubSaid = ""
     try {
         revokeSpecificAccessToken(client.token)
         _compactAccessTokenList()
         revoked = !_liveAccessTokens().contains(client.token)
     } catch (Exception e) {
+        hubSaid = _hubSaid(e)
         mcpLogError("server", "revokeSpecificAccessToken failed for client '${client.label}'", e)
     }
-    if (!revoked) return [success: false, error: "'${client.label}' was not revoked: its token is still in the hub's token list. Try Revoke again."]
+    if (!revoked) return [success: false, error: "'${client.label}' was not revoked: its token is still in the hub's token list. Try Revoke again.${hubSaid}".toString()]
     _retireAccessToken(client.token)
     _saveClientToken(id, null)
     _nfForgetCaller(id)
@@ -750,13 +755,15 @@ Map _rotateClientToken(String id) {
     // resetSpecificAccessToken returns nothing; the new token is the one the list gained.
     def before = _liveAccessTokens() as Set
     String fresh = null
+    String hubSaid = ""
     try {
         resetSpecificAccessToken(client.token)
         fresh = _liveAccessTokens().find { !before.contains(it) }
     } catch (Exception e) {
+        hubSaid = _hubSaid(e)
         mcpLogError("server", "resetSpecificAccessToken failed for client '${client.label}'", e)
     }
-    if (!fresh) return [success: false, error: "'${client.label}' was not rotated: the hub did not issue a new token. Its current URL still works."]
+    if (!fresh) return [success: false, error: "'${client.label}' was not rotated: the hub did not issue a new token. Its current URL still works.${hubSaid}".toString()]
     _retireAccessToken(client.token)
     _saveClientToken(id, [label: client.label, token: fresh])
     mcpLog("warn", "server", "MCP client token rotated for '${client.label}'; that client must re-copy its URL")
@@ -771,19 +778,23 @@ List<String> _untrackedAccessTokens() {
 
 Map _revokeUntrackedAccessTokens() {
     def untracked = _untrackedAccessTokens()
+    String hubSaid = ""
     untracked.each { token ->
         try {
             revokeSpecificAccessToken(token)
             _compactAccessTokenList()
             _retireAccessToken(token)
         } catch (Exception e) {
+            hubSaid = _hubSaid(e)
             mcpLogError("server", "revokeSpecificAccessToken failed for an untracked token", e)
         }
     }
     def left = _untrackedAccessTokens()
     if (untracked) mcpLog("warn", "server", "Revoked ${untracked.size() - left.size()} untracked access token(s)")
-    return left ? [success: false, error: "${left.size()} untracked token(s) are still in the hub's token list. Try again."] : [success: true, revoked: untracked.size()]
+    return left ? [success: false, error: "${left.size()} untracked token(s) are still in the hub's token list. Try again.${hubSaid}".toString()] : [success: true, revoked: untracked.size()]
 }
+
+private String _hubSaid(Exception e) { " The hub said: ${e.message ?: e.toString()}".toString() }
 
 // One client's access as stored, for hub_update_mcp_settings(clientToken).
 Map _clientAccessView(String id) {
@@ -6209,7 +6220,7 @@ def getGatewayConfig() {
                 ]
             ],
             hub_manage_mcp: [
-                description: "Developer Mode self-administration: change the MCP rule app's own settings, its device-access scope and its per-client tokens without the hub UI. Requires the `enableDeveloperMode` toggle (default OFF). Each write is logged at WARN for audit.",
+                description: "Developer Mode self-administration: change the MCP rule app's own settings, its device-access scope and its per-client tokens without the hub UI. Requires the `enableDeveloperMode` toggle (default OFF). Each change is logged at WARN for audit, whatever the MCP log level.",
                 tools: ["hub_update_mcp_settings"],
                 summaries: [
                     hub_update_mcp_settings: "Update one or more of the MCP rule app's own settings (toggles, log level, tuning params, and the device-access scope selectedDevices), or manage per-client access tokens. Args: settings (map of key→value) | clientToken {action, clientId?, label?, access?}, confirm=true. Every page setting except a few UI-only ones; selectedDevices ids validated atomically."
@@ -12277,7 +12288,7 @@ A success returns `version`, plus `releaseNotesUrl` and `beta` when the update c
 - `add` unions `ids` with the current set (safest for "grant one device" -- no need to re-enumerate the whole list).
 - `remove` subtracts `ids`.
 
-For replace/add every id is validated against the full hub device list (discover ids via `hub_list_devices(scope='all')`, each carries an `mcpAuthorized` flag) -- one unknown id rejects the whole batch and nothing is written; `remove` does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty a scope that has devices unless `allowEmpty:true`. A deleted device is not in the scope the tool reads, or in `removed`. Every scope write also clears the deleted devices the hub still keeps in the setting and lists them in `removedMissing`; when the app page cannot be read, they are still cleared, `removedMissing` is empty and `selectedDevices.warning` says why.
+For replace/add every id is validated against the full hub device list (discover ids via `hub_list_devices(scope='all')`, each carries an `mcpAuthorized` flag) -- one unknown id rejects the whole batch and nothing is written; `remove` does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty a scope that has devices unless `allowEmpty:true`. A deleted device is not in the scope the tool reads, or in `removed`. Every scope write also clears the deleted devices the hub still keeps in the setting and lists them in `removedMissing`, each as `{id, name}` with the name the hub gave it (once cleared, the hub no longer has it); when the app page cannot be read, they are still cleared, `removedMissing` is empty and `selectedDevices.warning` says why.
 
 If the hub's Devices page cannot be read while validating a `replace` or `add`, the call returns an error and nothing is written; retry later. An empty scope still leaves MCP-managed virtual devices reachable. On success the response carries `selectedDevices: {mode, authorizedDeviceIds, authorizedCount, added, removed, removedMissing}`.
 
@@ -12285,7 +12296,7 @@ If the hub's Devices page cannot be read while validating a `replace` or `add`, 
 
 **`backupBeforeRuleEdits` / `backupEveryRuleWrite`** -- when an edit to a native rule or other classic app takes a snapshot first. `backupBeforeRuleEdits` (default ON) takes one fresh snapshot per edit batch or form workflow of a Rule Machine rule or Button Rule; any other classic app reuses its snapshot from the last hour, and restoring that one also undoes the edits made since. `backupEveryRuleWrite` (default OFF) gives those apps a fresh snapshot for every update or form workflow too; the steps within one still share its first snapshot.
 
-**`clientToken`** (instead of `settings`) -- manage per-client access tokens, the same operations as Advanced > Per-client access tokens on the app page. `{action: "list"}` returns every client with its `clientId`, `label`, `token` and `access`. `{action: "create", label, access?}` issues a token (the label is 1-40 characters, no comma, unused) that starts with every grantable tool on, applies `access` if given, and returns the token plus its `localUrl` / `cloudUrl` (those carry the token in the query string, which proxies and client logs can record; where the client supports it, send the token as an `Authorization: Bearer` header instead, which both endpoints accept). `{action: "update", clientId, access}` changes a client's access, `{action: "rotate", clientId}` issues it a new token (the old one is refused at once) and `{action: "revoke", clientId}` removes it. `list` also reports `untrackedTokens`, tokens the hub accepts that belong to no client (left by two token changes racing); they are refused, and `{action: "revokeUntracked"}` revokes them. With `redactAccessTokens` on, every token this returns is masked. `access` takes any of `tools` (a list of tool names, or `"all"`; the main-token-only tools cannot be granted, and `hub_get_tool_guide` / `hub_search_tools` are always included), `read`, `write`, `local`, `cloud` (booleans; they can only narrow the main-page settings) and `toolNumber` (`main`, `none` or a digit). A key other than `action`, `clientId`, `label` and `access`, or a bad `access` map, is refused by name before anything changes. So is a key the action does not take, such as `label` on `update`. Only the main token reaches this tool, so the tokens it returns give nothing the caller lacks; treat them as secrets all the same.
+**`clientToken`** (instead of `settings`) -- manage per-client access tokens, the same operations as Advanced > Per-client access tokens on the app page. `{action: "list"}` returns every client with its `clientId`, `label`, `token` and `access`. `{action: "create", label, access?}` issues a token (the label is 1-40 characters, no comma, unused) that starts with every grantable tool on, applies `access` if given, and returns the token plus its `localUrl` / `cloudUrl` (those carry the token in the query string, which proxies and client logs can record; where the client supports it, send the token as an `Authorization: Bearer` header instead, which both endpoints accept). `{action: "update", clientId, access}` changes a client's access, `{action: "rotate", clientId}` issues it a new token (the old one is refused at once) and `{action: "revoke", clientId}` removes it. `list` also reports `untrackedTokens`, tokens the hub accepts that belong to no client (left by two token changes racing); they are refused, and `{action: "revokeUntracked"}` revokes them. With `redactAccessTokens` on, every token this returns is masked. `access` takes any of `tools` (a list of tool names, or `"all"`; the main-token-only tools cannot be granted, and `hub_get_tool_guide` / `hub_search_tools` are always included), `read`, `write`, `local`, `cloud` (booleans; they can only narrow the main-page settings) and `toolNumber` (`main`, `none` or a digit). A key other than `action`, `clientId`, `label` and `access`, or a bad `access` map, is refused by name before anything changes. So is a key the action does not take, such as `label` on `update`. When the hub refuses a `create`, `rotate`, `revoke` or `revokeUntracked`, the result is `success: false` and `error` ends with what the hub said ("OAuth is not enabled for this App" means OAuth must be turned on for this app in Apps Code). Only the main token reaches this tool, so the tokens it returns give nothing the caller lacks; treat them as secrets all the same.
 
 **Which settings.** Every setting on the app's main and Advanced pages can be written, with the type, range and options the page gives it, except these, which stay UI-only:
 - `enableWrite` -- would disable this tool's own write path mid-session.
@@ -12297,7 +12308,7 @@ A key that is not a setting on those pages is refused with the list of settings,
 
 **Schema refresh / reconnect.** Changing `enableRead`, [[LEGACY]]`enableCustomRuleEngine`, `enableCustomRuleReadOnly`, [[/LEGACY]]`useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
 
-**Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful write is logged at WARN for audit. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings.
+**Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful change is logged at WARN in the MCP log (component `developer-mode`), whatever the MCP log level: the settings and values written, the scope's mode, resulting set, `added`, `removed` and `removedMissing`, and each client-token action with its `clientId`, never a token. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings.
 
 ### hub_get_hub_mesh
 

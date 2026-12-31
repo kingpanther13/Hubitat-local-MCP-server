@@ -18,12 +18,14 @@ class ClientTokensSpec extends ToolSpecBase {
     @Shared int nextToken = 0
     @Shared boolean revokeSticks = true
     @Shared boolean createThrows = false
+    @Shared String hubSays = null
 
     def setupSpec() {
         appExecutor.getApp() >> sharedAppStub
         appExecutor.createAccessToken() >> { calls << 'create'; stateMap.accessToken = 'main-new'; 'main-new' }
         appExecutor.createAnotherAccessToken() >> {
             if (createThrows) throw new MissingMethodException('createAnotherAccessToken', Object, [] as Object[])
+            if (hubSays) throw new IllegalStateException("${hubSays} (create)".toString())
             def t = "client-${++nextToken}".toString()
             calls << "another:${t}"
             stateMap.accessToken = "${stateMap.accessToken},${t}".toString()
@@ -31,10 +33,12 @@ class ClientTokensSpec extends ToolSpecBase {
         }
         appExecutor.resetSpecificAccessToken(_) >> { args ->
             calls << "reset:${args[0]}"
+            if (hubSays) throw new IllegalStateException("${hubSays} (rotate)".toString())
             stateMap.accessToken = stateMap.accessToken.toString().replace(args[0].toString(), "${args[0]}-rotated")
         }
         appExecutor.revokeSpecificAccessToken(_) >> { args ->
             calls << "revoke:${args[0]}"
+            if (hubSays) throw new IllegalStateException("${hubSays} (revoke)".toString())
             if (revokeSticks) {
                 // The firmware's own edit: cut the token out of the string, collapse ",,".
                 stateMap.accessToken = stateMap.accessToken.toString().replace(args[0].toString(), '').replace(',,', ',')
@@ -50,6 +54,7 @@ class ClientTokensSpec extends ToolSpecBase {
         nextToken = 0
         revokeSticks = true
         createThrows = false
+        hubSays = null
         stateMap.accessToken = 'main'
         ['clientTokens', 'nextClientTokenId', 'retiredTokenHashes'].each { stateMap.remove(it) }
         script.metaClass.mcpLog = { String level, String component, String msg -> }
@@ -458,6 +463,55 @@ class ClientTokensSpec extends ToolSpecBase {
         'an unknown clientId'    | [action: 'rotate', clientId: '9']                                     | 'No client token with clientId 9'
         'an unknown action'      | [action: 'delete', clientId: '1']                                     | 'clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: delete).'
         'a missing action'       | [clientId: '1']                                                       | 'clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: null).'
+    }
+
+    def "a clientToken #action the hub refuses returns the hub's own words"() {
+        given:
+        stateMap.accessToken = 'main,client-a,orphan-1'
+        stateMap.clientTokens = ['1': [label: 'Alpha', token: 'client-a']]
+        hubSays = 'OAuth is not enabled for this App'
+        script.metaClass.mcpLogError = { String component, String msg, Exception e = null, String ruleId = null -> }
+
+        when:
+        def result = manage(op)
+
+        then:
+        result.success == false
+        result.error.contains("The hub said: OAuth is not enabled for this App (${hubCall})")
+        !result.error.contains('check the hub logs')
+        stateMap.clientTokens.keySet() == ['1'] as Set
+
+        where:
+        action            | op                                     | hubCall
+        'create'          | [action: 'create', label: 'New']       | 'create'
+        'rotate'          | [action: 'rotate', clientId: '1']      | 'rotate'
+        'revoke'          | [action: 'revoke', clientId: '1']      | 'revoke'
+        'revokeUntracked' | [action: 'revokeUntracked']            | 'revoke'
+    }
+
+    def "clientToken changes leave audit lines at the default ERROR log level, and never the token"() {
+        given:
+        settingsMap.mcpLogLevel = 'error'
+        seedDebugLogHistory([entries: [], config: [logLevel: 'error', maxEntries: 100]])
+        stateMap.accessToken = 'main,orphan-1'
+
+        when:
+        def created = manage([action: 'create', label: 'Agent'])
+        manage([action: 'update', clientId: '1', access: [cloud: false]])
+        manage([action: 'rotate', clientId: '1'])
+        manage([action: 'revoke', clientId: '1'])
+        manage([action: 'revokeUntracked'])
+
+        then:
+        def lines = script.getDebugLogEntries().findAll { it.component == 'developer-mode' }
+        lines*.level.unique() == ['warn']
+        lines*.message == [
+            "hub_update_mcp_settings clientToken: created client 'Agent' (id 1)",
+            'hub_update_mcp_settings clientToken: updated access of client id 1: [clientCloud_1]',
+            'hub_update_mcp_settings clientToken: rotated client id 1',
+            'hub_update_mcp_settings clientToken: revoked client id 1',
+            'hub_update_mcp_settings clientToken: revoked 1 untracked token(s)']
+        !lines.any { it.message.contains(created.token as String) }
     }
 
     def "clientToken revokeUntracked revokes only the tokens that belong to no client, and redaction masks returned tokens"() {

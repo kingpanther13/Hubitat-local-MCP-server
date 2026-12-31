@@ -275,6 +275,7 @@ abstract class HarnessSpec extends Specification {
         mock.dynamicPage(_, _) >> { args -> pages.dynamicPage(args[0] as Map, args[1] as Closure) }
         mock.section(*_) >> { args -> pages.section(args as List) }
         mock.input(*_) >> { args -> pages.input(args as List) }
+        mock.paragraph(*_) >> { args -> pages.paragraph(args as List) }
         // Attached HERE with the other permanent stubs: one added from a later setupSpec does
         // not reliably take, and runIn is an AppExecutor method, so a script.metaClass override
         // never intercepts it.

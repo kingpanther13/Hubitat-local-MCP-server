@@ -49,6 +49,28 @@ class AdvancedOverridesPageSpec extends ToolSpecBase {
         settingsMap.remove('disabled_gateways')
     }
 
+    def "the Advanced page names a saved denial that no longer matches a tool or gateway"() {
+        given:
+        settingsMap.disabled_tools = ['hub_manage_mode', 'hub_call_destructive_radio']
+        hubGet.register('/hub2/appsList') { '{"apps":[]}' }
+
+        when:
+        def paragraphs = script.advancedOverridesPage().sections*.paragraphs.flatten()
+
+        then:
+        paragraphs.any { it.startsWith('<b>No longer a tool or gateway, so nothing is turned off by:</b> hub_call_destructive_radio.') }
+
+        when: 'every saved denial is a live name'
+        settingsMap.disabled_tools = ['hub_manage_mode']
+        paragraphs = script.advancedOverridesPage().sections*.paragraphs.flatten()
+
+        then:
+        !paragraphs.any { it?.contains('No longer a tool or gateway') }
+
+        cleanup:
+        settingsMap.remove('disabled_tools')
+    }
+
     def "resetOverridesBtn removes both override settings and logs an audit line"() {
         given: "the app stub carries the two override settings, and a captured mcpLog"
         sharedAppStub.settingsStore['disabled_tools'] = ['hub_manage_mode']

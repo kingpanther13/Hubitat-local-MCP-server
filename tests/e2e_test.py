@@ -2855,6 +2855,15 @@ class TestRunner:
             assert (e.rpc_error or {}).get("code") == -32602, f"args=[1] should be a -32602 refusal: {e}"
             assert "Gateway arg 'args' must be a JSON object of the tool's arguments; got an array." in str(e), \
                 f"wrong refusal for args=[1]: {e}"
+        # A catalog call (no tool) ignores args, but a String args that is not a JSON object is still refused.
+        try:
+            self.client.call_tool("hub_read_rooms", {"args": "[1]"})
+            raise AssertionError("hub_read_rooms(args='[1]') catalog call should be refused (-32602)")
+        except McpError as e:
+            assert (e.rpc_error or {}).get("code") == -32602, f"args='[1]' should be a -32602 refusal: {e}"
+            assert "Gateway arg 'args' was a String that parsed to a JSON Array, not a JSON object." in str(e), \
+                f"wrong refusal for a catalog call with args='[1]': {e}"
+        assert self.client.call_tool("hub_read_rooms", {}) == catalog, "the catalog changed after the refused call"
 
     @test("infrastructure")
     def test_gateway_route_map_covers_every_gateway_sub_tool(self) -> None:
@@ -17673,7 +17682,17 @@ def updated() {}
             return probe.raw_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).status_code
 
         label = f"{PREFIX}Client"
-        stale = [c["clientId"] for c in manage({"action": "list"}).get("clients", []) if c.get("label") == label]
+        listed_before = manage({"action": "list"}).get("clients", [])
+        # A key clientToken does not take is refused by name, and nothing changes.
+        try:
+            refused = manage({"action": "list", "clientID": "1"})
+        except McpError as exc:
+            assert "Unknown clientToken keys: [clientID]. Allowed: action, clientId, label, access. Nothing was changed." in str(exc), \
+                f"wrong refusal for an unknown clientToken key: {exc}"
+        else:
+            raise AssertionError(f"an unknown clientToken key was accepted: {refused}")
+        assert manage({"action": "list"}).get("clients", []) == listed_before, "a refused clientToken call changed the clients"
+        stale = [c["clientId"] for c in listed_before if c.get("label") == label]
         for client_id in stale:
             manage({"action": "revoke", "clientId": client_id})
         created = manage({"action": "create", "label": label, "access": {"tools": ["hub_list_modes"]}})
@@ -18407,6 +18426,16 @@ def updated() {}
 
         all_devices = _all_devices()
         original = _authorized_ids(all_devices)
+        # A key the scope object does not take is refused by name, and nothing changes.
+        try:
+            refused = self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings", "args": {
+                "settings": {"selectedDevices": {"action": "add", "ids": [str(all_devices[0]["id"])]}}, "confirm": True}})
+        except McpError as exc:
+            assert "Unknown selectedDevices keys: [action]. Allowed: mode, ids, allowEmpty. Nothing was changed." in str(exc), \
+                f"wrong refusal for an unknown selectedDevices key: {exc}"
+        else:
+            raise AssertionError(f"an unknown selectedDevices key was accepted: {refused}")
+        assert _authorized_ids() == original, "a refused selectedDevices write changed the scope"
         # Pick a device that is NOT currently authorized so add+remove nets to no change. Permanent
         # fixtures are unauthorized by construction -- exclude them so this never mutates one.
         _perm_labels = {lbl for lbl, _ in self.PERM_FIXTURES.values()}
@@ -18486,8 +18515,9 @@ def updated() {}
             rewrite = _scope("replace", selected, allow_empty=not selected)
             rewritten = rewrite.get("success") is True
             assert rewrite.get("success") is True, f"rewriting the scope did not succeed: {rewrite}"
-            assert doomed in ((rewrite.get("selectedDevices") or {}).get("removedMissing") or []), \
-                f"the rewrite did not list deleted device {doomed} in removedMissing: {rewrite}"
+            missing_rows = (rewrite.get("selectedDevices") or {}).get("removedMissing") or []
+            assert {"id": doomed, "name": f"{PREFIX}ScopeMissing"} in missing_rows, \
+                f"the rewrite did not list deleted device {doomed} by id and name in removedMissing: {rewrite}"
         finally:
             # The created device joins the selection, so a failed check above must not leave it there.
             if not rewritten:

@@ -7,8 +7,8 @@ package support
  * {"description":"Click to set","multiple":false,"title":"Num A","required":false,"name":"numA",
  * "type":"number","ttsFriendly":"false","range":"1..50","defaultValue":5,"element":"input"}.
  * Options stay as declared. An input declared without a title came back titled "Which?" (bool, enum),
- * "Text" (text) or "Number" (decimal). A section's body, its hideable and hidden flags, paragraphs,
- * links and child-app rows are not recorded.
+ * "Text" (text) or "Number" (decimal). A section's paragraphs are kept as their text under paragraphs.
+ * Its body, hideable and hidden flags, links and child-app rows are not recorded.
  */
 class PageDsl {
     private static final Map UNTITLED = [text: 'Text', decimal: 'Number']
@@ -26,9 +26,14 @@ class PageDsl {
     void section(List args) {
         Map options = (args.find { it instanceof Map } ?: [:]) as Map
         def title = args.find { it instanceof CharSequence } ?: options.title
-        section = [input: [], title: title?.toString() ?: '']
+        section = [input: [], paragraphs: [], title: title?.toString() ?: '']
         page.sections << section
         (args[-1] as Closure).call()
+    }
+
+    /** paragraph(text) and paragraph(options, text). */
+    void paragraph(List args) {
+        section?.paragraphs?.add(args.find { it instanceof CharSequence }?.toString())
     }
 
     /** input(options), input(name, type) and input(options, name, type). */
