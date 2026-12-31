@@ -18741,6 +18741,15 @@ def updated() {}
         evs = self.client.call_tool("hub_list_device_events", {"deviceId": unauth, "limit": 5})
         assert isinstance(evs, dict) and isinstance(evs.get("events"), list) and "count" in evs, \
             f"bypass events did not return the expected shape: {evs}"
+        # The causes come from the hub's activity feed, which must be readable.
+        assert "provenanceError" not in evs, f"the activity feed could not be read: {evs.get('provenanceError')}"
+        # A device the hub does not have: each read passes the hub's own reason through.
+        for tool, args in (("hub_get_device", {}), ("hub_list_device_events", {"cursor": ""}), ("hub_list_device_events", {"hoursBack": 1})):
+            try:
+                gone = str(self.client.call_tool(tool, {"deviceId": "99999999", **args}))
+            except McpToolError as exc:
+                gone = str(exc)
+            assert "Device 99999999: This device could not be found" in gone, f"{tool}{args} hid the hub's answer: {gone[:400]}"
         details = self.client.call_tool("hub_get_device", {
             "deviceId": unauth, "mode": "details", "sections": ["relationships"],
         })

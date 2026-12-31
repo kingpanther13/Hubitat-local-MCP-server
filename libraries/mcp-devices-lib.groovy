@@ -725,8 +725,8 @@ private void _validateNativeDeviceId(deviceId) {
 // Fetch + parse /device/fullJson/<id>. Returns the parsed Map ({device, commands, ...}) or null
 // on a fetch/parse failure or a non-object body. The bypass fallbacks read device state, the
 // attribute list, and the command set from this -- the Groovy device object is unavailable for
-// an unlisted device (the device model is authorization-scoped).
-private Map _fetchDeviceFullJson(deviceId) {
+// an unlisted device (the device model is authorization-scoped). why receives the hub's reason when it refused the read.
+private Map _fetchDeviceFullJson(deviceId, List why = null) {
     _validateNativeDeviceId(deviceId)
     String stage = 'fetch'
     try {
@@ -749,6 +749,7 @@ private Map _fetchDeviceFullJson(deviceId) {
     } catch (Exception e) {
         // Parser and transport messages can contain native settings or response bodies.
         mcpLog("error", "device", "bypass: /device/fullJson/${deviceId} ${stage} failed (${e.class.simpleName})")
+        if (_hubRefused(e)) why?.add(_hubErrorMessage(e))
         return null
     }
 }
@@ -772,6 +773,14 @@ private List _fetchBypassDeviceEvents(deviceId) {
     }
 }
 
+// The result for a device whose /device/fullJson read failed: the hub's reason when it refused the read.
+private Map _deviceReadFailure(deviceId, List why, String note) {
+    return { wrapped ->
+        return why ? [success: false, error: "Device ${deviceId}: ${why[0]}".toString(), note: 'Find device ids with hub_list_devices.'] :
+            [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})".toString(), note: note]
+    }.call(null)
+}
+
 // The display label for a fullJson device (label, else name, else "Device <id>"). Single source
 // for the bypass paths so the fallback label is consistent everywhere.
 private String _bypassDeviceLabel(Map fj, deviceId) {
@@ -783,65 +792,81 @@ private String _bypassDeviceLabel(Map fj, deviceId) {
 // (_deviceHistoryBypass) branches. type/producedBy/triggered are added only when the hub supplies them.
 // While credentials are hidden, a credential-named event's value and description read the marker (the
 // description repeats the value), and any other event's have their URL secrets masked.
-private Map _mapBypassEventRow(evt) {
-    def row = [
-        name: evt.name,
-        value: _devicePublicAttributeValue(evt.name, evt.value),
-        unit: evt.unit,
-        description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
-        date: evt.date,
-        isStateChange: evt.isStateChange
-    ]
-    if (evt.type != null) row.type = evt.type
-    def producedBy = _parseEventProducer(evt.producedBy)
-    if (producedBy) row.producedBy = producedBy
-    def triggered = _parseEventTriggered(evt.triggered)
-    if (triggered) row.triggered = triggered
-    return row
-}
-
-// producedBy arrives as hub-rendered HTML: one <a> to /installedapp/configure/<id> or
-// /device/edit/<id>, or bare text such as "Unknown app". The ids are typed to match what
-// hub_list_device_events / hub_get_app_config accept (appId integer, deviceId string).
-private Map _parseEventProducer(html) {
-    def s = html?.toString()?.trim()
-    if (!s) return null
-    def m = s =~ /href=['"]\/(installedapp\/configure|device\/edit)\/(\d+)['"][^>]*>(.*?)<\/a>/
-    if (m.find()) {
-        def entry = [name: m.group(3).trim()]
-        if (m.group(1) == 'device/edit') entry.deviceId = m.group(2)
-        else entry.appId = m.group(2) as Integer
-        return entry
-    }
-    def text = s.replaceAll(/<[^>]+>/, '').trim()
-    return text ? [name: text] : null
-}
-
-// triggered is a hub-rendered <ul> with one <li> per app subscription the event fired:
-// "<a href='/installedapp/configure/<id>'>Name</a> (handlerMethod)", or bare text ("Unknown app").
-private List _parseEventTriggered(html) {
-    def s = html?.toString()
-    if (!s?.trim()) return null
-    def items = []
-    def li = s =~ /(?s)<li[^>]*>(.*?)<\/li>/
-    while (li.find()) {
-        def item = li.group(1)
-        def a = item =~ /href=['"]\/installedapp\/configure\/(\d+)['"][^>]*>(.*?)<\/a>\s*(?:\((\w+)\))?/
-        if (a.find()) {
-            def entry = [name: a.group(2).trim(), appId: a.group(1) as Integer]
-            if (a.group(3)) entry.handler = a.group(3)
-            items << entry
-        } else {
-            def text = item.replaceAll(/<[^>]+>/, '').trim()
-            if (text) items << [name: text]
+private Map _mapBypassEventRow(evt, Map feed) {
+    return { wrapped ->
+        def row = [
+            name: evt.name,
+            value: _devicePublicAttributeValue(evt.name, evt.value),
+            unit: evt.unit,
+            description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
+            date: evt.date,
+            isStateChange: evt.isStateChange
+        ]
+        if (evt.type != null) row.type = evt.type
+        Map cause = evt.id != null ? _activityFeedEvent(feed, evt.id.toString()) : null
+        if (cause?.producer instanceof Map) row.producedBy = _eventParty(cause.producer)
+        if (cause?.triggered instanceof List && cause.triggered) {
+            // The feed leaves out the handler each app subscribed with; the event page's HTML names it after the app link.
+            Map handlers = [:]
+            def m = (evt.triggered ?: '').toString() =~ /href=['"]\/installedapp\/configure\/(\d+)['"][^>]*>.*?<\/a>\s*\((\w+)\)/
+            while (m.find()) handlers.get(m.group(1) as Integer, []) << m.group(2)
+            row.triggered = cause.triggered.findAll { it instanceof Map }.collect { Map p ->
+                Map entry = _eventParty(p)
+                List h = handlers[entry.appId]
+                if (h) entry.handler = h.remove(0)
+                entry
+            }
         }
-    }
-    // A markup change must not silently drop the provenance: fall back to the stripped text.
-    if (!items) {
-        def text = s.replaceAll(/<[^>]+>/, ' ').replaceAll(/\s+/, ' ').trim()
-        if (text) items << [name: text]
-    }
-    return items ?: null
+        return row
+    }.call(null)
+}
+
+// One /activity/events party {key: APP-<id> or DEV-<id>, label}, typed to match what hub_list_device_events and
+// hub_get_app_config accept (appId integer, deviceId string).
+private Map _eventParty(Map p) {
+    return { wrapped ->
+        def m = (p.key ?: '').toString() =~ /^(APP|DEV)-(\d+)$/
+        Map entry = [name: p.label?.toString()?.replaceAll(/<[^>]+>/, '')?.trim() ?: p.key]
+        if (m.find()) {
+            if (m.group(1) == 'DEV') entry.deviceId = m.group(2)
+            else entry.appId = m.group(2) as Integer
+        }
+        return entry
+    }.call(null)
+}
+
+// The device's /activity/events row for an event id. The feed is newest first and paged by the last row's time and
+// id, so it is read only as far as the events asked for; a failed read is kept in feed.error and ends the reading.
+private Map _activityFeedEvent(Map feed, String id) {
+    return { wrapped ->
+        while (feed.more != false && !feed.byId.containsKey(id)) {
+            boolean parsing = false
+            try {
+                def txt = hubInternalGet('/activity/events', [device: feed.deviceId.toString(), attributes: 'all'] + (feed.next ?: [:]))
+                parsing = true
+                def page = txt ? new groovy.json.JsonSlurper().parseText(txt) : null
+                if (!(page instanceof Map) || !(page.events instanceof List)) throw new IllegalStateException('the answer is not an event list')
+                page.events.each { if (it instanceof Map) feed.byId[it.id?.toString()] = it }
+                def last = page.events ? page.events[-1] : null
+                Map next = last instanceof Map ? [before: last.time, id: last.id] : null
+                feed.more = page.more == true && next != null && next != feed.next
+                feed.next = next
+            } catch (Exception e) {
+                feed.more = false
+                feed.error = e instanceof IllegalStateException ? e.message : parsing ? 'the answer is not valid JSON' : _hubErrorMessage(e)
+                mcpLog("warn", "device", "native: /activity/events for device ${feed.deviceId} could not be read: ${feed.error}")
+            }
+        }
+        return feed.byId[id]
+    }.call(null)
+}
+
+// Adds the reason the feed could not be read to a result whose rows came without their causes.
+private Map _withFeedError(Map result, Map feed) {
+    return { wrapped ->
+        if (feed.error) result.provenanceError = "The causes of these events (producedBy, triggered) could not be read from the hub: ${feed.error}. Retry for them.".toString()
+        return result
+    }.call(null)
 }
 
 // The attribute names a fullJson device exposes. currentStates is an OBJECT keyed by attribute
@@ -1782,11 +1807,9 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
     boolean listed = _requireDeviceToolAccess(deviceId)
     String selection = selectedMode == 'summary' ? null : _deviceReadSelection(deviceId, selectedMode, sections, fields, dependentsCursor)
     if (cursor) return _deviceReadContinuation(cursor, selection)
-    def full = _fetchDeviceFullJson(deviceId)
-    if (!(full?.device instanceof Map)) {
-        return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})",
-                note: 'Check the native Devices page and retry.']
-    }
+    List why = []
+    def full = _fetchDeviceFullJson(deviceId, why)
+    if (!(full?.device instanceof Map)) return _deviceReadFailure(deviceId, why, 'Check the native Devices page and retry.')
     if (selectedMode == 'summary') {
         // The summary comes from the wait's last read and both mask URL secrets alike, so it agrees with waitFor.finalValue.
         Map wait = waitSpec ? _waitForRun(waitSpec, [deviceId.toString()], false, full, reqT0) : null
@@ -2358,16 +2381,18 @@ def toolGetDeviceEvents(deviceId, limit, cursor = null) {
     Map cur = _eventsCursorArg(cursor)
     int capped = Math.min((limit == null ? 10 : limit) as double, 500) as int
     _requireDeviceToolAccess(deviceId)
-    def full = _fetchDeviceFullJson(deviceId)
-    if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
+    List why = []
+    def full = _fetchDeviceFullJson(deviceId, why)
+    if (!(full?.device instanceof Map)) return _deviceReadFailure(deviceId, why, 'Check native device details and retry.')
     def label = _bypassDeviceLabel(full, deviceId)
     def rows = _fetchBypassDeviceEvents(deviceId)
     if (rows == null) return [success: false, error: "Device event history fetch failed (/device/eventsJson/${deviceId})", device: label, note: 'Check the native device Events page and retry.']
-    if (cur != null) return _eventsPage([device: label, events: rows.collect { _mapBypassEventRow(it) }], cur, capped)
-    def events = rows.take(capped).collect { _mapBypassEventRow(it) }
+    Map feed = [deviceId: deviceId, byId: [:]]
+    if (cur != null) return _withFeedError(_eventsPage([device: label, events: rows], cur, capped) { _mapBypassEventRow(it, feed) }, feed)
+    def events = rows.take(capped).collect { _mapBypassEventRow(it, feed) }
     Map recent = [device: label, events: events, count: events.size()]
     if (rows.size() > events.size()) recent.putAll([truncated: true, matchedCount: rows.size()])
-    return recent
+    return _withFeedError(recent, feed)
 }
 
 // hub_list_device_events cursor: '' or <offset>@<newestMs>.<rowsAtNewest>, with a trailing n when a location page could
@@ -2386,8 +2411,9 @@ private Map _eventsCursorArg(cursor) {
 // One cursor page of a result whose events are every matching row, newest first. The hub's lists are read again
 // for each page, so the first page pins its newest event time: later pages leave out newer events and any that
 // arrived later at that same time, and the offset still counts from the same row. A page ends early when its rows
-// would not fit the response; a row too large alone has its text cut to 200 characters.
-private Map _eventsPage(Map result, Map cur, int pageSize) {
+// and nextCursor would not fit the response; a row too large alone has its text cut to 200 characters. mapRow, when
+// given, maps the rows of the page only.
+private Map _eventsPage(Map result, Map cur, int pageSize, Closure mapRow = null) {
     return { wrapped ->
         List rows = result.events
         List times = rows.collect { it.date != null ? _parseSinceArg(it.date)?.time : null }
@@ -2410,7 +2436,12 @@ private Map _eventsPage(Map result, Map cur, int pageSize) {
             rows = kept
         }
         int start = cur.offset, total = rows.size()
-        Closure page = { int n -> result + [events: new ArrayList(rows.subList(Math.min(start, total), Math.min(start + n, total))), count: Math.max(0, Math.min(n, total - start)), matchedCount: total] }
+        Closure page = { int n ->
+            List slice = rows.subList(Math.min(start, total), Math.min(start + n, total))
+            Map p = result + [events: mapRow ? slice.collect(mapRow) : new ArrayList(slice), count: slice.size(), matchedCount: total]
+            if (start + n < total) p.nextCursor = "${start + n}@${anchor}.${anchorRows}${result.hubEventsError != null ? 'n' : ''}".toString()
+            p
+        }
         int budget = _responseSizeLimitBytes() - 2048
         int fits = Math.max(1, Math.min(pageSize, total - start)), most = fits
         if (_toolResultEnvelopeBytes(page(most)) > budget) {
@@ -2422,7 +2453,6 @@ private Map _eventsPage(Map result, Map cur, int pageSize) {
             }
         }
         Map out = page(fits)
-        if (start + fits < total) out.nextCursor = "${start + fits}@${anchor}.${anchorRows}${result.hubEventsError != null ? 'n' : ''}".toString()
         if (_toolResultEnvelopeBytes(out) > budget) {
             out.events = out.events.collect { Map row -> row.collectEntries { k, v -> [(k): v instanceof String ? v.take(200) : v] } }
             out.note = "This event alone is over the response size limit, so its text is cut to 200 characters."
@@ -2935,14 +2965,18 @@ def toolGetDeviceHistory(args) {
         }
         args = args + [deviceId: deviceId]
         _requireDeviceToolAccess(deviceId)
-        def full = _fetchDeviceFullJson(deviceId)
-        if (!(full?.device instanceof Map)) return [success: false, error: "Device metadata fetch failed (/device/fullJson/${deviceId})", note: 'Check native device details and retry.']
-        Map deviceResult = _deviceHistoryBypass(args, full, sinceDate, sinceMode, effectiveHoursBack, sinceEcho, attributeFilter, limit, untilDate)
-        return cur != null && deviceResult.success != false ? _eventsPage(deviceResult, cur, pageSize) : deviceResult
+        List why = []
+        def full = _fetchDeviceFullJson(deviceId, why)
+        if (!(full?.device instanceof Map)) return _deviceReadFailure(deviceId, why, 'Check native device details and retry.')
+        Map feed = [deviceId: deviceId, byId: [:]]
+        Map deviceResult = _deviceHistoryBypass(args, full, sinceDate, sinceMode, effectiveHoursBack, sinceEcho, attributeFilter, limit, untilDate, cur == null ? feed : null)
+        if (deviceResult.success == false) return deviceResult
+        return _withFeedError(cur != null ? _eventsPage(deviceResult, cur, pageSize) { _mapBypassEventRow(it, feed) } : deviceResult, feed)
     }.call(null)
 }
 
-private Map _deviceHistoryBypass(args, Map fj, sinceDate, sinceMode, effectiveHoursBack, sinceEcho, attributeFilter, limit, Date untilDate = null) {
+// With no feed (a cursor call) the rows stay as the hub gives them, for the page to map.
+private Map _deviceHistoryBypass(args, Map fj, sinceDate, sinceMode, effectiveHoursBack, sinceEcho, attributeFilter, limit, Date untilDate = null, Map feed = null) {
     def deviceLabel = _bypassDeviceLabel(fj, args.deviceId)
     def rows = _fetchBypassDeviceEvents(args.deviceId)
     if (rows == null) {
@@ -2963,7 +2997,7 @@ private Map _deviceHistoryBypass(args, Map fj, sinceDate, sinceMode, effectiveHo
         if (evtDate != null && !evtDate.after(sinceDate)) continue
         if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
         if (++matched > limit) continue
-        results << _mapBypassEventRow(evt)
+        results << (feed != null ? _mapBypassEventRow(evt, feed) : evt)
     }
     mcpLog("info", "monitoring", "Retrieved ${results.size()} history event${results.size() == 1 ? '' : 's'} for ${deviceLabel} via allowlist bypass (${sinceMode} window since ${sinceDate.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")})")
     def deviceResult = [
