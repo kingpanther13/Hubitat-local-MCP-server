@@ -18940,8 +18940,8 @@ def updated() {}
         self._set_bps(enableMandatoryBPS=True)
         try:
             # 1. WRITE WITHOUT KEY -> blocked with a guide pointer; the key is NOT leaked.
-            # hub_create_variable has no dedicated section, so best_practice_reference's key unlocks it.
-            key = self._read_bps_key()
+            # hub_create_variable's guide heading sits under the variables section, whose key unlocks it.
+            key = self._read_bps_key("variables")
             try:
                 self.client.call_tool("hub_manage_variables", {
                     "tool": "hub_create_variable",
@@ -18949,7 +18949,7 @@ def updated() {}
                 raise AssertionError("gate ON but a write WITHOUT the key was not blocked")
             except McpError as e:
                 msg = str(e)
-                assert "section='best_practice_reference'" in msg, f"block message missing the guide pointer: {msg}"
+                assert "section='variables'" in msg, f"block message missing the guide pointer: {msg}"
                 assert "bestPracticeKey" in msg, f"block message missing the param name: {msg}"
                 assert self._BPS_KEY_PREFIX not in msg, f"block message LEAKED an acknowledgment key: {msg}"
             # 2. WRITE WITH KEY -> succeeds (a real mutation past the gate).
