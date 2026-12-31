@@ -663,10 +663,18 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         _rmReportPasswords(failed, snapshot, newId)
         return _rmUnfinishedNoted(failed, unfinished)
     }
+    Map kids = rule ? [disabled: [], stopped: [], both: [], unknown: null] : _rmImportedChildren(parsed as Map, savedId, newId, (imp.stagedDisabled ?: []) as List, (snapshot.disabledChildApps ?: []) as List)
+    if (exists && kids.stale) {
+        // Not recorded as restored either: the old app still works, and the copy's child rules would act on deleted ones.
+        def failed = [success: false, partial: true, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, importedAppId: newId, restoredVia: "nativeImport", backupFile: fileName,
+            error: "The backup was imported as app ${newId}, but actions in its child rule(s) may still name an app of the backup by its old id: ${kids.stale}".toString(),
+            note: ("App ${newId} and its child apps are left DISABLED, and ${noun} ${savedId} was not changed. Delete app ${newId} with hub_delete_native_app (force:true) before another restore; " +
+                "preserveRuleId:true then restores ${noun} ${savedId} in place by settings replay.").toString()]
+        return _rmUnfinishedNoted(failed, unfinished)
+    }
     _rmRecordNativeRestore(backupKey, newId, stayDisabled, wasStopped)
     def out = [success: true, type: "rm-rule", ruleId: newId, originalRuleId: savedId, recreated: true,
                restoredVia: "nativeImport", backupFile: fileName] + (imp.newParentAppId ? [newParentAppId: imp.newParentAppId] : [:])
-    Map kids = rule ? [disabled: [], stopped: [], both: [], unknown: null] : _rmImportedChildren(parsed as Map, savedId, newId, (imp.stagedDisabled ?: []) as List, (snapshot.disabledChildApps ?: []) as List)
     if (exists) {
         def del
         // Its child apps were checked above: the copy has them all.
@@ -715,6 +723,10 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         out.error = [out.error, "Child rule(s) ${notStopped.join(', ')} were stopped when they were backed up and could not be stopped, so they may be running: stop them with hub_call_rule(action='stop')."].findAll { it }.join(' ').toString()
     }
     if (kids.unknown || kids.stale) out.partial = true
+    if (kids.stale) {
+        out.success = false
+        out.error = [out.error, "Actions in child rule(s) ${kids.stale} may still name an app of the backup by its old id."].findAll { it }.join(' ').toString()
+    }
     // A disabled rule cannot be stopped, so the note says to do it later.
     boolean stopFailed = false
     boolean copyDisabled = stayDisabled || reenableFailed.any { it.toString() == newId.toString() }

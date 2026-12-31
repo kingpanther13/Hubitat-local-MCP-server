@@ -6891,7 +6891,7 @@ def updated() {}
             assert dele.get("success") is True and del_key, f"deleting the Basic Rule returned no backup: {dele}"
             self._untrack_native_app(app_id)
             app_live = False
-            back = self.client.call_tool("hub_manage_backup", {
+            back = self.client.call_tool_result("hub_manage_backup", {
                 "tool": "hub_restore_backup", "args": {"scope": "source", "backupKey": del_key, "confirm": True}})
             recreated_id = back.get("importedAppId") or back.get("ruleId")
             assert back.get("success") is True and back.get("recreated") is True and recreated_id, \
@@ -8169,6 +8169,8 @@ def updated() {}
             assert len(copied_rules) == 1, (replaced, copied_rules)
             # The hub deletes the rule with its controller. The controller's backup holds both, so the restore brings
             # both back, with the rule still disabled and its action that names it naming the new one.
+            enabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": False})
+            assert enabled.get("success") is True, enabled
             self._rm_update(copied_rules[0], [self._rm_action("rulesActs", "getStopActions", [("stopAct", "enum", [copied_rules[0]])])])
             disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": True})
             assert disabled.get("success") is True, disabled

@@ -4160,6 +4160,9 @@ class MrtrContinuationSpec extends ToolSpecBase {
         inner.error.contains('clone_native_app checkpoint')
         inner.note.contains('continuation record was lost')
         inner.newAppId == FakeAppCopies.COPY
+        inner.partial == true
+        inner.stageRemaining.contains(FakeAppCopies.COPY)
+        inner.note.contains("Not confirmed disabled, so possibly running: ${inner.stageRemaining.join(', ')}.")
 
         and: 'no control sentinel or checkpoint internals reach the client'
         !inner.containsKey('__mrtrContinue')

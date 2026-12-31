@@ -2012,15 +2012,17 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = nativeStubs(importResult: [success: true, newAppId: 200, stagedDisabled: [200, 201, 202]])
         appGone()
         List writes = []
+        List steps = []
+        script.metaClass.toolSetAppDisabled = { Map a -> steps << 'enable'; rec.enables << a.appId; [success: true] }
         def rows = { String n, Map acts -> [[name: 'button', type: 'text', value: n]] + acts.collectMany { k, v -> [[name: "actType.${k.tokenize('.')[1]}".toString(), type: 'enum', value: 'rulesActs'], [name: k, type: 'enum', value: v]] } }
         Map data = ['100': [state: [:], appSettings: []], '101': [state: [:], appSettings: rows('1', ['stopAct.1': '["101","102","7"]'])],
                     '102': [state: [:], appSettings: rows('2', ['pauseRule.1': '["100"]', 'ruleAct.2': '["7"]'])]]
         Map live = ['201': rows(button, ['pauseRule.1': '["100"]', 'ruleAct.2': '["7"]']), '202': rows('1', ['stopAct.1': '["101","102","7"]'])]
         live.each { id, held ->
             hubGet.register("/installedapp/statusJson/${id}".toString()) { params -> groovy.json.JsonOutput.toJson([appSettings: held]) }
-            hubGet.register("/installedapp/settings/${id}".toString()) { params -> groovy.json.JsonOutput.toJson([settings: held]) }
+            hubGet.register("/installedapp/settings/${id}".toString()) { params -> steps << 'read'; groovy.json.JsonOutput.toJson([settings: held]) }
         }
-        script.metaClass._nrHandle = { Long id -> [updateSetting: { String name, Map v -> writes << [id, name, v.value]; if (lands) live[id.toString()].find { it.name == name }.value = groovy.json.JsonOutput.toJson(v.value) }] }
+        script.metaClass._nrHandle = { Long id -> [updateSetting: { String name, Map v -> steps << 'write'; writes << [id, name, v.value]; if (lands) live[id.toString()].find { it.name == name }.value = groovy.json.JsonOutput.toJson(v.value) }] }
 
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"], appSnapshot(data), true)
@@ -2028,7 +2030,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         then: 'the hub made them in another order: 101 is 202 and 102 is 201; rule 7 is not in the backup'
         writes as Set == (button == '2' ? [[202L, 'stopAct.1', ['202', '201', '7']], [201L, 'pauseRule.1', ['200']]] : []) as Set
         rec.enables as Set == [200, 201, 202] as Set
-        out.success == true
+        steps.drop(steps.indexOf('enable')).unique() == ['enable']
+        out.success == !partial
         (out.partial == true) == partial
         out.note.contains(said)
         (rec.recordedLeft ?: '').contains('may still name its old id') == partial
@@ -2070,25 +2073,30 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/102') { params -> '{"app":{"id":102},"configPage":{"sections":[]},"settings":{},"childDevices":[{"id":46,"name":"Den lamp"}]}' }
         hubGet.register('/installedapp/statusJson/201') { params -> '{"appSettings":[{"name":"button","type":"text","value":"1"}]}' }
 
+        // The copy lacks this action, so its child rule is not told apart.
+        List acts = scenario == 'an old id may stay' ? [[name: 'actType.1', type: 'enum', value: 'rulesActs'], [name: 'stopAct.1', type: 'enum', value: '["101"]']] : []
+
         when:
         def out = script._rmRestoreFromBackup([fileName: "f.json"],
-            appSnapshot(['100': [state: [:], appSettings: []], '101': [state: [stopped: true], appSettings: [[name: 'button', type: 'text', value: '1']]]] + (scenario.contains('device') && page.childApps ? ['102': [state: [:], appSettings: []]] : [:])), false)
+            appSnapshot(['100': [state: [:], appSettings: []], '101': [state: [stopped: true], appSettings: [[name: 'button', type: 'text', value: '1']] + acts]] + (scenario.contains('device') && page.childApps ? ['102': [state: [:], appSettings: []]] : [:])), false)
 
         then:
-        rec.imports.size() == (replaced ? 1 : 0)
-        deletes*.appId == (replaced ? [100] : [])
-        deletes*.force == (replaced ? [true] : [])
-        out.success == (replaced && deleteWorks)
+        rec.imports.size() == (imported ? 1 : 0)
+        deletes*.appId == (deleted ? [100] : [])
+        deletes*.force == (deleted ? [true] : [])
+        acts.isEmpty() || (rec.enables == [] && rec.recorded == [] && out.partial && out.importedAppId == 200)
+        out.success == (deleted && deleteWorks)
         ((out.error ?: '') + out.note).contains(said)
 
         where:
-        scenario                 | page                                        | deleteWorks || replaced | said
-        'it has them'            | [childApps: [[id: 101, label: 'Desk']]]     | true        || true     | 'the old app 100 was deleted'
-        'a newer child app'      | [childApps: [[id: 105, label: 'New']]]      | true        || false    | "does not hold: 1 child app(s): 105 'New'"
-        'a child device'         | [childDevices: [[id: 45, name: 'Movie']]]   | true        || false    | "does not hold: 1 child device(s): 45 'Movie'"
-        "its child app's device" | [childApps: [[id: 102, label: 'Den']]]      | true        || false    | "does not hold: 1 child device(s): 46 'Den lamp'"
-        'children unread'        | null                                        | true        || false    | 'child apps or devices that could not be read'
-        'the delete fails'       | [childApps: [[id: 101, label: 'Desk']]]     | false       || true     | "Then enable its child app(s) 201 too. Child rule(s) 201 were stopped"
+        scenario                 | page                                        | deleteWorks || imported | deleted | said
+        'it has them'            | [childApps: [[id: 101, label: 'Desk']]]     | true        || true     | true    | 'the old app 100 was deleted'
+        'a newer child app'      | [childApps: [[id: 105, label: 'New']]]      | true        || false    | false   | "does not hold: 1 child app(s): 105 'New'"
+        'a child device'         | [childDevices: [[id: 45, name: 'Movie']]]   | true        || false    | false   | "does not hold: 1 child device(s): 45 'Movie'"
+        "its child app's device" | [childApps: [[id: 102, label: 'Den']]]      | true        || false    | false   | "does not hold: 1 child device(s): 46 'Den lamp'"
+        'children unread'        | null                                        | true        || false    | false   | 'child apps or devices that could not be read'
+        'the delete fails'       | [childApps: [[id: 101, label: 'Desk']]]     | false       || true     | true    | "Then enable its child app(s) 201 too. Child rule(s) 201 were stopped"
+        'an old id may stay'     | [childApps: [[id: 101, label: 'Desk']]]     | true        || true     | false   | "are left DISABLED, and app 100 was not changed"
     }
 
     @spock.lang.Unroll
