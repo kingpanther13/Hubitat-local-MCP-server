@@ -11911,45 +11911,47 @@ String _guideSectionServed(String key, String body) {
     return lines.join("\n") + "\n\n" + (body ?: '')
 }
 
-// Map a tool to the hub_get_tool_guide section that documents IT (issue #299); a read-only tool
-// gets only the hint, since the gate and the key-publishing sections skip reads. This is the
-// reactive hint's whole point: on an error, point the LLM at the FAILING tool's own reference, not
-// a generic page -- so where a section splits into sub-keys, the hint names the SUB-key that holds
-// the failing tool's own block, not the parent. Keys are real
-// keys in getToolGuideSections() / getToolGuideSubSections(); the groupings mirror where each
-// family already cites hub_get_tool_guide(section=...) in its descriptions/errors. Returns null
-// for tools with no dedicated section -- those get NO reactive hint (a generic pointer is exactly
-// what this feature must avoid). The map also selects the gate's required key (null ->
-// best_practice_reference), so it must match best_practice_reference's tool list, and a sub-section
-// that publishes a key must map every write tool it documents to that key (both drift guards).
+// Map a tool to the hub_get_tool_guide section that documents IT (issue #299): where a section
+// splits into sub-keys, the sub-key holding the tool's own block. It also selects the gate's
+// required key (null -> best_practice_reference), so best_practice_reference's tool list must
+// match it (drift guard). A write tool maps to the section holding its "### " heading; the rows
+// here are tools the guide documents without one, or under another section's key, and the reads
+// that get the reactive hint. Null for a tool with no section: no hint, by design.
 def _guideSectionForTool(toolName) {
     def t = (toolName ?: '').toString()
     if (t == 'hub_set_rule') return 'set_rule_reference'
-    if (t == 'hub_set_visual_rule') return 'visual_rule_reference'
     if (t.endsWith('_custom_rule')) return 'rules'
     if (t == 'hub_set_native_app') return 'set_native_app_reference'
-    if (t in ['hub_delete_native_app', 'hub_clone_native_app',
-              'hub_export_native_app', 'hub_import_native_app']) return 'builtin_app_tools_crud'
-    if (t in ['hub_set_app_disabled', 'hub_call_rule',
-              'hub_set_rule_private_boolean']) return 'builtin_app_tools_rules'
+    if (t in ['hub_set_app_disabled', 'hub_set_rule_private_boolean']) return 'builtin_app_tools_rules'
     if (t in ['hub_get_device', 'hub_update_device']) return 'update_device'
-    if (t == 'hub_manage_virtual_device') return 'virtual_devices'
-    if (t in ['hub_create_dashboard', 'hub_update_dashboard', 'hub_delete_dashboard']) return 'dashboards'
-    if (t in ['hub_create_room', 'hub_update_room']) return 'rooms'
-    if (t in ['hub_create_backup', 'hub_restore_backup']) return 'backup'
-    if (t in ['hub_install_bundle', 'hub_delete_bundle', 'hub_export_bundle']) return 'bundles'
     if (t in ['hub_write_file', 'hub_delete_file']) return 'file_manager'
-    if (t in ['hub_call_zwave', 'hub_set_zwave', 'hub_call_zigbee', 'hub_set_zigbee',
-              'hub_call_matter']) return 'hub_admin_write_radios'
-    if (t in ['hub_call_device_command', 'hub_call_device_swap', 'hub_call_device_replace',
-              'hub_create_device']) return 'hub_admin_write_devices'
-    if (t in ['hub_delete_device', 'hub_delete_room', 'hub_delete_item', 'hub_reboot', 'hub_shutdown',
-              'hub_update_firmware', 'hub_call_destructive_ops']) return 'hub_admin_write_destructive'
-    if (t in ['hub_update_app', 'hub_update_driver', 'hub_update_library', 'hub_create_app', 'hub_create_driver',
-              'hub_create_library', 'hub_update_package']) return 'hub_admin_write_code'
-    if (t in ['hub_report_issue', 'hub_get_logs', 'hub_delete_logs']) return 'performance_diagnostics'
-    if (t == 'hub_set_system_settings') return 'hub_admin_settings'
-    return null
+    if (t in ['hub_delete_device', 'hub_delete_room', 'hub_delete_item', 'hub_reboot', 'hub_shutdown']) return 'hub_admin_write_destructive'
+    if (t in ['hub_report_issue', 'hub_get_logs']) return 'performance_diagnostics'
+    return _guideHeadingSections()[t]
+}
+
+// Write tool -> the section or sub-section whose "### " heading first names it. Built once per
+// metadata cache, in a closure so its call sites stay out of the app class. The settings tool is
+// never gated, so it maps to nothing.
+private Map _guideHeadingSections() {
+    def cached = _toolMetadataGet("guideHeadingSections")
+    if (cached != null) return cached as Map
+    Map built = {
+        def readOnly = getReadOnlyToolNames()
+        Set writes = _toolCatalogIndexes().names.findAll { !readOnly.contains(it) && it != 'hub_update_mcp_settings' } as Set
+        def registry = getToolGuideSubSections()
+        Map out = [:]
+        _servedGuideSections().each { key, text ->
+            def subs = registry[key]
+            guideSectionBlocks(text).drop(1).each { block ->
+                String heading = block.split("\n", -1)[0].substring(4)
+                def owner = subs ? subs.find { sub, prefixes -> prefixes.any { heading.startsWith(it) } }?.key : key
+                (heading =~ /\bhub_\w+/).each { tool -> if (owner && tool in writes && !out.containsKey(tool)) out.put(tool, owner) }
+            }
+        }
+        out
+    }.call()
+    return _toolMetadataPut("guideHeadingSections", built) as Map
 }
 
 // Reactive best-practice hint (issue #299, always on). On the error of a tool with its own guide
@@ -12078,6 +12080,9 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_call_zwave -> hub_admin_write_radios
 - hub_set_zigbee -> hub_admin_write_radios
 - hub_set_zwave -> hub_admin_write_radios
+- hub_manage_mode -> hub_admin_write_system
+- hub_set_mode_manager -> hub_admin_write_system
+- hub_update_hub_mesh -> hub_admin_write_system
 - hub_delete_logs -> performance_diagnostics
 - hub_create_room -> rooms
 - hub_update_room -> rooms
@@ -12090,6 +12095,11 @@ If you are calling one of these tools, you must read its section for that sectio
 [[/LEGACY]]- hub_set_native_app -> set_native_app_reference
 - hub_set_rule -> set_rule_reference
 - hub_update_device -> update_device
+- hub_create_connector -> variables
+- hub_create_variable -> variables
+- hub_delete_connector -> variables
+- hub_delete_variable -> variables
+- hub_set_variable -> variables
 - hub_manage_virtual_device -> virtual_devices
 - hub_set_visual_rule -> visual_rule_reference
 Every other write tool uses this section's key.
@@ -12113,7 +12123,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
 **Flat mode.** With that setting OFF, `tools/list` lists every tool individually and `hub_search_tools` is hidden. A cached call to a gateway name then returns an error naming the sub-tools to call directly. The Read/Write masters, [[LEGACY]]the legacy Custom Rule Engine toggle, [[/LEGACY]]Developer Mode and the Advanced per-tool overrides also add or remove `tools/list` entries, so the visible catalog differs per install. After any of these change, the client may need to reconnect.
 
-**Hub API documentation.** `hub_get_tool_guide(platformApiSearch='<words>')` searches the hub's own Groovy API reference (firmware 2.5.2+, Settings > For Developers > API documentation) and returns ranked class and method matches with signatures, 25 per page (follow `nextCursor`). `hub_get_tool_guide(platformApiPage='<pageId>')` returns one class with every method's full description, 40 per page (fewer when long descriptions would pass ~60 KB; a description past 20,000 characters is cut and flagged `descriptionTruncated`). Use it when writing or reviewing app and driver code. The docs do not mark which methods the sandbox restricts to system apps, so test a method from a user app before relying on it.
+**Hub API documentation.** `hub_get_tool_guide(platformApiSearch='<words>')` searches the hub's own Groovy API reference (firmware 2.5.2+, Settings > For Developers > API documentation) and returns ranked class, method and property matches with signatures or types, 25 per page (follow `nextCursor`). `hub_get_tool_guide(platformApiPage='<pageId>')` returns one class with every property's and method's full description, properties first, 40 per page (fewer when long descriptions would pass ~60 KB; a description past 20,000 characters is cut and flagged `descriptionTruncated`). Members a class inherits are on the pages in its `extendsPageIds`; open each the same way. Use it when writing or reviewing app and driver code. The docs do not mark which methods the sandbox restricts to system apps, so test a method from a user app before relying on it.
 
 **Permissions.** Two masters, Read and Write, gate every tool. Both are ON by default, and only an explicit OFF blocks. A tool under an OFF master disappears from `tools/list` and `hub_search_tools`, and a cached call fails with "Read tools are disabled..." or "Write tools are disabled...". Direct the user to the Read/Write toggles in the MCP app settings. On the Advanced: Per-tool Overrides page, individual tools or whole gateways can be switched OFF. These overrides are deny-only (they never re-enable what a master hides), and a cached call fails with "...is disabled in Advanced settings (Per-tool Overrides)...". Destructive writes also need `confirm=true` plus a backup <24h, regardless of the masters. Self-administration tools also need Developer Mode (see hub_update_mcp_settings).
 ''',

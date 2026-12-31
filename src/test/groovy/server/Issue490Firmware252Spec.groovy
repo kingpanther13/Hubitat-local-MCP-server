@@ -1923,6 +1923,76 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.methods[0].descriptionTruncated == true
     }
 
+    // Shapes from a live /developer-docs/index.json and its installed-app and app-utilities pages.
+    static final String DOCS_INDEX_PROPS = JsonOutput.toJson([schemaVersion: 1, contentRevision: '23c6', guides: [],
+        pages: [[id: 'installed-app', className: 'com.hubitat.app.InstalledAppWrapper', label: 'Installed app wrapper', section: 'apps', topic: 'Installed app wrapper',
+                 flattenMembers: false, extendsClass: null, extendsPageId: null, extendsPageIds: null,
+                 methods: [[id: 'installed-app--clearSetting-String', kind: 'method', name: 'clearSetting', signature: 'void clearSetting(String name)', summary: 'Clears and saves a setting value.']],
+                 properties: [[id: 'installed-app--property-atomicState', name: 'atomicState', kind: 'property', type: 'AppAtomicState', summary: ''],
+                              [id: 'installed-app--property-dashboardDeviceCount', name: 'dashboardDeviceCount', kind: 'property', type: 'int', summary: '']]]]])
+
+    def "platformApiSearch finds a class property, with its type"() {
+        given:
+        hubGet.register('/developer-docs/index.json') { p -> DOCS_INDEX_PROPS }
+
+        when:
+        def r = script.toolGetToolGuide(null, null, [platformApiSearch: 'dashboardDeviceCount'])
+
+        then:
+        r.success == true
+        r.total == 1
+        r.matches[0] == [pageId: 'installed-app', className: 'com.hubitat.app.InstalledAppWrapper', label: 'Installed app wrapper', section: 'apps',
+                         kind: 'property', name: 'dashboardDeviceCount', type: 'int', summary: '']
+    }
+
+    def "platformApiPage returns a class's properties and the pages it inherits from"() {
+        given:
+        hubGet.register('/developer-docs/installed-app.json') { p ->
+            JsonOutput.toJson([id: 'installed-app', className: 'com.hubitat.app.InstalledAppWrapper', label: 'Installed app wrapper', section: 'apps',
+                               extendsClass: null, extendsPageIds: ['shared-scheduling', 'shared-utilities'], extendsPageId: 'shared-scheduling',
+                               methods: [[id: 'installed-app--clearSetting-String', kind: 'method', name: 'clearSetting', signature: 'void clearSetting(String name)',
+                                          descriptionHtml: '<p>x</p>', descriptionMarkdown: 'Clears a setting.', summary: 'Clears a setting.']],
+                               properties: [[id: 'installed-app--property-state', name: 'state', kind: 'property', type: 'Map',
+                                             descriptionHtml: '<ul>..</ul>', descriptionMarkdown: 'App-persisted state map.', summary: 'App-persisted state'],
+                                            [id: 'installed-app--property-dashboardVersion', name: 'dashboardVersion', kind: 'property', type: 'String',
+                                             descriptionHtml: '', descriptionMarkdown: '', summary: '']]])
+        }
+
+        when:
+        def r = script.toolGetToolGuide(null, null, [platformApiPage: 'installed-app'])
+
+        then:
+        r.success == true
+        r.totalProperties == 2
+        r.totalMethods == 1
+        r.properties == [[kind: 'property', name: 'state', type: 'Map', description: 'App-persisted state map.'],
+                         [kind: 'property', name: 'dashboardVersion', type: 'String', description: '']]
+        r.methods == [[kind: 'method', name: 'clearSetting', signature: 'void clearSetting(String name)', description: 'Clears a setting.']]
+        r.extendsPageIds == ['shared-scheduling', 'shared-utilities']
+        r.extendsPageId == 'shared-scheduling'
+    }
+
+    def "platformApiPage counts properties in its page budget and pages them before methods"() {
+        given:
+        hubGet.register('/developer-docs/api-props.json') { p ->
+            JsonOutput.toJson([id: 'api-props', className: 'P', label: 'P', section: 'shared',
+                               methods: (1..5).collect { [kind: 'method', name: "m${it}", signature: "void m${it}()", descriptionMarkdown: 'm'] },
+                               properties: (1..40).collect { [kind: 'property', name: "p${it}", type: 'String', descriptionMarkdown: 'x' * 3000] }])
+        }
+
+        when:
+        def first = script.toolGetToolGuide(null, null, [platformApiPage: 'api-props'])
+        def pages = [first]
+        while (pages[-1].nextCursor) pages << script.toolGetToolGuide(null, pages[-1].nextCursor, [platformApiPage: 'api-props'])
+
+        then:
+        first.methods == []
+        first.properties.size() < 40
+        JsonOutput.toJson(first.properties).length() <= 60000
+        pages.collectMany { it.properties*.name } == (1..40).collect { "p${it}" }
+        pages.collectMany { it.methods*.name } == (1..5).collect { "m${it}" }
+    }
+
     @Unroll
     def "a backup URL over the in-app limit is refused before it is fetched: #label"() {
         given:

@@ -19175,6 +19175,14 @@ def updated() {}
             assert hit, f"eventsBetween not among the API-docs matches: {(found.get('matches') or [])[:5]}"
             page = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": hit["pageId"]})
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
+            # Class properties are searched and returned, and a page names the pages it inherits from.
+            prop = self.client.call_tool("hub_get_tool_guide", {"platformApiSearch": "dashboardDeviceCount"})
+            assert any(m.get("kind") == "property" and m.get("type") for m in prop.get("matches") or []), \
+                f"no property match with a type: {(prop.get('matches') or [])[:3]}"
+            app = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": "installed-app"})
+            assert app.get("totalProperties", 0) > 0 and app.get("properties"), f"installed-app lost its properties: {str(app)[:300]}"
+            utils = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": "app-utilities"})
+            assert utils.get("extendsPageIds"), f"app-utilities lost its extendsPageIds: {str(utils)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
 
     # -----------------------------------------------------------------------

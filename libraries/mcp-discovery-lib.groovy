@@ -348,8 +348,8 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
 private Map _platformApiSearch(String query, cursor) {
     // The hub's own Groovy API reference (firmware 2.5.2+, Settings > For Developers > API
     // documentation), served from /developer-docs. A search downloads and parses the whole index
-    // (several MB) on every call and returns only ranked matches, 25 per page; a class page returns
-    // its methods 40 per page. `methods` is read with Map.get: the sandbox blocks it as a property.
+    // (several MB) on every call and returns only ranked matches (methods and properties), 25 per
+    // page; a class page returns its members 40 per page.
     def terms = query.toLowerCase().split(/\s+/).findAll { it }
     if (!terms) throw new IllegalArgumentException("platformApiSearch needs at least one word, e.g. 'eventsBetween' or 'hub variable'.")
     def index
@@ -374,19 +374,17 @@ private Map _platformApiSearch(String query, cursor) {
         if (terms.every { pageText.contains(it) }) {
             hits << [score: 3 + sectionBoost, pageId: pg.id, className: pg.className, label: pg.label, section: pg.section, kind: "page", usage: pg.usage]
         }
-        def pgMethods = pg.get("methods")
-        (pgMethods instanceof List ? pgMethods : []).each { m ->
-            if (!(m instanceof Map)) return
+        _platformApiMembers(pg).each { m ->
             String name = (m.name ?: "").toString()
             String lname = name.toLowerCase()
-            String text = "${name} ${m.signature} ${m.summary} ${pg.className} ${pg.label}".toLowerCase()
+            String text = "${name} ${m.signature ?: m.type} ${m.summary} ${pg.className} ${pg.label}".toLowerCase()
             if (!terms.every { text.contains(it) }) return
-            // An exact method-name term ranks first, then a name holding every term.
+            // An exact member-name term ranks first, then a name holding every term.
             int score = sectionBoost
             if (terms.any { it == lname }) score += 4
             else if (terms.every { lname.contains(it) }) score += 2
-            hits << [score: score, pageId: pg.id, className: pg.className, label: pg.label, section: pg.section, kind: m.kind ?: "method",
-                     name: name, signature: m.signature, summary: m.summary?.toString()?.take(400)]
+            hits << [score: score, pageId: pg.id, className: pg.className, label: pg.label, section: pg.section, kind: m.kind,
+                     name: name, signature: m.signature, type: m.type, summary: m.summary?.toString()?.take(400)]
         }
     }
     (index.guides instanceof List ? index.guides : []).each { g ->
@@ -404,35 +402,52 @@ private Map _platformApiSearch(String query, cursor) {
 }
 
 private Map _platformApiPage(String pageId, cursor) {
-    if (!(pageId ==~ /[a-z0-9][a-z0-9-]*/)) throw new IllegalArgumentException("platformApiPage must be a pageId from platformApiSearch, e.g. 'api-com-hubitat-app-devicewrapper'.")
-    def pg
-    try {
-        def raw = hubInternalGet("/developer-docs/${pageId}.json", null, 30)
-        pg = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-    } catch (Exception e) {
-        mcpLogError("discovery", "API documentation page read failed", e)
-        return [success: false, error: "Could not read API documentation page '${pageId}': ${e.message}",
-                note: "Check the pageId with hub_get_tool_guide(platformApiSearch=...)." + (_hubFirmwareBefore("2.5.2") ? " The on-hub API documentation needs firmware 2.5.2 or later." : "")]
+    // In a closure, whose own class carries the call sites: the app class may not grow.
+    return {
+        if (!(pageId ==~ /[a-z0-9][a-z0-9-]*/)) throw new IllegalArgumentException("platformApiPage must be a pageId from platformApiSearch, e.g. 'api-com-hubitat-app-devicewrapper'.")
+        def pg
+        try {
+            def raw = hubInternalGet("/developer-docs/${pageId}.json", null, 30)
+            pg = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
+        } catch (Exception e) {
+            mcpLogError("discovery", "API documentation page read failed", e)
+            return [success: false, error: "Could not read API documentation page '${pageId}': ${e.message}",
+                    note: "Check the pageId with hub_get_tool_guide(platformApiSearch=...)." + (_hubFirmwareBefore("2.5.2") ? " The on-hub API documentation needs firmware 2.5.2 or later." : "")]
+        }
+        if (!(pg instanceof Map) || !(pg.get("methods") instanceof List)) return [success: false, error: "API documentation page '${pageId}' has an unexpected shape."]
+        // Properties first, then methods, paged together. A description past 20,000 characters is cut
+        // (descriptionTruncated), so a single-member page stays near the ~60 KB budget.
+        def members = _platformApiMembers(pg).collect { m ->
+            def text = (m.descriptionMarkdown ?: m.summary)?.toString()?.trim()
+            def entry = [kind: m.kind, name: m.name, signature: m.signature, type: m.type, description: text?.take(20000)].findAll { k, v -> v != null }
+            if (text && text.length() > 20000) entry.descriptionTruncated = true
+            entry
+        }
+        // 40 members a page, fewer when their descriptions would push a page past ~60 KB.
+        def pageCursor = (cursor != null) ? cursor : ""
+        def paged = _paginateList(members, pageCursor, 40, "hub_get_tool_guide")
+        while (paged.page.size() > 1 && groovy.json.JsonOutput.toJson(paged.page).length() > 60000) {
+            paged = _paginateList(members, pageCursor, paged.page.size() - 1, "hub_get_tool_guide")
+        }
+        def byKind = paged.page.groupBy { it.kind == "property" ? "properties" : "methods" }
+        int propCount = members.count { it.kind == "property" } as int
+        def out = [success: true, pageId: pg.id, className: pg.className, label: pg.label, section: pg.section, topic: pg.topic, usage: pg.usage,
+                   extendsClass: pg.extendsClass, extendsPageId: pg.extendsPageId, extendsPageIds: pg.extendsPageIds,
+                   totalProperties: propCount, totalMethods: members.size() - propCount,
+                   properties: byKind.get("properties") ?: [], methods: byKind.get("methods") ?: []]
+        if (paged.nextCursor != null) out.nextCursor = paged.nextCursor
+        return out
+    }.call()
+}
+
+// A page's properties then its methods, each a Map with kind set. Read with Map.get: the sandbox
+// blocks `methods` and `properties` as properties.
+private List _platformApiMembers(Map pg) {
+    def out = []
+    [properties: "property", methods: "method"].each { key, kind ->
+        def list = pg.get(key)
+        (list instanceof List ? list : []).each { m -> if (m instanceof Map) out << (m.kind ? m : m + [kind: kind]) }
     }
-    def pgMethods = (pg instanceof Map) ? pg.get("methods") : null
-    if (!(pgMethods instanceof List)) return [success: false, error: "API documentation page '${pageId}' has an unexpected shape."]
-    // A description past 20,000 characters is cut (descriptionTruncated), so a single-method page stays
-    // near the ~60 KB budget.
-    def methods = pgMethods.findAll { it instanceof Map }.collect { m ->
-        def text = (m.descriptionMarkdown ?: m.summary)?.toString()?.trim()
-        def entry = [kind: m.kind, name: m.name, signature: m.signature, description: text?.take(20000)]
-        if (text && text.length() > 20000) entry.descriptionTruncated = true
-        entry
-    }
-    // 40 methods a page, fewer when their descriptions would push a page past ~60 KB.
-    def pageCursor = (cursor != null) ? cursor : ""
-    def paged = _paginateList(methods, pageCursor, 40, "hub_get_tool_guide")
-    while (paged.page.size() > 1 && groovy.json.JsonOutput.toJson(paged.page).length() > 60000) {
-        paged = _paginateList(methods, pageCursor, paged.page.size() - 1, "hub_get_tool_guide")
-    }
-    def out = [success: true, pageId: pg.id, className: pg.className, label: pg.label, section: pg.section, topic: pg.topic, usage: pg.usage,
-               extendsClass: pg.extendsClass, totalMethods: methods.size(), methods: paged.page]
-    if (paged.nextCursor != null) out.nextCursor = paged.nextCursor
     return out
 }
 
