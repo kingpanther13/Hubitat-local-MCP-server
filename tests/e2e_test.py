@@ -14323,6 +14323,17 @@ def updated() {}
             target_mgr = original_mgr if original_mgr in settable_managers else "builtIn"
             conds = (_mode_call("hub_list_modes", {}, "read conditions").get("modeManager") or {}).get("easyConditions")
             assert isinstance(conds, dict), f"the stored conditions could not be read, so they could not be restored: {conds!r}"
+            # The hub lists its devices only while builtIn runs. One missing id next to a working one stops the condition.
+            _mode_call("hub_set_mode_manager", {"manager": "builtIn"}, "select builtIn")
+            on_hub = _mode_call("hub_list_devices", {"limit": 1}, "find a device").get("devices") or []
+            assert on_hub, "the hub has no device to put in a condition"
+            pair = [int(on_hub[0]["id"]), 999999999]
+            try:
+                refused = _mode_call("hub_set_mode_manager", {"conditions": {**conds, created_id: [
+                    {"triggerType": "switch", "deviceIds": pair, "switches": pair}]}}, "a device that is not on the hub")
+            except McpToolError as exc:
+                refused = str(exc)
+            assert "leave out 999999999" in str(refused), f"a condition listing a missing device was not refused: {refused}"
             off = _mode_call("hub_set_mode_manager", {"manager": "none"}, "select no Mode Manager")
             assert off.get("success") is True and off.get("manager") == "none", f"selecting none failed: {off}"
             off_block = _mode_call("hub_list_modes", {}, "read back none").get("modeManager") or {}

@@ -1125,7 +1125,9 @@ class ToolModeSpec extends ToolSpecBase {
         condition                                                                    | reason
         [triggerType: 'switch', deviceIds: ['110'], switches: [110]]                 | 'deviceIds needs the ids of devices on the hub as numbers, not ["110"]'
         [triggerType: 'switch', deviceIds: [110], switches: [110, '111']]            | 'switches needs the ids of devices on the hub as numbers, not ["111"]'
-        [triggerType: 'switch', deviceIds: [110], switches: [999]]                   | 'switches needs the ids of devices on the hub as numbers, not [999]'
+        [triggerType: 'switch', deviceIds: [110], switches: [999]]                   | 'switches lists devices that are not on the hub, so leave out 999.'
+        [triggerType: 'switch', deviceIds: [110, 999, 998], switches: [110]]         | 'deviceIds lists devices that are not on the hub, so leave out 999, 998.'
+        [triggerType: 'switch', deviceIds: [110], switches: [999, 110]]              | 'switches lists devices that are not on the hub, so leave out 999.'
         [triggerType: 'switch', deviceIds: ['110'], switches: [110]]                 | 'deviceIds needs the ids of devices on the hub as numbers, not ["110"]'
         [triggerType: 'switch', deviceIds: [110], switches: []]                      | 'deviceIds must be repeated in the list for the device type'
         [triggerType: 'switch', deviceIds: [110]]                                    | 'deviceIds must be repeated in the list for the device type'
@@ -1159,7 +1161,6 @@ class ToolModeSpec extends ToolSpecBase {
         where:
         label                                      | listed | ids
         'devices on the hub'                       | true   | [110, 111]
-        'one device was deleted'                   | true   | [110, 999]
         'the hub lists devices only under builtIn' | false  | [999]
     }
 
