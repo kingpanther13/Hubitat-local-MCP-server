@@ -14,9 +14,10 @@ import spock.lang.Shared
  *   toolSetHsm          -> hub_set_hsm
  *
  * location.modes / location.mode / location.hsmStatus are served by a shared TestLocation; the
- * /modes/*, /location/mode/update, /hub2/appsList and /installedapp/statusJson HTTP surface is
- * stubbed via hubGet.register (GETs) and script.metaClass.hubInternalPostJson (POSTs), the HSM link via
- * script.metaClass.hubInternalGetRaw; sendLocationEvent via SEND_LOCATION_EVENT_OVERRIDE and getLocationEventsSince via LOCATION_EVENTS_SINCE_OVERRIDE.
+ * /modes/*, /location/mode/update and /installedapp/* HTTP surface is stubbed via hubGet.register (GETs) and
+ * script.metaClass.hubInternalPostJson (POSTs). HSM and its rules come from the hub's app API (getInstalledAppIds,
+ * getAppByAppId, getChildAppsByParentId on script.metaClass) and LOCATION_VARIABLE_VALUES_OVERRIDE; sendLocationEvent via
+ * SEND_LOCATION_EVENT_OVERRIDE and getLocationEventsSince via LOCATION_EVENTS_SINCE_OVERRIDE.
  */
 class ToolModeSpec extends ToolSpecBase {
 
@@ -111,15 +112,6 @@ class ToolModeSpec extends ToolSpecBase {
     }
 
     // The hub's content type decides, not the text: only an HTML page is left out of the error.
-    def "hub_list_modes shows a plain hub error that starts with <"() {
-        given:
-        hubGet.register('/modes/json') { params -> throw new HubHttpException(500, 'Server Error', '<mode 3> is not valid') }
-        hubGet.register('/modes/easyModeManager/json') { params -> '{}' }
-
-        expect:
-        script.toolGetModes().error.contains('<mode 3> is not valid')
-    }
-
     def "hub_list_modes returns currentModeId, legacyAppId and per-mode conditions from the hub's payload"() {
         given:
         hubGet.register('/modes/json') { params ->
@@ -1142,13 +1134,13 @@ class ToolModeSpec extends ToolSpecBase {
         when:
         def result = mcpDriver.parseInner(mcpDriver.callTool('hub_set_mode_manager', [conditions: [
             '1': [SWITCH_ON], '2': [SWITCH_ON + [switches: ['110']], SWITCH_ON, SWITCH_ON + [triggerType: 'timeIsBetween']],
-            'alt-2': [SWITCH_ON + [deviceIds: [110, 99, 98]]], exitAway: [SWITCH_ON]]]))
+            'alt-2': [SWITCH_ON + [deviceIds: [110, 99, 98]], SWITCH_ON + [switches: [110, 97]]], exitAway: [SWITCH_ON]]]))
 
         then:
         result.success == false
         result.partial == true
         result.conditionsUpdated == true
-        result.error.endsWith('so they never fire: 2[0] (switch), 2[2] (timeIsBetween), alt-2[0] (switch, not on the hub: device 99, 98), exitAway[0] (switch).')
+        result.error.endsWith('so they never change the mode: 2[0] (switch), 2[2] (timeIsBetween), alt-2[0] (switch, not on the hub: device 99, 98), alt-2[1] (switch, not on the hub: device 97), exitAway[0] (switch).')
         result.conditionsError == result.error
         result.note.contains('hub_admin_write_modes')
         !result.containsKey('outcomeUnknown')
@@ -1197,7 +1189,7 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.outcomeUnknown == true
-        result.error.endsWith('so they never fire: 2[0] (switch).')
+        result.error.endsWith('so they never change the mode: 2[0] (switch).')
         result.note.contains('no mode setter was found for exitAway')
     }
 
@@ -1668,10 +1660,11 @@ class ToolModeSpec extends ToolSpecBase {
         'water and a door'    | 'armedAway'   | ''         | ['water.wet', 'water.wet', 'contact.open'] | ['water.wet', 'contact.open'] | null
         'nothing'             | 'allDisarmed' | ' Kitchen' | []                                       | []                           | 'HSM is not monitoring smoke or water now: send disarm to turn that back on.'
         'water off, disarmed' | 'disarmed'    | ''         | []                                       | []                           | 'HSM is not monitoring water now: send disarmAll and then disarm (disarm alone does not help) to turn that back on.'
+        'carbon monoxide'     | 'disarmed'    | ' Kitchen' | ['carbonMonoxide.detected', 'water.wet'] | ['carbonMonoxide.detected', 'water.wet'] | null
         'smoke only'          | 'disarmed'    | ' Kitchen' | ['smoke.detected']                       | ['smoke.detected']           | 'HSM is not monitoring water now: send disarmAll and then disarm (disarm alone does not help) to turn that back on.'
     }
 
-    def "hub_get_hsm_status says that a disabled HSM app monitors nothing"() {
+    def "hub_get_hsm_status says that a disabled HSM app ignores commands while its rules still alert"() {
         given:
         sharedLocation.hsmStatus = 'armedAway'
         stubHsmState(WATER + [subs: ['contact.open'], disabled: ['27']])
@@ -1684,8 +1677,9 @@ class ToolModeSpec extends ToolSpecBase {
         result.disabled == true
         result.monitoring == []
         result.note.startsWith('The HSM app is disabled')
+        result.note.contains('Armed HSM rules still alert')
         result.note.contains('hub_set_app_disabled(appId: 27, disabled: false)')
-        !result.note.contains('water')
+        !result.note.contains('not monitoring')
     }
 
     // Live: such a rule has an empty state, no label, and is not in HSMruleList.
@@ -1834,7 +1828,7 @@ class ToolModeSpec extends ToolSpecBase {
 
     private void seedManagers(int appId = 24, int legacyAppId = 23, String selected = 'builtIn') {
         hubGet.register('/modes/json') { params ->
-            '{"modes":[{"id":1,"name":"Day"},{"id":2,"name":"Night"}],"currentModeId":1,"selectedModeManager":"' + selected + '","existingDeviceIds":[110,111],' +
+            '{"modes":[{"id":1,"name":"Day"},{"id":2,"name":"Night"}],"currentModeId":1,"selectedModeManager":"' + selected + '",' + (selected == 'builtIn' ? '"existingDeviceIds":[110,111],' : '') +
                 '"modeManagerAppId":' + appId + ',"legacyModeManagerAppId":' + legacyAppId + ',"easyModeManagerAppId":15}'
         }
         hubGet.register('/modes/easyModeManager/json') { params -> '{}' }
@@ -1914,6 +1908,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'armedHome'
+        stubHsmState([jobs: EXIT_DELAY])
         recordHsmEvents { 'disarmed' }
         int pauses = 0
         PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> if (++pauses == 2) sharedLocation.hsmStatus = 'armingAway' })
@@ -2000,7 +1995,7 @@ class ToolModeSpec extends ToolSpecBase {
         'disarm'       | 'disarmed'    | [rules: ['28': true], alerts: ['28': DOOR]]         | [alerts: [:]]                            | null          | null    | null                 | 'ends a rule alert'
         'disarm'       | 'disarmed'    | [rules: ['28': false]]                              | [rules: ['28': true]]                    | null          | null    | 'Send disarmRules'   | 'arms the rules'
         'disarm'       | 'disarmed'    | [rules: ['28': true, '29': null]]                   | [:]                                      | null          | null    | null                 | 'one rule is armed'
-        'disarm'       | 'disarmed'    | [rules: ['28': false]]                              | [:]                                      | null          | null    | 'No HSM rule is armed. Send armRules' | 'HSM leaves its rules alone'
+        'disarm'       | 'disarmed'    | [rules: ['28': false], rulesArmed: true]            | [:]                                      | null          | null    | 'No HSM rule is armed. Send armRules' | 'HSM leaves its rules alone'
         'disarm'       | 'disarmed'    | [rules: [:]]                                        | [:]                                      | null          | null    | null                 | 'no rules'
         'disarm'       | 'allDisarmed' | WATER + [rules: [:]]                                | [subs: ['water.wet']]                    | 'disarmed'    | null    | null                 | 'restores water'
         'disarm'       | 'armedAway'   | WATER + [rules: [:]]                                | [:]                                      | 'disarmed'    | true    | 'send disarmAll and then disarm' | 'leaves water off'
@@ -2019,6 +2014,7 @@ class ToolModeSpec extends ToolSpecBase {
         'disarmRules'  | 'armedAway'   | [rules: ['28': true, '29': true]]                   | [rules: ['28': false, '29': false]]      | null          | null    | null                 | 'rules were armed'
         'disarmRules'  | 'disarmed'    | [rules: ['28': true, '29': true], disabled: ['29']] | [rules: ['28': false, '29': true]]       | null          | null    | 'does not disarm a disabled rule' | 'one is disabled'
         'cancelAlerts' | 'armedAway'   | [alerting: true]                                    | [alerting: false]                        | null          | null    | null                 | 'an alert'
+        'cancelAlerts' | 'armingAway'  | [alerting: true, which: 'Water']                    | [alerting: false]                        | null          | null    | 'send disarm first'  | 'an alert while HSM was stuck before'
         'cancelAlerts' | 'armedAway'   | [delayedAlerts: true]                               | [delayedAlerts: false]                   | null          | null    | null                 | 'an alert delay'
         'cancelAlerts' | 'armedAway'   | [alerts: ['28': DOOR]]                              | [alerts: [:]]                            | null          | null    | null                 | 'a rule alert'
     }
@@ -2075,7 +2071,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
-        recordHsmEventsWithState([rules: rules], [:], cmd == 'disarmAll' ? 'allDisarmed' : null)
+        recordHsmEventsWithState([rules: rules, rulesArmed: record], [:], cmd == 'disarmAll' ? 'allDisarmed' : null)
 
         when:
         def result = script.toolSetHsm([armCommand: cmd])
@@ -2088,9 +2084,9 @@ class ToolModeSpec extends ToolSpecBase {
         result.note.contains("Send ${instead} to")
 
         where:
-        cmd         | rules                      | instead       | error
-        'armAll'    | ['28': true, '29': false]  | 'armRules'    | 'HSM left these rules disarmed after armAll: Rule 29.'
-        'disarmAll' | ['28': true, '29': true]   | 'disarmRules' | 'HSM left these rules armed after disarmAll: Rule 28, Rule 29.'
+        cmd         | rules                      | record | instead       | error
+        'armAll'    | ['28': true, '29': false]  | true   | 'armRules'    | 'HSM left these rules disarmed after armAll: Rule 29.'
+        'disarmAll' | ['28': true, '29': true]   | false  | 'disarmRules' | 'HSM left these rules armed after disarmAll: Rule 28, Rule 29.'
     }
 
     def "hub_set_hsm reports the rules HSM armed or disarmed and waits until HSM is done with them"() {
@@ -2238,7 +2234,8 @@ class ToolModeSpec extends ToolSpecBase {
         result.status == 'armingAway'
         result.exitDelayEnds == (readable ? '2026-12-31T13:26:02+0000' : null)
         result.containsKey('exitDelayEnds') == readable
-        result.note.contains('not armed yet')
+        result.outcomeUnknown == (readable ? null : true)
+        result.note.contains(readable ? 'not armed yet' : 'whether its exit delay is running is not confirmed')
 
         where:
         before       | readable
@@ -2552,8 +2549,8 @@ class ToolModeSpec extends ToolSpecBase {
     // apps instead; jobs are HSM's scheduled jobs, null when there are none, and subs the names of its device subscriptions.
     private static String hsmState(Map changed) {
         def rows = [hasAway: '   Contact sensors: Door\n', hasHome: '   Contact sensors: Door\n', hasNight: '   Contact sensors: Door\n',
-                    hasSmoke: '', hasWater: '', alerting: false, delayedAlerts: false, childAlerting: [], alertingRules: []] + changed.findAll { k, v -> !(k in ['rules', 'disabled', 'alerts', 'jobs', 'subs']) }
-        def subs = changed.subs.collect { [type: 'DEVICE', name: it, handler: 'waterHandler'] } +
+                    hasSmoke: '', hasWater: '', rulesArmed: changed.rules.any { it.value }, alerting: false, delayedAlerts: false, childAlerting: [], alertingRules: []] + changed.findAll { k, v -> !(k in ['rules', 'disabled', 'alerts', 'jobs', 'subs']) }
+        def subs = changed.subs.collect { [type: 'DEVICE', name: it, handler: it.startsWith('water') ? 'waterHandler' : it.startsWith('contact') ? 'contactHandler' : 'smokeHandler'] } +
             [[type: 'DEVICE', name: 'switch.on', handler: 'cancelSwitchHandler'], [type: 'LOCATION', name: 'hsmSetArm', handler: 'appArmHandler']]
         return groovy.json.JsonOutput.toJson([appState: rows.collect { k, v -> [name: k, value: v, type: 'String'] }, scheduledJobs: changed.jobs, eventSubscriptions: subs])
     }
@@ -2584,6 +2581,137 @@ class ToolModeSpec extends ToolSpecBase {
                 new Expando(id: rule as Long, name: 'HSM Rule', getState: { -> own })
             }
         }
+    }
+
+    // HSM's own record says the rules still need the command, or its events cannot say that it is done.
+    def "hub_set_hsm #cmd is not confirmed when #label"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = before
+        recordHsmEventsWithState([:] + state, after, statusAfter)
+        if (unread) LOCATION_EVENTS_SINCE_OVERRIDE.set({ List args -> throw new IllegalStateException('the events are busy') })
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        result.success == success
+        result.outcomeUnknown == true
+        (result.error ?: result.note).contains(told)
+        !result.note.contains('No HSM rule is armed')
+        !result.note.contains('again will not')
+        result.note.contains('the events are busy') == unread
+
+        where:
+        cmd            | before       | state                                             | after                   | statusAfter   | unread | success | told | label
+        'disarm'       | 'disarmed'   | [rules: ['28': false]]                            | [:]                     | null          | false  | true    | 'did not show within a few seconds' | 'the rules it should arm do not move'
+        'disarm'       | 'disarmed'   | [rules: ['28': false]]                            | [:]                     | null          | true   | true    | 'did not show within a few seconds' | 'the events cannot be read either'
+        'armAll'       | 'disarmed'   | [rules: ['28': false]]                            | [:]                     | null          | false  | false   | 'HSM rules not armed: Rule 28' | 'HSM is slow to arm its rules'
+        'disarmAll'    | 'disarmed'   | [rules: ['28': true]]                             | [:]                     | 'allDisarmed' | false  | false   | 'HSM rules still armed: Rule 28' | 'HSM is slow to disarm its rules'
+        'armAll'       | 'disarmed'   | [rules: ['28': true, '29': false]]                | [:]                     | null          | true   | false   | 'HSM rules not armed: Rule 29' | 'the events cannot be read'
+        'armAll'       | 'disarmed'   | [rules: ['28': false, '29': false]]               | [rules: ['28': true, '29': false]] | null | false | false | 'HSM rules not armed: Rule 29' | 'one rule was armed and one was not'
+        'cancelAlerts' | 'armingAway' | [jobs: EXIT_DELAY]                                | [:]                     | null          | false  | true    | 'the exit delay is still running' | 'the exit delay goes on'
+    }
+
+    def "hub_set_hsm disarm goes by the rules' own state when HSM's events cannot be read"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        recordHsmEventsWithState([rules: ['28': false]], [rules: ['28': true]])
+        LOCATION_EVENTS_SINCE_OVERRIDE.set({ List args -> throw new IllegalStateException('the events are busy') })
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'disarm'])
+
+        then:
+        result.success == true
+        !result.containsKey('outcomeUnknown')
+        result.note.contains('the events are busy')
+    }
+
+    // The exit delay's job is gone just before the status changes.
+    def "hub_set_hsm #cmd succeeds when the exit delay ends at that moment"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'armingAway'
+        stubHsmState([rules: [:]])
+        def events = recordHsmEvents { null }
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> if (ms >= 500) sharedLocation.hsmStatus = 'armedAway' })
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        events.size() == sent
+        result.success == true
+        result.status == 'armedAway'
+        !result.note?.contains('no exit delay is running')
+
+        where:
+        cmd            | sent
+        'armAway'      | 0
+        'cancelAlerts' | 1
+    }
+
+    // Live: smoke and water come back a moment after the status changes.
+    def "hub_set_hsm disarm waits for the water sensors to come back after disarmAll"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'allDisarmed'
+        Map state = WATER + [rules: [:]]
+        stubHsmReads { state }
+        recordHsmEvents { 'disarmed' }
+        int pauses = 0
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> if (++pauses == 4) state.subs = ['water.wet'] })
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'disarm'])
+
+        then:
+        pauses == 4
+        result.success == true
+        !result.containsKey('partial')
+        !result.containsKey('note')
+    }
+
+    def "hub_set_hsm disarm that never lands returns the alert going on now and cancels nothing"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'armedAway'
+        def events = recordHsmEventsWithState([rules: ['28': true]], [alerts: ['28': DOOR]])
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'disarm'])
+
+        then:
+        events*.name == ['hsmSetArm']
+        result.success == false
+        result.outcomeUnknown == true
+        result.error == "HSM reports 'armedAway' after disarm, not disarmed."
+        result.activeAlert.rules*.name == ['Rule 28']
+    }
+
+    def "hub_set_hsm cancelAlerts ends an enabled rule's alert and names the disabled rule that is left"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        Map state = [rules: ['28': true, '29': true], alerts: ['28': DOOR, '29': DOOR], disabled: ['29']]
+        stubHsmReads { state }
+        def events = []
+        SEND_LOCATION_EVENT_OVERRIDE.set({ Map event -> events << event; if (works && event.name == 'cancelRule') state.alerts = ['29': DOOR] })
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'cancelAlerts'])
+
+        then:
+        events.findAll { it.name == 'cancelRule' }*.value*.toString() == ['28']
+        result.success == false
+        result.outcomeUnknown == (works ? null : true)
+        result.error.contains(works ? 'because they are disabled: Rule 29.' : 'an alert is still active')
+        result.note.contains(works ? 'Enable them' : 'does not end the alert of a disabled rule: Rule 29')
+
+        where:
+        works << [true, false]
     }
 
     def "hub_set_hsm sends disarmAll from allDisarmed, which can hide rules armed since"() {

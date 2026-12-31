@@ -14567,6 +14567,7 @@ def updated() {}
                 assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
             # An arming... status is skipped: its exit delay can end before the command.
             status = hsm["status"]
+            assert not hsm.get("disabled"), "the test hub's HSM app is disabled: enable it in the hub UI"
             same = {"armedAway": "armAway", "armedHome": "armHome", "armedNight": "armNight"}.get(status)
             if same:
                 rt = self.client.call_tool("hub_set_hsm", {"armCommand": same})
@@ -14589,21 +14590,23 @@ def updated() {}
                 assert (after["status"], after["rules"], after["activeAlert"]) == (status, hsm["rules"], None), \
                     f"HSM changed: before {hsm}, after {after}"
                 # A disabled HSM app ignores every command, so nothing is sent to it.
-                if not hsm.get("disabled"):
-                    found = self.client.call_tool("hub_list_apps", {"scope": "instances", "nameFilter": "Safety Monitor"})
-                    hsm_id = next(a["id"] for a in found["apps"] if "Safety Monitor" in str(a.get("type")))
+                found = self.client.call_tool("hub_list_apps", {"scope": "instances", "nameFilter": "Safety Monitor"})
+                hsm_id = next(a["id"] for a in found["apps"] if "Safety Monitor" in str(a.get("type")))
+                try:
+                    self._set_app_disabled(hsm_id, True)
+                    off = self.client.call_tool("hub_get_hsm_status", {})
+                    assert off.get("disabled") is True and off["monitoring"] == [], f"disabled HSM app not reported: {off}"
                     try:
-                        self.client.call_tool("hub_set_app_disabled", {"appId": int(hsm_id), "disabled": True})
-                        off = self.client.call_tool("hub_get_hsm_status", {})
-                        assert off.get("disabled") is True and off["monitoring"] == [], f"disabled HSM app not reported: {off}"
-                        try:
-                            refused = self.client.call_tool("hub_set_hsm", {"armCommand": "disarm"})
-                        except McpToolError as exc:
-                            refused = str(exc)
-                        assert "The HSM app is disabled" in str(refused) and "Nothing was sent" in str(refused), \
-                            f"set_hsm with HSM disabled: {refused}"
-                    finally:
-                        self.client.call_tool("hub_set_app_disabled", {"appId": int(hsm_id), "disabled": False})
+                        refused = self.client.call_tool("hub_set_hsm", {"armCommand": "disarm"})
+                    except McpToolError as exc:
+                        refused = str(exc)
+                    assert "The HSM app is disabled" in str(refused) and "Nothing was sent" in str(refused), \
+                        f"set_hsm with HSM disabled: {refused}"
+                finally:
+                    self._set_app_disabled(hsm_id, False)
+                back = self.client.call_tool("hub_get_hsm_status", {})
+                assert "disabled" not in back and all(back[k] == hsm[k] for k in ("status", "monitoring", "rules")), \
+                    f"HSM changed after it was enabled again: before {hsm}, after {back}"
             else:
                 print(f"    [SKIP] HSM is {status!r} with alert {hsm['activeAlert']}; set_hsm round-trip skipped")
 
