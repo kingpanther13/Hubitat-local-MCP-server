@@ -2494,6 +2494,20 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._writeOutcome(mixed).outcome == 'partial'
         !allFailed.containsKey('partial')
         script._writeOutcome(allFailed).outcome == 'failed'
+        !mixed.containsKey('outcomeUnknown') && !allFailed.containsKey('outcomeUnknown')
+    }
+
+    def "a driver batch whose earlier slice has an entry that may have saved keeps outcomeUnknown and logs unknown"() {
+        when: 'the first slice lost one save reply and the last slice was refused'
+        def out = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'driver_updates', updates: [[driverId: '5', success: false, outcomeUnknown: true, error: 'Empty response']]]],
+            [success: false, updates: [[driverId: '6', success: false, error: 'bad source']]])
+
+        then:
+        out.success == false
+        out.updates*.driverId == ['5', '6']
+        out.outcomeUnknown == true
+        script._writeOutcome(out).outcome == 'unknown'
     }
 
     def "a call_rule rule still failing after its retry keeps the terminal verdict failed"() {
@@ -2815,6 +2829,29 @@ class MrtrContinuationSpec extends ToolSpecBase {
         and: 'entries were sent, so the write is partial and its record must not read as safe to repeat'
         outcome.result.partial == true
         script._writeOutcome(outcome.result).outcome == 'partial'
+    }
+
+    def "a driver batch at the continuation cap whose saves may have landed is unknown, not failed"() {
+        given: 'one slice below the cap; the earlier slice lost a save reply and this one was refused'
+        Map claim = [claimId: 'cap7', generation: 1]
+        Map rec = [status: 'active', claimId: 'cap7', claimedGeneration: 1, generation: 1,
+                   rounds: script._mrtrMaxContinuationSlices() - 1,
+                   outerTool: 'hub_update_driver', leafTool: 'hub_update_driver',
+                   startedAt: script.now(), expiresAt: script.now() + 60000L,
+                   aggregate: [kind: 'driver_updates', updates: [[driverId: '5', success: false, outcomeUnknown: true]]]]
+        seedMrtrRecords(['cap7': rec])
+        Map execArgs = [updates: [[driverId: '6', source: 'a'], [driverId: '7', source: 'b']], confirm: true]
+        Map slice = [success: false, status: 'in_progress', updates: [[driverId: '6', success: false, error: 'bad source']],
+                     updatesRemaining: [[driverId: '7', source: 'b']]]
+
+        when:
+        def outcome = script._mrtrCommitSlice('cap7', rec, claim, execArgs, slice)
+
+        then:
+        outcome.result.status == 'continuation_limit'
+        !outcome.result.containsKey('partial')
+        outcome.result.outcomeUnknown == true
+        script._writeOutcome(outcome.result).outcome == 'unknown'
     }
 
     def "an all-SUCCESS batch at the continuation cap is still partial"() {
@@ -3992,6 +4029,10 @@ class MrtrContinuationSpec extends ToolSpecBase {
         inner.remainingRuleIds == [72]
         inner.note.contains('this refusal ran nothing')
         (mrtrRecords() as Map)[stateId].status == 'abandoned'
+
+        and: 'recentWrites names the refusal itself, not a generic code'
+        (mrtrRecords() as Map)[stateId].reason == 'Rule 72 is locked by another editor'
+        (script._mrtrRecentOperations() as List)[0].error == 'Rule 72 is locked by another editor'
     }
 
     def "a runtime failure on a later request-path slice hands back the committed ledger"() {
@@ -4390,6 +4431,27 @@ class MrtrContinuationSpec extends ToolSpecBase {
         [rounds: 1, aggregate: [kind: 'import_native_app', anyPartial: false]]                                   | true
         [rounds: 1, read: true, aggregate: [kind: 'slow_read', anyPartial: false]]                               | false
         [rounds: 0, aggregate: [kind: 'driver_installs', installs: [[success: true]]]]                          | false
+    }
+
+    def "recentWrites flags a write the hub did not confirm as outcomeUnknown, and a definite failure not"() {
+        given:
+        long t = script.now()
+        seedMrtrRecords([
+            'mrtr-unknown-0000001': [status: 'terminal', leafTool: 'hub_update_app', terminalIsError: true,
+                terminalResult: [success: false, outcomeUnknown: true, appId: '80', error: 'App update failed: Read timed out'],
+                startedAt: t, updatedAt: t + 2L, expiresAt: t + 600000L],
+            'mrtr-refused-0000001': [status: 'terminal', leafTool: 'hub_update_app', terminalIsError: true,
+                terminalResult: [success: false, appId: '81', error: 'unable to resolve class Foo'],
+                startedAt: t, updatedAt: t + 1L, expiresAt: t + 600000L]])
+
+        when:
+        List rows = script._mrtrRecentOperations() as List
+
+        then:
+        rows*.status == ['finished_with_error', 'finished_with_error']
+        rows*.success == [false, false]
+        rows[0].outcomeUnknown == true
+        !rows[1].containsKey('outcomeUnknown')
     }
 
     def "recentWrites keeps a short error whole"() {

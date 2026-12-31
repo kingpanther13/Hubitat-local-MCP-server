@@ -2684,6 +2684,24 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('Empty response from /app/saveOrUpdateJson')
         result.error.contains('verify')
         result.outcomeUnknown == true
+        result.note == "The update may or may not have landed. Compare the version with hub_get_source(type='app', id=80) before retrying; it was 1."
+    }
+
+    def "hub_update_app whose save throws is unknown and says to read the app before retrying"() {
+        given:
+        enableWrite()
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 1, "source": "old"}' }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolUpdateAppCode([appId: '80', source: 'new', confirm: true])
+
+        then:
+        result.success == false
+        result.error == 'App update failed: Read timed out'
+        result.outcomeUnknown == true
+        result.note == "The update may or may not have landed. Compare the version with hub_get_source(type='app', id=80) before retrying; it was 1."
     }
 
     def "hub_update_app fails closed when the hub echoes success for a DIFFERENT id (duplicate-save signature)"() {
@@ -2707,6 +2725,10 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('duplicate')
         result.error.contains('999')
         result.error.contains('50')
+
+        and: 'the hub saved code somewhere, so the outcome is unknown rather than a definite refusal'
+        result.outcomeUnknown == true
+        !result.note.contains('syntax')
     }
 
     def "hub_update_app failure with neither message nor errorMessage still returns a concrete error"() {
@@ -4076,6 +4098,10 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('bad code')
         result.message.contains('Check the live source') && result.message.contains('hub_get_backup')
         backupIndex.containsKey('driver_88')
+
+        and: 'a JSON refusal is definite'
+        !result.containsKey('outcomeUnknown')
+        script._writeOutcome(result).outcome == 'failed'
     }
 
     @spock.lang.Unroll
@@ -4135,6 +4161,41 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('Empty response from /app/saveOrUpdateJson')
         result.message.contains('Check the live source') && result.message.contains('hub_get_backup')
         backupIndex.containsKey('app_99')
+
+        and: 'the restore may have landed, so the result and the write log say unknown'
+        result.outcomeUnknown == true
+        script._writeOutcome(result).outcome == 'unknown'
+    }
+
+    def "hub_restore_backup whose save POST throws is unknown; a failure before the POST is not"() {
+        given:
+        enableWrite()
+        backupIndex = [
+            'app_99': [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy',
+                       version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]
+        ]
+        stubSourceFiles([(backupIndex.values().first().fileName.toString()): 'old source v4'.getBytes('UTF-8')])
+        int reads = 0
+        Integer failAt = null
+        hubGet.register('/app/ajax/code') { params ->
+            reads++
+            if (failAt != null && reads == failAt) throw new RuntimeException('connection refused')
+            '{"status": "ok", "version": 9, "source": "current source on hub"}'
+        }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new RuntimeException('Read timed out') }
+
+        when: 'the second restore fails on its version read, the last read before the save'
+        def sent = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+        failAt = reads * 2
+        def unsent = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then:
+        sent.success == false
+        sent.error == 'Restore failed: Read timed out'
+        sent.outcomeUnknown == true
+        unsent.success == false
+        unsent.error == 'Restore failed: connection refused'
+        !unsent.containsKey('outcomeUnknown')
     }
 
     def "hub_restore_backup self-restore treats an empty response as assumed success and stashes lastSelfDeploy"() {
@@ -4223,6 +4284,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('777')
         result.error.contains('99')
         backupIndex.containsKey('app_99')
+        result.outcomeUnknown == true
     }
 
     def "hub_restore_backup self-restore is detected via the Apps Code CLASS id (the real CI deploy path), not just the instance id"() {

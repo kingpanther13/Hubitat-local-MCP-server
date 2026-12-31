@@ -3292,8 +3292,8 @@ private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refu
     return failure
 }
 
-// Whether committed slices changed the hub: a ledger of items needs one that succeeded, since a
-// slice whose items all failed still checkpoints; a tool without one counts each committed slice.
+// Whether committed slices may have changed the hub: a ledger of items needs one that succeeded or may
+// have landed, since a slice whose items all failed still checkpoints; a tool without one counts each committed slice.
 private boolean _mrtrAppliedSome(rec) {
     if (!(rec instanceof Map) || rec.read == true || ((rec.rounds ?: 0) as Integer) < 1) return false
     Map agg = rec.aggregate instanceof Map ? rec.aggregate as Map : [:]
@@ -4731,6 +4731,7 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                 // The write log calls a failure without partial "failed", which reads as safe to repeat.
                 def rows = [merged.results, merged.installs, merged.updates].find { it instanceof List }
                 if (!(rows instanceof List) || rows.any { it instanceof Map && it.success == true }) capped.partial = true
+                if (rows instanceof List && rows.any { it instanceof Map && it.outcomeUnknown == true }) capped.outcomeUnknown = true
                 capped.note = "The completed slices remain committed. aggregate carries what " +
                     "each slice did" +
                     (merged.backup != null ? " and a rollback handle in aggregate.backup" : "") +
@@ -4831,6 +4832,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
             int driverSucceeded = out.get(driverField).count { it?.success == true }
             out.success = out.success == true && driverSucceeded == driverCount
             if (driverSucceeded > 0 && driverSucceeded < driverCount) out.partial = true else out.remove("partial")
+            if (out.get(driverField).any { it?.outcomeUnknown == true }) out.outcomeUnknown = true
             String driverVerb = driverField == "installs" ? "installed" : "updated"
             out.message = out.success ? "All ${driverCount} driver(s) ${driverVerb} successfully." :
                 "${driverSucceeded} of ${driverCount} driver(s) ${driverVerb} successfully."
@@ -5008,7 +5010,7 @@ def _runMrtrSliceBody(Map job = [:]) {
             } catch (Exception workerErr) {
                 if (workerErr instanceof IllegalArgumentException) {
                     // A refusal keeps the request path's validation contract on every replay: the reactive guide
-                    // hint, a failed outcome, and the earlier slices' ledger with what did not run.
+                    // hint, a failed (or partial) outcome, and the earlier slices' ledger with what did not run.
                     Map refusal = [__workerValidation: workerErr.message]
                     _mrtrAttachLedger(refusal, rec, true)
                     _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
@@ -5098,6 +5100,7 @@ def _mrtrRecentOperations(int limit = 10) {
             }
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
             if (result.partial == true) row.partial = true
+            if (result.outcomeUnknown == true) row.outcomeUnknown = true
             // A refusal the worker's own argument checks made carries only its message.
             if (result.__workerValidation != null) row.putAll([success: false, error: result.__workerValidation.toString()])
         } else if (status == "abandoned") {
@@ -5275,7 +5278,7 @@ private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String rea
             rec.remove("claimedAt")
             rec.remove("checkpoint")
             _mrtrPutLocked(stateId, rec)
-            // The write log's started record needs its finish; a refusal after committed slices is partial.
+            // The write log's started record needs its finish: partial when an earlier slice may have changed the hub.
             if (rec.audit instanceof Map) {
                 finished = (rec.audit as Map) + [writeId: stateId, outcome: _mrtrAppliedSome(rec) ? "partial" : "failed",
                     durationMs: (rec.updatedAt as Long) - ((rec.startedAt ?: rec.updatedAt) as Long)]
@@ -13311,7 +13314,7 @@ The cloud relay can end a request while the hub keeps working. A 2026-07-28 clie
 
 - Make tool calls one at a time: wait for each call to return or fail before sending the next. Parallel calls are not supported: a read that overlaps a write may fail or describe the hub from before the change, and parallel writes are refused once the hub's write cap is full. A call that returned `in_progress` has returned: continuing it, or reading `hub_get_info` to check on it, is the next call. Split a large Rule Machine change batch.
 - The hub's per-app load limiter refuses an app's calls ("generates excessive hub load") once this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) passes uptime x the hub's threshold. The server watches its own busy time and resets the hub's app runtime statistics before that point. When a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once unless half the request's time budget is spent; any other write is not repeated, because it may have run some steps first -- check its target before calling it again. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the Logs > App Stats tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. To reset the statistics by hand, use hub_delete_logs(mode='appRuntimeStats', confirm=true); it returns this app's App Stats row before and after.
-- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` while it runs and for about ten minutes after it finishes (up to 10 of the last 16 writes from all clients together, so newer writes by others can push it out sooner; a restart empties it; `accepted` means background work such as a package deploy was started, not finished), and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
+- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` while it runs and for about ten minutes after it finishes (up to 10 of the last 16 writes from all clients together, so newer writes by others can push it out sooner; a restart empties it; `accepted` means background work such as a package deploy was started, not finished; a `finished_with_error` row with `outcomeUnknown: true` is a write the hub did not confirm, which may have landed), and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
 '''
     ]
 }
