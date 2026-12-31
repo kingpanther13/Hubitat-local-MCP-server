@@ -14423,17 +14423,16 @@ def updated() {}
             resent = _mode_call("hub_set_mode_manager", {"conditions": kept}, "send the stored conditions back whole")
             assert resent.get("conditionsUpdated") is True, f"the hub's own conditions block was refused: {resent}"
         finally:
-            if conds is not None:
-                try:
-                    _mode_call("hub_set_mode_manager", {"conditions": conds}, "restore conditions")
-                except Exception as exc:
-                    print(f"  [WARN] mode cleanup: restore conditions failed: {exc}")
-            # restore the Mode Manager only when the original was a settable option
+            # In one call: the hub does not start conditions that were saved while another manager was selected.
+            # The manager is restored only when the original was a settable option.
+            restore = {} if conds is None else {"conditions": conds}
             if original_mgr in settable_managers and not mode_deleted:
+                restore["manager"] = original_mgr
+            if restore:
                 try:
-                    _mode_call("hub_set_mode_manager", {"manager": original_mgr}, "restore manager")
+                    _mode_call("hub_set_mode_manager", restore, "restore manager + conditions")
                 except Exception as exc:
-                    print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' failed: {exc}")
+                    print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' and conditions failed: {exc}")
             # restore the original mode (the hub deletes a current mode too, and picks another by itself), then sweep any leftover BAT mode
             if not mode_deleted:
                 try:

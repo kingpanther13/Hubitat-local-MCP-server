@@ -713,7 +713,7 @@ class ToolModeSpec extends ToolSpecBase {
 
     def "hub_set_mode_manager updates Integrated Mode Manager conditions"() {
         given:
-        def conditions = ['1': [[type: 'time']], 'alt-1': [[type: 'sunset']], exitAway: [[type: 'arrive']]]
+        def conditions = ['1': [SWITCH_ON], 'alt-1': [[triggerType: 'timeOfDay', timeOfDay: '2300']], exitAway: [SWITCH_ON]]
         enableWrite()
         seedManagers()
         seedSetters(['1': [0], 'alt-1': [0], exitAway: [0]])
@@ -835,7 +835,7 @@ class ToolModeSpec extends ToolSpecBase {
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
 
         when:
-        def result = script.toolSetModeManager([manager: 'builtIn', conditions: ['1': [[type: 'time']]]])
+        def result = script.toolSetModeManager([manager: 'builtIn', conditions: ['1': [SWITCH_ON]]])
 
         then:
         result.success == true
@@ -1198,6 +1198,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.success == true
         result.conditionsUpdated == true
         result.outcomeUnknown == true
+        !result.containsKey('error')
         result.note.contains("could not be checked (${why})")
 
         where:
@@ -1206,6 +1207,41 @@ class ToolModeSpec extends ToolSpecBase {
         'a setter cannot be read'    | ['1': [0]] | '/installedapp/statusJson/50'      | 'the hub is busy'
         'the mode has no setter'     | ['2': [0]] | null                               | 'no mode setter was found for 1'
         'the mode list fails'        | ['1': [0]] | '/modes/json'                      | "Could not read the hub's mode list (/modes/json): the hub is busy"
+    }
+
+    def "hub_set_mode_manager names an unusable condition although the rest could not be checked"() {
+        given:
+        enableWrite()
+        seedManagers()
+        seedSetters(['1': [0], '2': []])
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+
+        when:
+        def result = script.toolSetModeManager([conditions: ['1': [SWITCH_ON], '2': [SWITCH_ON], exitAway: [SWITCH_ON]]])
+
+        then:
+        result.success == false
+        result.outcomeUnknown == true
+        result.error.endsWith('so they never fire: 2[0] (switch).')
+        result.note.contains('no mode setter was found for exitAway')
+    }
+
+    def "hub_set_mode_manager checks the conditions with a mode list that can be read only after the save"() {
+        given:
+        enableWrite()
+        seedManagers()
+        seedSetters(['1': []])
+        hubGet.register('/modes/json') { params -> throw new HubHttpException(500, 'Error', '{"message":"the hub is busy"}') }
+        hubGet.register('/modes/easyModeManager/json') { params -> '{"1":[]}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> seedManagers(); [success: true] }
+
+        when:
+        def result = script.toolSetModeManager([conditions: ['1': [SWITCH_ON]]])
+
+        then:
+        result.success == false
+        result.error.contains('1[0] (switch)')
+        !result.containsKey('outcomeUnknown')
     }
 
     def "hub_set_mode_manager does not look for a setter of a deleted mode"() {
@@ -1553,6 +1589,7 @@ class ToolModeSpec extends ToolSpecBase {
         where:
         label                | state                                                                    | expected
         'none, one is over'  | [childAlerting: []]                                                      | null
+        'none, HSM lists an old one' | [childAlerting: true, alertingRules: ['Rule 28']]                | null
         'water'              | [alerting: true]                                                         | [type: 'Water', device: 'Sink', value: 'wet']
         'an alert delay'     | [delayedAlerts: true]                                                    | [type: 'Water', device: 'Sink', value: 'wet', pending: true]
         'a rule'             | [childAlerting: true, alertingRules: ['Rule 28'], alerts: ['28': DOOR]]  | [type: 'Rule', rules: [[name: 'Rule 28', device: 'Door', value: 'open']]]
@@ -1578,6 +1615,7 @@ class ToolModeSpec extends ToolSpecBase {
         where:
         jobs                                              | ends
         [[handler: 'other', nextRunTime: 'x']] + EXIT_DELAY | '2026-12-31T13:26:02+0000'
+        [[handler: 'delayArmHomeH', nextRunTime: 'y']]    | 'y'
         [[handler: 'other', nextRunTime: 'x']]            | null
     }
 
@@ -1987,7 +2025,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
-        recordHsmEventsWithState([alerting: true, which: 'Water'], [:])
+        recordHsmEventsWithState(state, [:])
         hubGet.register('/installedapp/statusJson/28') { params -> throw new HubHttpException(500, 'Error', '{"message":"the rule is busy"}') }
 
         when:
@@ -1997,13 +2035,17 @@ class ToolModeSpec extends ToolSpecBase {
         result.success == false
         result.outcomeUnknown == true
         result.error.contains('an alert is still active')
-        result.activeAlert.type == 'Water'
+        result.note.contains('the rule is busy')
+        result.activeAlert.type == type
 
         where:
-        cmd << ['disarm', 'cancelAlerts']
+        cmd            | type    | state
+        'disarm'       | 'Water' | [alerting: true, which: 'Water']
+        'cancelAlerts' | 'Water' | [alerting: true, which: 'Water']
+        'cancelAlerts' | 'Rule'  | [childAlerting: true, alertingRules: ['Rule 28']]
     }
 
-    def "hub_set_hsm #cmd when only the HSM rules cannot be read (unknown=#unknown)"() {
+    def "hub_set_hsm #cmd is not confirmed when only the HSM rules cannot be read"() {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
@@ -2015,14 +2057,14 @@ class ToolModeSpec extends ToolSpecBase {
 
         then:
         result.success == true
-        result.outcomeUnknown == unknown
-        (result.note?.contains('the HSM rules could not be read (the rule is busy), so its rules are not confirmed') ?: false) == (unknown == true)
+        result.outcomeUnknown == true
+        result.note.contains("the HSM rules could not be read (the rule is busy), so ${what}")
 
         where:
-        cmd            | unknown
-        'armRules'     | true
-        'disarm'       | true
-        'cancelAlerts' | true
+        cmd            | what
+        'armRules'     | 'its rules are not confirmed'
+        'disarm'       | 'a rule may still be alerting'
+        'cancelAlerts' | 'a rule may still be alerting'
     }
 
     def "hub_set_hsm #cmd when HSM's state could be read only after sending (rule armed after: #armed, unknown=#unknown)"() {
