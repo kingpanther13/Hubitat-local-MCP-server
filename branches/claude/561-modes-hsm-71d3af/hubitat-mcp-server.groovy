@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * and lets AI assistants control devices and create automations.
  *
- * Version: 6.2.7 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.2.8 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -10416,25 +10416,16 @@ def toolSetModeManager(args) {
                 throw new IllegalArgumentException("Unknown conditions key(s): ${unknown.join(', ')}. Use a mode id, alt-<modeId> or exitAway; the mode ids are ${current.modes.collect { "${it.id} (${it.name})" }.join(', ')}. Nothing was changed.")
             }
         }
-        def dead = []
-        def deviceIds = current.existingDeviceIds
+        def badTimes = []
         conditions?.each { key, list ->
             list?.each { cond ->
-                def lists = cond.findAll { k, v -> v instanceof List && !(k in ["daysOfWeek", "modes"]) }
-                lists.each { k, v ->
-                    def wrong = v.findAll { !(it instanceof Number) }
-                    def gone = !wrong && deviceIds instanceof List ? v.findAll { !(it.toString() in deviceIds*.toString()) } : []
-                    if (gone) dead << "${key}: ${k} lists devices that are not on the hub, so leave out ${gone.join(', ')}"
-                    if (wrong) dead << "${key}: ${k} needs the ids of devices on the hub as numbers, not ${groovy.json.JsonOutput.toJson(wrong)}"
-                }
-                if (lists.deviceIds && !lists.any { k, v -> k != "deviceIds" && v }) dead << "${key}: deviceIds must be repeated in the list for the device type, such as switches"
-                ["timeOfDay", "startTime", "endTime"].each { k ->
+                ["startTime", "endTime"].each { k ->
                     def v = cond.get(k)
-                    if (v != null && !(v instanceof String && v ==~ /([01]\d|2[0-3])[0-5]\d/)) dead << "${key}: ${k} must be HHmm text such as \"1430\", not ${groovy.json.JsonOutput.toJson(v)}"
+                    if (v != null && !(v instanceof String && v ==~ /([01]\d|2[0-3])[0-5]\d/)) badTimes << "${key}: ${k} must be HHmm text such as \"1430\", not ${groovy.json.JsonOutput.toJson(v)}"
                 }
             }
         }
-        if (dead) throw new IllegalArgumentException("The hub would store these conditions without an error, but they are not in a form it can use: ${dead.join('; ')}. Nothing was changed.")
+        if (badTimes) throw new IllegalArgumentException("The hub would store these conditions without an error, but the mode would never be activated: ${badTimes.join('; ')}. Nothing was changed.")
         def result = [success: true]
         if (manager) {
             try {
@@ -10482,6 +10473,38 @@ def toolSetModeManager(args) {
             return result
         }
         result.note = "Read current manager state + conditions with hub_list_modes (modeManager block)."
+        def sent = conditions?.findAll { k, v -> v }?.collectEntries { k, v -> [(k.toString()): v] }
+        if (!sent) return result
+        def idle = []
+        try {
+            def modes = current.selectedModeManager ? current : _modesJson()
+            if (!(modes instanceof Map)) throw new IllegalStateException(modes.toString())
+            if ((manager ?: modes.selectedModeManager) != "builtIn") {
+                result.note = "The conditions are stored, but the Integrated Mode Manager is not selected, so they do nothing now or when it is selected later: send them again then, or together with manager='builtIn'."
+                return result
+            }
+            for (setter in new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/configure/json/${modes.easyModeManagerAppId}")).childApps) {
+                def app = _installedAppStatus(setter.id.toString())
+                String key = app.appState.find { it.name == "modeId" }?.value
+                def triggers = ((app.eventSubscriptions ?: []) + (app.scheduledJobs ?: []))*.handler
+                sent.remove(key)?.eachWithIndex { cond, i ->
+                    if (!(cond.triggerType in ["daysOfWeek", "timeIsBetween"]) && !triggers.contains("checkTriggers_" + i)) idle << "${key}[${i}] (${cond.triggerType})"
+                }
+                if (!sent) break
+            }
+            def unseen = sent.keySet().findAll { k -> k == "exitAway" || modes.modes.any { it.id.toString() == k - "alt-" } }
+            if (unseen) throw new IllegalStateException("no mode setter was found for ${unseen.join(', ')}")
+            if (idle) result.note = "Every other condition has a trigger, except daysOfWeek and timeIsBetween, which have none and are not checked."
+        } catch (Exception e) {
+            String why = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "Could not check the saved Mode Manager conditions: ${why}")
+            result.outcomeUnknown = true
+            result.note = "The hub stored the conditions, but whether it can use each one could not be checked (${why}). Send them again to check, or see the Modes page in the hub UI.".toString()
+        }
+        if (idle) {
+            result.putAll([success: false, partial: true, note: "${result.note} Compare each condition named with hub_get_tool_guide(section='hub_admin_write_modes'), then send the whole block again.".toString()])
+            result.error = result.conditionsError = "The hub stored the conditions in place of the old ones, but it cannot use these, so they never fire: ${idle.join(', ')}.".toString()
+        }
         return result
     }.call(null)
 }
@@ -10492,8 +10515,12 @@ def toolGetHsmStatus() {
         def result = [status: status]
         try {
             String hsmId = _hsmAppId()
-            result.activeAlert = _hsmState(hsmId).activeAlert
-            result.rules = _hsmRuleStates(_hsmRules(hsmId))
+            def state = _hsmState(hsmId)
+            result.activeAlert = state.activeAlert
+            if (state.exitDelayEnds) result.exitDelayEnds = state.exitDelayEnds
+            def read = _hsmRuleStates(_hsmRules(hsmId))
+            result.activeAlert = _hsmActiveAlert(state.raw, read.alerts)
+            result.rules = read.rules
         } catch (Exception e) {
             String why = _hubErrorMessage(e)
             mcpLog("warn", "modes", "Could not read the HSM app's state: ${why}")
@@ -10523,27 +10550,40 @@ private List _hsmRules(String hsmId) {
         return (node.children ?: []).collect { [id: it.data.id.toString()] + (it.data.disabled ? [disabled: true] : [:]) }
     }.call(null)
 }
-private List _hsmRuleStates(List rules) {
-    return rules.collect { rule ->
-        def app = _hsmAppStatus(rule.id)
-        [id: rule.id, name: app.appSettings?.find { it.name == "origLabel" }?.value, armed: app.appState.any { it.name == "armed" && it.value == true }] + rule
-    }
+private Map _hsmRuleStates(List rules) {
+    return { wrapped ->
+        def alerts = []
+        def states = rules.collect { rule ->
+            def app = _installedAppStatus(rule.id)
+            def own = app.appState.collectEntries { [(it.name): it.value] }
+            def name = app.appSettings?.find { it.name == "origLabel" }?.value
+            if (own.alerting == true) alerts << [name: name, device: own.lastEvtName, value: own.lastEvtValue] + (rule.disabled ? [disabled: true] : [:])
+            [id: rule.id, name: name, armed: own.armed == true] + rule
+        }
+        return [rules: states, alerts: alerts]
+    }.call(null)
 }
-private Map _hsmAppStatus(String id) {
+private Map _installedAppStatus(String id) {
     def app = new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/statusJson/${id}", null, 10))
-    if (!app.appState) throw new IllegalStateException("the hub returned no state for HSM app ${id}")
+    if (!app.appState) throw new IllegalStateException("the hub returned no state for app ${id}")
     return app
 }
 private Map _hsmState(String hsmId) {
     return { wrapped ->
-        def all = _hsmAppStatus(hsmId).appState.collectEntries { [(it.name): it.value] }
+        def app = _installedAppStatus(hsmId)
+        def all = app.appState.collectEntries { [(it.name): it.value] }
+        return [raw: all, activeAlert: _hsmActiveAlert(all, null), exitDelayEnds: app.scheduledJobs?.find { it.handler?.startsWith("delayArm") }?.nextRunTime]
+    }.call(null)
+}
+private Map _hsmActiveAlert(Map raw, List ruleAlerts) {
+    return { wrapped ->
         def alert = null
-        if (all.alerting == true || all.delayedAlerts == true) {
-            alert = [type: all.which, device: all.alertDevice, value: all.alertValue]
-            if (all.alerting != true) alert.pending = true
+        if (raw.alerting == true || raw.delayedAlerts == true) {
+            alert = [type: raw.which, device: raw.alertDevice, value: raw.alertValue]
+            if (raw.alerting != true) alert.pending = true
         }
-        if (all.childAlerting) alert = (alert ?: [type: "Rule"]) + [rules: all.alertingRules]
-        return [raw: all, activeAlert: alert]
+        if (ruleAlerts == null ? raw.childAlerting : ruleAlerts) alert = (alert ?: [type: "Rule"]) + [rules: ruleAlerts ?: raw.alertingRules.collect { [name: it] }]
+        return alert
     }.call(null)
 }
 private String _hsmMissingNote() {
@@ -10638,9 +10678,16 @@ def toolSetHsm(args) {
         String exitDelay = "HSM is in its exit delay and not armed yet; confirm with hub_get_hsm_status."
         boolean already = targets != null && targets.contains(previous)
         boolean armsIntrusion = cmd in ["armAway", "armHome", "armNight"]
+        def exitDelayEnds = {
+            try { return _hsmState(_hsmAppId()).exitDelayEnds }
+            catch (Exception e) { mcpLog("warn", "modes", "Could not read the end of HSM's exit delay: ${_hubErrorMessage(e)}") }
+            return null
+        }
         if (already && armsIntrusion) {
-            return [success: true, armCommand: cmd, previousStatus: previous, status: previous,
-                    note: "HSM was already ${previous}; nothing was sent.${previous.toString().startsWith("arming") ? " " + exitDelay : ""}".toString()]
+            boolean arming = previous.toString().startsWith("arming")
+            def ends = arming ? exitDelayEnds() : null
+            return [success: true, armCommand: cmd, previousStatus: previous, status: previous] + (ends ? [exitDelayEnds: ends] : [:]) +
+                [note: "HSM was already ${previous}; nothing was sent.${arming ? " " + exitDelay : ""}".toString()]
         }
         def protectedIds = _protectedAppIds() - app?.id?.toString()
         String hsmId = null
@@ -10667,10 +10714,12 @@ def toolSetHsm(args) {
                 hsmId = hsmId ?: _hsmAppId()
                 def read = _hsmState(hsmId)
                 unread = null
-                if (cmd != "cancelAlerts") {
+                if (!armsIntrusion) {
                     try {
                         findHsm()
-                        read.rules = _hsmRuleStates(rules)
+                        def own = _hsmRuleStates(rules)
+                        read.rules = own.rules
+                        read.activeAlert = _hsmActiveAlert(read.raw, own.alerts)
                     } catch (Exception e) { unread = _hubErrorMessage(e) }
                 }
                 return read
@@ -10708,7 +10757,7 @@ def toolSetHsm(args) {
             if (targets != null && !targets.contains(status)) return false
             if (endsAlert && after.activeAlert) return false
             if (cmd == "disarmAll" && after.raw.allDisarmed != true || cmd == "armAll" && after.raw.allDisarmed == true) return false
-            if (arms != null && after.rules == null) return null
+            if ((arms != null || endsAlert) && after.rules == null) return null
             unchanged = arms == null ? [] : after.rules.findAll { it.armed != arms }
             if (cmd == "disarmRules" && after.raw.rulesArmed == true) return false
             return unchanged.every { it.disabled }
@@ -10739,6 +10788,14 @@ def toolSetHsm(args) {
                 def alert = after?.activeAlert
                 result.error = "HSM refused ${cmd}: ${alert?.type == "Arming" ? "${alert.device} is ${alert.value}" : "a sensor is open"}.".toString()
                 notes << "Clear that sensor and send ${cmd} again. The refusal is an active HSM alert, which cancelAlerts ends. See hub_get_tool_guide(section='hub_admin_write_modes')."
+            } else if (endsAlert && after?.rules != null && after.activeAlert?.type == "Rule" && (targets == null || targets.contains(status))) {
+                def alerting = after.activeAlert.rules.collect { it.device ? "${it.name} (${it.device} ${it.value})" : it.name }.join(", ")
+                result.error = "${cmd} did not end the alert of these HSM rules: ${alerting}.".toString()
+                def off = after.activeAlert.rules.findAll { it.disabled }
+                notes << "Sending ${cmd} again will not help. ${off ? "HSM does not act on a disabled rule, so enable ${names(off)} first. " : ""}disarmRules ends the alert; it disarms every HSM rule, so send armRules after it to arm them again."
+            } else if (cmd == "armAll" && unchanged && before?.raw?.rulesArmed == true) {
+                result.error = "HSM does not arm its rules on armAll while one is armed, or was until it was deleted, so these are not armed: ${names(unchanged)}.".toString()
+                notes << "Send armRules to arm them; armAll again will not."
             } else {
                 result.outcomeUnknown = true
                 result.error = (targets != null && !targets.contains(status) ? "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}." :
@@ -10747,9 +10804,13 @@ def toolSetHsm(args) {
             }
         } else if (ok == null) {
             result.outcomeUnknown = true
-            notes << "${cmd} was sent and HSM reports '${status}', but ${after ? "the HSM rules" : "HSM's own state"} could not be read (${unread}), so its ${after ? "" : "alerts and "}rules are not confirmed; check hub_get_hsm_status."
+            notes << "${cmd} was sent and HSM reports '${status}', but ${after ? "the HSM rules" : "HSM's own state"} could not be read (${unread}), so ${after ? (endsAlert ? "a rule may still be alerting" : "its rules are not confirmed") : "its alerts and rules are not confirmed"}; check hub_get_hsm_status."
         } else {
-            if (status.toString().startsWith("arming")) notes << exitDelay
+            if (status.toString().startsWith("arming")) {
+                notes << exitDelay
+                def ends = exitDelayEnds()
+                if (ends) result.exitDelayEnds = ends
+            }
             if (arms && cmd != "disarm" && !after.rules) notes << "HSM has no rules, so ${cmd} had none to arm."
             if (disabled) notes << "HSM does not ${arms ? "arm" : "disarm"} a disabled rule, so these did not change: ${names(disabled)}."
         }
@@ -11055,23 +11116,24 @@ Configure the hub's Mode Manager — select which manager runs and/or set its pe
 
 A manager that is not installed is refused, because the hub would accept it and then run no Mode Manager. Switching enables the chosen Mode Manager app and disables the others, so it is refused when either app is on the Protected apps list.
 
-**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`), both in `deviceIds` and in the list for the device type (such as `switches`), and times as `HHmm` text (`"1430"`, not `"14:30"`). Any other form, or a list with any device that is not on the hub, is refused before any change, because the hub would save it without an error although the condition would never fire. The hub keeps a deleted device's id in the stored conditions, so a block read from it can be refused: drop the ids the error names from both lists, and drop the condition if no device is left. Ids can be checked against the hub's devices only while `builtIn` is selected. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
+**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`), both in `deviceIds` and in the list for the device type (such as `switches`), times as `HHmm` text (`"1430"`, not `"14:30"`), and events in the Modes page's own words (`"Turns on"`). The hub stores a condition it cannot use without an error, so while `builtIn` is selected the tool then checks that each condition got a trigger. Conditions without one never fire: the call returns `success: false` with `partial: true`, and `error` names each by its key and its place in the list, counted from 0 (`2[0]`). The usual causes are a form above, a device that is no longer on the hub (the hub keeps its id in the stored conditions, and one missing device stops the whole condition: drop its id from both lists), and a sunrise or sunset condition on a hub without a location. `outcomeUnknown: true` means the check could not be made or finished. `daysOfWeek` (numbers, 0 for Sunday to 6) and `timeIsBetween` only limit the mode's other conditions: they have no trigger, are not checked and never activate the mode alone. A `startTime` or `endTime` in another form is refused before any change. While another manager is selected the conditions are only stored, and selecting `builtIn` later does not start them: send them again then, or together with `manager: "builtIn"`. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
 
 When both are passed and the manager selection fails, the conditions are not applied; when only the conditions fail, the result has `partial: true` and the manager stays changed. Read state back with `hub_list_modes`.
 
 ### hub_get_hsm_status
 
-Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`), `activeAlert`, `rules` and `lastAlert`. `rules` lists the HSM rules, each with its app `id`, `name`, `armed` and, when the app is disabled, `disabled: true`; HSM does not arm or disarm a disabled rule. `activeAlert` is the alert going on now, or null: `type` (`Intrusion`, `Water`, `Arming` for an arm command HSM refused, or `Rule`), the `device` and its `value`, and for HSM rules their names in `rules` (rules that alert at the same moment may not all be listed). `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `stateError` in place of `rules`, or of `rules` and `activeAlert`, means they could not be read, and says why. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` can be `intrusion`, `intrusion-delay` (an alert delay started), `arming` (HSM refused to arm because a sensor was open), `water`, `rule` or `cancel` (the alert was cancelled). Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. `description` is the hub's own text and can hold HTML. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
+Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`), `activeAlert`, `rules` and `lastAlert`. `rules` lists the HSM rules, each with its app `id`, `name`, `armed` and, when the app is disabled, `disabled: true`; HSM does not arm or disarm a disabled rule. `activeAlert` is the alert going on now, or null: `type` (`Intrusion`, `Water`, `Arming` for an arm command HSM refused, or `Rule`), the `device` and its `value`, and for HSM rules a list in `rules` with each rule's `name`, the `device` and `value` that set it off and, for a disabled rule, `disabled: true` (only the `name`, and perhaps not every rule, when the rules cannot be read). `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `exitDelayEnds` is when a running exit delay ends and HSM is armed. `stateError` in place of `rules`, or of `rules` and `activeAlert`, means they could not be read, and says why. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` can be `intrusion`, `intrusion-delay` (an alert delay started), `arming` (HSM refused to arm because a sensor was open), `water`, `rule` or `cancel` (the alert was cancelled). Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. `description` is the hub's own text and can hold HTML. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
 
 ### hub_set_hsm
 
-Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion, ends an active alert and turns smoke and water monitoring back on after `disarmAll`. When no HSM rule is armed it also arms all of them; when at least one is, or was until it was deleted, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armAll` arms the HSM rules, not intrusion, and after `disarmAll` it leaves smoke and water off: send `disarm` to turn those back on.
+Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion, ends an active alert and turns smoke and water monitoring back on after `disarmAll`. When no HSM rule is armed it also arms all of them; when at least one is, or was until it was deleted, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armRules` arms every HSM rule. `armAll` arms them only when none is armed, or was until it was deleted, does not arm intrusion, and after `disarmAll` leaves smoke and water off: send `disarm` to turn those back on.
 
 - A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
 - When HSM is not set up, or `armAway`, `armHome` or `armNight` names a mode with no sensors chosen in the HSM app, the call returns `success: false` and sends nothing. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
-- After sending, the tool reads the HSM status and HSM's own state for a few seconds and returns `previousStatus` and `status`. When they do not show the command's effect the call returns `success: false` and `outcomeUnknown: true` with what was seen. When the status is right but HSM's own state could not be read, or a rule that `disarm` should arm is not armed yet, it returns `success: true` with `outcomeUnknown: true`. So go by `outcomeUnknown`, not `success`, and check `hub_get_hsm_status` and the HSM app before retrying.
+- After sending, the tool reads the HSM status and HSM's own state for a few seconds and returns `previousStatus` and `status`. `success: false` without `outcomeUnknown` means the command did not work, and `error` says why. `outcomeUnknown: true`, with either `success` value, means it is not confirmed: check `hub_get_hsm_status` and the HSM app before retrying. It comes with `success: false` when the status or HSM's state does not show the command's effect, and with `success: true` when the status is right but HSM's own state could not be read, or a rule that `disarm` should arm is not armed yet.
 - When HSM refuses to arm because a sensor is open and its Arming Alerts are set up, `error` says so and `activeAlert` holds the alert, which `cancelAlerts` ends. Without Arming Alerts, HSM arms with the sensor open.
-- An `arming...` status is an exit delay: HSM is not armed yet.
+- An `arming...` status is an exit delay: HSM is not armed until `exitDelayEnds`.
+- `disarm` and `cancelAlerts` can miss a rule that alerts, for example after Cancel Alerts was pressed on another rule's page. The call then returns `success: false` and names the rule; `disarmRules` ends its alert. HSM does not act on a disabled rule: enable it first.
 - A command that arms or disarms the HSM rules is confirmed by each rule's own state. HSM does not change a disabled rule; `note` names it. `armAll` from `allDisarmed` returns `partial: true`, because smoke and water stay off.
 - An arm command when HSM is already in that state sends nothing and says so in `note`. Every other command is always sent: `disarmed` can hide an active alert, and `allDisarmed` rules that were armed again.
 '''
@@ -15743,7 +15805,7 @@ def toolDeleteVirtualDevice(args) {
         }
         def appsUsing = dependents.appsUsing.findAll { it.id?.toString() != app?.id?.toString() && !it.notAddedByUser }
             .collect { [id: it.id?.toString(), label: stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)] + (it.childDeviceId ? [childDeviceId: it.childDeviceId] : [:]) }
-        def warnings = appsUsing ? ["The hub removed the device from ${appsUsing.size()} app(s) that used it; check appsUsing."] : []
+        def warnings = appsUsing ? ["${appsUsing.size()} app(s) used the device (see appsUsing) and no longer reach it. The hub can keep it in their device pickers as missing: open the app with operation form, and clear a field's missingDevices with removeMissingDevices."] : []
         if (dependents.children) warnings << "The hub also deleted its ${dependents.children.size()} child device(s): ${dependents.children.collect { "${it.label} (${it.id})" }.join(', ')}."
         if (unchecked) warnings << "Could not check every app that used this device; one may have lost it."
         mcpLog("warn", "device", "DELETE VIRTUAL DEVICE: Deleting '${deviceLabel}' (ID: ${deviceId}, DNI: ${dni})")
@@ -28116,7 +28178,7 @@ private Map _ndOperationSchema(String operation) {
         required = ['changes']
     } else if (operation == 'form') {
         properties = [steps: [type: 'array', minItems: 1, maxItems: 16, items: [type: 'object', additionalProperties: false,
-            properties: [kind: [type: 'string', enum: ['open', 'submit']], page: [type: 'string'], from: [type: 'string'], expectPage: [type: 'string'], fields: [type: 'object'], activate: [type: 'string'], confirmation: [type: 'string']], required: ['kind']]],
+            properties: [kind: [type: 'string', enum: ['open', 'submit']], page: [type: 'string'], from: [type: 'string'], expectPage: [type: 'string'], fields: [type: 'object'], activate: [type: 'string'], confirmation: [type: 'string'], removeMissingDevices: [type: 'object']], required: ['kind']]],
             optionsFor: [type: 'array', maxItems: 32, items: [type: 'string']], controlsFor: [type: 'array', maxItems: 32, items: [type: 'string'], description: 'controlIds of the final page, exactly as a reply returns them, to return whole when the reply is shortened to fit the response limit (left out only when even they cannot fit; a reply that shortens or drops control titles, short of the minimal reply, says in its note when none matched)']]
         required = ['steps']
     } else throw new IllegalArgumentException('Unknown rule operation; use read, create, update or form')
@@ -28221,6 +28283,8 @@ A read and a write's per-change results mask secrets as hub_get_rule does (a cre
 hub_set_rule(operation:"form",ruleId,args:{steps:[{kind:"open"}]},confirm:true) operates an enabled Rule-5.1 or Button Rule-5.1 rule, or its Rule Machine parent; hub_set_native_app(operation:"form",appId,...) runs the same steps, with the same keys, on any other classic app. Read action variants, input names and option values from the returned forms instead of guessing them. Even open renders execute app code and can change state or cause side effects. An open's optional page names a registered native page, and from names the page that links to it, so a sub-page opened directly offers its Done back to that parent. Follow returned controls for page parameters and breadcrumbs. A create_child control creates the parent's native child type, returns createdAppId and closes the parent context; open the child separately to configure it. Apps are deleted with hub_delete_native_app.
 
 Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Plain buttons are listed in buttons as {title:[controlIds]}, everything else in controls. A control with a confirmation is one the hub asks the user about first: show the user that text, get their OK, then activate it with the step's confirmation set to that exact text; without it the press is refused. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Same-named buttons that differ only in title are one control titled with both: Rule Machine's 'Cancel editing Action / Done editing Action' closes the editor and keeps what was submitted. Form results mask the page much as hub_get_app_config does. With Hide passwords and credentials on (the default), password-typed fields and, outside a Rule Machine rule or Button Rule, text or number fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker (a toggle or picker reads as stored), and so do, in field values (not a choice field's option keys, which are sent back as they are), option and device labels, control titles, messages, unsupported entries and a failed step's error, a credential-named URL parameter, a URL's user:password@ password, a lock-code action's parameters (outside their own fields, those of four or more digits), a rule's credential-named local variable values and the stored value of any such field, on this page or another of the app's pages, wherever else the page prints it (a value under four characters only where it stands as a whole word, and a local's value that short not at all); with it off they read as stored, except for a per-client token. Unlike hub_get_app_config, a form does not search the page text for App Status values other than a rule's locals. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. When a rule's local variables cannot be read the form still returns, and localVariablesError says their values are not masked in the page text. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). A value the page's own control cannot hold (a choice or device it does not offer, text in a number box, a list where it takes one value) is refused before the request. Required fields and a number's limits are checked when the page checks them, only when a step leaves the page (Done, Next, Back or a sub-page link), so an out-of-range number can be saved by a step that stays. The rules come from the hub's own page; pageChecksNote says when they could not be read and the values went unchecked. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["field name"] expands a device field's choices on the final returned page and, on a compact page, keeps any named field's whole option list. args.controlsFor:["controlId"] keeps each named control whole (its full title, kind and flags) in a reply shortened to fit the response limit.
+
+A device field whose stored selection still holds devices that were deleted from the hub lists them in missingDevices, as id and label. Saving the field does not remove them. To remove them, submit removeMissingDevices:{"native field name":[ids from its missingDevices]}, with or without a Done or Next in activate; the devices that stay selected are sent again for you, unless fields gives the field a new value. An id the field does not list is refused before anything is written. The hub is checked afterwards, and success:false with the ids says that it still lists them. Only the fields of the page that is open can be cleaned, so open each page that has such a field.
 
 A batch holds 1 through 16 steps, each using the form the step before it returned, so dependent fields require another submit after they appear. A button handler runs before its step's fields are saved, as in the browser: submit the fields it needs in an earlier step. A button without submitOnChange reloads and needs a separate field submission.
 
@@ -28480,6 +28544,10 @@ private Map _nfContext(Long id, Map model, String from = null, Map earlier = nul
         String name = mode ? 'mode[mode]' : 'label'
         if (!fields.containsKey(name)) _nfAppField(fields, model, mode, [:])
     }
+    _nfMissing(model).each { row ->
+        Map field = fields.get(row.inputName?.toString())
+        if (field?.device) field.put('missingDevices', (field.missingDevices ?: []) + [[id: row.deviceId.toString(), label: _nfText(row.displayName)]])
+    }
     String trail = model.pageBreadcrumbs && model.pageBreadcrumbs != '%5B%5D' ? model.pageBreadcrumbs.toString() :
         (from ? _nfEncode(groovy.json.JsonOutput.toJson([from])) : '%5B%5D')
     if (page.install || model.doneButton) _nfControl(controls, [name: '_action_update', value: 'Done', kind: 'navigation', title: model.cancelButton ? 'Save' : 'Done'])
@@ -28504,6 +28572,7 @@ private Map _nfContext(Long id, Map model, String from = null, Map earlier = nul
     }
     body.call(null)
 }
+private List _nfMissing(Map model) { (model.missingDeviceSelections ?: []).findAll { it instanceof Map && it.deviceId != null } }
 private Map _nfPageLock(Object settings, Map earlier) {
     Map lock = settings instanceof Map ? _ruleLockParams(settings) : (earlier ?: [names: [], codes: []])
     lock + [codes: (lock.codes + (earlier?.codes ?: [])).unique(), texts: [:] + (earlier?.texts ?: [:])]
@@ -28527,6 +28596,7 @@ private Map _nfCache(String key, Map context) {
         if (field.supported == false) descriptor.supported = false
         if (field.options != null) descriptor.optionKeys = field.options*.value
         if (field.appField && name == 'label') descriptor.value = field.value
+        if (field.missingDevices) descriptor.putAll([value: field.value, missingDevices: field.missingDevices.collect { [id: it.id] }])
         cached.get('fields').put(name, descriptor)
     }
     context.controls.each { id, control ->
@@ -28625,6 +28695,7 @@ private String _nfValue(Map field, Object value) {
     value.toString()
 }
 private Map _nfPublic(Map context, List optionsFor) {
+    return { wrapped ->
     List fields = context.get('fields').values().collect { field ->
         Map result = [:] + field
         ['device', 'ignore', 'capability', 'present', 'defaultValue', 'appField', 'sidecars', 'navProblem'].each { result.remove(it) }
@@ -28643,6 +28714,7 @@ private Map _nfPublic(Map context, List optionsFor) {
         if (control.disabled) out.disabled = true
         out
     }, messages: context.messages, unsupported: context.unsupported] + (context.childApps ? [childApps: context.childApps] : [:])
+    }.call(null)
 }
 void _nfLocalSecrets(Long id, Map hidden) {
     def locals = _nrHandle(id).getAllLocalVars()
@@ -28728,6 +28800,7 @@ private String _nfFrames(Throwable failure) {
     catch (Exception ignored) { return '' }
 }
 private Map _nfMaskPage(Map pub, Map pageMask) {
+    return { wrapped ->
     Map mask = pageMask.mask
     if (pageMask.unread) pub.localVariablesError = "The rule's local variables could not be read (${pageMask.unread}), so a credential-named local's value is not masked where the page prints it.".toString()
     if (pageMask.unchecked) pub.pageTextNote = pageMask.unchecked
@@ -28736,7 +28809,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
         Map out = scrub(field, _appConfigChoiceInput(field) ? ['title', 'description'] : ['title', 'description', 'value'])
         if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
         if (out.value != field.value) out.redacted = true
-        if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + _ruleSecretsMasked([label: it.label], mask) : it }
+        ['options', 'missingDevices'].each { key -> if (out[key] instanceof List) out[key] = out[key].collect { it instanceof Map ? it + _ruleSecretsMasked([label: it.label], mask) : it } }
         out
     })
     pub.controls = pub.controls.collect { scrub(it, ['title']) }
@@ -28745,6 +28818,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
     pub.messages = _ruleSecretsMasked(pub.messages, _ruleLockOnPage(mask, [pub.get('fields')*.name, pub.messages]))
     pub.unsupported = _ruleSecretsMasked(pub.unsupported, mask)
     pub
+    }.call(null)
 }
 private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
     if (!notRetained) return pub
@@ -28905,7 +28979,7 @@ private void _nfRelease(Long id) { NATIVE_FORM_BUSY.remove(_nfKey(id)); NATIVE_F
 private Map _nfPage(Long id, String page = null) {
     _nfJson(hubInternalGet("/installedapp/configure/json/${id}" + (page ? "/${_nfEncode(page)}" : '')))
 }
-private Map _nfPrepare(Long id, Map context, Map supplied, String activate, String toolName, String confirmation = null) {
+private Map _nfPrepare(Long id, Map context, Map supplied, String activate, String toolName, String confirmation = null, Map removals = null) {
     return { wrapped ->
     Map body = [:] + context.envelope
     supplied.each { name, value ->
@@ -28913,6 +28987,14 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
         if (!field && context.controls.values().any { it.kind == 'button' && it.name == name }) throw new IllegalArgumentException("${name} is a button on the current native page, not a field; activate its controlId instead")
         if (!field) throw new IllegalArgumentException("Field is not present on the current native page: ${name}")
         body.putAll(_nfWire(field, _nfValue(field, value)))
+    }
+    removals?.each { name, ids ->
+        Map field = context.get('fields').get(name)
+        List gone = ids*.toString().unique()
+        List unlisted = gone - (field?.missingDevices ?: [])*.id
+        if (unlisted || !field.supported || field.disabled) throw new IllegalArgumentException("removeMissingDevices: ${field?.missingDevices ? "${name} is disabled or does not list ${unlisted.join(', ')} in missingDevices" : "${name} is not a field with missingDevices on the current native page"}. Nothing was written.".toString())
+        body.put("removeMissingDevices[${name}]".toString(), gone.join(','))
+        if (!supplied.containsKey(name)) body.putAll(_nfWire(field, ((field.value instanceof List ? field.value : [field.value]) - null)*.toString().findAll { it && !(it in gone) }.join(',')))
     }
     Map label = context.get('fields').get('label')
     if (body.containsKey('mode[mode]') && !body.containsKey('label') && label?.appField && label.present) body.putAll(_nfWire(label, _nfValue(label, label.value)))
@@ -28936,6 +29018,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
         control = context.controls[activate]
         if (!control) throw new IllegalArgumentException('Choose one exact returned native controlId')
         if (control.disabled) throw new IllegalArgumentException('The native control is disabled')
+        if (removals && (control.value == 'Cancel' || control.kind == 'create_child' || (control.kind == 'button' && !control.submitOnChange))) throw new IllegalArgumentException('This control does not save the page: submit removeMissingDevices without it, in its own step')
         if (control.confirmation && confirmation != control.confirmation) throw new IllegalArgumentException("The hub asks the user before it presses this control: \"${control.confirmation}\" You MUST show the user that text and get their OK, then activate it again with the step's confirmation set to that exact text.".toString())
         if (control.kind == 'create_child' && supplied) throw new IllegalArgumentException('Submit parent fields separately before creating a child')
         if (control.kind == 'button' && !control.submitOnChange && supplied) throw new IllegalArgumentException('Submit fields separately before a button that reloads the native page')
@@ -29097,7 +29180,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     if (!(controlsFor instanceof List) || controlsFor.size() > 32 || controlsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('controlsFor must contain at most 32 controlIds')
     args.steps.each { step ->
         if (!(step instanceof Map) || !(step.kind in ['open', 'submit'])) throw new IllegalArgumentException('Unknown form step')
-        List keys = step.kind == 'open' ? ['kind', 'page', 'from'] : ['kind', 'expectPage', 'fields', 'activate', 'confirmation']
+        List keys = step.kind == 'open' ? ['kind', 'page', 'from'] : ['kind', 'expectPage', 'fields', 'activate', 'confirmation', 'removeMissingDevices']
         def unknownKey = step.keySet().find { !(it in keys) }
         if (unknownKey != null) throw new IllegalArgumentException("Unknown form step property: ${unknownKey}. Valid for ${step.kind}: ${keys.join(', ')}.".toString())
         if (step.kind == 'open' && step.page != null && (!(step.page instanceof String) || !(step.page ==~ /[A-Za-z_][A-Za-z0-9_.-]*/))) throw new IllegalArgumentException('A registered native page name is required')
@@ -29105,6 +29188,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         if (step.kind == 'submit' && (!(step.get('expectPage') instanceof String) || (step.get('fields') != null && !(step.get('fields') instanceof Map)))) throw new IllegalArgumentException('Submit requires expectPage and an optional fields object')
         if (step.activate != null && !(step.activate instanceof String)) throw new IllegalArgumentException('activate requires a returned controlId string')
         if (step.confirmation != null && !(step.confirmation instanceof String)) throw new IllegalArgumentException("confirmation takes the control's returned confirmation text")
+        def removals = step.removeMissingDevices
+        if (removals != null && (!(removals instanceof Map) || !removals || removals.any { k, ids -> !(ids instanceof List) || !ids || ids.any { _exactIntId(it) == null } })) throw new IllegalArgumentException("removeMissingDevices maps a field name to a list of device ids from that field's missingDevices")
         def marked = step.get('fields') instanceof Map ? step.get('fields').find { k, v -> _isRedactionMarker(v) } : null
         if (marked) throw new IllegalArgumentException("${marked.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     }
@@ -29153,7 +29238,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                     throw new IllegalArgumentException(_nfNoContextError(key, id))
                 }
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
-                Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName, step.confirmation)
+                Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName, step.confirmation, step.removeMissingDevices)
                 pageLock = plan.lock
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null, 'pre-native-form')
                 attempted = true
@@ -29166,6 +29251,10 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 createdId = answer.createdId ?: _nfNewChild(context, model) ?: createdId
                 if (answer.createdMismatch) throw new IllegalStateException(answer.createdMismatch)
                 labelOutcome = _nfLabelSettled(labelOutcome, stepLabel)
+                if (step.removeMissingDevices) {
+                    List left = _nfMissing(model.location ? _nfPage(id) : model).findAll { row -> row.deviceId.toString() in step.removeMissingDevices.get(row.inputName)*.toString() }
+                    if (left) throw new IllegalStateException("The page was submitted, but the hub still lists these deleted devices as selected: ${left.collect { "${it.deviceId} in ${it.inputName}" }.join(', ')}")
+                }
             }
             if (model.location) {
                 NATIVE_FORM_CONTEXTS.remove(key); NATIVE_FORM_OVERSIZED.remove(key); context = null; notRetained = null
@@ -37519,7 +37608,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "6.2.7"
+    return "6.2.8"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -38017,7 +38106,7 @@ MCP-managed virtual devices:
 
 **`customDriver` object:** Both fields (`namespace`, `name`) are required, e.g. `{namespace: 'level99-vesync', name: 'Levoit Classic 200S Humidifier'}`.
 
-**action="delete":** `deviceNetworkId` is required; find it with `hub_list_devices(scope='owned')`. The hub removes the device from every app that uses it and deletes any child devices it has, so the delete is refused when an app using it or a child, other than this server, is on Protected apps. When the apps cannot be checked, it is refused if an app other than this server is protected; otherwise it goes ahead with a warning.
+**action="delete":** `deviceNetworkId` is required; find it with `hub_list_devices(scope='owned')`. Every app that uses the device loses it, though the hub can keep it in their device pickers as missing until removeMissingDevices clears it (see Native Rule Forms in set_rule_reference). The hub also deletes any child devices it has. The delete is refused when an app using it or a child, other than this server, is on Protected apps. When the apps cannot be checked, it is refused if an app other than this server is protected; otherwise it goes ahead with a warning.
 
 **action="delete" response shape:**
 `{success, deviceId, deviceNetworkId, deviceLabel, message}`, plus `appsUsing` (the apps that used the device) and `warnings` when they apply; on failure `error` and `note` replace `message`.
