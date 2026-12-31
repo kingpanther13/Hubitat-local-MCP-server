@@ -125,7 +125,8 @@ def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
                                    f"limit must be a whole number of at least 1 (got: {limit})"}, is_error=True)
         if args.get("appId") == 999999999:
             return _raw_tool_body({"success": False, "error":
-                                   "No app with id 999999999 is installed"}, is_error=True)
+                                   "No app with id 999999999 is installed (the hub answered: This app could not be found. "
+                                   "Refresh the Apps list and try again.)"}, is_error=True)
         if "deviceId" not in args:
             return _raw_tool_body({"source": "location", "count": 1,
                                    "events": [{"name": "systemStart", "kind": "hub", "date": dates[0]}]})
@@ -272,7 +273,7 @@ def test_device_health_recently_resolved_pins_shape_transport_and_refusals(failu
         if failure == "history":
             tc["history"] = []
         if cursor is not None:
-            tc["total"] = 0
+            tc["total"] = 0 if hours is None else 1  # a resolved row counts as a paged row
         if hours is not None:
             tc["recentlyResolved"] = [{"findingId": "device:checkin:42", "findingType": "checkin",
                                        "title": "Kitchen", "firstSeenAt": 1, "resolvedAt": 2}]
@@ -1802,7 +1803,7 @@ def test_send_retains_structured_rpc_error_with_mixed_quotes(send_client):
 
 @pytest.mark.parametrize("name,args", [
     ("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
-        "operation": "create", "args": {"appType": "basic_rule", "name": "BAT"}, "confirm": True,
+        "operation": "create", "args": {"appType": "Basic Rules", "name": "BAT"}, "confirm": True,
     }}),
     ("hub_manage_virtual_device", {"action": "create", "deviceType": "Virtual Switch", "confirm": True}),
     ("hub_manage_virtual_device", {"action": "delete", "deviceNetworkId": "test-dni", "confirm": True}),

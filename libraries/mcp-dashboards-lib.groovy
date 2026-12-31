@@ -1246,7 +1246,7 @@ private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
 private void _requireDashboardPins(options) {
     ["dashboardPin", "hsmPin"].each { k ->
         def v = (options instanceof Map) ? options.get(k)?.toString() : null
-        // The hub stores any text, and its PIN prompt takes exactly four digits, so another length locks the dashboard.
+        // The hub stores any text, but its own dashboard editor takes only four digits.
         if (v && v != _appConfigRedactedMarker() && !(v ==~ /\d{4}/)) {
             throw new IllegalArgumentException("options.${k} must be exactly 4 digits. Nothing was changed. On an update, leave it out to keep the stored PIN.")
         }
