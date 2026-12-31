@@ -27972,7 +27972,11 @@ Map toolUpdateRuleDocument(Map args) {
     boolean attempted = false
     try {
         _nrHandle(id)
-        if (getAppByAppId(id)?.disabled == true) throw new IllegalArgumentException('Enable the native rule before editing its document')
+        def rule = getAppByAppId(id)
+        if (rule?.disabled == true) throw new IllegalArgumentException('Enable the native rule before editing its document')
+        def parent = rule?.parentAppId?.toString()?.isLong() ? getAppByAppId(rule.parentAppId.toString().toLong()) : null
+        if (parent?.disabled == true && !_nrPage(id, _nrRulePages(id).primary.toString()).result?.sections)
+            throw new IllegalArgumentException("Rule ${id} cannot be edited while app ${rule.parentAppId}, which holds it, is disabled. Enable that app with hub_set_app_disabled(appId=${rule.parentAppId}, disabled=false) first; no change was written.".toString())
         Map marked = [:]
         Map beforeHealth = _rmCheckRuleHealth(id as Integer, marked)
         if (beforeHealth.broken == true) {
