@@ -804,8 +804,16 @@ private Map _mapBypassEventRow(evt, Map feed) {
         ]
         if (evt.type != null) row.type = evt.type
         Map cause = evt.id != null ? _activityFeedEvent(feed, evt.id.toString()) : null
-        if (cause?.producer instanceof Map) row.producedBy = _eventParty(cause.producer)
-        if (cause?.triggered instanceof List && cause.triggered) {
+        if (cause == null) {
+            // The feed leaves some events out (a long hub variable value, for one); the event page's own links still name the causes.
+            def p = _parseEventProducer(evt.producedBy)
+            def t = _parseEventTriggered(evt.triggered)
+            if (p) row.producedBy = p
+            if (t) row.triggered = t
+            return row
+        }
+        if (cause.producer instanceof Map) row.producedBy = _eventParty(cause.producer)
+        if (cause.triggered instanceof List && cause.triggered) {
             // The feed leaves out the handler each app subscribed with; the event page's HTML names it after the app link.
             Map handlers = [:]
             def m = (evt.triggered ?: '').toString() =~ /href=['"]\/installedapp\/configure\/(\d+)['"][^>]*>.*?<\/a>\s*\((\w+)\)/
@@ -819,6 +827,48 @@ private Map _mapBypassEventRow(evt, Map feed) {
         }
         return row
     }.call(null)
+}
+
+// The event page's producer and triggered links, for an event the activity feed leaves out.
+private Map _parseEventProducer(html) {
+    def s = html?.toString()?.trim()
+    if (!s) return null
+    def m = s =~ /href=['"]\/(installedapp\/configure|device\/edit)\/(\d+)['"][^>]*>(.*?)<\/a>/
+    if (m.find()) {
+        def entry = [name: m.group(3).trim()]
+        if (m.group(1) == 'device/edit') entry.deviceId = m.group(2)
+        else entry.appId = m.group(2) as Integer
+        return entry
+    }
+    def text = s.replaceAll(/<[^>]+>/, '').trim()
+    return text ? [name: text] : null
+}
+
+// triggered is a hub-rendered <ul> with one <li> per app subscription the event fired:
+// "<a href='/installedapp/configure/<id>'>Name</a> (handlerMethod)", or bare text ("Unknown app").
+private List _parseEventTriggered(html) {
+    def s = html?.toString()
+    if (!s?.trim()) return null
+    def items = []
+    def li = s =~ /(?s)<li[^>]*>(.*?)<\/li>/
+    while (li.find()) {
+        def item = li.group(1)
+        def a = item =~ /href=['"]\/installedapp\/configure\/(\d+)['"][^>]*>(.*?)<\/a>\s*(?:\((\w+)\))?/
+        if (a.find()) {
+            def entry = [name: a.group(2).trim(), appId: a.group(1) as Integer]
+            if (a.group(3)) entry.handler = a.group(3)
+            items << entry
+        } else {
+            def text = item.replaceAll(/<[^>]+>/, '').trim()
+            if (text) items << [name: text]
+        }
+    }
+    // A markup change must not silently drop the provenance: fall back to the stripped text.
+    if (!items) {
+        def text = s.replaceAll(/<[^>]+>/, ' ').replaceAll(/\s+/, ' ').trim()
+        if (text) items << [name: text]
+    }
+    return items ?: null
 }
 
 // One /activity/events party {key: APP-<id> or DEV-<id>, label}, typed to match what hub_list_device_events and
@@ -861,10 +911,10 @@ private Map _activityFeedEvent(Map feed, String id) {
     }.call(null)
 }
 
-// Adds the reason the feed could not be read to a result whose rows came without their causes.
+// Adds the reason the feed could not be read to a result whose causes came from the event page instead.
 private Map _withFeedError(Map result, Map feed) {
     return { wrapped ->
-        if (feed.error) result.provenanceError = "The causes of these events (producedBy, triggered) could not be read from the hub: ${feed.error}. Retry for them.".toString()
+        if (feed.error) result.provenanceError = "The hub's activity feed could not be read: ${feed.error}. producedBy and triggered come from the event page instead, which names an app the hub no longer has without its id. Retry for the ids.".toString()
         return result
     }.call(null)
 }

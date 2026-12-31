@@ -495,7 +495,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         hubGet.calls.count { it.path == '/activity/events' } == 2
     }
 
-    def 'when the feed cannot be read the events come back without their causes and say why'() {
+    def 'when the feed cannot be read the causes come from the event page and the result says why'() {
         given:
         fixture('selected')
         registerEvents([[id: 9, name: 'switch', value: 'on', descriptionText: 'on', date: '2026-09-23T07:00:00.000-0400', producedBy: BUTTON_RULE_LINK, triggered: '']])
@@ -508,9 +508,26 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
 
         then:
         [recent, paged, windowed].every { Map r ->
-            r.count == 1 && !r.events[0].containsKey('producedBy') &&
-                r.provenanceError == 'The causes of these events (producedBy, triggered) could not be read from the hub: status code: 500, reason phrase: Server Error. Retry for them.'
+            r.count == 1 && r.events[0].producedBy == [name: 'Test Button: button 1 pushed', appId: 173] &&
+                r.provenanceError == "The hub's activity feed could not be read: status code: 500, reason phrase: Server Error. producedBy and triggered come from the event page instead, which names an app the hub no longer has without its id. Retry for the ids."
         }
+    }
+
+    def 'an event the feed leaves out takes its causes from the event page'() {
+        given: 'live: the feed left out hub variable events with long values that the event page listed'
+        fixture('selected')
+        registerEvents([[id: 9, name: 'variable', value: 'x' * 954, descriptionText: 'set', date: '2026-09-23T07:00:00.000-0400',
+                         producedBy: "<a href='/device/edit/10' target='_blank' class='text-base'>Lamp</a>", triggered: BUTTON_TRIGGERED]])
+        hubGet.register('/activity/events') { params -> JsonOutput.toJson([events: [feedRow(8, 'variable', RULE)], more: false]) }
+
+        when:
+        Map recent = script.toolGetDeviceEvents('10', 10)
+
+        then:
+        recent.events[0].producedBy == [name: 'Lamp', deviceId: '10']
+        recent.events[0].triggered == [[name: 'Test Button: button 1 pushed', appId: 173, handler: 'allHandlerX'],
+                                       [name: 'Maker API', appId: 62, handler: 'eventHandler'], [name: 'Unknown app']]
+        !recent.containsKey('provenanceError')
     }
 
     def 'rows without provenance keep the base event shape'() {
