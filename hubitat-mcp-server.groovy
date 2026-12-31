@@ -1451,7 +1451,7 @@ private boolean _requireUnprotectedAppDeletion(Integer appId, boolean allowMissi
     if (!found) {
         // Dashboard deletion is retry-safe; absence is conclusive only after the full walk.
         if (allowMissing) return false
-        throw new IllegalArgumentException("App ${appId} is absent from the installed-app tree. Refresh hub_list_apps to confirm the target ID; no app was deleted.")
+        throw new IllegalArgumentException("${_appMissingText(appId)} No app was deleted. List the installed apps with hub_list_apps(scope='instances').")
     }
     return true
 }
@@ -8312,7 +8312,8 @@ private String _hubErrorMessage(Exception e) {
             String text = _readRespText(resp)
             def parsed = null
             try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
-            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : text
+            // The hub's error page is HTML and names the error in its heading.
+            message = (parsed instanceof Map) ? (parsed.message ?: parsed.userMessage) : text?.trim()?.startsWith('<') ? (text =~ /(?s)<h2>(HTTP ERROR.*?)<\/h2>/).with { it.find() ? it.group(1) : null } : text
         }
     } catch (Exception ignored) { }
     return (message ?: e.message ?: e.class.simpleName).toString().take(200)
@@ -11079,9 +11080,22 @@ private boolean _rmIsVisualRuleType(namespace, name) {
     return namespace?.toString() == 'hubitat' && name?.toString()?.startsWith("Visual Rule Builder") == true
 }
 
+// The hub's own message for an app it does not have: its status read answers 404 with it as JSON. Null when it gives none.
+String _hubMissingApp(appId) {
+    try { hubInternalGet("/installedapp/statusJson/${appId}") } catch (Exception gone) { return _hubRefused(gone) ? _hubErrorMessage(gone) : null }
+    return null
+}
+
+// The caller adds what was not changed and its hint.
+String _appMissingText(appId) {
+    String says = _hubMissingApp(appId)
+    return "App ${appId} not found${says ? ': ' + says : '.'}".toString()
+}
+
 // The rule tools' one wording for an id with no installed app and for an app that is not a rule.
 String _rmNoAppText(Collection ids) {
-    return "No app with id ${ids.join(', ')} is installed".toString()
+    String says = _hubMissingApp(ids[0])
+    return "No app with id ${ids.join(', ')} is installed${says ? " (the hub answered: ${says})" : ''}".toString()
 }
 
 // Names the type only: each caller says which types it accepts, since a Visual Rule is a rule to hub_call_rule.
@@ -12934,6 +12948,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
+- `childAppIds` lists the new child apps. A rule action that named the source or one of its child apps is pointed at the copy, and the copies of disabled apps are disabled right after the hub creates them; the note names both.
 - Without `newName` the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.
 - `outcomeUnknown: true` means a new app may exist: look for it before calling again.
 
@@ -12955,6 +12970,7 @@ Hubitat copies no Button Rule on its own: export its Button Controller, which ta
 - `devicesDiffer` lists the devices whose name here is not the one in the file. In a file from another hub, such an id is another device.
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - `outcomeUnknown` reads as for hub_clone_native_app above.
+- `childAppIds` and rule actions are handled as for hub_clone_native_app above. The file does not say which apps were disabled, so without `stageDisabled` every new app is enabled.
 - Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 ''',
 

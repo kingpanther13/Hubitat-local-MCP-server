@@ -1167,7 +1167,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Long id = _exactIntId(rawId) as Long
     _requireUnprotectedAppMutation(id, 'edit native form')
     def nativeApp = getAppByAppId(id)
-    if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException("${idKey} must identify an installed app".toString())
+    if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException(_naMissing(id))
     if (nativeApp.disabled == true) throw new IllegalArgumentException('Enable the app before editing its form')
     String key = _nfCallerKey()
     try { _nfAcquire(id) }

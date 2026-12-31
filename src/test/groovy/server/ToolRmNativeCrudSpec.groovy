@@ -1055,7 +1055,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message.contains('No rule/app with id 504')
+        refused.message.contains('App 504 not found. Nothing was changed.')
         !hubGet.calls*.path.any { it.startsWith('/installedapp/configure/json') }
         files.size() == 1
     }
@@ -1963,6 +1963,107 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             ["My Renamed", "Src" + FakeAppCopies.PAUSED, "My Renamed"],
             ["a <3 b", "Src", "a &lt;3 b"],
             [null, "Src" + FakeAppCopies.PAUSED, "Src" + FakeAppCopies.PAUSED]]].combinations()
+    }
+
+    @spock.lang.Unroll
+    def "#tool gives the hub the plain name of an app that keeps it in its state (#scenario)"() {
+        given: "the hub shows a Simple Automation Rule's name from appName, which the import fills from the label"
+        def hub = fakeCopies()
+        hub.apps[100].putAll([name: label, state: state])
+        hub.apps[101] = [name: label, type: 'C', parentId: 100, state: state]
+        hub.copyFamily(script, hubGet)
+        String file = hub.exportJson([100, 101])
+
+        when:
+        def result = tool == 'clone' ? script.toolCloneNativeApp([appId: 100, confirm: true]) : script.toolImportNativeApp([jsonContent: file, confirm: true])
+
+        then:
+        result.success == true
+        hub.imports[0].appReplacements['100'].appLabel == name
+        hub.imports[0].appReplacements['101'].appLabel == name
+
+        where:
+        [tool, [scenario, label, state, name]] << [['clone', 'import'], [
+            ['paused', 'Lamp on Motion' + FakeAppCopies.PAUSED, [appName: 'Lamp on Motion'], 'Lamp on Motion'],
+            ['not paused', 'Lamp on Motion', [appName: 'Lamp on Motion'], 'Lamp on Motion'],
+            ['another name in its state', 'Lamp' + FakeAppCopies.PAUSED, [appName: 'Old'], 'Lamp' + FakeAppCopies.PAUSED],
+            ['no name in its state', 'Lamp' + FakeAppCopies.PAUSED, [:], 'Lamp' + FakeAppCopies.PAUSED]]].combinations()
+    }
+
+    // Button Controller 100 with a disabled rule 101 and a rule 102 that stops it.
+    private FakeAppCopies controllerHub(Map opts = [:]) {
+        def hub = fakeCopies()
+        hub.apps[100].disabled = opts.off
+        hub.apps.putAll([101: [name: 'one', type: 'Button Rule-5.1', parentId: 100, disabled: true, settings: [button: '1'], state: [stopped: opts.stopped == true]],
+                         102: [name: 'two', type: 'Button Rule-5.1', parentId: 100, settings: [button: opts.twins ? '1' : '2'] + (opts.twins ? [:] : ['actType.1': [type: 'enum', value: 'rulesActs'], 'stopAct.1': [type: 'enum', value: '["101"]', multiple: true]])]])
+        hub
+    }
+
+    @spock.lang.Unroll
+    def "a clone names its child apps, points their actions at the copies and keeps a disabled one disabled (#scenario)"() {
+        given:
+        def hub = controllerHub(opts)
+        def updates = []
+        hub.copyFamily(script, hubGet, updates)
+        if (opts.stuck) script.metaClass.toolSetAppDisabled = { Map a -> [success: false, error: 'still enabled'] }
+        if (opts.refuses) script.metaClass._nrHandle = { Long id -> [updateSetting: { String n, Map v -> throw new IllegalStateException('write failed') }] }
+
+        when:
+        def result = script.toolCloneNativeApp([appId: 100, confirm: true] + (opts.staged ? [stageDisabled: true] : [:]))
+
+        then:
+        result.newAppId == 4250
+        result.childAppIds == [4251, 4252]
+        updates == (opts.twins || opts.refuses ? [] : [[4252, 'stopAct.1', ['4251']]])
+        hub.disabled == disabled
+        result.success == !opts.stuck
+        (result.partial == true) == (opts.stuck || opts.twins || opts.refuses ? true : false)
+        opts.stuck ? result.error.contains('App(s) 4251 are copies of disabled apps and could not be disabled, so they may be running (still enabled)') : result.error == null
+        said.every { result.note.contains(it) }
+
+        where:
+        scenario                 | opts            | disabled           || said
+        'plain'                  | [:]             | [4251]             || ['now name its copy, in app(s) 4252 (stopAct.1).', 'App(s) 4251 are copies of disabled apps, so they were disabled right after']
+        'staged'                 | [staged: true]  | [4250, 4251, 4252] || ['now name its copy, in app(s) 4252 (stopAct.1).', 'App(s) 4251 are copies of disabled apps: leave those disabled']
+        'source disabled too'    | [off: true]     | [4251, 4250]       || ['App(s) 4251, 4250 are copies of disabled apps']
+        'the disabled one stopped' | [stopped: true] | [4251]           || ['Child rule(s) 4251 are copies of stopped rules']
+        'disable fails'          | [stuck: true]   | []                 || ['now name its copy, in app(s) 4252']
+        'the write fails'        | [refuses: true] | [4251]             || ['may still name it instead of its copy, in app(s) 4252 (stopAct.1: write failed)']
+        'rules with equal settings' | [twins: true] | []                || ["could not be told apart, and these were disabled or stopped in the source: 'one'", 'Their copies are enabled']
+    }
+
+    def "an import names its child apps, points their actions at the copies and says the file holds no disabled flag"() {
+        given:
+        def hub = controllerHub()
+        def updates = []
+        hub.copyFamily(script, hubGet, updates)
+
+        when:
+        def result = script.toolImportNativeApp([jsonContent: hub.exportJson([100, 101, 102]), confirm: true])
+
+        then:
+        result.success == true && !result.partial
+        result.childAppIds == [4251, 4252]
+        updates == [[4252, 'stopAct.1', ['4251']]]
+        hub.disabled == []
+        result.note.contains('The file does not say which apps were disabled, so every new app is enabled.')
+    }
+
+    def "a clone of a rule that acts on itself acts on the copy"() {
+        given:
+        def hub = fakeCopies()
+        def updates = []
+        hub.apps[100].settings = ['actType.1': [type: 'enum', value: 'rulesActs'], 'pauseRule.1': [type: 'enum', value: '["100","55"]', multiple: true]]
+        hub.copyFamily(script, hubGet, updates)
+
+        when:
+        def result = script.toolCloneNativeApp([appId: 100, confirm: true])
+
+        then:
+        result.success == true
+        !result.containsKey('childAppIds')
+        updates == [[4250, 'pauseRule.1', ['4250', '55']]]
+        result.note.contains('now name its copy, in app(s) 4250 (pauseRule.1).')
     }
 
     def "a clone takes the app with every app below it, parents first"() {

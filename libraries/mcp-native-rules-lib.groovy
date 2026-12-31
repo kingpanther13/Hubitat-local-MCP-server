@@ -118,7 +118,7 @@ def toolSetAppDisabled(args) {
     _requireUnprotectedAppMutation(appId, "enable or disable")
     // The hub answers {"result":true} for an app that does not exist.
     if (getAppByAppId(appId as Long)?.id?.toString() != appId.toString()) {
-        throw new IllegalArgumentException("No installed app has id ${appId}. Nothing was changed. hub_list_apps(scope='instances') lists the installed apps.")
+        throw new IllegalArgumentException(_naMissing(appId))
     }
     try {
         hubInternalPostJson("/installedapp/disable", groovy.json.JsonOutput.toJson([id: appId, disable: disable]))
@@ -1852,7 +1852,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, pageOrName = nul
         try { vrbFallback = _vrbFetchGraph(ruleId) } catch (Exception ignored) { }
         if (vrbFallback == null) {
             if (e.message?.contains("404")) {
-                throw new IllegalArgumentException("No rule/app with id ${ruleId} exists on this hub (configure/json returned 404). Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='set_rule_reference').")
+                throw new IllegalArgumentException("${_appMissingText(ruleId)} Nothing was changed. Find rule ids with hub_list_rules and other apps with hub_list_apps(scope='instances'). See hub_get_tool_guide(section='set_rule_reference').")
             }
             throw new IllegalArgumentException("Cannot back up rule/app ${ruleId}: configure/json failed -- ${e.message}")
         }
@@ -2929,7 +2929,7 @@ private Map _rmBackupBeforeEditLocked(Integer appId, String reason, String prote
     def recent = _rmRecentRuleBackup(mfst, appId, now())
     // Checked before any manifest repair or unlink, so the refusal's "Nothing was changed" holds.
     if (recent != null && getAppByAppId(appId as Long) == null) {
-        throw new IllegalArgumentException("No rule/app with id ${appId} exists on this hub. Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='builtin_app_tools_crud').")
+        throw new IllegalArgumentException("${_naMissing(appId)} See hub_get_tool_guide(section='builtin_app_tools_crud').")
     }
 
     boolean staleRecent = recent != null && !_rmReusableBackupFileMatches(recent.value as Map, appId)
@@ -3422,6 +3422,8 @@ Map _naCreateButtonRule(Map args) {
 
 // What the browser does on an app's page: set the fields, press the page's Done, and on a sub-page
 // also the Done of the page it returns to, which commits the app.
+private String _naMissing(Object id) { "${_appMissingText(id)} Nothing was changed. List the installed apps with hub_list_apps(scope='instances').".toString() }
+
 private Map _naUpdate(Long id, Map args) {
     Map fields = args.get('fields')
     String page = args.page
@@ -3430,7 +3432,7 @@ private Map _naUpdate(Long id, Map args) {
     if (marked) throw new IllegalArgumentException("${marked.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     _requireUnprotectedAppMutation(id, 'edit')
     def nativeApp = getAppByAppId(id)
-    if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException('appId must identify an installed app')
+    if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException(_naMissing(id))
     if (nativeApp.disabled == true) throw new IllegalArgumentException('Enable the app before updating it')
     boolean subPage = false
     try { _nfAcquire(id) }
@@ -3606,7 +3608,7 @@ private Map _naSetType(Long id, Long typeId) {
             try { record = _naJson("/installedapp/json/${id}") }
             catch (Exception missing) {
                 // _naJson's own error quotes the path, whose id can hold 404.
-                if (!missing.message?.startsWith("the hub's answer from") && _naNotFound(missing)) throw new IllegalArgumentException('appId must identify an installed app')
+                if (!missing.message?.startsWith("the hub's answer from") && _naNotFound(missing)) throw new IllegalArgumentException(_naMissing(id))
                 throw missing
             }
             rows = types(null)
@@ -3616,7 +3618,7 @@ private Map _naSetType(Long id, Long typeId) {
         catch (Exception unread) {
             return base + [error: "App ${id} and its type could not be read: ${unread.message}".toString(), note: "Nothing was changed. Retry.${guide}".toString()]
         }
-        if (record.id?.toString() != id.toString()) throw new IllegalArgumentException('appId must identify an installed app')
+        if (record.id?.toString() != id.toString()) throw new IllegalArgumentException(_naMissing(id))
         if (record.user != true) throw new IllegalArgumentException("App ${id} is a built-in app (${record.type}); only a user app can change its type. Nothing was changed.".toString())
         base.previousType = record.type
         // The app names the type it runs. The hub's list names the stored one, which differs while a change is not in effect,
@@ -3761,7 +3763,8 @@ Map _naRoomSwitch(Object roomId, Map config) {
         try {
             Map answer = _naJson(path, [enabled: on])
             if (answer.success != true) said = (answer.message ?: 'success:false without a reason').toString()
-        } catch (Exception failure) { said = failure.message ?: failure.toString() }
+        } catch (Exception failure) { said = _hubErrorMessage(failure) }
+        if (said) base.hubMessage = said
         if (said) mcpLog('warn', 'rm-native', "hub_set_native_app config: turning room ${room} ${on ? 'on' : 'off'} was answered: ${said.take(300)}")
         said = said ? " The hub answered: ${said.take(300)}." : ''
         String again = "Call config again with the same arguments: it reads the room first and changes nothing that is done.${guide}"
@@ -3771,7 +3774,7 @@ Map _naRoomSwitch(Object roomId, Map config) {
             return base + [partial: true, error: "The request to turn it ${on ? 'on' : 'off'} was sent, but reading the room back failed: ${unread.message}.${said}".toString(), note: again.toString()]
         } finally { if (!on) _nfForgetApp(before.appId, true) }
         if ((after.enabled == true) != on) return base + [error: "Room Occupancy Lighting is still ${on ? 'off' : 'on'} in room ${room}.${said}".toString(), note: "Wait a minute. ${again}".toString()]
-        base + [success: true, enabled: on, note: "Room Occupancy Lighting is ${on ? 'on' : 'off'} in room ${room}.${on ? ' ' + settings(after.appId) : ''}".toString()] + (on ? [appId: after.appId] : [:])
+        base + [success: true, enabled: on, note: "Room Occupancy Lighting is ${on ? 'on' : 'off'} in room ${room}.${base.hubMessage ? " The hub answered the switch with an error (hubMessage), but the room reads back as ${on ? 'on' : 'off'}." : ''}${on ? ' ' + settings(after.appId) : ''}".toString()] + (on ? [appId: after.appId] : [:])
     }.call(null)
 }
 

@@ -2574,6 +2574,31 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'extra group' | grouping([[id: 1, name: 'Lights', apps: [[id: 16]]], [id: 2, name: 'B', apps: []]]) || 'saved other groups for app 15'
     }
 
+    // The hub's status read of an app it does not have.
+    private void noSuchApp(Integer id) {
+        pages["/installedapp/statusJson/${id}".toString()] = { throw new HubHttpException(404, 'Not Found', HubHttpException.NO_APP) }
+    }
+
+    @Unroll
+    def '#operation of an app the hub does not have returns the hub message with the hint'() {
+        given:
+        typeHub()
+        noSuchApp(99)
+
+        when:
+        run(operation, args, 99)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == "App 99 not found: This app could not be found. Refresh the Apps list and try again. Nothing was changed. List the installed apps with hub_list_apps(scope='instances')."
+        jsonPosts.isEmpty()
+
+        where:
+        operation  | args
+        'update'   | [fields: [a: 1]]
+        'set_type' | [appTypeId: 175]
+    }
+
     // Two user app types; app 23 runs type 174 until the hub reads the stored type again on a code save.
     private Map typeHub(Map opts = [:]) {
         Map hub = [stored: 174L, live: 174L, saves: []]
@@ -2760,6 +2785,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         typeHub()
         if (record) pages["/installedapp/json/${appId}".toString()] = record
         if (noTypes) pages['/hub2/userAppTypes'] = []
+        noSuchApp(99)
 
         when:
         run('set_type', [appTypeId: typeId], appId)
@@ -2775,7 +2801,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'a built-in app'     | 16    | 175    | [id: 16, name: 'G one', type: 'Rule-5.1', disabled: false, user: false] | false || 'App 16 is a built-in app (Rule-5.1); only a user app can change its type'
         'this server type'   | 23    | 2      | null                                                     | false   || "appTypeId 2 is the MCP Rule Server's own app type"
         'own type unknown'   | 23    | 175    | null                                                     | true    || "this server's own app type could not be read"
-        'no such app'        | 99    | 175    | null                                                     | false   || 'appId must identify an installed app'
+        'no such app'        | 99    | 175    | null                                                     | false   || "App 99 not found: This app could not be found. Refresh the Apps list and try again. Nothing was changed. List the installed apps with hub_list_apps(scope='instances')."
     }
 
     def 'set_type is refused while hub_update_app is disabled, before the type is stored'() {
@@ -2940,7 +2966,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         hubPosts(['/app/roomOccupancyLighting/1/config': { Map body ->
             if (opts.dead) return [success: false, message: opts.dead]
             hub.config = body.enabled ? [enabled: true, appId: 25, roomId: 1] : [:]
-            body.enabled ? new HubHttpException(500, 'java.lang.StackOverflowError') : [success: true, message: '', config: [:]]
+            body.enabled ? new HubHttpException(500, 'java.lang.StackOverflowError', '<html>\n<head>\n<title>Error 500 java.lang.StackOverflowError</title>\n</head>\n<body><h2>HTTP ERROR 500 java.lang.StackOverflowError</h2>\n<table>\n<tr><th>STATUS:</th><td>500</td></tr>\n</table>\n</body>\n</html>\n') : [success: true, message: '', config: [:]]
         }])
         hub
     }
@@ -2957,7 +2983,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success && result.enabled == true
         result.roomId == '1' && result.appId == 25
-        result.note == "Room Occupancy Lighting is on in room 1. Read its settings with hub_get_app_config(appId=25) and change them with hub_set_native_app(operation:'update', appId:25)."
+        result.hubMessage == 'HTTP ERROR 500 java.lang.StackOverflowError'
+        result.note == "Room Occupancy Lighting is on in room 1. The hub answered the switch with an error (hubMessage), but the room reads back as on. Read its settings with hub_get_app_config(appId=25) and change them with hub_set_native_app(operation:'update', appId:25)."
         jsonPosts*.body == [[enabled: true]]
 
         where:
@@ -2972,7 +2999,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         Map result = run('config', [roomId: 1, config: [enabled: false]])
 
         then:
-        result.success && result.enabled == false && !result.containsKey('appId')
+        result.success && result.enabled == false && !result.containsKey('appId') && !result.containsKey('hubMessage')
         jsonPosts*.body == [[enabled: false]]
         result.backup.backupKey == 'rm-rule_25_a'
         roomBackups == [[id: 25, reason: 'pre-delete', postsBefore: 0]]
@@ -2987,7 +3014,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         Map result = run('config', [roomId: 1, config: [enabled: on]])
 
         then:
-        !result.success
+        !result.success && result.hubMessage == 'busy'
         result.error == "Room Occupancy Lighting is still ${on ? 'off' : 'on'} in room 1. The hub answered: busy.".toString()
 
         where:
@@ -3012,7 +3039,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         where:
         sent || partial | text
         0    || null    | 'could not be read: Read timed out'
-        1    || true    | 'The request to turn it on was sent, but reading the room back failed: Read timed out. The hub answered: status code: 500'
+        1    || true    | 'The request to turn it on was sent, but reading the room back failed: Read timed out. The hub answered: HTTP ERROR 500 java.lang.StackOverflowError.'
     }
 
     @Unroll

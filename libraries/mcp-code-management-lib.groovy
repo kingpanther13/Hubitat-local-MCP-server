@@ -258,7 +258,7 @@ private Map _appConfigNotFound(Exception e, String path, String appIdStr) {
     try { st = e.response?.status as Integer } catch (Exception ignored) { st = null }
     if (st != 404 && st != 410) return null
     mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr} not found (HTTP ${st} from ${path})")
-    return [success: false, error: "App ${appIdStr} not found (HTTP ${st} from ${path}).", note: _appConfigNote("Check the id with hub_get_app_config(summary=true) or hub_list_apps(scope='instances')"), appId: appIdStr as Integer, fingerprint: 'app not found (404)', status: st]
+    return [success: false, error: "${_appMissingText(appIdStr)} (HTTP ${st} from ${path})".toString(), note: _appConfigNote("Check the id with hub_get_app_config(summary=true) or hub_list_apps(scope='instances')"), appId: appIdStr as Integer, fingerprint: 'app not found (404)', status: st]
 }
 
 private String _appConfigNote(String step) {

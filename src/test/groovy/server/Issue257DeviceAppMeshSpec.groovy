@@ -329,6 +329,7 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         def posts = []
         script.metaClass.hubInternalPostJson = { String path, String jsonBody, int timeout = 420, boolean isRetry = false -> posts << path; [result: true] }
         script.metaClass.getAppByAppId = { Long id -> id == 999999L ? null : [id: id] }
+        hubGet.register('/installedapp/statusJson/999999') { throw new support.HubHttpException(404, 'Not Found', support.HubHttpException.NO_APP) }
 
         when:
         def response = mcpDriver.callTool("hub_set_app_disabled", [appId: appId, disabled: disabled])
@@ -342,7 +343,7 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         [gateway, row] << [[true, false], [
             ['a value that is not true or false', 5, 'yes', "disabled must be true or false (got 'yes')"],
             ['a number', 5, 1, "disabled must be true or false (got '1')"],
-            ['an app the hub does not have', 999999, true, 'No installed app has id 999999. Nothing was changed.'],
+            ['an app the hub does not have', 999999, true, 'App 999999 not found: This app could not be found. Refresh the Apps list and try again. Nothing was changed.'],
             ["this server's own app", 1, true, 'cannot disable the MCP Rule Server app itself'],
         ]].combinations()
         label = row[0]

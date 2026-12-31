@@ -6,7 +6,7 @@ import groovy.json.JsonSlurper
 /**
  * The hub's own export and import of an app, as live calls answer them. Both are methods of an installed child app,
  * answer null from a disabled one, and take any app's id. {@code apps} is the hub's installed-app tree:
- * id -> [name, type, parentId, disabled, user, settings].
+ * id -> [name, type, parentId, disabled, user, settings, state]. A setting is its value, or a Map of its type and value.
  */
 class FakeAppCopies {
     static final int COPY = 4250
@@ -102,6 +102,21 @@ class FakeAppCopies {
         }
     }
 
+    /** Copies of app 100 and the apps below it, in tree order from COPY on, whose settings read back and take updates. */
+    List<Integer> copyFamily(Object script, HubInternalGetMock hubGet, List updates = []) {
+        List<Integer> from = [100] + apps.findAll { it.value.parentId == 100 }.keySet().toList()
+        creates = [:]
+        from.eachWithIndex { id, i -> creates[COPY + i] = apps[id].findAll { it.key != 'disabled' } + [parentId: i ? COPY : apps[id].parentId, settings: (apps[id].settings ?: [:]).collectEntries { k, v -> [k, v instanceof Map ? new LinkedHashMap(v) : v] }] }
+        creates.each { id, app ->
+            hubGet.register("/installedapp/statusJson/${id}".toString()) { JsonOutput.toJson([installedApp: [id: id], appSettings: rows(app)]) }
+            hubGet.register("/installedapp/settings/${id}".toString()) { JsonOutput.toJson([settings: rows(app)]) }
+        }
+        script.metaClass._nrHandle = { Long id -> [updateSetting: { String name, Map row -> updates << [id as Integer, name, row.value]; creates[id as Integer].settings[name] = row }] }
+        creates.keySet().toList()
+    }
+
+    private static List rows(Map app) { (app.settings ?: [:]).collect { [name: it.key, type: 'text'] + (it.value instanceof Map ? it.value : [value: it.value]) } }
+
     /** The settings the last import gave an app, name -> value. */
     Map imported(int id) { imports.last().appData[id.toString()].appSettings.collectEntries { [it.name, it.value] } }
 
@@ -111,8 +126,8 @@ class FakeAppCopies {
             Map app = apps[id as Integer], parent = apps[app.parentId]
             [id.toString(), [appTypeName: app.type, appTypeNamespace: 'hubitat', appLabel: app.name, singleInstance: app.containsKey('single') ? app.single : parent == null] +
                 (parent ? [parentAppInstalledAppId: app.parentId.toString(), parentAppTypeName: parent.type] : [:])]
-        }, appData: ids.collectEntries { id -> [id.toString(), [state: [:], subscriptions: [],
-            appSettings: (apps[id as Integer].settings ?: [:]).collect { [name: it.key, type: 'text', value: it.value, multiple: false] }]] }])
+        }, appData: ids.collectEntries { id -> [id.toString(), [state: apps[id as Integer].state ?: [:], subscriptions: [],
+            appSettings: (apps[id as Integer].settings ?: [:]).collect { [name: it.key, type: 'text', multiple: false] + (it.value instanceof Map ? it.value : [value: it.value]) }]] }])
     }
 
     /** An export file of one rule whose parent is Rule Machine. */

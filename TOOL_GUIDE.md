@@ -1329,6 +1329,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
+- `childAppIds` lists the new child apps. A rule action that named the source or one of its child apps is pointed at the copy, and the copies of disabled apps are disabled right after the hub creates them; the note names both.
 - Without `newName` the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.
 - `outcomeUnknown: true` means a new app may exist: look for it before calling again.
 
@@ -1350,6 +1351,7 @@ Hubitat copies no Button Rule on its own: export its Button Controller, which ta
 - `devicesDiffer` lists the devices whose name here is not the one in the file. In a file from another hub, such an id is another device.
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - `outcomeUnknown` reads as for hub_clone_native_app above.
+- `childAppIds` and rule actions are handled as for hub_clone_native_app above. The file does not say which apps were disabled, so without `stageDisabled` every new app is enabled.
 - Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 
 ## Visual Rules reference (`hub_get_visual_rule` / `hub_set_visual_rule`)

@@ -3572,7 +3572,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.success == false
         result.fingerprint == 'app not found (404)'
         result.status == 410
-        result.error.contains('not found (HTTP 410')
+        result.error == 'App 9999 not found. (HTTP 410 from /installedapp/configure/json/9999)'
     }
 
     def "summary=true returns a clean not-found when the identity fetch throws a 404"() {

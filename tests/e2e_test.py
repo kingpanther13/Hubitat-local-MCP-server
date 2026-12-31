@@ -4100,7 +4100,7 @@ class TestRunner:
             # Refused before any write. Disabling this server's own app is refused too; only the unit specs try that,
             # because the tool has no confirm and a broken refusal would cut this hub off.
             self._expect_tool_refusal("hub_set_app_disabled", {"appId": app_id, "disabled": "yes"}, "disabled must be true or false")
-            self._expect_tool_refusal("hub_set_app_disabled", {"appId": 999999999, "disabled": True}, "No installed app has id 999999999")
+            self._expect_tool_refusal("hub_set_app_disabled", {"appId": 999999999, "disabled": True}, "App 999999999 not found: This app could not be found")
         finally:
             if original is not None:
                 with self._teardown_step(f"restoring the child-app groups of app {parent}"):
@@ -4143,7 +4143,7 @@ def updated() {}
             self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": int(built_in["id"]), "args": {"appTypeId": int(target)}, "confirm": True},
                                       "only a user app can change its type")
             self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": 999999999, "args": {"appTypeId": int(target)}, "confirm": True},
-                                      "appId must identify an installed app")
+                                      "App 999999999 not found: This app could not be found")
             refused = self._native_app("set_type", {"appTypeId": 2147483000}, app_id, refused=True)
             assert "App type 2147483000 not found" in refused["error"] and not refused.get("partial"), refused
 
@@ -4225,6 +4225,8 @@ def updated() {}
 
             on = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
             assert on.get("success") is True and on.get("enabled") is True and on.get("appId"), on
+            # Some firmware answers this switch with HTTP 500 though the room turns on: the result then holds that answer.
+            assert ("hubMessage" in on) == ("(hubMessage)" in on["note"]), on
             app_id = on["appId"]
             same = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
             assert same.get("success") is True and same.get("changed") is False and same.get("appId") == app_id, same
@@ -6873,6 +6875,15 @@ def updated() {}
             assert not (rb.get("settings") or {}).get("trigger"), \
                 f"the Basic Rule still carries the trigger set after its backup: {rb.get('settings')}"
 
+            for step in ({"trigCapab": "Switch"}, {"switchDev": [int(switch_id)]}, {"trigger": "Turns on"},
+                         {"action1": "Turn on"}, {"device1": [int(switch_id)]}):
+                self._native_app("update", {"fields": step}, app_id)
+
+            def named(app: Any) -> tuple:
+                """The name the rule keeps, and how often its label says Paused."""
+                read = self.client.call_tool("hub_get_app_config", {"appId": int(app), "includeStatus": True, "stateKeys": ["appName"]})
+                return next((s["value"] for s in read.get("appState") or [] if s["name"] == "appName"), None), read["appLabel"].count("Paused")
+
             # Rule Machine's Pause/Resume Rules action pauses a Basic Rule by setting its paused state ("Pause or
             # Resume?" off pauses). Run through hub_call_rule, it leaves hub_get_rule reading the Basic Rule paused.
             pauser, _ = self._rm_rule("BasicPauser", [self._rm_action("rulesActs", "getPauseResumeRules", [
@@ -6883,6 +6894,8 @@ def updated() {}
                 self._rm_wait(lambda: self._rm_health(app_id).get("paused") is True, what="Basic Rule paused")
             finally:
                 self._delete_native(pauser)
+            paused_name = named(app_id)
+            assert paused_name[0] and "Paused" not in paused_name[0] and paused_name[1] == 1, paused_name
 
             # A deleted Basic Rule restores as a new app finished with Done, never updateRule.
             dele = self.client.call_tool("hub_manage_native_rules_and_apps", {
@@ -6899,6 +6912,7 @@ def updated() {}
             # It was paused, and it comes back paused from the hub's export in its backup.
             assert not back.get("partial") and back.get("restoredVia") == "nativeImport", back
             assert self._rm_health(recreated_id).get("paused") is True, back
+            assert named(recreated_id) == paused_name, f"the restore changed the rule's name: {named(recreated_id)} was {paused_name}"
             rb = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_get_app_config", "args": {"appId": int(recreated_id)}})
             assert not (rb.get("app") or {}).get("configPageError") and not rb.get("configPageError"), \
@@ -8247,6 +8261,7 @@ def updated() {}
             unfinished = rules_of(made[-1])[0]
             refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": unfinished, "stateOnly": True, "confirm": True})
             assert "is unfinished" in str(refused.get("error")) and refused["note"].startswith("Nothing was cleared"), refused
+            assert [str(i) for i in imported.get("childAppIds") or []] == rules_of(made[-1]), imported
             assert self._native_rule_document(unfinished)["actions"], "a refused clear must keep the rule's actions"
             restored = self.client.call_tool_failure("hub_restore_backup", {
                 "scope": "source", "confirm": True, "backupKey": refused["backup"]["backupKey"]})
@@ -8284,6 +8299,15 @@ def updated() {}
             self._rm_update(copied_rules[0], [stop_itself])
             disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": True})
             assert disabled.get("success") is True, disabled
+            # A clone keeps that rule disabled too, and its action names the new rule.
+            cloned = self._write_once("hub_manage_native_rules_and_apps", "hub_clone_native_app",
+                {"appId": int(copy_id), "confirm": True}, "clone with a disabled rule")
+            track(cloned.get("newAppId"))
+            assert cloned.get("success") is True and not cloned.get("partial"), cloned
+            twin = rules_of(cloned["newAppId"])
+            assert len(twin) == 1 and [str(i) for i in cloned.get("childAppIds") or []] == twin, (cloned, twin)
+            assert next(r for r in self._installed_app_rows() if str(r.get("id")) == twin[0]).get("disabled") is True, cloned
+            assert [v for k, v in self._rm_values(twin[0]).items() if k.startswith("stopAct.")] == [[twin[0]]], cloned
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "force": True, "confirm": True})
             assert deleted.get("success") is True and f"held by this backup: {copied_rules[0]} '" in deleted["note"], deleted
             made.remove(str(copy_id))

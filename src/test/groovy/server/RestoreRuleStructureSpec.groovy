@@ -547,7 +547,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script._rmButtonRuleResult([create: [controllerId: '28'], ownReferences: [], stopped: false], [:], [appId: 43], [success: true, note: 'Hint: action 3'], 42, 'k').note.contains('Update anything that referenced rule 42. Hint: action 3')
     }
 
-    def "a backup with the hub's export restores as an exact new app and the old rule is deleted"() {
+    def "a backup with the hub's export restores as a new app and the old rule is deleted"() {
         given:
         def rec = nativeStubs()
 
@@ -561,10 +561,11 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.originalRuleId == 100
         out.recreated == true
         out.replacedRuleBackup == "rm-rule_100_pre"
-        out.note.contains("NEW app 200")
+        out.note.contains("NEW app 200, from the export in the backup")
+        out.note.contains("the same triggers and actions, by number; their settings were not compared")
         rec.imports.size() == 1
         rec.imports[0].stageDisabled == true
-        rec.imports[0].keySet() == ['jsonContent', 'stageDisabled', 'confirm'] as Set
+        rec.imports[0].keySet() == ['jsonContent', 'stageDisabled', 'confirm', '__restoring'] as Set
         rec.deletes == [100]
         rec.keptBackups == ["key"]
         rec.enables == [200]
@@ -1875,7 +1876,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         "pause failed"       | [[name: "paused", value: true]]                                   | "click failed" || ["pause100"]
     }
 
-    def "a restore from a backup without an export says why the exact copy was not used"() {
+    def "a restore from a backup without an export says why the export was not used"() {
         given:
         def rec = nativeStubs()
         def snapshot = nativeSnapshot(nativeExport: null, nativeExportSkipped: "Hubitat exports nothing for app 100")
@@ -1928,7 +1929,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         !out.containsKey('partial')
         out.ruleId == 200
         out.restoredVia == "nativeImport"
-        out.note.contains('the data it keeps outside its settings included')
+        out.note.contains('every setting is there, with the same devices; other values and the stored state were not compared')
+        !out.note.contains('exact copy')
         !out.note.contains('Run Rule actions')
         rec.imports*.jsonContent == [snapshot.nativeExport]
         rec.imports[0].stageDisabled == true

@@ -153,7 +153,7 @@ class ToolVisualRuleRestoreSpec extends VisualRuleSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains('No rule/app with id')
+        ex.message.contains('App 31 not found')
         uploads.isEmpty()
     }
 
