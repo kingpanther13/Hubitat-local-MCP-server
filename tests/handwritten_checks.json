@@ -429,7 +429,7 @@
   "_requireTrueFalse | !(from[f]?.toString()?.toLowerCase() in [\"true\", \"false\"]": "arg",
   "_validateAccessLimit | !(it in [\"mode\", \"entries\"]": "arg",
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
-  "toolSetModeManager | !(k in [\"daysOfWeek\", \"modes\"]": "arg",
+  "toolSetModeManager | (!(cond.triggerType in [\"daysOfWeek\", \"timeIsBetween\"]": "arg",
   "toolSetModeManager | /([01]\\d|2[0-3])[0-5]\\d/": "arg",
   "toolSetHsm | cmd in [\"armAway\", \"armHome\", \"armNight\"]": "arg",
   "_hsmAppId | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",

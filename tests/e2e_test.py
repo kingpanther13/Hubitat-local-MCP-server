@@ -13764,6 +13764,7 @@ def updated() {}
         else:
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
             assert "stateError" not in hsm and "activeAlert" in hsm, f"HSM's own state not read: {hsm}"
+            assert ("exitDelayEnds" in hsm) == str(hsm["status"]).startswith("arming"), f"HSM exit delay: {hsm}"
             assert isinstance(hsm.get("rules"), list) and all({"id", "name"} <= set(r) and isinstance(r.get("armed"), bool)
                                                              for r in hsm["rules"]), f"HSM rules: {hsm}"
             if hsm["lastAlert"] is not None:
@@ -14380,24 +14381,23 @@ def updated() {}
             target_mgr = original_mgr if original_mgr in settable_managers else "builtIn"
             conds = (_mode_call("hub_list_modes", {}, "read conditions").get("modeManager") or {}).get("easyConditions")
             assert isinstance(conds, dict), f"the stored conditions could not be read, so they could not be restored: {conds!r}"
-            # The hub lists its devices only while builtIn runs. One missing id next to a working one stops the condition.
+            # The hub stores a condition it cannot use; the call names it, and not the one next to it, which got its trigger.
             _mode_call("hub_set_mode_manager", {"manager": "builtIn"}, "select builtIn")
-            on_hub = _mode_call("hub_list_devices", {"limit": 1}, "find a device").get("devices") or []
-            assert on_hub, "the hub has no device to put in a condition"
-            pair = [int(on_hub[0]["id"]), 999999999]
             try:
-                refused = _mode_call("hub_set_mode_manager", {"conditions": {**conds, created_id: [
-                    {"triggerType": "switch", "deviceIds": pair, "switches": pair}]}}, "a device that is not on the hub")
+                unusable = _mode_call("hub_set_mode_manager", {"conditions": {**conds, created_id: [
+                    {"triggerType": "timeOfDay", "triggerCondition": None, "description": "BAT", "deviceIds": [], "timeOfDay": when}
+                    for when in ("0300", "03:00")]}}, "a time the hub cannot read")
             except McpToolError as exc:
-                refused = str(exc)
-            assert "leave out 999999999" in str(refused), f"a condition listing a missing device was not refused: {refused}"
+                unusable = str(exc)
+            assert f"{created_id}[1] (timeOfDay)" in str(unusable) and f"{created_id}[0]" not in str(unusable), \
+                f"the condition the hub cannot use was not the one named: {unusable}"
             off = _mode_call("hub_set_mode_manager", {"manager": "none"}, "select no Mode Manager")
             assert off.get("success") is True and off.get("manager") == "none", f"selecting none failed: {off}"
             off_block = _mode_call("hub_list_modes", {}, "read back none").get("modeManager") or {}
             assert off_block.get("selected") == "none", f"the hub does not show none after selecting it: {off_block}"
-            # Neither writes anything: the first is the hub's own answer, the second a condition it would never act on.
+            # Neither writes anything: the first is the hub's own answer, the second a time window it could not read.
             for args, wanted in (({"manager": "BAT bogus"}, "Invalid mode manager"),
-                                 ({"conditions": {created_id: [{"triggerType": "timeOfDay", "timeOfDay": "10:48"}]}}, "HHmm")):
+                                 ({"conditions": {created_id: [{"triggerType": "timeIsBetween", "startTime": "9:30", "endTime": "1000"}]}}, "HHmm")):
                 try:
                     refused = _mode_call("hub_set_mode_manager", args, "refused call")
                 except McpToolError as exc:

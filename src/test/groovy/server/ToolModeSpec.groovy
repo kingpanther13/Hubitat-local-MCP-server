@@ -716,6 +716,7 @@ class ToolModeSpec extends ToolSpecBase {
         def conditions = ['1': [[type: 'time']], 'alt-1': [[type: 'sunset']], exitAway: [[type: 'arrive']]]
         enableWrite()
         seedManagers()
+        seedSetters(['1': [0], 'alt-1': [0], exitAway: [0]])
         def sent = [:]
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> sent.path = path; sent.body = body; return [success: true] }
 
@@ -727,6 +728,8 @@ class ToolModeSpec extends ToolSpecBase {
         new groovy.json.JsonSlurper().parseText(sent.body) == conditions
         result.conditionsUpdated == true
         result.success == true
+        !result.containsKey('outcomeUnknown')
+        result.note.startsWith('Read current manager state')
     }
 
     def "hub_set_mode_manager with neither manager nor conditions throws"() {
@@ -827,6 +830,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         seedManagers()
+        seedSetters(['1': [0]])
         hubGet.register('/modes/setModeManager/builtIn') { params -> '{"success":true}' }
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
 
@@ -1102,9 +1106,8 @@ class ToolModeSpec extends ToolSpecBase {
         [manager: 'builtIn', conditions: ['alt-9': []]] | 'alt-9'
     }
 
-    // Live: the hub stores all of these and answers success, and the condition never fires. deviceIds is what the
-    // Modes page shows; the list for the device type is what the hub acts on.
-    def "hub_set_mode_manager refuses a condition the hub cannot use: #reason"() {
+    // Live: the hub stores a window like this and answers success, and the mode is then never activated.
+    def "hub_set_mode_manager refuses a time window the hub cannot read: #reason"() {
         given:
         enableWrite()
         seedManagers()
@@ -1112,56 +1115,136 @@ class ToolModeSpec extends ToolSpecBase {
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> posted = true; [success: true] }
 
         when:
-        script.toolSetModeManager([manager: 'builtIn', conditions: ['1': [], '2': [condition]]])
+        script.toolSetModeManager([manager: 'builtIn', conditions: ['1': [], '2': [[triggerType: 'timeIsBetween'] + window]]])
 
         then:
         def error = thrown(IllegalArgumentException)
-        error.message.contains("not in a form it can use: 2: ${reason}")
+        error.message.contains("the mode would never be activated: 2: ${reason}")
         error.message.contains('Nothing was changed')
         hubGet.calls*.path == ['/modes/json']
         !posted
 
         where:
-        condition                                                                    | reason
-        [triggerType: 'switch', deviceIds: ['110'], switches: [110]]                 | 'deviceIds needs the ids of devices on the hub as numbers, not ["110"]'
-        [triggerType: 'switch', deviceIds: [110], switches: [110, '111']]            | 'switches needs the ids of devices on the hub as numbers, not ["111"]'
-        [triggerType: 'switch', deviceIds: [110], switches: [999]]                   | 'switches lists devices that are not on the hub, so leave out 999.'
-        [triggerType: 'switch', deviceIds: [110, 999, 998], switches: [110]]         | 'deviceIds lists devices that are not on the hub, so leave out 999, 998.'
-        [triggerType: 'switch', deviceIds: [110], switches: [999, 110]]              | 'switches lists devices that are not on the hub, so leave out 999.'
-        [triggerType: 'switch', deviceIds: ['110'], switches: [110]]                 | 'deviceIds needs the ids of devices on the hub as numbers, not ["110"]'
-        [triggerType: 'switch', deviceIds: [110], switches: []]                      | 'deviceIds must be repeated in the list for the device type'
-        [triggerType: 'switch', deviceIds: [110]]                                    | 'deviceIds must be repeated in the list for the device type'
-        [triggerType: 'timeOfDay', deviceIds: [], timeOfDay: '10:48']                | 'timeOfDay must be HHmm text such as "1430", not "10:48"'
-        [triggerType: 'timeOfDay', deviceIds: [], timeOfDay: 1048]                   | 'timeOfDay must be HHmm text such as "1430", not 1048'
-        [triggerType: 'timeOfDay', timeOfDay: '2026-12-30T10:48:00.000-0500']        | 'timeOfDay must be HHmm'
-        [triggerType: 'timeIsBetween', startTime: '930', endTime: '2200']            | 'startTime must be HHmm'
-        [triggerType: 'timeIsBetween', startTime: '0930', endTime: '2460']           | 'endTime must be HHmm'
+        window                               | reason
+        [startTime: '930', endTime: '2200']  | 'startTime must be HHmm text such as "1430", not "930"'
+        [startTime: '0930', endTime: '2460'] | 'endTime must be HHmm text such as "1430", not "2460"'
+        [startTime: 930, endTime: '2200']    | 'startTime must be HHmm text such as "1430", not 930'
     }
 
-    def "hub_set_mode_manager sends conditions the hub acts on (#label)"() {
+    private static final Map SWITCH_ON = [triggerType: 'switch', deviceIds: [110], switches: [110], switchEvent: 'Turns on']
+
+    def "hub_set_mode_manager sends the conditions as given and finds the trigger of each"() {
         given:
         enableWrite()
         seedManagers()
-        if (!listed) hubGet.register('/modes/json') { params -> '{"modes":[{"id":1,"name":"Day"}],"currentModeId":1,"selectedModeManager":"none","easyModeManagerAppId":15}' }
+        seedSetters(['1': [0, 1, 4]])
         def sent = null
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> sent = body; [success: true] }
-        def conditions = ['1': [[triggerType: 'switch', deviceIds: ids, switches: ids],
+        def conditions = ['1': [SWITCH_ON,
                                 [triggerType: 'timeOfDay', deviceIds: [], timeOfDay: '0905', startTime: null],
                                 [triggerType: 'timeIsBetween', deviceIds: [], startTime: '0000', endTime: '2359'],
                                 [triggerType: 'daysOfWeek', deviceIds: [], daysOfWeek: [0, 6]],
-                                [triggerType: 'systemMode', deviceIds: [], modes: [1]]], 'exitAway': null]
+                                [triggerType: 'systemMode', deviceIds: [], modes: [1]]], '2': [], 'exitAway': null]
 
         when:
         def result = script.toolSetModeManager([conditions: conditions])
 
         then:
-        result.conditionsUpdated == true
+        result.keySet() == ['success', 'conditionsUpdated', 'note'] as Set
+        result.success == true
         new groovy.json.JsonSlurper().parseText(sent) == conditions
+    }
+
+    // Live: the hub answers success, and the mode's setter app then has no checkTriggers_<n> for the condition.
+    def "hub_set_mode_manager names the conditions the hub stored but cannot use (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        seedManagers()
+        seedSetters(['1': [0], '2': [1], 'alt-2': [], exitAway: null])
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+
+        when:
+        def result = mcpDriver.parseInner(mcpDriver.callTool('hub_set_mode_manager', [conditions: [
+            '1': [SWITCH_ON], '2': [SWITCH_ON + [switches: ['110']], SWITCH_ON, SWITCH_ON + [triggerType: 'switches']],
+            'alt-2': [SWITCH_ON], exitAway: [SWITCH_ON]]]))
+
+        then:
+        result.success == false
+        result.partial == true
+        result.conditionsUpdated == true
+        result.error.endsWith('so they never fire: 2[0] (switch), 2[2] (switches), alt-2[0] (switch), exitAway[0] (switch).')
+        result.conditionsError == result.error
+        result.note.contains('hub_admin_write_modes')
+        !result.containsKey('outcomeUnknown')
 
         where:
-        label                                      | listed | ids
-        'devices on the hub'                       | true   | [110, 111]
-        'the hub lists devices only under builtIn' | false  | [999]
+        useGateways << [true, false]
+    }
+
+    def "hub_set_mode_manager says so when the saved conditions cannot be checked: #label"() {
+        given:
+        enableWrite()
+        seedModes()
+        seedManagers()
+        seedSetters(setters)
+        if (failing) hubGet.register(failing) { params -> throw new HubHttpException(500, 'Error', '{"message":"the hub is busy"}') }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+
+        when:
+        def result = script.toolSetModeManager([conditions: ['1': [SWITCH_ON]]])
+
+        then:
+        result.success == true
+        result.conditionsUpdated == true
+        result.outcomeUnknown == true
+        result.note.contains("could not be checked (${why})")
+
+        where:
+        label                        | setters    | failing                            | why
+        'the setter list fails'      | ['1': [0]] | '/installedapp/configure/json/15'  | 'the hub is busy'
+        'a setter cannot be read'    | ['1': [0]] | '/installedapp/statusJson/50'      | 'the hub is busy'
+        'the mode has no setter'     | ['2': [0]] | null                               | 'no mode setter was found for 1'
+        'the mode list fails'        | ['1': [0]] | '/modes/json'                      | "Could not read the hub's mode list (/modes/json): the hub is busy"
+    }
+
+    def "hub_set_mode_manager does not look for a setter of a deleted mode"() {
+        given:
+        enableWrite()
+        seedManagers()
+        seedSetters(['1': [0]])
+        hubGet.register('/modes/easyModeManager/json') { params -> '{"9":[],"alt-9":[]}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+
+        when:
+        def result = script.toolSetModeManager([conditions: ['1': [SWITCH_ON], '9': [SWITCH_ON], 'alt-9': [SWITCH_ON]]])
+
+        then:
+        result.success == true
+        !result.containsKey('outcomeUnknown')
+    }
+
+    // Live: conditions saved while another manager is selected do not reach the setters, even after builtIn is selected.
+    def "hub_set_mode_manager says that conditions saved under manager #selected (sent: #manager) do nothing yet"() {
+        given:
+        enableWrite()
+        seedManagers(24, 23, selected)
+        if (manager) hubGet.register("/modes/setModeManager/${manager}".toString()) { params -> '{"success":true}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+
+        when:
+        def result = script.toolSetModeManager([conditions: ['1': [SWITCH_ON]]] + (manager ? [manager: manager] : [:]))
+
+        then:
+        result.success == true
+        result.conditionsUpdated == true
+        result.note.contains('is not selected, so they do nothing')
+        !hubGet.calls*.path.any { it.startsWith('/installedapp/') }
+
+        where:
+        selected  | manager
+        'none'    | null
+        'builtIn' | 'legacy'
     }
 
     def "hub_set_mode_manager returns the hub's own answer to an unknown manager"() {
@@ -1452,7 +1535,7 @@ class ToolModeSpec extends ToolSpecBase {
         def result = script.toolGetHsmStatus()
 
         then:
-        result.activeAlert == [type: 'Rule', rules: ['Patio']]
+        result.activeAlert == [type: 'Rule', rules: [[name: 'Patio']]]
         !result.containsKey('rules')
         result.stateError.startsWith('The HSM rules could not be read: the rule is busy')
     }
@@ -1472,9 +1555,30 @@ class ToolModeSpec extends ToolSpecBase {
         'none, one is over'  | [childAlerting: []]                                                      | null
         'water'              | [alerting: true]                                                         | [type: 'Water', device: 'Sink', value: 'wet']
         'an alert delay'     | [delayedAlerts: true]                                                    | [type: 'Water', device: 'Sink', value: 'wet', pending: true]
-        'a rule'             | [childAlerting: true, alertingRules: ['Patio']]                          | [type: 'Rule', rules: ['Patio']]
-        'a rule (list)'      | [childAlerting: ['Patio'], alertingRules: ['Patio']]                     | [type: 'Rule', rules: ['Patio']]
-        'water and a rule'   | [alerting: true, childAlerting: true, alertingRules: ['Patio']]          | [type: 'Water', device: 'Sink', value: 'wet', rules: ['Patio']]
+        'a rule'             | [childAlerting: true, alertingRules: ['Rule 28'], alerts: ['28': DOOR]]  | [type: 'Rule', rules: [[name: 'Rule 28', device: 'Door', value: 'open']]]
+        'a rule HSM forgot'  | [childAlerting: false, alerts: ['28': DOOR]]                             | [type: 'Rule', rules: [[name: 'Rule 28', device: 'Door', value: 'open']]]
+        'more than HSM lists' | [childAlerting: true, alertingRules: ['Rule 28'], rules: ['28': true, '29': true], alerts: ['28': DOOR, '29': DOOR]] | [type: 'Rule', rules: [[name: 'Rule 28', device: 'Door', value: 'open'], [name: 'Rule 29', device: 'Door', value: 'open']]]
+        'a disabled rule'    | [rules: ['29': true], disabled: ['29'], alerts: ['29': DOOR]]            | [type: 'Rule', rules: [[name: 'Rule 29', device: 'Door', value: 'open', disabled: true]]]
+        'water and a rule'   | [alerting: true, childAlerting: true, alerts: ['28': DOOR]]              | [type: 'Water', device: 'Sink', value: 'wet', rules: [[name: 'Rule 28', device: 'Door', value: 'open']]]
+    }
+
+    private static final List DOOR = ['Door', 'open']
+    // Live: the job an exit delay ends with, one per intrusion mode.
+    private static final List EXIT_DELAY = [[handler: 'delayArmAwayH', nextRunTime: '2026-12-31T13:26:02+0000', status: 'PENDING']]
+
+    def "hub_get_hsm_status returns when the exit delay ends (#ends)"() {
+        given:
+        sharedLocation.hsmStatus = 'armingAway'
+        stubHsmState([jobs: jobs])
+        recordAlertQuery([])
+
+        expect:
+        script.toolGetHsmStatus().exitDelayEnds == ends
+
+        where:
+        jobs                                              | ends
+        [[handler: 'other', nextRunTime: 'x']] + EXIT_DELAY | '2026-12-31T13:26:02+0000'
+        [[handler: 'other', nextRunTime: 'x']]            | null
     }
 
     def "hub_get_hsm_status says so when HSM's own state cannot be read: #why"() {
@@ -1547,7 +1651,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         sharedLocation.hsmStatus = 'disarmed'
-        stubHsmState([rules: ['28': true], childAlerting: true, alertingRules: ['Patio']])
+        stubHsmState([rules: ['28': true], childAlerting: true, alertingRules: ['Rule 28'], alerts: ['28': DOOR]])
         recordAlertQuery([[name: 'hsmAlert', value: 'rule', descriptionText: 'x', date: ALERT_DATE]])
 
         when:
@@ -1557,15 +1661,30 @@ class ToolModeSpec extends ToolSpecBase {
         inner.status == 'disarmed'
         inner.lastAlert.value == 'rule'
         inner.rules == [[id: '28', name: 'Rule 28', armed: true]]
-        inner.activeAlert == [type: 'Rule', rules: ['Patio']]
+        inner.activeAlert == [type: 'Rule', rules: [[name: 'Rule 28', device: 'Door', value: 'open']]]
 
         where:
         useGateways << [true, false]
     }
 
-    private void seedManagers(int appId = 24, int legacyAppId = 23) {
+    // Live: the Integrated Mode Manager has one setter app per key. Its triggers are named checkTriggers_<place in the list>,
+    // device ones as subscriptions and timed ones as jobs, and either list is null when empty.
+    private void seedSetters(Map<String, List<Integer>> triggers) {
+        def ids = [:]
+        triggers.keySet().eachWithIndex { key, i -> ids[key] = 50 + i }
+        hubGet.register('/installedapp/configure/json/15') { params -> groovy.json.JsonOutput.toJson([childApps: ids.values().collect { [id: it] }]) }
+        ids.each { key, id ->
+            def named = triggers[key]?.collect { [handler: "checkTriggers_${it}".toString()] }
+            hubGet.register("/installedapp/statusJson/${id}".toString()) { params ->
+                groovy.json.JsonOutput.toJson([appState: [[name: 'modeId', value: key.isInteger() ? key as int : key]],
+                    eventSubscriptions: named?.take(1), scheduledJobs: named?.drop(1) ?: null])
+            }
+        }
+    }
+
+    private void seedManagers(int appId = 24, int legacyAppId = 23, String selected = 'builtIn') {
         hubGet.register('/modes/json') { params ->
-            '{"modes":[{"id":1,"name":"Day"},{"id":2,"name":"Night"}],"currentModeId":1,"selectedModeManager":"builtIn","existingDeviceIds":[110,111],' +
+            '{"modes":[{"id":1,"name":"Day"},{"id":2,"name":"Night"}],"currentModeId":1,"selectedModeManager":"' + selected + '","existingDeviceIds":[110,111],' +
                 '"modeManagerAppId":' + appId + ',"legacyModeManagerAppId":' + legacyAppId + ',"easyModeManagerAppId":15}'
         }
     }
@@ -1717,7 +1836,7 @@ class ToolModeSpec extends ToolSpecBase {
         where:
         cmd            | status        | before                                                 | after                                          | statusAfter   | partial | note               | label
         'disarm'       | 'disarmed'    | [alerting: true, rulesArmed: true]                     | [alerting: false]                              | null          | null    | null               | 'ends an alert'
-        'disarm'       | 'disarmed'    | [childAlerting: true, rulesArmed: true]                | [childAlerting: false]                         | null          | null    | null               | 'ends a rule alert'
+        'disarm'       | 'disarmed'    | [childAlerting: true, rulesArmed: true, alerts: ['28': DOOR]] | [childAlerting: false, alerts: [:]]     | null          | null    | null               | 'ends a rule alert'
         'disarm'       | 'disarmed'    | [rules: ['28': false]]                                 | [rules: ['28': true]]                          | null          | null    | 'Send disarmRules' | 'arms the rules'
         'disarm'       | 'disarmed'    | [rules: ['28': true, '29': null], rulesArmed: true]    | [:]                                            | null          | null    | null               | 'one rule is armed'
         'disarm'       | 'disarmed'    | [rules: ['28': null], rulesArmed: true]                | [:]                                            | null          | null    | null               | 'the armed rule was deleted'
@@ -1742,6 +1861,77 @@ class ToolModeSpec extends ToolSpecBase {
         'disarmRules'  | 'disarmed'    | [rules: ['28': true, '29': true], disabled: ['29']]    | [rules: ['28': false, '29': true]]             | null          | null    | 'does not disarm a disabled rule' | 'one is disabled'
         'cancelAlerts' | 'armedAway'   | [alerting: true]                                       | [alerting: false]                              | null          | null    | null               | 'an alert'
         'cancelAlerts' | 'armedAway'   | [delayedAlerts: true]                                  | [delayedAlerts: false]                         | null          | null    | null               | 'an alert delay'
+        'cancelAlerts' | 'armedAway'   | [childAlerting: true, alerts: ['28': DOOR]]            | [childAlerting: false, alerts: [:]]            | null          | null    | null               | 'a rule alert'
+    }
+
+    // Live: HSM skips its alerting rules once it no longer has any on record, such as after one rule's own Cancel Alerts.
+    def "hub_set_hsm #cmd fails when an HSM rule keeps alerting (#label)"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        recordHsmEventsWithState([rules: ['28': true, '29': true], rulesArmed: true, alerts: ['29': DOOR], disabled: off], [:])
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        result.success == false
+        !result.containsKey('outcomeUnknown')
+        result.error == "${cmd} did not end the alert of these HSM rules: Rule 29 (Door open)."
+        result.activeAlert.rules*.name == ['Rule 29']
+        result.note.contains('disarmRules ends the alert')
+        result.note.contains('so enable Rule 29 first') == (off == ['29'])
+
+        where:
+        cmd            | off    | label
+        'cancelAlerts' | []     | 'the rule runs'
+        'disarm'       | []     | 'the rule runs'
+        'cancelAlerts' | ['29'] | 'the rule is disabled'
+    }
+
+    // Live: HSM arms its rules on armAll only when none is armed.
+    def "hub_set_hsm armAll with one HSM rule armed points to armRules"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        recordHsmEventsWithState([rules: ['28': true, '29': false], rulesArmed: true], [:])
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'armAll'])
+
+        then:
+        result.success == false
+        !result.containsKey('outcomeUnknown')
+        result.error.endsWith('so these are not armed: Rule 29.')
+        result.note.contains('Send armRules')
+    }
+
+    def "hub_set_hsm armAway returns when the exit delay ends (HSM was #before, readable=#readable)"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = before
+        stubHsmState([jobs: EXIT_DELAY])
+        def events = recordHsmEvents {
+            if (!readable) hubGet.register('/installedapp/statusJson/27') { params -> throw new HubHttpException(500, 'Error', '{"message":"busy"}') }
+            'armingAway'
+        }
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'armAway'])
+
+        then:
+        events.size() == (before == 'disarmed' ? 1 : 0)
+        result.success == true
+        result.status == 'armingAway'
+        result.exitDelayEnds == (readable ? '2026-12-31T13:26:02+0000' : null)
+        result.containsKey('exitDelayEnds') == readable
+        result.note.contains('not armed yet')
+
+        where:
+        before       | readable
+        'disarmed'   | true
+        'disarmed'   | false
+        'armingAway' | true
     }
 
     def "hub_set_hsm disarm says so when HSM's state never shows its rules armed"() {
@@ -1832,7 +2022,7 @@ class ToolModeSpec extends ToolSpecBase {
         cmd            | unknown
         'armRules'     | true
         'disarm'       | true
-        'cancelAlerts' | null
+        'cancelAlerts' | true
     }
 
     def "hub_set_hsm #cmd when HSM's state could be read only after sending (rule armed after: #armed, unknown=#unknown)"() {
@@ -2126,16 +2316,17 @@ class ToolModeSpec extends ToolSpecBase {
         label                      | location                                               | state               | why
         'its state cannot be read' | 'http://127.0.0.1:8080/installedapp/configure/27'      | null                | 'the state is busy'
         'its state lacks the mode' | 'http://127.0.0.1:8080/installedapp/configure/27'      | hsmState([hasHome: null]) | 'its state has no hasHome value'
-        'its state has no list'    | 'http://127.0.0.1:8080/installedapp/configure/27'      | '{}'                | 'the hub returned no state for HSM app 27'
+        'its state has no list'    | 'http://127.0.0.1:8080/installedapp/configure/27'      | '{}'                | 'the hub returned no state for app 27'
         'HSM is not found'         | 'http://127.0.0.1:8080/installedapp/list?section=apps' | null                | "the hub's HSM link did not lead to it"
     }
 
     // Live: HSM's appState rows; the text lists the mode's sensors, and is empty when none are chosen.
-    // rules (id to armed, null when never armed) and disabled describe the child apps instead.
+    // rules (id to armed, null when never armed), disabled and alerts (id to sensor and value) describe the child apps
+    // instead; jobs are HSM's scheduled jobs, null when there are none.
     private static String hsmState(Map changed) {
         def rows = [hasAway: '   Contact sensors: Door\n', hasHome: '   Contact sensors: Door\n', hasNight: '   Contact sensors: Door\n',
-                    rulesArmed: false, allDisarmed: false, alerting: false, delayedAlerts: false, childAlerting: [], alertingRules: []] + changed.findAll { k, v -> !(k in ['rules', 'disabled']) }
-        return groovy.json.JsonOutput.toJson([appState: rows.collect { k, v -> [name: k, value: v, type: 'String'] }])
+                    rulesArmed: false, allDisarmed: false, alerting: false, delayedAlerts: false, childAlerting: [], alertingRules: []] + changed.findAll { k, v -> !(k in ['rules', 'disabled', 'alerts', 'jobs']) }
+        return groovy.json.JsonOutput.toJson([appState: rows.collect { k, v -> [name: k, value: v, type: 'String'] }, scheduledJobs: changed.jobs])
     }
 
     def "hub_set_hsm does not look the HSM rules up for a command that leaves them alone"() {
@@ -2171,8 +2362,10 @@ class ToolModeSpec extends ToolSpecBase {
         ['28', '29', '30'].each { id ->
             hubGet.register("/installedapp/statusJson/${id}".toString()) { params ->
                 def armed = state.call().rules?.get(id)
+                def alert = state.call().alerts?.get(id)
                 groovy.json.JsonOutput.toJson([appSettings: [[name: 'origLabel', value: "Rule ${id}".toString()]],
-                    appState: [[name: 'pauseUpdated', value: true]] + (armed == null ? [] : [[name: 'armed', value: armed]])])
+                    appState: [[name: 'pauseUpdated', value: true]] + (armed == null ? [] : [[name: 'armed', value: armed]]) +
+                        [[name: 'alerting', value: alert != null], [name: 'lastEvtName', value: alert ? alert[0] : 'Old sensor'], [name: 'lastEvtValue', value: alert ? alert[1] : 'old']]])
             }
         }
     }
