@@ -21639,7 +21639,9 @@ private boolean _rmIsStopped(Integer ruleId) {
 private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null, List leftNotes = [], boolean rule = true) {
     String noun = rule ? 'rule' : 'app'
     def parsed
-    try { parsed = new groovy.json.JsonSlurper().parseText(snapshot.nativeExport.toString()) } catch (Exception e) {
+    String held = snapshot.nativeExport.toString()
+    boolean plain = snapshot.captureFormat == 'native-rule-edit-v1'
+    try { parsed = new groovy.json.JsonSlurper().parseText(plain ? held : _appClonerPlainJson(held)) } catch (Exception e) {
         mcpLog("warn", "rm-native", "Restore of app ${savedId}: the export in the backup does not parse (${e.message}); restoring by settings replay")
         return [fallback: "the export in the backup could not be parsed: ${e.message}".toString()]
     }
@@ -21670,8 +21672,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     def label = snapshot?.appLabel ?: "${noun} ${savedId}"
     def imp
     try {
-        String export = snapshot.nativeExport.toString()
-        if (snapshot.captureFormat == 'native-rule-edit-v1') export = _appClonerQuotes(export.replace('\\', '\\\\'))
+        String export = plain ? _appClonerQuotes(held.replace('\\', '\\\\')) : held
         imp = toolImportNativeApp([jsonContent: export, stageDisabled: true, confirm: true])
     } catch (IllegalArgumentException refused) {
         if (!rule && !exists) return [fallback: (refused.message ?: 'the import was refused') - ~/\.?\s*(Nothing was created)?\.?\s*$/]
@@ -21730,7 +21731,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return _rmUnfinishedNoted(failed, dropped ? [] : unfinished)
     }
-    Map own = !rule ? [:] : _rmRepointOwnId(newId, savedId, (snapshot.statusJson?.appSettings ?: parsed?.appData?.get(savedId.toString())?.appSettings ?: []) as List)
+    Map own = !rule ? [:] : _rmRepointOwnId(newId, [(savedId.toString()): newId], (snapshot.statusJson?.appSettings ?: parsed?.appData?.get(savedId.toString())?.appSettings ?: []) as List)
     boolean liveDisabled = exists && _rmIsAppDisabled(savedId) == true
     boolean stayDisabled = liveDisabled || snapshot?.configJson?.app?.disabled == true
     if (own.error) {
@@ -21791,7 +21792,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         out.partial = true
         out.error = [out.error, "Child rule(s) ${notStopped.join(', ')} were stopped when they were backed up and could not be stopped, so they may be running: stop them with hub_call_rule(action='stop')."].findAll { it }.join(' ').toString()
     }
-    if (kids.unknown) out.partial = true
+    if (kids.unknown || kids.stale) out.partial = true
     boolean stopFailed = false
     boolean copyDisabled = stayDisabled || reenableFailed.any { it.toString() == newId.toString() }
     if (wasStopped && !copyDisabled) {
@@ -21820,7 +21821,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     _rmUnfinishedNoted(out, unfinished)
     String childNote = _rmChildrenLeft(kids, [])
     if (childNote) out.note = "${out.note}${childNote}".toString()
-    if (kids.unknown || notStopped || reenableFailed) _rmRecordNativeRestore(backupKey, newId, stayDisabled, wasStopped,
+    if (kids.unknown || kids.stale || notStopped || reenableFailed) _rmRecordNativeRestore(backupKey, newId, stayDisabled, wasStopped,
         "${notStopped || reenableFailed ? ' ' + out.error : ''}${childNote}".toString())
     if (!rule) _rmNoteLostDevices(out, snapshot)
     _rmReportPasswords(out, snapshot, newId)
@@ -21834,7 +21835,10 @@ private Map _rmImportedChildren(Map parsed, Integer savedId, Integer newId, List
         List old = data.keySet() as List
         List stopped = old.findAll { _rmIsRuleAppType(types.get(it)?.appTypeNamespace, types.get(it)?.appTypeName) && data.get(it)?.state?.stopped == true }
         List disabled = old.findAll { it in disabledIds }
-        if (!stopped && !disabled) return [disabled: [], stopped: [], both: [], unknown: null]
+        Map oldIds = (old + savedId).collectEntries { [(it.toString()): it] }
+        List refer = old.findAll { _rmOwnIdSettings((data.get(it)?.appSettings ?: []) as List, oldIds) }
+        if (!stopped && !disabled && !refer) return [disabled: [], stopped: [], both: [], unknown: null]
+        def called = { List ids -> ids.collect { "'${stripAppConfigHtml(types.get(it)?.appLabel) ?: it}'" }.join(', ') }
         Map made = [:]
         Map found = [:]
         try {
@@ -21847,8 +21851,16 @@ private Map _rmImportedChildren(Map parsed, Integer savedId, Integer newId, List
             }
         } catch (Exception unread) { mcpLog("warn", "rm-native", "Restore of app ${savedId}: its new child apps could not be read (${unread.message})") }
         if (made.size() != old.size() || found.size() != old.size())
-            return [disabled: [], stopped: [], both: [], unknown: (disabled + stopped).unique().collect { "'${stripAppConfigHtml(types.get(it)?.appLabel) ?: it}'" }.join(', ')]
-        [disabled: disabled.collect { found.get(it) }, stopped: (stopped - disabled).collect { found.get(it) }, both: stopped.intersect(disabled).collect { found.get(it) }, unknown: null]
+            return [disabled: [], stopped: [], both: [], unknown: called((disabled + stopped).unique()), stale: called(refer)]
+        Map ids = [(savedId.toString()): newId] + found
+        List renamed = []
+        List stale = []
+        refer.each { id ->
+            Map own = _rmRepointOwnId(found.get(id) as Integer, ids, data.get(id).appSettings as List)
+            (own.error ? stale : renamed) << "${found.get(id)} (${own.settings.join(', ')}${own.error ? ': ' + own.error : ''})".toString()
+        }
+        [disabled: disabled.collect { found.get(it) }, stopped: (stopped - disabled).collect { found.get(it) }, both: stopped.intersect(disabled).collect { found.get(it) }, unknown: null,
+         renamed: renamed.join(', '), stale: stale.join(', ')]
     }.call(null)
 }
 private Map _rmSettingValues(rows) {
@@ -21866,11 +21878,13 @@ private String _rmChildrenLeft(Map kids, List off) {
         [kids.unknown ? "Its child apps are left disabled, because the new ones could not be told apart, and these were disabled or stopped: ${kids.unknown}. Enable the others with hub_set_app_disabled(disabled=false)." :
              enable ? "Then enable its child app(s) ${enable.join(', ')} too." : null,
          kids.disabled ? "Child app(s) ${kids.disabled.join(', ')} were disabled when they were backed up, so they are left disabled." : null,
+         kids.renamed ? "Actions that named an app of this backup now name its new id, in child rule(s) ${kids.renamed}." : null,
+         kids.stale ? "Actions that name an app of this backup may still name its old id, in child rule(s) ${kids.stale}: pick the new one there with hub_set_rule." : null,
          (kids.both + (enable ? kids.stopped : [])) ? "Child rule(s) ${(kids.both + (enable ? kids.stopped : [])).join(', ')} were stopped: once enabled, stop them with hub_call_rule(action='stop')." : null
         ].findAll { it }.collect { ' ' + it }.join('')
     }.call(null)
 }
-Map _rmOwnIdSettings(List rows, Object oldId, Object newId) {
+Map _rmOwnIdSettings(List rows, Map ids) {
     Map found = [:]
     rows.each { row ->
         if (!(row instanceof Map) || row.type != 'enum' || row.value == null) return
@@ -21879,22 +21893,22 @@ Map _rmOwnIdSettings(List rows, Object oldId, Object newId) {
         if (rows.find { it instanceof Map && it.name == "actType.${action}".toString() }?.value != 'rulesActs') return
         def value = row.value
         if (value instanceof String && value.startsWith('[')) value = new groovy.json.JsonSlurper().parseText(value)
-        List ids = (value instanceof Collection ? value : [value]).collect { it.toString() }
-        if (!ids.contains(oldId.toString())) return
-        ids = ids.collect { it == oldId.toString() ? newId.toString() : it }
-        found.put(name, value instanceof Collection ? ids : ids[0])
+        List named = (value instanceof Collection ? value : [value]).collect { it.toString() }
+        if (!named.any { ids.containsKey(it) }) return
+        named = named.collect { (ids.get(it) ?: it).toString() }
+        found.put(name, value instanceof Collection ? named : named[0])
     }
     found
 }
-private Map _rmRepointOwnId(Integer newId, Integer oldId, List savedRows) {
-    Map wanted = _rmOwnIdSettings(savedRows, oldId, newId)
+private Map _rmRepointOwnId(Integer newId, Map ids, List savedRows) {
+    Map wanted = _rmOwnIdSettings(savedRows, ids)
     if (!wanted) return [:]
     try {
         wanted.each { name, value -> _nrHandle(newId as Long).updateSetting(name, [type: 'enum', value: value]) }
-        List left = _rmOwnIdSettings(_rmNativeCurrentSettings(newId as Long), oldId, newId).keySet().toList()
+        List left = _rmOwnIdSettings(_rmNativeCurrentSettings(newId as Long), ids).keySet().toList()
         return [settings: wanted.keySet().toList(), error: left ? "the hub kept the old id in ${left.join(', ')}".toString() : null]
     } catch (Exception failure) {
-        mcpLog("warn", "rm-native", "Restore of rule ${oldId}: pointing the rule's own references at ${newId} failed (${failure.message})")
+        mcpLog("warn", "rm-native", "Restore: the references of rule ${newId} to the old ids ${ids.keySet()} could not be changed (${failure.message})")
         return [settings: wanted.keySet().toList(), error: failure.message ?: failure.toString()]
     }
 }
@@ -21944,10 +21958,10 @@ private Map _rmButtonRulePlan(Map snapshot, Integer savedId) {
             note: "Create a Button Controller and a Button Rule for button ${button} ${event} with hub_set_native_app(operation:'create'), then set its actions with hub_set_rule; hub_get_backup shows them.".toString()]
         if (!button?.isInteger() || !event) return [success: false, error: "The backup of Button Rule ${savedId} does not say which button and event it was for. Nothing was created.".toString()]
         [create: [controllerId: controllerId, buttonNumber: button as Integer, event: event],
-         ownReferences: _rmOwnIdSettings(data.appSettings, savedId, savedId).keySet().toList(),
+         ownReferences: _rmOwnIdSettings(data.appSettings, [(oldKey): savedId]).keySet().toList(),
          stopped: data.state.stopped == true,
          replayOnto: { Integer newId ->
-             Map own = _rmOwnIdSettings(data.appSettings, savedId, newId)
+             Map own = _rmOwnIdSettings(data.appSettings, [(oldKey): newId])
              data.appSettings.each { row -> if (own.containsKey(row.name)) row.value = own.get(row.name) instanceof List ? groovy.json.JsonOutput.toJson(own.get(row.name)) : own.get(row.name) }
              payload.appReplacements = [(newId.toString()): identity]
              payload.appData = [(newId.toString()): data]
@@ -22546,7 +22560,7 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             return [(key): ids]
         }
         boolean isRm = savedAppType == "rule_machine"
-        Map own = !exists && isRm ? _rmOwnIdSettings((snapshot?.statusJson?.appSettings ?: []) as List, savedId, ruleId) : [:]
+        Map own = !exists && isRm ? _rmOwnIdSettings((snapshot?.statusJson?.appSettings ?: []) as List, [(savedId.toString()): ruleId]) : [:]
         own = own.findAll { key, value -> replaySettings.containsKey(key) }
         replaySettings.putAll(own)
         def settingsCleared = []
@@ -23272,7 +23286,7 @@ Requires Write master + confirm=true + recent hub backup.""",
                 properties: [
                     appId: [type: "integer", description: "Installed-app ID."],
                     force: [type: "boolean", description: "true = also delete the app's child apps and child devices, and force the delete. Default false."],
-                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state, which empties a rule. A Rule Machine 5.1 rule, Button Rule or Visual Rule 2.0 gets it back from its backup in place; another app only as a new copy (hub_restore_backup preserveRuleId:false), when its backup holds the hub's export."],
+                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state, which empties a rule. A Rule Machine 5.1 rule, Button Rule or Visual Rule 2.0 gets it back from its backup in place; another app only as a new copy (hub_restore_backup preserveRuleId:false), when its backup holds the hub's export and the old app has no child devices."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["appId", "confirm"]
@@ -38216,7 +38230,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 - Native rule restore requires confirmed absence from the app inventory before recreating an unreadable rule. If the config read fails and absence cannot be confirmed, inspect the rule/inventory and retry when readable.
 - Native rule snapshots made before hub_set_rule edits contain the complete native state and typed settings. Restoring one to its existing rule keeps the rule ID and rebuilds deleted rows, expressions and variables, then runs the native lifecycle and verifies the recovered configuration. The restore first saves an undo snapshot; capture or validation failure stops before changing the rule.
 - To restore an edited copy, read the backup with hub_get_backup (or hub_read_file for its full JSON), save a separate unindexed File Manager JSON file with hub_write_file, then pass `sourceFile` instead of `backupKey`. This accepts complete `native-rule-edit-v1` snapshots for their existing original rule; `preserveRuleId` must be true or omitted. Already indexed files require their `backupKey`. The copy is read without changing or indexing it. No device substitution is performed: the caller edits the nativeExport payload and keeps its device references, typed settings and compiled configuration consistent. Target identity, referenced devices, structure and recovered state still undergo native verification. A missing device refuses restoration before mutation; inspect the saved configuration and fix the copy or edit the existing rule.
-- A deleted app that is not a rule comes back from the hub's own export in its backup: settings, stored state (such as Room Lights levels and a paused state) and child apps, under new ids. `preserveRuleId:false` does the same for one that still exists and deletes the old one, unless that would delete child devices or child apps the backup does not hold. When there is no export, or it cannot be used, only the settings are replayed, with `partial:true` and the reason in `nativeImportSkipped`; an app type a restore cannot add is not restored, and the error says how to add it again.
+- A deleted app that is not a rule comes back from the hub's own export in its backup: settings, stored state (such as Room Lights levels and a paused state) and child apps, under new ids; child rules' actions that named each other name the new ids. `preserveRuleId:false` does the same for one that still exists and deletes the old one, unless that would delete child devices or child apps the backup does not hold. When there is no export, or it cannot be used, only the settings are replayed, with `partial:true` and the reason in `nativeImportSkipped`. Room Occupancy Lighting never has an export: its settings are replayed, and the result carries neither. An app type a restore cannot add is not restored, and the error says how to add it again.
 - A settings replay, in place or for a deleted app without a usable export, writes the saved settings, puts back the app's name and mode restriction where its page shows them, and presses its Done. A name or restriction it could not put back makes it `success:false` with `partial:true`, named in `error`. A setting it left out is in `settingsSkipped`, with `partial:true` when it was a map value or a deleted device.
 - Older snapshots use their original restore path. A settings-only replay cannot reconstruct missing actions or triggers; inspect partial results and missing rows. Do not treat a successful settings write as proof of full recovery.
 - A deleted rule cannot retain its old ID. Native import creates a new rule from an available export; `preserveRuleId:false` also explicitly selects replacement. A backup with no export restores an existing rule in place either way. A Button Rule cannot be imported: one that still exists is restored in place whatever `preserveRuleId` says, and a deleted one is made again by its own Button Controller, which must be enabled, and then gets its saved state back. A new rule restored from a backup of a disabled one is enabled until the end of the restore, so its triggers can run it briefly before it is disabled again. Check the returned `ruleId` and update references when it changes; the rule's own actions that named it (`ownReferencesUpdated`) already name the new id. Missing devices or an unusable export can prevent complete restoration.
@@ -38508,7 +38522,7 @@ Rule runtime control surface (hub_list_rules = Read master; hub_call_rule and th
 Native CRUD (also requires the Write master):
 - **hub_set_native_app** — create, update or drive the forms of every classic app other than Rule Machine rules, group a parent's child apps (`group`), move a user app to another user app type (`set_type`), write the settings of a Climate Scheduler, or turn a room's Room Occupancy Lighting on or off (`config`) (see set_native_app_reference). Rule Machine rules use hub_set_rule.
 - **hub_set_app_disabled** — the red-X enable or disable of any app; reversible, and read back after the write. `disabled` must be true or false. An id with no app is refused, and so is disabling the MCP Rule Server app itself, which would cut off every client.
-- **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates a rule or app from backup.backupKey, from the hub's own export where the backup holds one. With `settingsOnly:true` in the backup it cannot: add the app again first, a built-in one with hub_set_native_app create and a user app with hub_create_app; the backup then gives back its settings only. `stateOnly` clears only the app's stored state; read the limits under hub_delete_native_app in builtin_app_tools_crud first.
+- **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates a rule or app from backup.backupKey, from the hub's own export where the backup holds one. With `settingsOnly:true` in the backup it cannot: add the app again first, a built-in one with hub_set_native_app create and a user app with hub_create_app, then set on it the settings hub_get_backup shows (a restore still looks for the deleted app). `stateOnly` clears only the app's stored state; read the limits under hub_delete_native_app in builtin_app_tools_crud first.
 - **hub_clone_native_app** — the hub copies the app with its child apps and pause state, so a clone of an active app is active. A copy of a stopped rule starts running: stop it with hub_call_rule(action='stop'). `stageDisabled` disables the clone and its descendants right after the hub creates them, so they can run briefly first; re-enable them with hub_set_app_disabled(disabled=false). Without it, a copied Button Controller's rules react to live button events. When staging does not finish, the result is success:false: `stageFailures` lists the apps that could not be disabled and `stageRemaining` those not reached, each only when there are any. Disable those apps and do not clone again. With no newAppId, neither list names the clone: follow the error.
 - **hub_export_native_app** — the hub's export JSON of the app and its child apps (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
 - **hub_import_native_app** — creates the app from that JSON. The hub chooses the parent. Every device the export names must exist on this hub under the same id: the import is refused otherwise, and an id that belongs to another device here is used as it is. A top-level app the hub holds only once is refused while it is installed. The import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
@@ -38584,7 +38598,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - **force=false (default)** — soft delete via `/installedapp/delete`. An app with child apps or child devices is refused before any backup or delete, and the error lists them: the hub deletes them with the app. Its backup never holds child devices, and holds the child apps only when the hub can export the app. If the hub itself refuses, `hubMessage` says why.
 - **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. The app's child apps and child devices are deleted too, and the note lists which of them the backup holds (`backup.childAppsHeld`) and which it does not, or says they could not be read. Without force, an app whose children cannot be read is not deleted.
 
-`stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but in place only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule 2.0 its definition; a Visual Rule 1.0, and a Visual Rule whose backup could not be restored (no document, or one the hub refuses or, as for a disabled rule, cannot check), is refused with nothing cleared. A restore of any other app in place puts back its settings, not its state; `preserveRuleId:false` brings back both as a new app when the backup holds the hub's export. A rule with an unfinished expression (a condition not completed) whose backup holds no export, as for every Button Rule, is refused with nothing cleared; an IF or Repeat with no end is not refused, and the restore puts it back as it was. Enable a disabled rule before it is restored in place, then disable it again. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
+`stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but in place only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule 2.0 its definition; a Visual Rule 1.0, and a Visual Rule whose backup could not be restored (no document, or one the hub refuses or, as for a disabled rule, cannot check), is refused with nothing cleared. A restore of any other app in place puts back its settings, not its state; `preserveRuleId:false` brings back both as a new app when the backup holds the hub's export, but it is refused when the old app has child devices or a child app the backup does not hold, or is of a type the hub holds only once. A rule with an unfinished expression (a condition not completed) whose backup holds no export, as for every Button Rule, is refused with nothing cleared; an IF or Repeat with no end is not refused, and the restore puts it back as it was. Enable a disabled rule before it is restored in place, then disable it again. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
 
 ### hub_list_hpm_packages
 
