@@ -520,7 +520,7 @@ Source code is automatically backed up before any modify/delete operation.
 |------|-------------|
 | `hub_list_backups` | List backups. Default `scope=source` lists auto-created code backups; `scope=hub_local`/`hub_cloud`/`hub`/`all` lists whole-hub database backups and the automatic-backup schedule (cloud password never returned) (also in `hub_read_apps_code`) |
 | `hub_get_backup` | Retrieve source from a code backup (also in `hub_read_apps_code`) |
-| `hub_restore_backup` | Restore app/driver to backed-up version (libraries: see `hub_update_library`). Rule snapshots (incl. Visual Rules) recreate a deleted rule. |
+| `hub_restore_backup` | Restore app/driver to backed-up version (libraries: see `hub_update_library`). Rule and app snapshots (incl. Visual Rules) recreate a deleted rule or app, except an app type the hub can neither export nor add from a restore: add that one again and set its settings from the backup. |
 | `hub_delete_backup` | Delete a whole-hub database backup (`location`: local or cloud) |
 
 Whole-hub backup *creation* is the flat core tool `hub_create_backup`.
@@ -595,7 +595,7 @@ Write/delete require the Write master + confirm + a recent backup.
 | `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes actions, pause and resume) |
 | `hub_set_rule_private_boolean` | Set the private boolean of one or more RM rules (`ruleId` takes an id or an array) |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. (also in `hub_read_rules`) |
-| `hub_delete_native_app` | Delete any classic native app incl. RM rules and Visual Rules (auto-snapshot first; refuses an app with child apps or devices unless `force=true`; also in `hub_manage_native_rules_and_apps`) |
+| `hub_delete_native_app` | Delete any classic native app incl. RM rules and Visual Rules (auto-snapshot first; refuses an app with child apps or devices unless `force=true`; `stateOnly=true` clears only its stored state; also in `hub_manage_native_rules_and_apps`) |
 | `hub_get_visual_rule` | Read one Visual Rules Builder rule: name, paused, activation and its JSON document (also in `hub_read_rules`) |
 | `hub_set_visual_rule` | Create, replace or rename a Visual Rules Builder rule from the hub's own rule document; the hub checks it before it is saved, so a refused edit leaves the rule as it was and a refused create leaves nothing behind. Delete with `hub_delete_native_app`. |
 
@@ -612,12 +612,12 @@ Reads (`hub_list_rules`, `hub_get_rule`, `hub_get_visual_rule`) are gated by the
 | `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes actions, pause and resume) |
 | `hub_set_rule_private_boolean` | Set the private boolean of one or more RM rules (`ruleId` takes an id or an array) |
 | `hub_set_rule` | Read, create, update or use native RM editor forms. Omit operation for help; unconfirmed writes return argument schemas. |
-| `hub_set_native_app` | Create, update or drive the native forms of every other classic app, user and community apps included (`operation`: create/update/form). Omit operation for help; unconfirmed writes return argument schemas. |
+| `hub_set_native_app` | Create, update or drive the native forms of every other classic app, user and community apps included, group child apps, change a user app's type, write Climate Scheduler settings, or turn a room's Room Occupancy Lighting on or off (`operation`: create/update/form/group/set_type/config). Omit operation for help; unconfirmed writes return argument schemas. |
 | `hub_set_app_disabled` | Enable or disable an installed app without deleting it. |
-| `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting; refuses one with child apps or devices unless `force=true`). |
-| `hub_clone_native_app` | Clone an existing classic SmartApp via Hubitat's `appCloner` endpoint (deep: child apps + pause state copy, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
-| `hub_export_native_app` | Export a classic SmartApp to JSON and persist it to File Manager (round-trippable with `hub_import_native_app`). |
-| `hub_import_native_app` | Import previously-exported app JSON into a new instance (keeps the original's pause state, so a paused rule's copy is enabled and paused, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
+| `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting; refuses one with child apps or devices unless `force=true`), or clear only its stored state with `stateOnly=true`. |
+| `hub_clone_native_app` | Clone an existing classic SmartApp with the hub's own export and import (deep: child apps + pause state copy, and a stopped rule's copy runs; `stageDisabled` disables it right after it is created). Returns the new app's id as `newAppId`. |
+| `hub_export_native_app` | Export a classic SmartApp to JSON, also to File Manager with `saveAs` (round-trippable with `hub_import_native_app`). |
+| `hub_import_native_app` | Import previously-exported app JSON into a new instance (keeps the original's pause state, so a paused rule's copy is enabled and paused, and a stopped rule's copy runs; `stageDisabled` disables it right after it is created). Returns the new app's id as `newAppId`. |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. (also in `hub_read_rules`) |
 
 Reads are gated by the Read master; create/update/delete by the Write master (with `confirm=true` + a recent backup). Both masters are ON by default. Native editor operations use returned controls; unsupported app variants remain explicit capability gaps. `hub_set_native_app` covers every other classic app: create a built-in app type, update a page's fields, or run the same native form steps on any app. RM actions, triggers, expressions and local variables use `hub_set_rule` rather than generic shortcut fields.
@@ -1037,6 +1037,8 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.9** - feat: rebuild native app clone, import and export on the hub's own calls, and add stateOnly delete. PRs: [#671](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/671)
+- **v6.2.8** - feat: remove deleted devices from an app's device picker. PRs: [#701](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/701)
 - **v6.2.7** - chore(deps): update dependency renovate to v45.57.3 ([#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), @app/renovate); test: size the tool list with the legacy rule engine hidden; feat: rework the hub admin and update tools. PRs: [#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), [#699](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/699), [#676](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/676)
 - **v6.2.6** - feat: Thread radio tool and the remaining radio actions; Zigbee channel scan completes over the cloud. PRs: [#629](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/629)
 - **v6.2.5** - chore: approve a review whose only findings are nitpicks; ci: ask the hub host over a fixed route; ci: check for a hub write in flight with the fast app list; fix: read app page buttons and page rules from the hub instead of hand-written patterns. PRs: [#694](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/694), [#697](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/697), [#698](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/698), [#696](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/696)

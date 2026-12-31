@@ -25,7 +25,7 @@
   "_clientAccessWrites | /^[0-9]$/": "arg",
   "_clientAccessWrites | value in [\"true\", \"false\"]": "arg",
   "_decodeHeaderValue | '[A-Za-z0-9+/]*={0,2}'": "arg",
-  "_discoverParentAppId | /[1-9][0-9]*/": "arg",
+  "_addBuiltInApp | /[1-9][0-9]*/": "arg",
   "_guideSectionForTool | (t in ['hub_call_device_command', 'hub_call_device_swap', 'hub_call_device_replace', 'hub_create_device']": "arg",
   "_guideSectionForTool | (t in ['hub_call_zwave', 'hub_set_zwave', 'hub_call_zigbee', 'hub_set_zigbee', 'hub_call_matter']": "arg",
   "_guideSectionForTool | (t in ['hub_create_backup', 'hub_restore_backup']": "arg",
@@ -41,6 +41,7 @@
   "_guideSectionForTool | (t in ['hub_write_file', 'hub_delete_file']": "arg",
   "_hubToolNumber | /^[0-9]$/": "arg",
   "_latestLocalHubBackupEpoch | (!(kind in [\"any\", \"database\", \"full\"]": "arg",
+  "_hubErrorMessage | /(?s)<h2>(HTTP ERROR.*?)<\\/h2>/": "reads-hub",
   "_loadGuardThresholdPct | /(\\d+)/": "reads-hub",
   "_modernEraVersion | /\\d{4}-\\d{2}-\\d{2}/": "arg",
   "_mrtrClaim | /^mrtr-[A-Za-z0-9-]{20,80}$/": "arg",
@@ -59,7 +60,7 @@
   "_requireBackupUrl | /(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}/": "reads-hub",
   "_requireUnprotectedAppDeletion | /[1-9][0-9]*/": "arg",
   "_rmCheckRuleHealth | /<[^>]+>\\s*\\((Paused|Stopped)\\)\\s*(?:<\\/[^>]+>\\s*)*$/": "reads-hub",
-  "_rmCreateChildApp | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
+  "_createdAppId | /\\/installedapp\\/configure\\/(\\d+)/": "reads-hub",
   "_rmIsEditableRuleType | name?.toString() in ['Rule-5.1', 'Button Rule-5.1']": "copies-hub",
   "_rmIsRuleAppType | /(Button )?Rule-\\d.*/": "copies-hub",
   "_rmMarkedRows | /<span\\b[^>]*>\\s*\\*\\*Broken [^*]+\\*\\*\\s*<\\/span>/": "reads-hub",
@@ -90,12 +91,9 @@
   "normalizeTrigger | normalized.time in [\"sunrise\", \"sunset\"]": "frozen"
  },
  "libraries/mcp-app-cloner-lib.groovy": {
-  "_appClonerExtractJsonFromResponse | (key in [\"input\", \"inputs\", \"body\"]": "reads-hub",
-  "_appClonerFindActionHrefIdx | /_action_href_name\\|${java.util.regex.Pattern.quote(targetActionName)}\\|(\\d+)/": "reads-hub",
-  "_appClonerInit | /\\/apps\\/api\\/(\\d+)/": "reads-hub",
-  "_appClonerSubmitForm | /^settings\\[(.+)\\]$/": "reads-hub",
+  "_rmButtonRuleResult | !(key in ['backup', 'originalRuleId']": "arg",
   "_rmDeviceGone | /(?s).*status code:? 404\\b.*/": "reads-hub",
-  "_rmRestoreFromBackup | /Rule-[0-9.]+/": "copies-hub",
+  "_rmRestoreFromBackup | !(savedAppType in [\"rule_machine\", \"button_rule\"]": "arg",
   "_rmRestoreFromBackup | savedAppType in ['rule_machine', 'button_rule']": "arg",
   "_rmRestoreNativeEdit | /(?s).*status code:? 404\\b.*/": "reads-hub"
  },
@@ -103,14 +101,13 @@
   "_bundleIdArg | /\\d{1,10}/": "arg"
  },
  "libraries/mcp-code-management-lib.groovy": {
-  "_appConfigAttachStatus | it.name?.toString() in ['accessToken', 'clientTokens']": "arg",
-  "_appConfigChoiceInput | type in ['enum', 'mode', 'menu', 'bool']": "copies-hub",
+  "_appConfigStateEntries | /\\d{1,6}:\\d{1,9}:-?\\d{1,10}/": "arg",
+  "_appStateRedactionNote | it.name?.toString() in ['accessToken', 'clientTokens']": "arg",
   "_appConfigDisabledRows | /(?i)Disabled (?:Action|Trigger)s?/": "reads-hub",
   "_appConfigDisabledRows | /(?is)<span\\s+(?:style=['\"]\\s*color:\\s*red;?\\s*['\"]|class=['\"]text-hubitat-danger['\"])\\s*>\\s*<i>(.*?)<\\/i>\\s*<\\/span>/": "reads-hub",
   "_appConfigDisplayMasked | (key in ['id', 'controlId', 'name', 'type', 'kind', 'page', 'stateAttribute', 'endpoint', 'namespace']": "arg",
   "_appConfigDisplayMasked | key in ['options', 'selected', 'restrictedModes', 'controls']": "arg",
   "_appConfigMaskedLeaves | (!(k in ['name', 'type']": "arg",
-  "_appConfigShownText | !(text in [\"Click to set\", \"Click to show\"]": "copies-hub",
   "_createUserAppInstance | /\\/installedapp\\/configure\\/(\\d+)(?:\\/([^\\/?#]+))?/": "reads-hub",
   "_createUserAppInstance | /status code:?\\s*(\\d{3})/": "reads-hub",
   "_deleteIdArg | /\\d{1,10}/": "arg",
@@ -386,13 +383,10 @@
  },
  "libraries/mcp-native-rules-lib.groovy": {
   "_collectLiveApps | /[1-9][0-9]*/": "arg",
-  "_naComparable | !(field.type in ['bool', 'enum', 'mode', 'number', 'decimal', 'time']": "copies-hub",
   "_naFailureLabel | k in ['fieldsNotLanded', 'labelRestored']": "arg",
   "_naSave | k in ['labelRestored', 'labelLost']": "arg",
   "_naValidateUpdate | /[A-Za-z_][A-Za-z0-9_.-]*/": "arg",
   "_rmActionIndicesFromSettings | /^act(?:Type|SubType)\\.(\\d+)$/": "reads-hub",
-  "_rmBuildRuleSnapshot | /Rule-[0-9.]+/": "copies-hub",
-  "_rmBuildRuleSnapshot | /^(.+) [0-9]+(?:\\.[0-9]+)*$/": "reads-hub",
   "_rmCollectTriggerIndices | /^tCapab(\\d+)$/": "reads-hub",
   "_rmExpressionDeadDevices | /^[A-Za-z]+_(\\d+)$/": "reads-hub",
   "_rmLiveActionIndicesFromSettings | /^act(?:Type|SubType)\\.(\\d+)$/": "reads-hub",
@@ -404,7 +398,9 @@
   "_rmWriteRuleSnapshotLocked | snapshot.appType in ['rule_machine', 'button_rule', 'visual_rule']": "arg",
   "toolRunRmRule | (!(action in [\"actions\", \"stop\", \"start\", \"pause\", \"resume\"]": "arg",
   "toolRunRmRule | (action in [\"pause\", \"resume\"]": "arg",
-  "toolRunRmRule | action in [\"stop\", \"start\"]": "arg"
+  "toolRunRmRule | action in [\"stop\", \"start\"]": "arg",
+  "toolSetAppDisabled | (!(args.disabled.toString() in [\"true\", \"false\"]": "arg",
+  "toolSetNativeApp | (!(operation in ['create', 'config']": "arg"
  },
  "libraries/mcp-native-runtime-lib.groovy": {
   "_nrCheckSettingRow | !(it in ['name', 'type', 'value']": "arg",

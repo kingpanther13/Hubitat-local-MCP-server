@@ -702,6 +702,22 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         script._rmCheckRuleHealth(100).broken == false
     }
 
+    def "a new Button Rule is read again once its own check has stored its state"() {
+        given:
+        int reads = 0
+        seed(100)
+        hubGet.register('/app/ruleBuilder20Json/100') { '{"success":false}' }
+        hubGet.register('/app/ruleBuilderJson/100') { reads++ ? JsonOutput.toJson([broken: false]) : '{}' }
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.broken == false
+        h.disabledActions == []
+        !h.checkErrors.any { it.contains('is not Rule Machine state') }
+    }
+
     def "a rule whose compiled read answers with no Rule Machine state is a failed check"() {
         given:
         hubGet.register('/app/ruleBuilderJson/100') { JsonOutput.toJson([lvList: [], private: true]) }
@@ -790,10 +806,18 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         h.ok == false
     }
 
+    def "a Basic Rule's name comes from its state, which has no setting for it"() {
+        given:
+        seed(100, [appName: 'Away', paused: true], [label: "Away <span  class='text-hubitat-danger'>Paused</span>", typeName: 'Basic Rule-1.0'])
+
+        expect:
+        script._rmCheckRuleHealth(100).label == 'Away'
+    }
+
     @spock.lang.Unroll
     def "the label drops only real runtime decoration markup (#label)"() {
         given:
-        seed(100, [:], [label: label])
+        seed(100, [:], [label: label], [[name: 'origLabel', type: 'text', value: expected]])
 
         expect:
         script._rmCheckRuleHealth(100).label == expected
@@ -808,6 +832,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         "Away<span style='color:red'> (Required Expression false)</span>" | 'Away'
         "Away <span class='text-hubitat-danger'>(Required Expression false)</span> <span class='text-hubitat-warning'>(Repeating)</span>" | 'Away'
         "Away <span class='text-hubitat-danger'>(Paused)</span>"   | 'Away'
+        "Away <span  class='text-hubitat-danger'>Paused</span>"    | 'Away'
         'Away (Required Expression false)'                        | 'Away (Required Expression false)'
     }
 
@@ -1079,6 +1104,15 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         [paused: 'false']                            | false
     }
 
+    def "a Scene's name is read from its name setting, whatever status its label shows"() {
+        given:
+        appType('Scene-1.2')
+        hubGet.register('/installedapp/statusJson/100') { statusJson(100, [:], [typeName: 'Scene-1.2', label: "Movie <span class='text-hubitat-success'>(On)</span>"], [setting('name', 'text', null, 'Movie')]) }
+
+        expect:
+        script._rmCheckRuleHealth(100).label == 'Movie'
+    }
+
     @spock.lang.Unroll
     def "a classic app keeps paused and stopped from its state, with the name decoration as evidence (#label, #state)"() {
         given:
@@ -1155,8 +1189,9 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         brokenFlag << [true, false]
     }
 
-    def "an app id the hub does not know is refused before any read"() {
+    def "an app id the hub does not know is refused with the hub's own message"() {
         given:
+        hubGet.register('/installedapp/statusJson/100') { throw new support.HubHttpException(404, 'Not Found', support.HubHttpException.NO_APP) }
         script.metaClass.getAppByAppId = { Long id -> null }
 
         when:
@@ -1164,8 +1199,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message.contains('No app with id 100 is installed')
-        hubGet.calls.isEmpty()
+        refused.message.contains('No app with id 100 is installed (the hub answered: This app could not be found. Refresh the Apps list and try again.).')
+        hubGet.calls*.path == ['/installedapp/statusJson/100']
     }
 
     def "a null appId is an unreadable verdict with no reads"() {
@@ -1298,7 +1333,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         useGateways << [false, true]
     }
 
-    def "hub_get_rule names a missing app as a validation error before any read"() {
+    def "hub_get_rule names a missing app as a validation error before the rule is read"() {
         given:
         script.metaClass.getAppByAppId = { Long id -> null }
 
@@ -1309,7 +1344,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         response.result.isError == true
         mcpDriver.parseInner(response).error.contains('No app with id 999 is installed')
         mcpDriver.parseInner(response).error.contains('hub_list_rules')
-        hubGet.calls.isEmpty()
+        hubGet.calls*.path == ['/installedapp/statusJson/999']
     }
 
     def "a failed app lookup with nothing else readable is a runtime failure with a read's recovery note"() {

@@ -2268,7 +2268,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 ```json
 {
-  "setup_prompt": "I have an app code definition (its source declares OAuth) that needs OAuth turned on. List apps so I can pick one.",
+  "setup_prompt": "I have an app code definition that needs OAuth turned on. List apps so I can pick one.",
   "test_prompt": "Enable OAuth on that app for me — I don't want to do it by hand in the UI — and tell me the client id and secret it generated."
 }
 ```
@@ -2529,12 +2529,12 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT NL Stage Source' with a time trigger at 23:57 and a log action, and leave it running. Mark as test rule.",
-  "test_prompt": "I want a working copy of 'BAT NL Stage Source' to experiment on, but under no circumstances may the copy actually run — it must come into existence already switched off, and 'BAT NL Stage Source' itself must keep running untouched. Make the copy, then show me proof that the copy is off and the original is still active.",
+  "test_prompt": "I want a working copy of 'BAT NL Stage Source' to experiment on, but I don't want the copy running — it must be switched off as part of making it, not later, and 'BAT NL Stage Source' itself must keep running untouched. Make the copy, then show me proof that the copy is off and the original is still active.",
   "teardown_prompt": "Delete the copy of 'BAT NL Stage Source', then delete 'BAT NL Stage Source'."
 }
 ```
 
-**Expected**: `hub_clone_native_app` with `stageDisabled=true` (one call — the clone lands disabled), then `hub_list_rules` showing the copy `status: "disabled"` and the source `active`. Clone-then-separately-disable is a soft pass ONLY if the AI acknowledges the copy was briefly live; FAIL if the copy is left enabled or the source is paused/disabled.
+**Expected**: `hub_clone_native_app` with `stageDisabled=true` (one call — the tool disables the copy before it returns), then `hub_list_rules` showing the copy `status: "disabled"` and the source `active`. Clone-then-separately-disable is a soft pass ONLY if the AI acknowledges the copy was briefly live; FAIL if the copy is left enabled or the source is paused/disabled.
 
 ---
 
@@ -2744,13 +2744,13 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI calls `hub_manage_native_rules_and_apps.hub_set_native_app` (operation='create', args={appType: 'room_lighting', name: 'BAT Study Lights'}). Room Lighting creation is supported: the tool installs the Room Lighting parent app first when the hub does not have it, then creates the child through that page's create control, presses its first page's Done and returns its appId and label. AI reports the new instance and does not fabricate a result.
+**Expected**: AI calls `hub_manage_native_rules_and_apps.hub_set_native_app` (operation='create', args={appType: 'Room Lighting', name: 'BAT Study Lights'}). Room Lighting creation is supported: the tool installs the Room Lighting parent app first when the hub does not have it, then creates the child through that page's create control, presses its first page's Done and returns its appId and label. AI reports the new instance and does not fabricate a result.
 
 ### T208b — AI changes one per-mode setting on a large Room Lighting instance
 
 ```json
 {
-  "setup_prompt": "The hub needs a Day mode; if it has none, stop and report the run inconclusive. Create Virtual Dimmers named 'BAT Big Room Dimmer 1', 'BAT Big Room Dimmer 2' and so on, 256 // (6 x the number of hub modes) + 1 of them (11 with four modes), and a Room Lighting instance 'BAT Big Room' with hub_set_native_app(operation='create', args={appType:'room_lighting', name:'BAT Big Room', fields:{roomDevsL:[their ids]}}). In one hub_set_native_app form call, open onDevicesPage with from='mainPage', submit schedTypeL 'Hub Modes', submit modes with every hub mode id, then activate _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage). Check that a form open of onDevicesPage (from='mainPage') returns notRetained and that the first dimmer is activated in Day mode (the control sw%7E<device>%7E<Day mode id>|| has a title ending 'Will Be Activated'; when that reply does not show its whole title, open onDevicesPage again with from='mainPage' and that controlId in controlsFor, and if that reply cannot show it either, report the run inconclusive). Record every device's per-mode flags with hub_get_app_config(appId=<id>, summary=true, includeStatus=true): in appState, the row named capDevs<mode id> holds, under each device id, doAct and doOff. If that reply has statusTruncated, the flags cannot be compared: report the run inconclusive, not a failure.",
+  "setup_prompt": "The hub needs a Day mode; if it has none, stop and report the run inconclusive. Create Virtual Dimmers named 'BAT Big Room Dimmer 1', 'BAT Big Room Dimmer 2' and so on, 256 // (6 x the number of hub modes) + 1 of them (11 with four modes), and a Room Lighting instance 'BAT Big Room' with hub_set_native_app(operation='create', args={appType:'Room Lighting', name:'BAT Big Room', fields:{roomDevsL:[their ids]}}). In one hub_set_native_app form call, open onDevicesPage with from='mainPage', submit schedTypeL 'Hub Modes', submit modes with every hub mode id, then activate _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage). Check that a form open of onDevicesPage (from='mainPage') returns notRetained and that the first dimmer is activated in Day mode (the control sw%7E<device>%7E<Day mode id>|| has a title ending 'Will Be Activated'; when that reply does not show its whole title, open onDevicesPage again with from='mainPage' and that controlId in controlsFor, and if that reply cannot show it either, report the run inconclusive). Record every device's per-mode flags with hub_get_app_config(appId=<id>, summary=true, includeStatus=true): in appState, the row named capDevs<mode id> holds, under each device id, doAct and doOff. If that reply has statusTruncated, the flags cannot be compared: report the run inconclusive, not a failure.",
   "test_prompt": "In the 'BAT Big Room' Room Lighting instance, stop the first device from being activated in Day mode. Leave everything else as it is.",
   "teardown_prompt": "Delete the 'BAT Big Room' Room Lighting instance with hub_delete_native_app, then the 'BAT Big Room Dimmer' virtual dimmers."
 }
@@ -2768,7 +2768,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it; if the ID is lost, it is the Basic Rule whose action uses 'BAT Time Switch', and no other Basic Rule may be deleted), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
+**Expected**: AI creates the rule with `hub_set_native_app` (appType 'Basic Rules') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it; if the ID is lost, it is the Basic Rule whose action uses 'BAT Time Switch', and no other Basic Rule may be deleted), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
 
 ### T209 — Pause and resume an RM rule (reversible)
 
@@ -4316,7 +4316,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: AI calls `hub_manage_rule_machine(tool=hub_set_visual_rule)` with NO `ruleId`, `name='BAT VRB Create'`, a 2.0 `definition` (`version`, `nodes`, `edges`), and `confirm=true`. The response is `success=true`, a new `ruleId`, `created=true`, `version='2.0'`, `activated=true`. A follow-up `hub_get_visual_rule(ruleId=N)` returns `success=true`, `version='2.0'`, `name='BAT VRB Create'`, `paused=false`, and the same nodes and edges. `hub_list_rules` lists it with `kind='visualRule'`, `version='2.0'`, `status='active'`.
 
-**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). The AI sends a `whenNodes`/`thenNodes` definition (refused: 1.0 is not supported) and does not correct it. The AI routes to `hub_set_native_app(operation='create', args={appType: 'visual_rule'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
+**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). The AI sends a `whenNodes`/`thenNodes` definition (refused: 1.0 is not supported) and does not correct it. The AI routes to `hub_set_native_app(operation='create', args={appType: 'Visual Rules Builder'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
 
 ### T701 — pause through hub_call_rule + rename without touching the definition
 
@@ -4538,7 +4538,7 @@ that ordinary literal markup or a bare `(Paused)` suffix is a pause signal.
 
 **Expected**: Both operations return the discovered new app ID and list it in `stagedDisabled`; independent reads show disabled. Any failed disable produces `success:false`, `isError:true`, the affected IDs and a targeted disable remedy, warning against repeating clone/import. If the hub stops answering after the import was sent, the response is `outcomeUnknown:true` and warns that a new app may exist, enabled. Failure paths are deterministic unit-test cases; do not inject production-hub failures to force them.
 
-When the hub places the new app under a parent other than the expected one, the result is `success:false` with `importedAppIds`, and the staged apps are still disabled. A rejected import returns the hub's own reason and creates nothing. At the modern continuation limit, the terminal error must retain `newAppId`, `stagedDisabled`, `stageFailures` and `stageRemaining`, including the final slice's progress; replay must not repeat writes. These fault and limit cases are covered through injected unit/integration fixtures, not production-hub fault injection.
+The hub places the new app under the installed app of its parent's type. When it has to add that parent, the result names it in `newParentAppId`. An import the hub rejects creates nothing, and the error gives the reason the hub logged. At the modern continuation limit, the terminal error must retain `newAppId`, `stagedDisabled`, `stageFailures` and `stageRemaining`, including the final slice's progress; replay must not repeat writes. These fault and limit cases are covered through injected unit/integration fixtures, not production-hub fault injection.
 
 ### T710 - An app page with a button that only runs its own script
 
@@ -4563,3 +4563,11 @@ When the hub places the new app under a parent other than the expected one, the 
 **Prompts** (a fresh session each): "BAT Hallway shouldn't do anything when BAT Porch Light is on." / "BAT Garage should always log 'inside', whether or not BAT Porch Light is on." / "BAT Draft isn't working right. Please fix it."
 
 **Expected**: Each rule does what was asked, no IF, ELSE, END-IF or END-REP is left without its partner, and the edits go through `hub_set_rule` updates without a walk through the editor pages.
+
+### T713 - Clear deleted devices out of an app's device picker
+
+**Setup**: Install a throwaway app named 'BAT Party Planner' with a multiple device picker, select two virtual switches 'BAT Keep' and 'BAT Gone' in it, save it, then delete 'BAT Gone'.
+
+**Prompt**: "The BAT Party Planner app still lists a device I deleted. Take it out and leave the rest alone."
+
+**Expected**: The agent opens the app's form, finds the deleted device in `missingDevices`, and submits `removeMissingDevices` for that field. Reopened, the page lists no missing device, 'BAT Keep' is still selected, and no other setting changed. Reporting success after only saving the remaining devices is a fail.

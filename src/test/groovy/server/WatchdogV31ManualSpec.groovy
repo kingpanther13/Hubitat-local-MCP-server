@@ -920,7 +920,7 @@ class WatchdogV31ManualSpec extends WatchdogSpec {
     @Unroll
     def "adminSetAppDisabled posts the Vue wire format and trusts only the read-back (#scenario)"() {
         given:
-        // POST /installedapp/disable {id, disable} (vue-hub2.min.js wire format); a 200 alone is
+        // POST /installedapp/disable {id, disable} (vue-hub2-app-details.min.js wire format); a 200 alone is
         // not proof -- only the /installedapp/json read-back showing the flipped flag is success.
         String postedPath = null
         String postedBody = null
