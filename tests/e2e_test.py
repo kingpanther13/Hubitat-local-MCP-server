@@ -18429,7 +18429,7 @@ def updated() {}
         # A key the scope object does not take is refused by name, and nothing changes.
         try:
             refused = self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings", "args": {
-                "settings": {"selectedDevices": {"action": "add", "ids": [str(all_devices[0]["id"])]}}, "confirm": True}})
+                "settings": {"selectedDevices": {"action": "add", "mode": "remove", "ids": []}}, "confirm": True}})
         except McpError as exc:
             assert "Unknown selectedDevices keys: [action]. Allowed: mode, ids, allowEmpty. Nothing was changed." in str(exc), \
                 f"wrong refusal for an unknown selectedDevices key: {exc}"

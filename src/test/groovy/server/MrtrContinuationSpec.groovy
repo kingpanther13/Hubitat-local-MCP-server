@@ -2510,6 +2510,21 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._writeOutcome(out).outcome == 'unknown'
     }
 
+    def "a device command batch with an entry whose outcome is unknown keeps outcomeUnknown across slices"() {
+        when: 'the first slice lost one command reply'
+        def out = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'device_commands', results: [[deviceId: '1', command: 'on', success: false, outcomeUnknown: true]]]],
+            [success: false, results: [[deviceId: '2', command: 'on', success: false, error: 'refused']]])
+        def clean = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'device_commands', results: [[deviceId: '1', command: 'on', success: false, error: 'refused']]]],
+            [success: false, outcomeUnknown: true, results: [[deviceId: '2', command: 'on', success: false, error: 'refused']]])
+
+        then:
+        out.outcomeUnknown == true
+        script._writeOutcome(out).outcome == 'unknown'
+        !clean.containsKey('outcomeUnknown')
+    }
+
     def "a call_rule rule still failing after its retry keeps the terminal verdict failed"() {
         given: 'the negative pin -- collapsing to the LAST outcome must not hide a real failure'
         Map rec = [aggregate: [kind: 'call_rule', results: [[ruleId: 12, success: false]], ruleIds: [12]]]

@@ -493,6 +493,7 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: source.length(),
                     at: now()
                 ]
+                if (!success && (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true)) stash.outcomeUnknown = true
                 if (success && parsed == null) {
                     stash.assumed = true
                     if (currentVersion != null) {
@@ -548,7 +549,7 @@ private Map _toolRestoreSourceBackup(args) {
         mcpLogError("hub-admin", "Restore failed with exception for ${entry.type} ID ${entry.id}", e)
         if (isSelfRestore) {
             try {
-                atomicState.lastSelfDeploy = [
+                def stash = [
                     success: false,
                     error: "Restore failed: ${e.message}",
                     sourceMode: "restore",
@@ -556,6 +557,8 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: (source != null ? source.length() : 0),
                     at: now()
                 ]
+                if (sent) stash.outcomeUnknown = true
+                atomicState.lastSelfDeploy = stash
             } catch (Exception stashErr) {
                 mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
             }

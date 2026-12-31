@@ -4852,6 +4852,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
                 out.error = "${out.failedCount} of ${out.count} device command(s) failed; ${out.sentCount} were sent. See results[] for the per-device cause.".toString()
                 out.note = _deviceBatchFailureNote()
             }
+            if (out.results.any { it instanceof Map && it.outcomeUnknown == true }) out.outcomeUnknown = true else out.remove("outcomeUnknown")
             break
     }
     // Only the pause marker: a tool's own status field (hub_get_radio_details' pollers) is a result.

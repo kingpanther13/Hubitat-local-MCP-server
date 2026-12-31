@@ -4237,6 +4237,34 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         atomicStateMap.lastSelfDeploy.error == null
     }
 
+    def "hub_restore_backup self-restore records outcomeUnknown in lastSelfDeploy unless the hub refused in JSON (#label)"() {
+        given:
+        enableWrite()
+        backupIndex = [
+            'app_1': [type: 'app', id: '1', fileName: 'mcp-backup-app-1.groovy',
+                      version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]
+        ]
+        script.metaClass._resolveSelfAppClassId = { -> null }
+        stubSourceFiles([(backupIndex.values().first().fileName.toString()): 'self backup source'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "current self source"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> reply.call() }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'app_1', confirm: true])
+
+        then:
+        result.success == false
+        atomicStateMap.lastSelfDeploy.success == false
+        atomicStateMap.lastSelfDeploy.containsKey('outcomeUnknown') == unknown
+        (atomicStateMap.lastSelfDeploy.outcomeUnknown == true) == unknown
+
+        where:
+        label          | reply                                                              | unknown
+        'non-JSON'     | { -> [_unparseable: true, message: 'hub returned a non-JSON body: <html>'] } | true
+        'save throws'  | { -> throw new RuntimeException('Read timed out') }               | true
+        'JSON refusal' | { -> [success: false, message: 'compile error'] }                  | false
+    }
+
     def "hub_restore_backup self-restore is not recorded as still saving when no starting version could be read"() {
         given: 'without one the record could never be settled'
         enableWrite()

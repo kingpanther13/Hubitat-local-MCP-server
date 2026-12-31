@@ -2134,6 +2134,7 @@ private _sendCommandBatch(commands, reqT0 = null) {
         result.error = "${failed} of ${results.size()} device command(s) failed; ${sent} were sent. See results[] for the per-device cause.".toString()
         result.note = _deviceBatchFailureNote()
     }
+    if (results.any { it.outcomeUnknown == true }) result.outcomeUnknown = true
     if (remaining) {
         result.success = false
         result.stoppedEarly = true
