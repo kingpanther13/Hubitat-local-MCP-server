@@ -905,6 +905,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     }
     Map control = null
     String reloadPath = null
+    String schedule = null
     if (activate) {
         control = context.controls[activate]
         if (!control) throw new IllegalArgumentException('Choose one exact returned native controlId')
@@ -931,6 +932,8 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
             List problems = _uiNavigationViolations(schema, values) + stored
             if (problems) throw new IllegalArgumentException("The page refuses to leave until these are fixed: ${problems.collect { "${it.name}: ${it.problem}" }.join('; ')}")
         }
+        schedule = _nfScheduleNumber(id, context, control)
+        if (schedule && !supplied && !defaults) _nfCheckSchedule(id, schedule)
     }
     if (confirmation && !control?.confirmation) throw new IllegalArgumentException("${control ? "${activate} asks for no confirmation" : 'A confirmation needs activate, the control that asks for it'}, so nothing was sent. Check that this is the control you meant; send a confirmation only with one that shows it.".toString())
     // Cancel posts no label check: the caller gives the page's changes up.
@@ -949,18 +952,33 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
         if (stored.unread) throw new IllegalStateException("Nothing was written: the password this replaces could not be read to mask it (App Status unreadable: ${stored.unread}). Retry, or open the page and submit in one call.".toString())
         lock = stored.mask
     }
-    [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel, named: named, lock: lock]
+    [body: body, control: control, schedule: schedule, writes: supplied || defaults, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel, named: named, lock: lock]
     }.call(null)
 }
 
+// The number of the trigger whose Periodic Schedule page this control leaves by Done, or null. Cancel gives the page up.
+private String _nfScheduleNumber(Long id, Map context, Map control) {
+    if (control.kind != 'navigation' || control.value == 'Cancel' || context.page.name != 'periodic') return null
+    String field = context.get('fields').keySet().find { it.startsWith('whichPeriod') }
+    def type = field ? getAppByAppId(id)?.appType : null
+    _rmIsEditableRuleType(type?.namespace, type?.name) ? field - 'whichPeriod' : null
+}
+
+// The page's Done saves an unfinished schedule as an empty trigger, so the rule's own check runs first.
+private void _nfCheckSchedule(Long id, String number) {
+    def problem = _nrHandle(id).periodicScheduleError(number)
+    if (problem) throw new IllegalArgumentException("Done was not pressed, because the Periodic Schedule is not complete: ${problem}".toString())
+}
+
 // Performs a prepared submit as the browser does, except that a mode write with a Done, Next or link is posted as two
-// requests (below). Returns the hub's answer as model, plus createdId
+// requests (below), and a Periodic Schedule's fields are saved and checked before its Done. Returns the hub's answer as model, plus createdId
 // for a child it created (with createdMismatch when that child is not the requested type under this
 // parent), posted when the page itself was posted, and the label repair
 // of a mode write (labelRestored or labelLost). plan.posted is set once the hub took the page post, so a caller
 // knows it even when the answer reports an error or the label repair throws. plan.labelSeen gets the label check: the
 // label posted, unmasked, as wanted, whether the caller supplied it, and labelRestored or labelLost; and pageError, the
-// masked note on a page that failed after its fields were saved.
+// masked note on a page that failed after its fields were saved. plan.timeout,
+// in seconds, replaces the default for the page read after a click on a button that does not submit the page.
 private Map _nfExecute(Long id, Map plan) {
     Map control = plan.control
     Map body = plan.body
@@ -979,7 +997,7 @@ private Map _nfExecute(Long id, Map plan) {
         button["${control.name}.type".toString()] = 'button'
         if (control.stateAttribute) button.stateAttribute = control.stateAttribute
         _nfPost('/installedapp/btn', button)
-        if (!control.submitOnChange) return [model: _nfJson(hubInternalGet(plan.reload))]
+        if (!control.submitOnChange) return [model: _nfJson(plan.timeout ? hubInternalGet(plan.reload, null, plan.timeout) : hubInternalGet(plan.reload))]
     } else if (control) {
         // A mode write can lose the app's name, and the app's own code, which may set a name of its own, runs on the
         // Done. So the fields are posted first, the name is checked, and the Done, Next or link follows on its own.
@@ -998,6 +1016,16 @@ private Map _nfExecute(Long id, Map plan) {
                 throw new IllegalStateException("${failed.message ?: failed} ${_nfLabelLostError(saved.labelLost)}".toString(), failed)
             }
             return saved.findAll { k, v -> k in ['labelRestored', 'labelLost'] } + pressed
+        }
+        if (plan.schedule && plan.writes) {
+            // The rule checks what it has stored, so the fields are saved before the check and the Done.
+            Map fieldsOnly = plan + [control: null]
+            Map saved
+            try { saved = _nfExecute(id, fieldsOnly) }
+            finally { if (fieldsOnly.posted) plan.posted = true }
+            body = [:] + plan.envelope
+            if (saved.model.app?.containsKey('version')) body.version = saved.model.app.version
+            _nfCheckSchedule(id, plan.schedule)
         }
         body = [:] + body
         body.put(control.name, control.value ?: '')
@@ -1139,7 +1167,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Long id = _exactIntId(rawId) as Long
     _requireUnprotectedAppMutation(id, 'edit native form')
     def nativeApp = getAppByAppId(id)
-    if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException("${idKey} must identify an installed app".toString())
+    if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException(_naMissing(id))
     if (nativeApp.disabled == true) throw new IllegalArgumentException('Enable the app before editing its form')
     String key = _nfCallerKey()
     try { _nfAcquire(id) }
@@ -1179,6 +1207,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 if (backup == null) backup = _nfBackup(id, nativeApp, step.page, 'pre-native-form')
                 attempted = true
                 model = _nfPage(id, step.page)
+                // The hub answers a page the app does not have with a page that has no name.
+                if (step.page && !model.location && model.configPage instanceof Map && !model.configPage.name) throw new IllegalArgumentException("App ${id} has no page named '${step.page}'")
             } else {
                 if (!context) {
                     reopen = true

@@ -139,9 +139,8 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
         keys.addAll(script.getGatewayConfig().keySet()*.toString())
         keys.addAll(script._servedGuideSections().keySet()*.toString())
         script.getToolGuideSubSections().values().each { keys.addAll(it.keySet()*.toString()) }
-        keys.addAll(script._appTypeRegistry().keySet()*.toString())
         tools.each { enumValues(it.inputSchema, keys) }
-        ['create', 'update', 'form'].each { enumValues(script._naOperationSchema(it), keys) }
+        ['create', 'update', 'form', 'group', 'set_type', 'config'].each { enumValues(script._naOperationSchema(it), keys) }
         ['read', 'create', 'update', 'form'].each { enumValues(script._ndOperationSchema(it), keys) }
         keys + HUB_REQUEST_KEYS
     }
@@ -197,7 +196,7 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
         Set<String> ok = allowed()
 
         then:
-        ['hub_list_devices', 'hub_manage_rooms', 'slow_ops', 'builtin_app_tools_rules', 'rule_machine', 'agent_behavior'].every { it in ok }
+        ['hub_list_devices', 'hub_manage_rooms', 'slow_ops', 'builtin_app_tools_rules', 'agent_behavior'].every { it in ok }
         !('fields_applied' in ok)
     }
 }

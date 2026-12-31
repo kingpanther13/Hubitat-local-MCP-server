@@ -93,6 +93,8 @@ abstract class HarnessSpec extends Specification {
     protected static final java.util.concurrent.atomic.AtomicReference SEND_LOCATION_EVENT_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
     // Optional getLocationEventsSince seam: a closure taking the argument list and returning events, newest first.
     protected static final java.util.concurrent.atomic.AtomicReference LOCATION_EVENTS_SINCE_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
+    // Optional getLocationVariableValues seam: a closure taking the variable's name.
+    protected static final java.util.concurrent.atomic.AtomicReference LOCATION_VARIABLE_VALUES_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
     // One holder per scheduling API: the closure sees only the argument list, so a
     // single shared holder would let a runIn override swallow runInMillis schedules
     // (and vice versa) and a delay-unit regression would pass unnoticed.
@@ -195,6 +197,7 @@ abstract class HarnessSpec extends Specification {
             def ov = LOCATION_EVENTS_SINCE_OVERRIDE.get()
             return ov != null ? ov.call(args as List) : []
         }
+        mock.getLocationVariableValues(_) >> { args -> LOCATION_VARIABLE_VALUES_OVERRIDE.get()?.call(args[0]) }
         mock.sendLocationEvent(_) >> { args ->
             def ov = SEND_LOCATION_EVENT_OVERRIDE.get()
             if (ov != null) ov.call(args[0] as Map)
@@ -356,6 +359,7 @@ abstract class HarnessSpec extends Specification {
         PAUSE_EXECUTION_OVERRIDE.set(null)
         SEND_LOCATION_EVENT_OVERRIDE.set(null)
         LOCATION_EVENTS_SINCE_OVERRIDE.set(null)
+        LOCATION_VARIABLE_VALUES_OVERRIDE.set(null)
         RUN_IN_OVERRIDE.set(null)
         RUN_IN_MILLIS_OVERRIDE.set(null)
         // Drop per-test metaClass writes from previous features before
@@ -436,6 +440,7 @@ abstract class HarnessSpec extends Specification {
         PAUSE_EXECUTION_OVERRIDE.set(null)
         SEND_LOCATION_EVENT_OVERRIDE.set(null)
         LOCATION_EVENTS_SINCE_OVERRIDE.set(null)
+        LOCATION_VARIABLE_VALUES_OVERRIDE.set(null)
         RUN_IN_OVERRIDE.set(null)
         RUN_IN_MILLIS_OVERRIDE.set(null)
     }
@@ -520,7 +525,7 @@ abstract class HarnessSpec extends Specification {
             }
             target.metaClass._writeItemBackupIndexStore = { String json -> storeRef.json = json }
         }
-        // A backup's App Cloner export drives a whole cloner session; specs about it opt in by
+        // A backup's export needs the hub's own export call; specs about it opt in by
         // overriding this.
         target.metaClass._rmNativeExportForBackup = { Integer appId -> [error: "not exported in the test harness"] }
         // The hub's button functions, answering what a live hub answered.

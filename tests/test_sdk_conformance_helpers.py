@@ -10,9 +10,12 @@ from sdk_conformance_helpers import (
     RequestTrace,
     assert_mrtr_owner_rounds,
     cleanup_preserving_primary,
+    delete_confirming_lost_reply,
     extract_bps_acknowledgment_key,
+    failure_shows_limiter,
     summarize_modern_posts,
     summarize_mrtr_proof,
+    with_relay_drops,
 )
 
 
@@ -119,7 +122,8 @@ def _request(name: str = "hub_manage_rule_machine") -> SimpleNamespace:
         }),
         url="https://example.invalid/mcp?access_token=must-not-be-recorded",
         extensions={},
-        content=b'{"jsonrpc":"2.0","method":"tools/call","params":{"requestState":"must-not-be-recorded"}}',
+        content=b'{"jsonrpc":"2.0","method":"tools/call","params":{"requestState":"must-not-be-recorded",'
+                b'"arguments":{"tool":"hub_set_rule","args":{"name":"must-not-be-recorded"}}}}',
     )
 
 
@@ -140,6 +144,7 @@ def test_request_trace_times_tool_legs_without_secret_bearing_fields() -> None:
         "mcp_protocol_version": "2026-07-28",
         "mcp_method": "tools/call",
         "mcp_name": "hub_manage_rule_machine",
+        "tool": "hub_set_rule",
         "has_request_state": True,
         "status": 200,
         "started": 100.0,
@@ -150,6 +155,7 @@ def test_request_trace_times_tool_legs_without_secret_bearing_fields() -> None:
     assert "access_token" not in serialized
     assert "Bearer" not in serialized
     assert "requestState" not in serialized
+    assert "must-not-be-recorded" not in serialized
 
 
 def test_request_trace_uses_secret_free_leg_ids_and_rejects_unknown_response() -> None:
@@ -185,6 +191,88 @@ def test_cleanup_preserves_a_primary_failure_but_stays_strict_after_success() ->
         asyncio.run(cleanup_preserving_primary(fail_cleanup, None))
 
 
+@pytest.mark.parametrize("status,settled,rows,refusal", [
+    (504, True, [{"id": 1}], None),
+    (502, True, [{"id": 1}], None),
+    (504, True, [{"id": 1}, {"id": 42}], "still on the hub"),
+    (504, False, [{"id": 1}], "did not confirm"),       # still running after the wait
+    (504, True, [], "did not confirm"),                 # an empty list proves nothing
+    (504, True, None, "could not be read"),
+    (200, True, [{"id": 1}], "error response"),         # the server answered with a failure
+    (None, True, [{"id": 1}], "error response"),        # no answer at all is not a relay drop
+])
+def test_a_lost_delete_reply_passes_only_when_the_hub_shows_the_app_gone(status, settled, rows, refusal) -> None:
+    gateway = "hub_manage_rule_machine"
+    trace = RequestTrace()
+    ok = {"method": "POST", "mcp_protocol_version": "2026-07-28", "mcp_method": "tools/call",
+          "mcp_name": gateway, "status": 200, "duration": 1.0}
+    earlier_504 = {**ok, "status": 504}
+    trace.legs = [ok, earlier_504]
+    lost = {**ok, "status": status, "duration": 10.1}
+    failure = RuntimeError("Server returned an error response")
+
+    async def delete() -> None:
+        trace.legs.append(lost)
+        raise failure
+
+    async def recent_writes():
+        return [{"tool": "hub_delete_native_app", "status": "finished" if settled else "running"}]
+
+    async def instances():
+        if rows is None:
+            raise AssertionError("the list read failed")
+        return rows
+
+    async def no_sleep(_seconds) -> None:
+        pass
+
+    def run():
+        return asyncio.run(delete_confirming_lost_reply(
+            delete, trace, gateway, "42", recent_writes, instances, no_sleep))
+
+    if refusal:
+        with pytest.raises((RuntimeError, AssertionError), match=refusal) as raised:
+            run()
+        assert "confirmed_lost_reply" not in lost
+        # A rule left behind must not be hidden by a retry on a fresh fixture.
+        if status in (502, 504):
+            assert not failure_shows_limiter(with_relay_drops(str(raised.value), trace.legs))
+        return
+    assert run() is True
+    # Only the delete's own drop is excused, and it is reported.
+    assert summarize_modern_posts([ok, lost])["lost_replies"] == [status]
+    with pytest.raises(AssertionError, match=r"HTTP 504 on hub_manage_rule_machine \(1.0s\)$"):
+        summarize_modern_posts(trace.legs)
+
+
+def test_a_relay_drop_behind_the_sdk_error_is_named_and_gets_the_retry() -> None:
+    error = "MCPError: Server returned an error response"
+    ok = {"mcp_method": "tools/call", "mcp_name": "hub_read_apps_code", "tool": "hub_get_app_config",
+          "status": 200, "duration": 1.0}
+    dropped = {**ok, "status": 504, "duration": 10.12}
+    assert not failure_shows_limiter(error)
+
+    detail = with_relay_drops(error, [ok, dropped])
+    assert detail == f"{error} [HTTP 504 on hub_read_apps_code/hub_get_app_config (10.1s)]"
+    assert failure_shows_limiter(detail)
+
+    # The server's own error, an unanswered call, and a wrong result after an absorbed drop get no retry.
+    for legs in ([ok, {**dropped, "status": 500}], [dropped, {**dropped, "status": 500}], [{**ok, "status": None}], [ok]):
+        assert with_relay_drops(error, legs) == error
+    assert with_relay_drops("AssertionError: wrong result", [dropped]) == "AssertionError: wrong result"
+
+
+def test_an_answered_delete_needs_no_confirmation() -> None:
+    async def delete() -> None:
+        pass
+
+    async def unexpected(*_args):
+        raise AssertionError("an answered delete must not read the hub")
+
+    assert asyncio.run(delete_confirming_lost_reply(
+        delete, RequestTrace(), "hub_manage_rule_machine", "42", unexpected, unexpected, unexpected)) is False
+
+
 def test_request_trace_marks_an_initial_tool_leg_without_retaining_its_body() -> None:
     request = _request()
     request.content = b'{"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"secret":"value"}}}'
@@ -194,6 +282,7 @@ def test_request_trace_marks_an_initial_tool_leg_without_retaining_its_body() ->
         "mcp_protocol_version": "2026-07-28",
         "mcp_method": "tools/call",
         "mcp_name": "hub_manage_rule_machine",
+        "tool": None,
         "has_request_state": False,
     }
     assert "secret" not in repr(RequestTrace._fields(request))
@@ -346,7 +435,7 @@ def test_modern_post_summary_requires_complete_modern_routing_and_responses() ->
     ]
 
     assert summarize_modern_posts(posts) == {
-        "posts": 3, "statuses": [200], "capacity_excused": [],
+        "posts": 3, "statuses": [200], "capacity_excused": [], "lost_replies": [],
     }
 
     invalid = [
@@ -376,7 +465,8 @@ def test_modern_post_summary_excuses_only_pre_boundary_served_failures() -> None
     # A capacity-recovery boundary excuses exactly the legs before it, and the
     # excused statuses are reported rather than dropped.
     summary = summarize_modern_posts([relay_504, unanswered, ok, ok], served_since=2)
-    assert summary == {"posts": 4, "statuses": [200], "capacity_excused": [504, None]}
+    assert summary == {"posts": 4, "statuses": [200], "capacity_excused": [504, None],
+                       "lost_replies": []}
 
     # A post-boundary failure still fails: the recovered hub must serve every leg.
     with pytest.raises(AssertionError, match="serve every"):

@@ -111,6 +111,7 @@ class ToolMetadataMemorySpec extends ToolSpecBase {
         atomicStateMap.requiredParamsByToolFingerprint = 'old'
         atomicStateMap.predClearPending = ['10': 'generation-10']
         atomicStateMap.hubVarsAppId = 1424
+        atomicStateMap.parentAppIds = [rule_machine: 21]
         atomicStateMap.variableHistory = [[name: 'v', value: 1, timestamp: 1]]
         atomicStateMap.capturedDeviceStates = [saved: [devices: [[id: '1']]]]
         stateMap.toolSearchCorpus = ['legacy state corpus']
@@ -130,6 +131,7 @@ class ToolMetadataMemorySpec extends ToolSpecBase {
         !atomicStateMap.containsKey('requiredParamsByToolFingerprint')
         !atomicStateMap.containsKey('predClearPending')
         !atomicStateMap.containsKey('hubVarsAppId')
+        !atomicStateMap.containsKey('parentAppIds')
         !atomicStateMap.containsKey('variableHistory')
         atomicStateMap.capturedDeviceStates.saved.devices == [[id: '1']]
         !stateMap.containsKey('toolSearchCorpus')

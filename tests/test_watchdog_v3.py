@@ -755,7 +755,7 @@ def test_a_real_leftover_suite_gets_sigint_and_runs_its_own_cleanup(module, monk
     script.parent.mkdir()
     ready, cleaned = tmp_path / "ready", tmp_path / "cleaned"
     script.write_text(
-        # A shell's background job ignores SIGINT, and the child would inherit that.
+        # A shell's background job, such as a local run of this suite, starts with SIGINT ignored.
         "import signal, sys, time\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
         f"try:\n    open({str(ready)!r}, 'w').close()\n    time.sleep(60)\n"
         f"except KeyboardInterrupt:\n    open({str(cleaned)!r}, 'w').close(); sys.exit(130)\n")

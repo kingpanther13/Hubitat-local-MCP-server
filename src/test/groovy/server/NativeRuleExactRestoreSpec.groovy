@@ -697,7 +697,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         String nativeExport = JsonOutput.toJson(payload)
         snapshot = preEdit ? script._rmBuildNativeEditSnapshot(42, 'pre-document-update', nativeExport).snapshot :
             snapshot + [appType: 'button_rule', nativeExport: nativeExport]
-        script.metaClass.getAppByAppId = { Long id -> id == 42L ? null : [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
+        script.metaClass.getAppByAppId = { Long id -> id == 42L || calls.forced ? null : [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
         script.metaClass._naCreateButtonRule = { Map args -> calls.created << args; [success: true, appId: 43L, appType: 'button_rule'] }
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 -> calls.forced << path; [status: 302] }
         hubGet.register('/installedapp/configure/json/42') { q -> throw new IOException('status code: 404, reason phrase: Not Found') }
@@ -717,7 +717,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         given:
         deletedButtonRule(true)
         script.metaClass.getAppByAppId = { Long id -> [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
-        script.metaClass.toolImportNativeApp = { Map args -> throw new AssertionError('the App Cloner was asked for a copy') }
+        script.metaClass.toolImportNativeApp = { Map args -> throw new AssertionError('a copy was asked for') }
 
         when:
         def result = script.toolRestoreItemBackup([backupKey: 'rm-rule_42_x', confirm: true, preserveRuleId: !newId])
@@ -740,7 +740,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         def result = restoreButtonRule()
 
         then:
-        calls.created == [[controllerId: '28', buttonNumber: '1', event: 'pushed', protectedBackupKey: 'rm-rule_42_x']]
+        calls.created == [[controllerId: 28L, buttonNumber: 1, event: 'pushed', protectedBackupKey: 'rm-rule_42_x']]
         events[0] == ['undo', true, 'rm-rule_42_x']
         calls.forced.isEmpty()
         result.success == true
@@ -765,7 +765,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.partial == false
+        !result.containsKey('partial')
         result.error.contains('differ from recovery')
         !result.containsKey('ruleId')
         calls.forced == ['/installedapp/forcedelete/43/quiet']
@@ -781,7 +781,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error == 'the picker does not offer button 1'
+        result.error == 'Button Controller 28 did not create the rule again: the picker does not offer button 1'
         result.originalRuleId == 42
         events.isEmpty()
         calls.forced.isEmpty()
@@ -797,7 +797,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.startsWith('Button Controller 28, which held Button Rule 42, no longer exists, so nothing was created.')
+        result.error == 'Button Rule 42 belonged to Button Controller 28, which no longer exists. Nothing was created.'
         calls.created.isEmpty()
         events.isEmpty()
     }

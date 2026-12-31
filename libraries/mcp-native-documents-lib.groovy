@@ -634,7 +634,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         boolean wasPaused = _ndNativeFlag(beforeHealth, 'paused')
         Map pages = _nrRulePages(id)
         Map beforeState = _nrState(id)
-        if (pages.actions == 'selectActionsX' && beforeState.actNdx == null && !beforeState.actions && !beforeState.actionList) {
+        if (beforeState.actNdx == null && !beforeState.actions && !beforeState.actionList) {
             started = true
             _ndRender(id, pages.actions)
         }
@@ -818,7 +818,12 @@ Map toolUpdateRuleDocument(Map args) {
     boolean attempted = false
     try {
         _nrHandle(id)
-        if (getAppByAppId(id)?.disabled == true) throw new IllegalArgumentException('Enable the native rule before editing its document')
+        def rule = getAppByAppId(id)
+        if (rule?.disabled == true) throw new IllegalArgumentException('Enable the native rule before editing its document')
+        // A Button Rule has no page while its controller is disabled; a Rule Machine rule keeps its own.
+        def parent = rule?.parentAppId?.toString()?.isLong() ? getAppByAppId(rule.parentAppId.toString().toLong()) : null
+        if (parent?.disabled == true && !_nrPage(id, _nrRulePages(id).primary.toString()).result?.sections)
+            throw new IllegalArgumentException("Rule ${id} cannot be edited while app ${rule.parentAppId}, which holds it, is disabled. Enable that app with hub_set_app_disabled(appId=${rule.parentAppId}, disabled=false) first; no change was written.".toString())
         // A rule that is already broken is refused here, not reported broken after the write; hub_get_rule reports the
         // same health, so the read and the refusal agree. Only broken() refuses: a row Rule Machine's page marks
         // without calling the rule broken is editable in the Hubitat UI, so the write is checked for new marks instead.
@@ -1091,7 +1096,7 @@ Each change is {part,value}. Supported parts:
 - action: {id?,type,subtype,fields:[{name,type,value}],expression?:["2","AND","3"],events?,condition?}. expression is the token list itself. condition is an existing native condition ID for a Simple Conditional Action; Rule Machine's own list decides which action types can have one (Exit Rule and Delay can). An edit (with id) keeps the action's type and subtype, also for an action added earlier in the same batch; one that changes either is refused before any backup or write, and so is any edit of a row with no stored type (ELSE, END-IF, END-REP, or an ELSE-IF saved by Rule Machine's page). To change them, delete the action and add the new one without id; it is appended last, so move it with order in a later call (order cannot follow new actions in the same batch). On an active rule, pause it first with hub_call_rule(action:'pause') and resume it after the order call, so the new action cannot run outside its block in between.
 - expression: {id,tokens}, id 1 or more; required: {tokens} sets the Required Expression (expression 0, which an expression change refuses). Switched on but left empty, Rule Machine runs the rule as if it had none, and updates are accepted. One left unfinished in the editor keeps the rule from running. An update to a rule with an unfinished expression, the Required Expression or an action's, is refused before any backup or write unless its batch rewrites it (the Required Expression ahead of any action change; an action's expression by its id, anywhere), edits that action with a whole new expression, or deletes the action; the backup that repair takes holds the unfinished rule, so hub_restore_backup refuses it while the rule exists.
 - getWaitEvents actions accept events:[{capability,fields}] (1 through 16 native event rows); an edit preserves the event count. Duration fields remain native typed fields.
-- getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF, Repeat While (repeatActs getWhile, closed by an endRep terminator), Repeat Until (repeatActs getUntil, which closes the open repeat itself) and Wait for Expression actions require expression tokens.
+- getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF, Repeat While (repeatActs getWhile, closed by an endRep terminator), Until (repeatActs getUntil, which closes the open Repeat itself; Rule Machine offers it inside a plain Repeat only) and Wait for Expression actions require expression tokens.
 - Fields take Rule Machine's stored values, which for some flags are the inverse of what the page shows: Set Private Boolean pvTF.# false sets it True and true sets it False; pause/resume pR.# false pauses and true resumes. Read the rule's page with hub_get_app_config to confirm the wording.
 - Run Custom Action (modeActs getDefinedAction) parameters are cpType1.# (number, decimal or string) with cpVal1.# (text), then cpType2.#, cpVal2.# and so on. For a hub variable, send cpType1.# number or decimal with uVar1.#:true and xVar1.# (its name) instead of cpVal1.#; a string parameter takes no variable. cpVal1.# alone, or with a new cpType1.#, goes back to a value. Number a new action's parameters from 1 without gaps. An edit keeps every parameter it does not name, also when it changes the command, and uses the stored numbers, which start at 2 for some actions made in Rule Machine's page; a parameter it adds takes the next number, 1 when the action has none. To delete a parameter, open the action with operation:"form" and submit its number in delParam.
 - A Certain Time trigger's atTime# keeps only the time of day, so it runs every day whatever date the value carries. For one date, add date#:true and atDate#:"yyyy-MM-dd" (trigger capability "Certain Time (and optional date)").

@@ -22,6 +22,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     // Rule Machine's per-line text, by 'conditionLabelN:<id>:<trigger>' or 'thisActionLabel:<id>' ('' for a condition or trigger
     // whose device is gone); any other line draws as its own key. labelCalls holds each call made.
     Map lineTexts
+    List mainSections = [[body: []]]
     List labelCalls
 
     void setup() {
@@ -51,6 +52,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
             def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings)
             // The rule's own broken() check, which health reads in place of the compiled flag.
             child.brokenCheck = { -> spec.broken }
+            child.mainSections = spec.mainSections
             child.stateOf = { -> spec.nativeState }
             child.lineText = { String method, List args ->
                 spec.labelCalls << ([method] + args)
@@ -1021,6 +1023,26 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.document.actions*.id == ['1']
     }
 
+    def 'the first edit of a rule with no action counter opens its actions page first'() {
+        given: 'a Rule Machine rule as hub_set_native_app creates it'
+        nativeState.remove('actNdx'); nativeState.remove('actions'); nativeState.remove('actionList')
+        def state = nativeState
+        script.metaClass._nrHandle = { Long id ->
+            def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings) {
+                Object selectActions(Map params) { if (state.actNdx == null) state.actNdx = 1; super.selectActions(params) }
+            }
+            child.stateOf = { -> state }
+            child
+        }
+        script.metaClass._nmUpsertAction = { Long id, Map value -> assert nativeState.actNdx == 1; events << 'action'; [success: true, id: '1'] }
+
+        when:
+        script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', fields: []]]], confirm: true])
+
+        then:
+        events.findAll { it instanceof String }.take(2) == ['selectActions', 'action']
+    }
+
     def 'existing Button Rule edits capture verified native recovery with default backups enabled'() {
         given:
         settingsMap.remove('backupBeforeRuleEdits')
@@ -1089,6 +1111,25 @@ class NativeDocumentsSpec extends ToolSpecBase {
         labelCalls.isEmpty()
         backups.isEmpty()
         events.empty
+    }
+
+    def 'an edit under a disabled parent app is refused before any write only when the hub returns no page for the rule'() {
+        given:
+        def backups = backupsOn()
+        script.metaClass.getAppByAppId = { Long id -> id == 28L ? [id: 28L, disabled: true] :
+            [id: 42L, parentAppId: 28L, disabled: false, installed: true, appType: [namespace: 'hubitat', name: 'Rule-5.1']] }
+        if (noPage) mainSections = []
+        when:
+        String refusal = null
+        def result = null
+        try { result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange()]]) }
+        catch (IllegalArgumentException refused) { refusal = refused.message }
+        then:
+        noPage ? refusal.contains('hub_set_app_disabled(appId=28, disabled=false)') && !result : result.success
+        noPage == backups.isEmpty()
+        !noPage || events == ['mainPage']
+        where:
+        noPage << [true, false]
     }
 
     def 'a rule that is already broken is refused before its backup and any change, naming each broken row by kind and native id'() {
@@ -3815,7 +3856,8 @@ class NativeDocumentChild {
     void updateLabel(String name) { events << ('label:' + name) }
     Object selectTriggers() { events << 'selectTriggers'; [name: 'selectTriggers', sections: [[body: []]]] }
     Object selectActions(Map params) { events << 'selectActions'; [name: 'selectActions', sections: [[body: []]]] }
-    Object mainPage() { events << 'mainPage'; [name: 'mainPage', sections: [[body: []]]] }
+    List mainSections = [[body: []]]
+    Object mainPage() { events << 'mainPage'; [name: 'mainPage', sections: mainSections] }
 }
 
 class NativeDocumentDiagnosticChild extends NativeDocumentChild {

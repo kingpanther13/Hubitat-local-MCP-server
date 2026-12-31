@@ -51,6 +51,7 @@ abstract class VisualRuleSpecBase extends ToolSpecBase {
     def setup() {
         def paths = sent
         script.metaClass.getAppByAppId = { Long id ->
+            if ((id as Integer) in goneIds) return null
             id == 700L ? [id: id, appType: [namespace: 'hubitat', name: 'Visual Rules Builder']] :
                     [id: id, parentAppId: 700L, appType: [namespace: 'hubitat', name: TYPE_2_0]]
         }
@@ -176,7 +177,8 @@ abstract class VisualRuleSpecBase extends ToolSpecBase {
 
     /** The one refusal of a 1.0 rule. */
     protected static boolean isClassicRefusal(Object text, int id) {
-        text.contains("${id} ") && text.contains('Visual Rule Builder 1.0 rule') && text.contains('Migrate a 1.0 rule page')
+        text.contains("${id} ") && text.contains('Visual Rule Builder 1.0 rule') && text.contains('Migrate a 1.0 rule page') &&
+            text.contains("delete it on the hub's Apps page")
     }
 
     protected List<String> warnings() {

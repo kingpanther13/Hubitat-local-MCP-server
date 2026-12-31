@@ -6,12 +6,13 @@ package support
  * as logged on firmware 2.5.3.149, e.g. a gone app's statusJson: "status code: 404, reason phrase: Not Found".
  */
 class HubHttpException extends RuntimeException {
+    /** The body of the status read of an app the hub does not have, a 404. */
+    static final String NO_APP = '{"userMessage":"This app could not be found. Refresh the Apps list and try again."}'
+
     final Map response
 
     HubHttpException(int status, String reason = status == 404 ? 'Not Found' : 'Error', String body = null) {
         super("status code: ${status}, reason phrase: ${reason}".toString())
-        // Live: the hub's HTML error pages carry the content type text/html;charset=utf-8, its JSON answers application/json.
-        this.response = body == null ? [status: status] :
-            [status: status, data: body, contentType: body.contains('<html') ? 'text/html;charset=utf-8' : 'application/json']
+        this.response = body == null ? [status: status] : [status: status, data: body]
     }
 }

@@ -83,7 +83,7 @@ VERSION_SOURCES = {
 # and the device-tool access gate's endpoint match), and check_native_request_wrappers derives
 # the wrapper inventory from the source so a new wrapper cannot silently fall outside either.
 NATIVE_REQUEST_PATH_CALL = (
-    r"(?:(?:hubInternal\w*|_radioGet(?:Safe)?|_radioPost|_radioDetailsRead|_preRead|_modePost|_nfPost|_codeListJson|_firmwareRead)\(\s*"
+    r"(?:(?:hubInternal\w*|_radioGet(?:Safe)?|_radioPost|_radioDetailsRead|_preRead|_modePost|_nfPost|_naJson|_codeListJson|_firmwareRead)\(\s*"
     r"|_hubRequest\(\s*['\"][A-Z]+['\"]\s*,\s*)"
 )
 
@@ -589,6 +589,7 @@ PERSISTED_STATE_INVENTORY = {
         "hubSecurityCookie", "hubSecurityCookieExpiry",
         "debugLogGeneration", "parentAppIds", "inUseHubVars", "variableHistory",
         "hubVarsAppId", "predClearPending", "protectedAppsPolicy",
+        "lastAppTypeChange",
     },
 }
 # `(?<![.\w])` keeps a member chain such as node.state.x from reading as app state.
