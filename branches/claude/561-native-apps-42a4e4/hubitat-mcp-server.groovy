@@ -22524,10 +22524,12 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 def seedBody = _rmBuildSettingsBody(ruleId, [origLabel: savedLabel ?: "restored-app-${savedId}"], firstSchema)
                 hubInternalPostForm("/installedapp/update/json", seedBody)
             } catch (Exception e) {
-                try { _rmForceDeleteApp(ruleId) } catch (Exception ce) {
-                    mcpLog("warn", "rm-native", "_rmRestoreFromBackup: orphan cleanup of newly-created app ${ruleId} failed after recreate error (${ce.message}) -- app may be left in an empty-label state; clean up manually via hub_delete_native_app(appId=${ruleId})")
-                }
-                throw new IllegalArgumentException("Restore failed during app recreate (${savedTypeName ?: savedAppType}): ${e.message}${unparent(null)}")
+                String reason = "Restore failed during app recreate (${savedTypeName ?: savedAppType}): ${e.message}".toString()
+                String left = _naRemoveUnfinished(ruleId as Long)
+                if (left) return [success: false, partial: true, type: "rm-rule", ruleId: ruleId, originalRuleId: savedId,
+                    error: "${reason}. The unfinished app ${ruleId} could not be removed: ${left}".toString(),
+                    note: "Delete app ${ruleId} with hub_delete_native_app before restoring again.${newParentId ? " Its new parent app ${newParentId} was kept." : ''}".toString()] + (newParentId ? [newParentAppId: newParentId] : [:])
+                throw new IllegalArgumentException("${reason}${unparent(null)}".toString())
             }
         }
         def savedSchema = _rmCollectInputSchema(snapshot?.configJson?.configPage) ?: [:]
