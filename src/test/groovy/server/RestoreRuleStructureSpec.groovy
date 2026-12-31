@@ -1274,13 +1274,13 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         ['', '/mainPage'].each { page -> hubGet.register("/installedapp/configure/json/88${page}".toString()) { params ->
             groovy.json.JsonOutput.toJson([app: [id: 88, installed: installs, version: 1], configPage: [name: 'mainPage', sections: []], settings: [:]]) } }
         hubGet.register('/installedapp/statusJson/88') { params -> '{"appSettings":[],"appState":[]}' }
-        script.metaClass.getAppByAppId = { Long id -> null }
+        script.metaClass.getAppByAppId = { Long id -> breaks == 'page, and the delete does nothing' && id == 200L ? [id: 200] : null }
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 ->
             if (path.contains('forcedelete')) { removed << (path =~ /(\d+)\/quiet/)[0][1]; return stuck ? [status: 500] : [status: 302, location: '/installedapp/list'] }
             if (path == '/installedapp/create/731') { added = true; return [status: 302, location: '/installedapp/configure/88'] }
             fails ? [status: 500, data: 'no child'] : [status: 302, location: "/installedapp/configure/200"]
         }
-        hubGet.register('/installedapp/configure/json/200') { params -> if (breaks == 'page') throw new IOException('page lost'); '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
+        hubGet.register('/installedapp/configure/json/200') { params -> if (breaks?.startsWith('page')) throw new IOException('page lost'); '{"app":{"id":200},"configPage":{"sections":[{"input":[{"name":"origLabel","type":"text"}]}]},"settings":{}}' }
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{"status":"success"}'] }
         hubGet.register('/installedapp/statusJson/200') { params -> groovy.json.JsonOutput.toJson([appSettings: [[name: "origLabel", type: "text", value: "r"]]]) }
         if (breaks == 'replay') script.metaClass._rmUpdateAppSettings = { Integer id, Map st, Map schema -> throw new IOException('replay lost') }
@@ -1295,9 +1295,10 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.newParentAppId == named
         !named || breaks || out.note.contains("so the hub has a new one, app ${named}.")
         !error || error.every { out.error.contains(it) }
-        out.error?.contains('could not be removed') == (error ? stuck : null)
+        out.error?.contains('could not be removed') == (error ? stuck || taken == ['200'] : null)
         removed == taken
         rec.replays.isEmpty() == (error != null)
+        !taken.equals(['200']) || (out.partial && out.ruleId == 200 && out.note.startsWith('Delete app 200 with hub_delete_native_app before restoring again.'))
 
         where:
         scenario                         | there | installs | fails | stuck | breaks   || named | taken         | error
@@ -1308,6 +1309,8 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         'the child could not be created' | false | true     | true  | false | null     || null  | ['88']        | ['no child']
         'an old parent is kept'          | true  | true     | true  | false | null     || null  | []            | ['no child']
         "the child's page is lost"       | false | true     | false | false | 'page'   || null  | ['200', '88'] | ['Restore failed during app recreate', 'page lost']
+        'its page is lost, and it stays' | false | true     | false | true  | 'page'   || 88    | ['200']       | ['page lost', 'app 200 could not be removed']
+        'its page is lost, and it is still there' | true | true | false | false | 'page, and the delete does nothing' || null | ['200'] | ['page lost', 'the app still exists']
         'the settings replay fails'      | false | true     | false | false | 'replay' || 88    | []            | ['Restore applied partially', 'replay lost']
     }
 

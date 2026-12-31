@@ -6942,9 +6942,10 @@ def updated() {}
             deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
                 "appId": int(rule_id), "force": True, "confirm": True}})
             self._untrack_native_app(rule_id)
-            restored = self.client.call_tool("hub_restore_backup", {
+            restored = self.client.call_tool_result("hub_restore_backup", {
                 "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
-            new_id = str(restored.get("ruleId"))
+            # A failed restore names its copy importedAppId.
+            new_id = str(restored.get("importedAppId") or restored.get("ruleId") or rule_id)
             if new_id != rule_id:
                 self.created_native_app_ids.append(new_id)
             assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
@@ -6954,7 +6955,8 @@ def updated() {}
             self._delete_native(new_id, inline=True)
         finally:
             if added:
-                self._delete_native(parent, inline=True)
+                with self._teardown_step(f"deleting Hubitat Safety Monitor {parent}"):
+                    self._delete_native(parent, inline=True)
 
     @test("native_apps")
     def test_set_native_app_room_lighting_lifecycle(self) -> None:

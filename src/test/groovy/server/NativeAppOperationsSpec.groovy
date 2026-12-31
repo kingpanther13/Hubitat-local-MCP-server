@@ -2412,7 +2412,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         def refused = thrown(IllegalArgumentException)
         refused.message == 'set_type needs the main access token: a per-client token cannot change the code an app runs. Nothing was changed.'
-        hubGet.calls.empty
+        [gets, raws, posts].every { it.isEmpty() }
 
         cleanup:
         script.callerClient = null
