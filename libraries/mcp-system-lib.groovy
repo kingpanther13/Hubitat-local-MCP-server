@@ -1442,17 +1442,16 @@ def toolSetModeManager(args) {
                 throw new IllegalArgumentException("Unknown conditions key(s): ${unknown.join(', ')}. Use a mode id, alt-<modeId> or exitAway; the mode ids are ${current.modes.collect { "${it.id} (${it.name})" }.join(', ')}. Nothing was changed.")
             }
         }
-        // The hub stores a time window it cannot read, and the mode is then never activated. A window has no trigger, so the check after the save cannot catch it.
-        def badTimes = []
-        conditions?.each { key, list ->
-            list?.each { cond ->
-                ["startTime", "endTime"].each { k ->
-                    def v = cond.get(k)
-                    if (v != null && !(v instanceof String && v ==~ /([01]\d|2[0-3])[0-5]\d/)) badTimes << "${key}: ${k} must be HHmm text such as \"1430\", not ${groovy.json.JsonOutput.toJson(v)}"
-                }
+        // The hub's condition setters change only when conditions are sent while builtIn runs. Until then an erased
+        // condition still fires and a new one does nothing, so selecting builtIn sends the stored block again.
+        boolean resend = manager == "builtIn" && conditions == null
+        if (resend) {
+            conditions = _storedModeConditions()
+            if (!(conditions instanceof Map)) {
+                return [success: false, error: "The stored conditions, which selecting builtIn has to send again, could not be read: ${conditions}. Nothing was changed.".toString(),
+                        note: "Retry after a few seconds, or send 'conditions' together with manager='builtIn'. See hub_get_tool_guide(section='hub_admin_write_modes')."]
             }
         }
-        if (badTimes) throw new IllegalArgumentException("The hub would store these conditions without an error, but the mode would never be activated: ${badTimes.join('; ')}. Nothing was changed.")
         def result = [success: true]
         if (manager) {
             try {
@@ -1501,16 +1500,17 @@ def toolSetModeManager(args) {
             result.note = (manager ? "The Mode Manager was set to ${result.manager}, but its conditions update was not confirmed. " : "") + "Read the state with hub_list_modes, then retry with conditions only. See hub_get_tool_guide(section='hub_admin_write_modes')."
             return result
         }
-        result.note = "Read current manager state + conditions with hub_list_modes (modeManager block)."
+        result.note = "${resend ? "The stored conditions were sent again, because the hub starts and stops conditions only when they are sent while builtIn is selected. " : ""}Read current manager state + conditions with hub_list_modes (modeManager block).".toString()
         def sent = conditions?.findAll { k, v -> v }?.collectEntries { k, v -> [(k.toString()): v] }
         if (!sent) return result
         // The hub stores a condition it cannot use without an error, so look for the trigger each one should have.
         def idle = []
         try {
-            def modes = current.selectedModeManager ? current : _modesJson()
+            // existingDeviceIds comes only while builtIn is selected.
+            def modes = current.existingDeviceIds ? current : _modesJson()
             if (!(modes instanceof Map)) throw new IllegalStateException(modes.toString())
             if ((manager ?: modes.selectedModeManager) != "builtIn") {
-                result.note = "The conditions are stored, but the Integrated Mode Manager is not selected, so they do nothing now or when it is selected later: send them again then, or together with manager='builtIn'."
+                result.note = "The conditions are stored, but the Integrated Mode Manager is not selected, so they do nothing until this tool selects it with manager='builtIn'."
                 return result
             }
             // Each conditions key has its own setter app, with the key in modeId. A condition the hub acts on has a subscription or a job there, named after its place in the list.
@@ -1519,15 +1519,18 @@ def toolSetModeManager(args) {
                 String key = app.appState.find { it.name == "modeId" }?.value
                 def triggers = ((app.eventSubscriptions ?: []) + (app.scheduledJobs ?: []))*.handler
                 sent.remove(key)?.eachWithIndex { cond, i ->
-                    // These two only limit the mode's other conditions. Nothing the hub returns says which types do.
-                    if (!(cond.triggerType in ["daysOfWeek", "timeIsBetween"]) && !triggers.contains("checkTriggers_" + i)) idle << "${key}[${i}] (${cond.triggerType})"
+                    // daysOfWeek only limits the mode's other conditions. Nothing the hub returns says so.
+                    if (cond.triggerType != "daysOfWeek" && !triggers.contains("checkTriggers_" + i)) {
+                        def gone = modes.existingDeviceIds ? (cond.deviceIds ?: [])*.toString() - modes.existingDeviceIds*.toString() : []
+                        idle << "${key}[${i}] (${cond.triggerType}${gone ? ", not on the hub: device ${gone.join(', ')}" : ""})"
+                    }
                 }
                 if (!sent) break
             }
             // The hub keeps a deleted mode's conditions, but no setter for them.
             def unseen = sent.keySet().findAll { k -> k == "exitAway" || modes.modes.any { it.id.toString() == k - "alt-" } }
             if (unseen) throw new IllegalStateException("no mode setter was found for ${unseen.join(', ')}")
-            if (idle) result.note = "Every other condition has a trigger, except daysOfWeek and timeIsBetween, which have none and are not checked."
+            if (idle) result.note = "Every other condition has a trigger, except daysOfWeek, which has none and is not checked."
         } catch (Exception e) {
             String why = _hubErrorMessage(e)
             mcpLog("warn", "modes", "Could not check the saved Mode Manager conditions: ${why}")
@@ -1549,17 +1552,24 @@ def toolGetHsmStatus() {
         if (status == null) return [status: null, note: _hsmMissingNote()]
         def result = [status: status]
         try {
-            String hsmId = _hsmAppId()
-            def state = _hsmState(hsmId)
-            result.activeAlert = state.activeAlert
-            if (state.exitDelayEnds) result.exitDelayEnds = state.exitDelayEnds
-            def read = _hsmRuleStates(_hsmRules(hsmId))
-            result.activeAlert = _hsmActiveAlert(state.raw, read.alerts)
-            result.rules = read.rules
+            def hsm = _hsmRead()
+            if (hsm.stuck) {
+                // The exit delay's job is also gone for a moment when the delay ends.
+                pauseExecution(500)
+                hsm = _hsmRead()
+            }
+            result.status = hsm.status
+            if (hsm.disabled) result.disabled = true
+            if (hsm.stateError) result.stateError = "HSM's own state could not be read, so an alert may be active: ${hsm.stateError}. Retry, or check the HSM app in the hub UI.".toString()
+            else result.monitoring = hsm.monitoring
+            if (!hsm.stateError || hsm.activeAlert) result.activeAlert = hsm.activeAlert
+            if (hsm.exitDelayEnds) result.exitDelayEnds = hsm.exitDelayEnds
+            result.rules = hsm.rules
+            if (hsm.notes) result.note = hsm.notes.join(" ")
         } catch (Exception e) {
             String why = _hubErrorMessage(e)
-            mcpLog("warn", "modes", "Could not read the HSM app's state: ${why}")
-            result.stateError = "${result.containsKey("activeAlert") ? "The HSM rules could not be read" : "HSM's own state could not be read, so an alert may be active"}: ${why}. Retry, or check the HSM app in the hub UI.".toString()
+            mcpLog("warn", "modes", "Could not read the HSM app: ${why}")
+            result.stateError = "The HSM app and its rules could not be read, so an alert may be active: ${why}. Retry, or check the HSM app in the hub UI.".toString()
         }
         // HSM sends an alert only as a location event, and location.hsmAlert stays null, so ask the hub for the newest one.
         try {
@@ -1575,67 +1585,66 @@ def toolGetHsmStatus() {
     }.call(null)
 }
 
-// The hub's own HSM link redirects to the installed HSM app.
-private String _hsmAppId() {
-    def m = hubInternalGetRaw("/app/hubitatSafetyMonitor")?.location?.toString() =~ /\/installedapp\/configure\/(\d+)/
-    if (!m.find()) throw new IllegalStateException("the hub's HSM link did not lead to it")
-    return m.group(1)
-}
-
-// HSM's rules are its child apps. HSM does not arm or disarm a disabled one.
-private List _hsmRules(String hsmId) {
+// HSM and its rules from the hub's app API. Only HSM's status page has its own alert, exit delay and subscriptions;
+// stateError says why that page could not be read. Throws when the hub has no HSM app.
+private Map _hsmRead() {
     return { wrapped ->
-        def node = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/appsList")).apps.find { it?.data?.id?.toString() == hsmId }
-        if (!node) throw new IllegalStateException("HSM was not found in the hub's app list")
-        return (node.children ?: []).collect { [id: it.data.id.toString()] + (it.data.disabled ? [disabled: true] : [:]) }
-    }.call(null)
-}
-
-// Each rule's own state: HSM's rulesArmed can stay true after its last armed rule is deleted, and HSM's list of
-// alerting rules can miss one. alerts names the rules alerting now, each with the sensor that set it off.
-private Map _hsmRuleStates(List rules) {
-    return { wrapped ->
-        def alerts = []
-        def states = rules.collect { rule ->
-            def app = _installedAppStatus(rule.id)
-            def own = app.appState.collectEntries { [(it.name): it.value] }
-            def name = app.appSettings?.find { it.name == "origLabel" }?.value
-            if (own.alerting == true) alerts << [name: name, device: own.lastEvtName, value: own.lastEvtValue] + (rule.disabled ? [disabled: true] : [:])
-            [id: rule.id, name: name, armed: own.armed == true] + rule
+        def id = getInstalledAppIds("hubitat", "Hubitat\u00ae Safety Monitor", null)?.find { it }
+        if (!id) throw new IllegalStateException("the hub lists no HSM app")
+        // One map per rule, its id to its name. A rule that was never opened is not in it.
+        def names = [:]
+        getLocationVariableValues("HSMruleList")?.each { it.each { k, v -> names.put(k.toString(), v) } }
+        def hsm = [id: id.toString(), disabled: getAppByAppId(id as Long)?.disabled == true, notes: [], off: []]
+        def alerting = []
+        hsm.rules = getChildAppsByParentId(id as Long).collect { rule ->
+            def own = rule.getState()
+            // The hub's child app object has no disabled flag of its own.
+            def off = getAppByAppId(rule.id as Long)?.disabled == true ? [disabled: true] : [:]
+            def entry = [id: rule.id.toString(), name: names.get(rule.id.toString()) ?: rule.name]
+            if (own?.alerting == true) alerting << entry + [device: own.lastEvtName, value: own.lastEvtValue] + off
+            entry + [armed: own?.armed == true] + off
         }
-        return [rules: states, alerts: alerts]
+        def alert = null
+        try {
+            def page = _installedAppStatus(hsm.id)
+            def own = page.appState.collectEntries { [(it.name): it.value] }
+            hsm.own = own
+            // which, alertDevice and alertValue keep the last alert after it ends, so they count only while a flag is set.
+            if (own.alerting == true || own.delayedAlerts == true) {
+                alert = [type: own.which, device: own.alertDevice, value: own.alertValue]
+                if (own.alerting != true) alert.pending = true
+            }
+            // One job per intrusion mode, such as delayArmAwayH.
+            hsm.exitDelayEnds = page.scheduledJobs?.find { it.handler?.startsWith("delayArm") }?.nextRunTime
+            // HSM subscribes to a sensor only while it monitors it. Its cancel switch is a subscription too.
+            hsm.monitoring = hsm.disabled ? [] : (page.eventSubscriptions ?: []).findAll { it.type == "DEVICE" && !it.handler?.startsWith("cancel") }*.name.unique()
+            // hasSmoke and hasWater describe the sensors chosen; empty means none.
+            if (!hsm.disabled) hsm.off = ["smoke", "water"].findAll { kind -> own.get("has" + kind.capitalize())?.toString()?.trim() && !hsm.monitoring.any { it.startsWith(kind) } }
+        } catch (Exception e) {
+            hsm.stateError = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "Could not read HSM's own state: ${hsm.stateError}")
+        }
+        if (alerting) alert = (alert ?: [type: "Rule"]) + [rules: alerting]
+        hsm.activeAlert = alert
+        hsm.status = location.hsmStatus
+        // The status stays arming... when the exit delay was cancelled, and HSM then never arms.
+        hsm.stuck = !hsm.stateError && hsm.status.toString().startsWith("arming") && !hsm.exitDelayEnds
+        if (hsm.disabled) hsm.notes << "The HSM app is disabled, so it monitors nothing and ignores every command, whatever status says. Enable it with hub_set_app_disabled(appId: ${hsm.id}, disabled: false).".toString()
+        else if (hsm.stuck) hsm.notes << "HSM reports '${hsm.status}', but no exit delay is running, so it will not arm: send disarm first, then arm it again.".toString()
+        if (hsm.off) hsm.notes << "HSM is not monitoring ${hsm.off.join(' or ')} now: send ${hsm.status == "allDisarmed" ? "disarm" : "disarmAll and then disarm (disarm alone does not help)"} to turn that back on.".toString()
+        return hsm
     }.call(null)
 }
 
 private Map _installedAppStatus(String id) {
-    def app = new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/statusJson/${id}", null, 10))
+    def app = null
+    // The state is empty for a moment while the app is saving it.
+    for (int i = 0; i < 4 && !app?.appState; i++) {
+        if (i) pauseExecution(250)
+        app = new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/statusJson/${id}", null, 10))
+    }
     if (!app.appState) throw new IllegalStateException("the hub returned no state for app ${id}")
     return app
-}
-
-// The parts of the HSM app's stored state that location.hsmStatus does not show.
-private Map _hsmState(String hsmId) {
-    return { wrapped ->
-        def app = _installedAppStatus(hsmId)
-        def all = app.appState.collectEntries { [(it.name): it.value] }
-        // One job per intrusion mode, such as delayArmAwayH.
-        return [raw: all, activeAlert: _hsmActiveAlert(all, null), exitDelayEnds: app.scheduledJobs?.find { it.handler?.startsWith("delayArm") }?.nextRunTime]
-    }.call(null)
-}
-
-// ruleAlerts is null when the rules were not read; HSM's own list is then all there is.
-private Map _hsmActiveAlert(Map raw, List ruleAlerts) {
-    return { wrapped ->
-        // which, alertDevice and alertValue keep the last alert after it ends, so they count only while a flag is set.
-        // childAlerting is a boolean or a list. HSM can clear it while a rule still alerts, so the rules' own state wins.
-        def alert = null
-        if (raw.alerting == true || raw.delayedAlerts == true) {
-            alert = [type: raw.which, device: raw.alertDevice, value: raw.alertValue]
-            if (raw.alerting != true) alert.pending = true
-        }
-        if (ruleAlerts == null ? raw.childAlerting : ruleAlerts) alert = (alert ?: [type: "Rule"]) + [rules: ruleAlerts ?: raw.alertingRules.collect { [name: it] }]
-        return alert
-    }.call(null)
 }
 
 private String _hsmMissingNote() {
@@ -1754,72 +1763,56 @@ def toolSetHsm(args) {
                     note: _hsmMissingNote()]
         }
         def targets = _hsmArmTargets()[cmd]
-        String exitDelay = "HSM is in its exit delay and not armed yet; confirm with hub_get_hsm_status."
-        boolean already = targets != null && targets.contains(previous)
-        // These act on intrusion only. disarm is not one: HSM arms its rules on disarm when none is armed.
+        // These act on intrusion only. disarm is not one: it can also arm HSM's rules.
         boolean armsIntrusion = cmd in ["armAway", "armHome", "armNight"]
-        def exitDelayEnds = {
-            try { return _hsmState(_hsmAppId()).exitDelayEnds }
-            catch (Exception e) { mcpLog("warn", "modes", "Could not read the end of HSM's exit delay: ${_hubErrorMessage(e)}") }
-            return null
+        def hsm = null
+        String unread = null
+        def read = {
+            try {
+                hsm = _hsmRead()
+                unread = hsm.stateError
+            } catch (Exception e) {
+                hsm = null
+                unread = _hubErrorMessage(e)
+            }
         }
-        // disarm and disarmAll are sent even then: disarmed can hide an active alert, and allDisarmed rules armed again.
-        if (already && armsIntrusion) {
-            boolean arming = previous.toString().startsWith("arming")
-            def ends = arming ? exitDelayEnds() : null
-            return [success: true, armCommand: cmd, previousStatus: previous, status: previous] + (ends ? [exitDelayEnds: ends] : [:]) +
-                [note: "HSM was already ${previous}; nothing was sent.${arming ? " " + exitDelay : ""}".toString()]
+        read()
+        def result = [success: false, armCommand: cmd, previousStatus: previous, status: previous]
+        if (hsm?.disabled) return result + [disabled: true, error: "The HSM app is disabled, so it would ignore ${cmd}. Nothing was sent.".toString(), note: hsm.notes.join(" ")]
+        String exitDelay = "HSM is in its exit delay and not armed yet; confirm with hub_get_hsm_status."
+        // Only the arm commands: disarmed can hide an active alert, and allDisarmed rules armed again.
+        if (armsIntrusion && targets.contains(previous)) {
+            if (hsm?.stuck) {
+                // The exit delay's job is also gone for a moment when the delay ends.
+                pauseExecution(500)
+                read()
+            }
+            if (hsm?.stuck) return result + [error: "HSM is stuck in '${previous}' without an exit delay, so ${cmd} would not arm it. Nothing was sent.".toString(), note: hsm.notes.join(" ")]
+            result.putAll([success: true, status: location.hsmStatus])
+            if (hsm?.exitDelayEnds) result.exitDelayEnds = hsm.exitDelayEnds
+            if (unread) result.outcomeUnknown = true
+            result.note = (["HSM was already ${previous}; nothing was sent."] + (result.status.toString().startsWith("arming") ? [exitDelay] : []) +
+                (unread ? ["HSM's own state could not be read (${unread}), so the app may be disabled."] : hsm.notes)).join(" ").toString()
+            return result
         }
         def protectedIds = _protectedAppIds() - app?.id?.toString()
-        String hsmId = null
-        def rules = null
-        def findHsm = {
-            hsmId = hsmId ?: _hsmAppId()
-            if (rules == null) rules = armsIntrusion ? [] : _hsmRules(hsmId)
-        }
         if (protectedIds) {
-            try { findHsm() }
-            catch (Exception e) {
-                String why = _hubErrorMessage(e)
-                mcpLog("warn", "modes", "hub_set_hsm ${cmd}: Protected apps check failed: ${why}")
-                return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps: ${why}. Nothing was sent.".toString(),
+            if (!hsm) {
+                return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps: ${unread}. Nothing was sent.".toString(),
                         note: "Retry after a few seconds; if it keeps failing, use the HSM app in the hub UI. See hub_get_tool_guide(section='hub_admin_write_modes')."]
             }
-            ([hsmId] + rules*.id).eachWithIndex { id, i ->
+            ([hsm.id] + (armsIntrusion ? [] : hsm.rules*.id)).eachWithIndex { id, i ->
                 _requireUnprotectedAppMutation(id, "send ${cmd} to HSM${i ? ", which acts on this HSM rule (hub_get_tool_guide section 'hub_admin_write_modes')" : ""}", protectedIds)
             }
         }
-        String unread = null
-        def readState = {
-            try {
-                hsmId = hsmId ?: _hsmAppId()
-                def read = _hsmState(hsmId)
-                unread = null
-                // A rule that cannot be read must not hide an alert that is still active.
-                if (!armsIntrusion) {
-                    try {
-                        findHsm()
-                        def own = _hsmRuleStates(rules)
-                        read.rules = own.rules
-                        read.activeAlert = _hsmActiveAlert(read.raw, own.alerts)
-                    } catch (Exception e) { unread = _hubErrorMessage(e) }
-                }
-                return read
-            } catch (Exception e) {
-                unread = _hubErrorMessage(e)
-                return null
-            }
-        }
-        def before = readState()
         if (armsIntrusion) {
             // HSM ignores an arm command for a mode with no sensors chosen. Its state describes each mode's sensors in
             // hasAway, hasHome and hasNight: an empty text is a mode that is not set up.
             String mode = cmd.substring(3)
-            def sensors = before?.raw?.get("has" + mode)
-            if (before && sensors == null) unread = "its state has no has${mode} value"
-            else if (before && !sensors.toString().trim()) {
-                return [success: false, armCommand: cmd, previousStatus: previous, status: previous,
-                        error: "HSM has no sensors chosen for Intrusion-${mode}, so it cannot arm that mode. Nothing was sent.".toString(),
+            def sensors = hsm?.own?.get("has" + mode)
+            if (hsm?.own && sensors == null) unread = "its state has no has${mode} value"
+            else if (hsm?.own && !sensors.toString().trim()) {
+                return result + [error: "HSM has no sensors chosen for Intrusion-${mode}, so it cannot arm that mode. Nothing was sent.".toString(),
                         note: "In the HSM app in the hub UI, open Intrusion-${mode}, choose its sensors and click Done. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()]
             }
         }
@@ -1827,96 +1820,121 @@ def toolSetHsm(args) {
         String unchecked = unread
         if (unchecked) mcpLog("warn", "modes", "hub_set_hsm ${cmd}: could not read the HSM app's state: ${unchecked}")
         boolean endsAlert = cmd == "disarm" || cmd == "cancelAlerts"
-        // null: the command leaves the rules as they are.
+        // Whether the command should leave the rules armed; null when that is not its job.
         Boolean arms = [armRules: true, armAll: true, disarmRules: false, disarmAll: false].get(cmd)
-        // HSM goes by its own rulesArmed when it decides whether disarm also arms its rules.
-        if (cmd == "disarm" && before && before.raw.rulesArmed != true) arms = true
+        def armedBefore = hsm?.rules?.findAll { it.armed }*.id
         long sentAt = now()
+        // The hub's own cut is by the whole second, so it can return the events of the command before.
+        def since = { name -> (getLocationEventsSince(name, new Date(sentAt), [max: 200]) ?: []).findAll { it && it.date.time >= sentAt } }
         sendLocationEvent(name: "hsmSetArm", value: cmd)
         def status = null
-        def after = null
-        def unchanged = []  // the rules the command has not armed or disarmed yet
-        // Whether the command has taken effect; null when neither the status nor HSM's state can show it.
+        def reported = []          // HSM's armedRule and disarmedRule events since the command, newest first
+        boolean rulesDone = false  // HSM ends each round of those events with an hsmSetArm event of its own
+        boolean settling = false   // everything the command must do shows; HSM may still be busy with its rules
+        String noEvents = null
+        def left = { hsm.rules.findAll { it.armed != arms && !it.disabled } }
+        // Whether the command has taken effect; null when HSM could not be read to tell.
         def landed = {
+            settling = false
             status = location.hsmStatus
-            if (armsIntrusion) return targets.contains(status)
-            after = readState()
-            if (after == null) return (targets == null || targets.contains(status)) ? null : false
             if (targets != null && !targets.contains(status)) return false
-            if (endsAlert && after.activeAlert) return false
-            if (cmd == "disarmAll" && after.raw.allDisarmed != true || cmd == "armAll" && after.raw.allDisarmed == true) return false
-            if ((arms != null || endsAlert) && after.rules == null) return null
-            unchanged = arms == null ? [] : after.rules.findAll { it.armed != arms }
-            // HSM clears this after its rules are disarmed, and a disarm sent before that would not arm them.
-            if (cmd == "disarmRules" && after.raw.rulesArmed == true) return false
-            return unchanged.every { it.disabled }
+            read()
+            if (armsIntrusion) return !hsm?.stuck
+            if (!hsm) return null
+            try {
+                reported = since("hsmRules")
+                rulesDone = since("hsmSetArm").any { it.descriptionText == "hsmEvent" && it.value?.endsWith("Rules") }
+            } catch (Exception e) {
+                noEvents = _hubErrorMessage(e)
+                rulesDone = true
+            }
+            if (endsAlert && hsm.activeAlert || arms != null && left()) return false
+            settling = true
+            def active = hsm.rules.findAll { !it.disabled }
+            boolean rulesMoved = reported || armedBefore != null && hsm.rules.findAll { it.armed }*.id != armedBefore
+            // armRules and disarmRules always end with that event. disarm arms the rules just after the status changes.
+            if (!rulesDone && (rulesMoved || active && (cmd.endsWith("Rules") || cmd == "disarm" && !active.any { it.armed }))) return false
+            if (cmd == "disarm" && previous == "allDisarmed" && hsm.off) return false
+            if (cmd == "cancelAlerts" && hsm.exitDelayEnds) return false
+            return unread ? null : true
         }
-        // HSM applies the command asynchronously: the armed status shows within about 2 s, its state within about 3 s.
-        def ok = landed()
-        long giveUp = now() + 20000  // a state read can take 10 s to time out
-        for (int i = 0; ok == false && i < (armsIntrusion ? 8 : 16) && now() < giveUp; i++) {
-            pauseExecution(250)
+        // HSM applies the command asynchronously: a status shows within about 2 s, and a rule takes up to a second.
+        def ok = null
+        def settle = {
             ok = landed()
+            long giveUp = now() + 30000
+            for (int i = 0; ok == false && i < (armsIntrusion ? 8 : 16) && now() < giveUp; i++) {
+                pauseExecution(250)
+                int seen = reported.size()
+                ok = landed()
+                if (reported.size() > seen) i = -1
+            }
+            if (ok == false && settling) ok = unread ? null : true
         }
-        def disabled = unchanged.findAll { it.disabled }
-        unchanged -= disabled
-        def names = { list -> list.collect { it.name ?: "app ${it.id}" }.join(", ") }
-        // The rules arm after HSM has disarmed, so disarm itself is confirmed without them.
-        boolean rulesUnseen = cmd == "disarm" && ok == false && after && targets.contains(status) && !after.activeAlert
-        if (rulesUnseen) ok = true
-        def result = [success: ok != false, armCommand: cmd, previousStatus: previous, status: status]
-        if (after?.activeAlert) result.activeAlert = after.activeAlert
+        settle()
+        def names = { list -> list*.name.join(", ") }
         def notes = []
-        if (ok == false) {
+        // HSM skips an alerting rule it no longer has on record. Each rule also listens for its own cancel event.
+        def skipped = ok == false && endsAlert ? hsm?.activeAlert?.rules?.findAll { !it.disabled } : null
+        if (skipped) {
+            skipped.each { sendLocationEvent(name: "cancelRule", value: it.id) }
+            settle()
+            notes << "HSM did not end the alert of these rules, so each was cancelled on its own: ${names(skipped)}."
+        }
+        result.putAll([success: ok != false, status: status])
+        if (hsm?.activeAlert) result.activeAlert = hsm.activeAlert
+        // HSM's text is the rule's name, "null" for a rule that was never opened, followed by its status in a span.
+        def told = { value -> reported.findAll { it.value == value }.reverse().collect { it.descriptionText.toString().split("<span")[0].replaceAll(/^null$/, "a rule never opened") } }
+        def armed = told("armedRule")
+        def disarmed = told("disarmedRule")
+        if (armed) result.rulesArmed = armed
+        if (disarmed) result.rulesDisarmed = disarmed
+        if (hsm?.stuck && (armsIntrusion || cmd == "cancelAlerts")) {
+            result.success = false
+            result.error = "HSM reports '${status}' after ${cmd}, but no exit delay is running, so it will not arm.".toString()
+        } else if (ok == false) {
             // With Arming Alerts set up, HSM answers an arm command it refuses with an arming alert.
             boolean refused = false
             if (armsIntrusion) {
-                after = readState()
-                if (after?.activeAlert) result.activeAlert = after.activeAlert
-                try { refused = getLocationEventsSince("hsmAlert", new Date(sentAt), [max: 10])?.any { it?.value == "arming" } }
+                read()
+                try { refused = since("hsmAlert").any { it.value == "arming" } }
                 catch (Exception e) { unread = _hubErrorMessage(e) }
+                if (hsm?.activeAlert) result.activeAlert = hsm.activeAlert
             }
+            def alert = hsm?.activeAlert
+            def off = alert?.rules?.findAll { it.disabled }
             if (refused) {
-                def alert = after?.activeAlert
                 result.error = "HSM refused ${cmd}: ${alert?.type == "Arming" ? "${alert.device} is ${alert.value}" : "a sensor is open"}.".toString()
                 notes << "Clear that sensor and send ${cmd} again. The refusal is an active HSM alert, which cancelAlerts ends. See hub_get_tool_guide(section='hub_admin_write_modes')."
-            } else if (endsAlert && after?.rules != null && after.activeAlert?.type == "Rule" && (targets == null || targets.contains(status))) {
-                def alerting = after.activeAlert.rules.collect { it.device ? "${it.name} (${it.device} ${it.value})" : it.name }.join(", ")
-                result.error = "${cmd} did not end the alert of these HSM rules: ${alerting}.".toString()
-                def off = after.activeAlert.rules.findAll { it.disabled }
-                notes << "Sending ${cmd} again will not help. ${off ? "HSM does not act on a disabled rule, so enable ${names(off)} first. " : ""}disarmRules ends the alert; it disarms every HSM rule, so send armRules after it to arm them again."
-            } else if (cmd == "armAll" && unchanged && before?.raw?.rulesArmed == true) {
-                result.error = "HSM does not arm its rules on armAll while one is armed, or was until it was deleted, so these are not armed: ${names(unchanged)}.".toString()
-                notes << "Send armRules to arm them; armAll again will not."
+            } else if (endsAlert && off && (targets == null || targets.contains(status))) {
+                result.error = "${cmd} did not end the alert of these HSM rules, because they are disabled: ${names(off)}.".toString()
+                notes << "Enable them with hub_set_app_disabled, then send ${cmd} again."
+            } else if (cmd.endsWith("All") && !reported && (targets == null || targets.contains(status))) {
+                result.error = "HSM left these rules ${arms ? "disarmed" : "armed"} after ${cmd}: ${names(left())}.".toString()
+                notes << "Send ${arms ? "armRules" : "disarmRules"} to ${arms ? "arm" : "disarm"} them; ${cmd} again will not."
             } else {
                 result.outcomeUnknown = true
                 result.error = (targets != null && !targets.contains(status) ? "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}." :
-                    "HSM's state does not show that ${cmd} took effect: ${endsAlert ? "an alert is still active" : unchanged ? "HSM rules ${arms ? "not" : "still"} armed: ${names(unchanged)}" : cmd == "disarmRules" ? "rulesArmed is still true" : "allDisarmed is ${after.raw.allDisarmed}"}.").toString()
+                    "HSM's state does not show that ${cmd} took effect: ${endsAlert ? "an alert is still active" : "HSM rules ${arms ? "not" : "still"} armed: ${names(left())}"}.").toString()
                 notes << "HSM may have refused the command or still be working on it. ${(unread ?: unchecked) ? "HSM's own state could not be checked (${unread ?: unchecked}). " : ""}Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."
             }
         } else if (ok == null) {
             result.outcomeUnknown = true
-            notes << "${cmd} was sent and HSM reports '${status}', but ${after ? "the HSM rules" : "HSM's own state"} could not be read (${unread}), so ${after ? (endsAlert ? "a rule may still be alerting" : "its rules are not confirmed") : "its alerts and rules are not confirmed"}; check hub_get_hsm_status."
-        } else {
-            if (status.toString().startsWith("arming")) {
-                notes << exitDelay
-                def ends = exitDelayEnds()
-                if (ends) result.exitDelayEnds = ends
-            }
-            if (arms && cmd != "disarm" && !after.rules) notes << "HSM has no rules, so ${cmd} had none to arm."
+            notes << "${cmd} was sent and HSM reports '${status}', but ${hsm ? "HSM's own state" : "the HSM app and its rules"} could not be read (${unread}), so an alert may still be active${hsm ? "" : " and its rules are not confirmed"}; check hub_get_hsm_status."
+        } else if (status.toString().startsWith("arming") && !hsm?.stuck) {
+            notes << exitDelay
+            if (hsm?.exitDelayEnds) result.exitDelayEnds = hsm.exitDelayEnds
+        }
+        if (ok != false && hsm) {
+            def disabled = arms == null ? [] : hsm.rules.findAll { it.armed != arms && it.disabled }
+            if (arms && !hsm.rules) notes << "HSM has no rules, so ${cmd} had none to arm."
             if (disabled) notes << "HSM does not ${arms ? "arm" : "disarm"} a disabled rule, so these did not change: ${names(disabled)}."
+            if (cmd == "disarm" && armed) notes << "disarm also armed HSM rules. Send disarmRules to disarm them again."
+            else if (cmd == "disarm" && hsm.rules && !hsm.rules.any { it.armed }) notes << "No HSM rule is armed. Send armRules to arm them."
+            if (noEvents) notes << "HSM's rule events could not be read (${noEvents}); see rules in hub_get_hsm_status."
+            if (hsm.off && (cmd == "disarm" || cmd == "armAll")) result.partial = true
         }
-        if (rulesUnseen) {
-            result.outcomeUnknown = true
-            notes << "HSM is disarmed with no active alert. HSM also arms its rules on disarm when none is armed, but these are not armed yet: ${names(unchanged)}; check rules in hub_get_hsm_status."
-        } else if (cmd == "disarm" && ok && (before ? arms && after.rules.any { it.armed && !it.disabled } : after.rules != [])) {
-            if (!before && !after.rules?.any { it.armed && !it.disabled }) result.outcomeUnknown = true
-            notes << "${before ? "No HSM rule was armed, so disarm also armed the HSM rules." : "Whether an HSM rule was armed before could not be read (${unchecked}). If none was, disarm also arms the HSM rules."} Send disarmRules to disarm them again."
-        }
-        if (cmd == "armAll" && ok != false && status == "allDisarmed" && before?.raw?.hasSmokeWater != false) {
-            result.partial = true
-            notes << "HSM keeps smoke and water monitoring off after disarmAll until disarm is sent."
-        }
+        if (hsm) notes.addAll(hsm.notes)
         if (notes) result.note = notes.join(" ").toString()
         return result
     }.call(null)
@@ -2271,25 +2289,26 @@ Configure the hub's Mode Manager — select which manager runs and/or set its pe
 
 A manager that is not installed is refused, because the hub would accept it and then run no Mode Manager. Switching enables the chosen Mode Manager app and disables the others, so it is refused when either app is on the Protected apps list.
 
-**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`), both in `deviceIds` and in the list for the device type (such as `switches`), times as `HHmm` text (`"1430"`, not `"14:30"`), and events in the Modes page's own words (`"Turns on"`). The hub stores a condition it cannot use without an error, so while `builtIn` is selected the tool then checks that each condition got a trigger. Conditions without one never fire: the call returns `success: false` with `partial: true`, and `error` names each by its key and its place in the list, counted from 0 (`2[0]`). The usual causes are a form above, a device that is no longer on the hub (the hub keeps its id in the stored conditions, and one missing device stops the whole condition: drop its id from both lists), and a sunrise or sunset condition on a hub without a location. `outcomeUnknown: true` means the check could not be made or finished. `daysOfWeek` (numbers, 0 for Sunday to 6) and `timeIsBetween` only limit the mode's other conditions: they have no trigger, are not checked and never activate the mode alone. A `startTime` or `endTime` in another form is refused before any change. While another manager is selected the conditions are only stored, and selecting `builtIn` later does not start them: send them again then, or together with `manager: "builtIn"`. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
+**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`), both in `deviceIds` and in the list for the device type (such as `switches`), times as `HHmm` text (`"1430"`, not `"14:30"`), and events in the Modes page's own words (`"Turns on"`). The hub stores a condition it cannot use without an error, so while `builtIn` is selected the tool then checks that each condition got a trigger. Conditions without one never fire: the call returns `success: false` with `partial: true`, and `error` names each by its key and its place in the list, counted from 0 (`2[0]`). The usual causes are a form above, a device that is no longer on the hub, which `error` names (the hub keeps its id in the stored conditions, and one missing device stops the whole condition: drop its id from both lists), and a sunrise or sunset condition on a hub without a location. `outcomeUnknown: true` means the check could not be made or finished. `daysOfWeek` (numbers, 0 for Sunday to 6) only limits the mode's other conditions: it has no trigger, is not checked and never activates the mode alone. While another manager is selected the conditions are only stored. The hub starts and stops conditions only when they are sent while `builtIn` runs, so selecting `builtIn` without `conditions` sends the stored ones again and checks them the same way; when they cannot be read, nothing is changed. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
 
 When both are passed and the manager selection fails, the conditions are not applied; when only the conditions fail, the result has `partial: true` and the manager stays changed. Read state back with `hub_list_modes`.
 
 ### hub_get_hsm_status
 
-Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`), `activeAlert`, `rules` and `lastAlert`. `rules` lists the HSM rules, each with its app `id`, `name`, `armed` and, when the app is disabled, `disabled: true`; HSM does not arm or disarm a disabled rule. `activeAlert` is the alert going on now, or null: `type` (`Intrusion`, `Water`, `Arming` for an arm command HSM refused, or `Rule`), the `device` and its `value`, and for HSM rules a list in `rules` with each rule's `name`, the `device` and `value` that set it off and, for a disabled rule, `disabled: true` (only the `name`, and perhaps not every rule, when the rules cannot be read). `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `exitDelayEnds` is when a running exit delay ends and HSM is armed. `stateError` in place of `rules`, or of `rules` and `activeAlert`, means they could not be read, and says why. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` can be `intrusion`, `intrusion-delay` (an alert delay started), `arming` (HSM refused to arm because a sensor was open), `water`, `rule` or `cancel` (the alert was cancelled). Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. `description` is the hub's own text and can hold HTML. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
+Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`), `monitoring`, `activeAlert`, `rules` and `lastAlert`. `monitoring` lists the sensor events HSM acts on now, such as `water.wet` or `contact.open`; empty means it monitors nothing. `note` says so when smoke or water sensors are chosen but not monitored. `disabled: true` means the HSM app is disabled: it monitors nothing and ignores every command, whatever `status` says. `rules` lists the HSM rules, each with its app `id`, `name`, `armed` and, when the app is disabled, `disabled: true`; HSM does not arm or disarm a disabled rule. `activeAlert` is the alert going on now, or null: `type` in HSM's own word, the `device` and its `value`, and for HSM rules a list in `rules` with each rule's `id`, `name`, the `device` and `value` that set it off and, for a disabled rule, `disabled: true`. `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `exitDelayEnds` is when a running exit delay ends and HSM is armed. An `arming...` status without it is stuck and never arms, for example after `cancelAlerts` stopped the delay; `note` says so. `stateError` means HSM's own state could not be read, so `monitoring` is missing and an alert may be active; `rules` is still returned unless it could not be read either. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` is the hub's own word. Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. `description` is the hub's own text and can hold HTML. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
 
 ### hub_set_hsm
 
-Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion, ends an active alert and turns smoke and water monitoring back on after `disarmAll`. When no HSM rule is armed it also arms all of them; when at least one is, or was until it was deleted, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armRules` arms every HSM rule. `armAll` arms them only when none is armed, or was until it was deleted, does not arm intrusion, and after `disarmAll` leaves smoke and water off: send `disarm` to turn those back on.
+Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and ends an active alert. Sent straight after `disarmAll` it turns smoke and water monitoring back on; after any other command in between it does not, and then `disarmAll` followed by `disarm` does. When no HSM rule is armed it also arms all of them; when at least one is, or was until it was deleted, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armRules` arms every HSM rule. `armAll` arms them only when none is armed, or was until it was deleted, does not arm intrusion, and after `disarmAll` leaves smoke and water off.
 
 - A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
-- When HSM is not set up, or `armAway`, `armHome` or `armNight` names a mode with no sensors chosen in the HSM app, the call returns `success: false` and sends nothing. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
-- After sending, the tool reads the HSM status and HSM's own state for a few seconds and returns `previousStatus` and `status`. `success: false` without `outcomeUnknown` means the command did not work, and `error` says why. `outcomeUnknown: true`, with either `success` value, means it is not confirmed: check `hub_get_hsm_status` and the HSM app before retrying. It comes with `success: false` when the status or HSM's state does not show the command's effect, and with `success: true` when the status is right but HSM's own state could not be read, or a rule that `disarm` should arm is not armed yet.
+- When HSM is not set up, its app is disabled, it is stuck in the same `arming...` status without an exit delay, or `armAway`, `armHome` or `armNight` names a mode with no sensors chosen in the HSM app, the call returns `success: false` and sends nothing. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
+- After sending, the tool reads the HSM status and HSM's own state for a few seconds and returns `previousStatus` and `status`. `success: false` without `outcomeUnknown` means the command did not work, and `error` says why. `outcomeUnknown: true`, with either `success` value, means it is not confirmed: check `hub_get_hsm_status` and the HSM app before retrying. It comes with `success: false` when the status or HSM's state does not show the command's effect, and with `success: true` when the status is right but HSM's own state could not be read.
 - When HSM refuses to arm because a sensor is open and its Arming Alerts are set up, `error` says so and `activeAlert` holds the alert, which `cancelAlerts` ends. Without Arming Alerts, HSM arms with the sensor open.
-- An `arming...` status is an exit delay: HSM is not armed until `exitDelayEnds`.
-- `disarm` and `cancelAlerts` can miss a rule that alerts, for example after Cancel Alerts was pressed on another rule's page. The call then returns `success: false` and names the rule; `disarmRules` ends its alert. HSM does not act on a disabled rule: enable it first.
-- A command that arms or disarms the HSM rules is confirmed by each rule's own state. HSM does not change a disabled rule; `note` names it. `armAll` from `allDisarmed` returns `partial: true` when HSM monitors smoke or water, because that monitoring stays off.
+- An `arming...` status is an exit delay: HSM is not armed until `exitDelayEnds`. `cancelAlerts` during it stops the delay for good, so the call returns `success: false`: send `disarm`, then arm again.
+- HSM can miss a rule that alerts, for example after Cancel Alerts was pressed on another rule's page. `disarm` and `cancelAlerts` then cancel that rule's alert on its own, and `note` names it. HSM does not act on a disabled rule: enable it first.
+- `rulesArmed` and `rulesDisarmed` list the rules HSM reports it armed or disarmed. For `armRules` and `disarmRules` that is every enabled rule, also one that was so already. HSM does not change a disabled rule; `note` names it. When `armAll` or `disarmAll` leaves rules as they were, the call returns `success: false`, names them and points to `armRules` or `disarmRules`.
+- `partial: true` means `disarm` or `armAll` worked but smoke or water sensors that are chosen are still not monitored; `note` says what to send.
 - An arm command when HSM is already in that state sends nothing and says so in `note`. Every other command is always sent: `disarmed` can hide an active alert, and `allDisarmed` rules that were armed again.
 '''
 }

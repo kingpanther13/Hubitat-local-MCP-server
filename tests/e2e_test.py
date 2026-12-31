@@ -13763,7 +13763,8 @@ def updated() {}
                 raise AssertionError("hub_set_hsm succeeded on a hub without HSM")
         else:
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
-            assert "stateError" not in hsm and "activeAlert" in hsm, f"HSM's own state not read: {hsm}"
+            assert "stateError" not in hsm and "activeAlert" in hsm and isinstance(hsm.get("monitoring"), list), \
+                f"HSM's own state not read: {hsm}"
             assert "exitDelayEnds" not in hsm or str(hsm["status"]).startswith("arming"), f"HSM exit delay: {hsm}"
             assert isinstance(hsm.get("rules"), list) and all({"id", "name"} <= set(r) and isinstance(r.get("armed"), bool)
                                                              for r in hsm["rules"]), f"HSM rules: {hsm}"
@@ -13785,9 +13786,29 @@ def updated() {}
                     assert sent.get("success") is True and sent.get("status") == status, f"{command}: {sent}"
                     assert "outcomeUnknown" not in sent, f"{command} was not confirmed: {sent}"
                     assert "nothing was sent" not in (sent.get("note") or ""), f"{command} was not sent: {sent}"
+                    if command == "disarmRules":
+                        # HSM reports every enabled rule, also one that was not armed.
+                        assert len(sent.get("rulesDisarmed") or []) == sum(not r.get("disabled") for r in hsm["rules"]), \
+                            f"HSM's own rule events were not reported: {sent}"
                 after = self.client.call_tool("hub_get_hsm_status", {})
                 assert (after["status"], after["rules"], after["activeAlert"]) == (status, hsm["rules"], None), \
                     f"HSM changed: before {hsm}, after {after}"
+                # A disabled HSM app ignores every command, so nothing is sent to it.
+                if not hsm.get("disabled"):
+                    found = self.client.call_tool("hub_list_apps", {"scope": "instances", "nameFilter": "Safety Monitor"})
+                    hsm_id = next(a["id"] for a in found["apps"] if "Safety Monitor" in str(a.get("type")))
+                    try:
+                        self.client.call_tool("hub_set_app_disabled", {"appId": int(hsm_id), "disabled": True})
+                        off = self.client.call_tool("hub_get_hsm_status", {})
+                        assert off.get("disabled") is True and off["monitoring"] == [], f"disabled HSM app not reported: {off}"
+                        try:
+                            refused = self.client.call_tool("hub_set_hsm", {"armCommand": "disarm"})
+                        except McpToolError as exc:
+                            refused = str(exc)
+                        assert "The HSM app is disabled" in str(refused) and "Nothing was sent" in str(refused), \
+                            f"set_hsm with HSM disabled: {refused}"
+                    finally:
+                        self.client.call_tool("hub_set_app_disabled", {"appId": int(hsm_id), "disabled": False})
             else:
                 print(f"    [SKIP] HSM is {status!r} with alert {hsm['activeAlert']}; set_hsm round-trip skipped")
 
@@ -14395,14 +14416,24 @@ def updated() {}
             assert off.get("success") is True and off.get("manager") == "none", f"selecting none failed: {off}"
             off_block = _mode_call("hub_list_modes", {}, "read back none").get("modeManager") or {}
             assert off_block.get("selected") == "none", f"the hub does not show none after selecting it: {off_block}"
-            # Neither writes anything: the first is the hub's own answer, the second a time window it could not read.
-            for args, wanted in (({"manager": "BAT bogus"}, "Invalid mode manager"),
-                                 ({"conditions": {created_id: [{"triggerType": "timeIsBetween", "startTime": "9:30", "endTime": "1000"}]}}, "HHmm")):
-                try:
-                    refused = _mode_call("hub_set_mode_manager", args, "refused call")
-                except McpToolError as exc:
-                    refused = str(exc)
-                assert wanted in str(refused), f"hub_set_mode_manager {args}: {refused}"
+            # Conditions stored now do nothing until builtIn is selected, which sends and checks them again.
+            stored = _mode_call("hub_set_mode_manager", {"conditions": {**conds, created_id: [
+                {"triggerType": "timeOfDay", "triggerCondition": None, "description": "BAT", "deviceIds": [], "timeOfDay": "0300"},
+                {"triggerType": "switch", "triggerCondition": None, "description": "BAT", "deviceIds": [999999999],
+                 "switches": [999999999], "switchEvent": "Turns on"}]}}, "store conditions while no manager runs")
+            assert stored.get("success") is True and "is not selected" in (stored.get("note") or ""), f"storing under none: {stored}"
+            try:
+                resent = _mode_call("hub_set_mode_manager", {"manager": "builtIn"}, "select builtIn with stored conditions")
+            except McpToolError as exc:
+                resent = str(exc)
+            assert f"{created_id}[1] (switch, not on the hub: device 999999999)" in str(resent) and f"{created_id}[0]" not in str(resent), \
+                f"selecting builtIn did not send and check the stored conditions: {resent}"
+            # The hub's own answer; nothing is written.
+            try:
+                refused = _mode_call("hub_set_mode_manager", {"manager": "BAT bogus"}, "refused call")
+            except McpToolError as exc:
+                refused = str(exc)
+            assert "Invalid mode manager" in str(refused), f"hub_set_mode_manager with an unknown manager: {refused}"
             both = _mode_call("hub_set_mode_manager",
                               {"manager": target_mgr, "conditions": {**conds, created_id: []}},
                               "set manager + conditions")
@@ -14423,7 +14454,6 @@ def updated() {}
             resent = _mode_call("hub_set_mode_manager", {"conditions": kept}, "send the stored conditions back whole")
             assert resent.get("conditionsUpdated") is True, f"the hub's own conditions block was refused: {resent}"
         finally:
-            # In one call: the hub does not start conditions that were saved while another manager was selected.
             # The manager is restored only when the original was a settable option.
             restore = {} if conds is None else {"conditions": conds}
             if original_mgr in settable_managers and not mode_deleted:
