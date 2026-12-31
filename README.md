@@ -1037,6 +1037,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.8** - feat: remove deleted devices from an app's device picker. PRs: [#701](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/701)
 - **v6.2.7** - chore(deps): update dependency renovate to v45.57.3 ([#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), @app/renovate); test: size the tool list with the legacy rule engine hidden; feat: rework the hub admin and update tools. PRs: [#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), [#699](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/699), [#676](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/676)
 - **v6.2.6** - feat: Thread radio tool and the remaining radio actions; Zigbee channel scan completes over the cloud. PRs: [#629](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/629)
 - **v6.2.5** - chore: approve a review whose only findings are nitpicks; ci: ask the hub host over a fixed route; ci: check for a hub write in flight with the fast app list; fix: read app page buttons and page rules from the hub instead of hand-written patterns. PRs: [#694](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/694), [#697](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/697), [#698](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/698), [#696](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/696)

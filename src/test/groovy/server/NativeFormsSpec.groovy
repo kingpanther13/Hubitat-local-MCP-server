@@ -111,6 +111,113 @@ class NativeFormsSpec extends ToolSpecBase {
         atomicStateMap.values().every { !it?.toString()?.contains('private-password') }
     }
 
+    // The hub's own rows: ids and names of deleted devices, by the picker that still stores them.
+    private void missing(String... ids) {
+        if (ids) model.missingDeviceSelections = ids.collect { [deviceId: it, inputName: 'devices', displayName: "Gone &amp; ${it}".toString()] }
+        else model.remove('missingDeviceSelections')
+    }
+
+    private Map removal(Map removals, String activate = null, Map fields = null) {
+        script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'edit', removeMissingDevices: removals] +
+            (activate ? [activate: activate] : [:]) + (fields ? [fields: fields] : [:])]])
+    }
+
+    def 'a device field lists the deleted devices it still holds, and only then'() {
+        given:
+        missing('552', '553')
+        model.missingDeviceSelections << [deviceId: '9', inputName: 'onAnotherPage', displayName: 'Elsewhere']
+        when:
+        def result = open()
+        then:
+        result.fields.find { it.name == 'devices' }.missingDevices == [[id: '552', label: 'Gone & 552'], [id: '553', label: 'Gone & 553']]
+        result.fields.findAll { it.containsKey('missingDevices') }*.name == ['devices']
+        when:
+        missing()
+        then:
+        !open().fields.any { it.containsKey('missingDevices') }
+    }
+
+    def 'removing a missing device posts its id beside the devices that stay'() {
+        given:
+        missing('552', '553')
+        open()
+        replies << { -> missing('553'); [status: 200, data: JsonOutput.toJson(model)] }
+        when:
+        def result = removal([devices: ['552']])
+        def body = calls.findAll { it.body }.last().body
+        then:
+        result.success
+        body['removeMissingDevices[devices]'] == '552'
+        body['settings[devices]'] == '7'
+        body['devices.type'] == 'capability.switch'
+        body['devices.multiple'] == 'true'
+        result.fields.find { it.name == 'devices' }.missingDevices*.id == ['553']
+    }
+
+    def 'a value given for the same field is posted instead of the stored devices'() {
+        given:
+        missing('552', '553')
+        open()
+        replies << { -> missing(); [status: 200, data: JsonOutput.toJson(model)] }
+        when:
+        def result = removal([devices: [552, '553']], null, [devices: []])
+        def body = calls.findAll { it.body }.last().body
+        then:
+        result.success
+        body['removeMissingDevices[devices]'] == '552,553'
+        body['settings[devices]'] == ''
+    }
+
+    def 'a removal the hub did not keep is a failure, also when the submit closed the form'() {
+        given:
+        missing('552')
+        open()
+        if (closes) replies << [status: 200, data: JsonOutput.toJson([location: '/installedapp/list'])]
+        when:
+        def result = removal([devices: ['552']], closes ? '_action_update|Done|' : null)
+        then:
+        !result.success
+        result.error.contains('552 in devices')
+        where:
+        closes << [false, true]
+    }
+
+    def 'a removal submitted with Done is checked by reading the app again'() {
+        given:
+        missing('552')
+        open()
+        replies << { -> missing(); [status: 200, data: JsonOutput.toJson([location: '/installedapp/list'])] }
+        when:
+        def result = removal([devices: ['552']], '_action_update|Done|')
+        then:
+        result.success
+        calls.last().path == '/installedapp/configure/json/42'
+    }
+
+    def 'a removal the page does not offer is refused before anything is posted'() {
+        given:
+        missing('552')
+        open()
+        when:
+        def result = null
+        String message
+        try { result = removal(removals, activate); message = result.error } catch (IllegalArgumentException refused) { message = refused.message }
+        then:
+        !result?.success
+        message.contains(expected)
+        !calls.any { it.body }
+        where:
+        removals              | activate                    || expected
+        [devices: ['7']]      | null                        || 'does not list 7'
+        [sensor: ['552']]     | null                        || 'sensor is not a field with missingDevices'
+        [absent: ['552']]     | null                        || 'absent is not a field with missingDevices'
+        [devices: ['552']]    | '_action_update|Cancel|'    || 'does not save the page'
+        [devices: []]         | null                        || 'maps a field name'
+        [devices: '552']      | null                        || 'maps a field name'
+        [devices: ['x']]      | null                        || 'maps a field name'
+        [:]                   | null                        || 'maps a field name'
+    }
+
     def 'batched field submission uses native wire encoding and keeps navigation parameters'() {
         when:
         def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
@@ -3646,7 +3753,7 @@ class NativeFormsSpec extends ToolSpecBase {
         [kind: 'open', page: '../settings']                                                                    | 'A registered native page name is required'
         [kind: 'open', url: '/anything']                                                                       | 'Unknown form step property: url. Valid for open: kind, page, from.'
         [kind: 'submit', fields: [:]]                                                                          | 'Submit requires expectPage and an optional fields object'
-        [kind: 'submit', expect_page: 'edit', fields: [:]]                                                     | 'Unknown form step property: expect_page. Valid for submit: kind, expectPage, fields, activate, confirmation.'
+        [kind: 'submit', expect_page: 'edit', fields: [:]]                                                     | 'Unknown form step property: expect_page. Valid for submit: kind, expectPage, fields, activate, confirmation, removeMissingDevices.'
         [kind: 'invoke', method: 'updated']                                                                    | 'Unknown form step'
         [kind: 'submit', expectPage: 'edit', fields: [text: '***redacted (password)***']]                      | 'text contains a redaction marker'
         [kind: 'submit', expectPage: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']] | 'text contains a redaction marker'

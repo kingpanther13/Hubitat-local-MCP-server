@@ -309,6 +309,11 @@ private Map _nfContext(Long id, Map model, String from = null, Map earlier = nul
         String name = mode ? 'mode[mode]' : 'label'
         if (!fields.containsKey(name)) _nfAppField(fields, model, mode, [:])
     }
+    // A picker's selections of devices the hub no longer has: the browser lists them as "(missing)", still ticked.
+    _nfMissing(model).each { row ->
+        Map field = fields.get(row.inputName?.toString())
+        if (field?.device) field.put('missingDevices', (field.missingDevices ?: []) + [[id: row.deviceId.toString(), label: _nfText(row.displayName)]])
+    }
     String trail = model.pageBreadcrumbs && model.pageBreadcrumbs != '%5B%5D' ? model.pageBreadcrumbs.toString() :
         (from ? _nfEncode(groovy.json.JsonOutput.toJson([from])) : '%5B%5D')
     if (page.install || model.doneButton) _nfControl(controls, [name: '_action_update', value: 'Done', kind: 'navigation', title: model.cancelButton ? 'Save' : 'Done'])
@@ -334,6 +339,9 @@ private Map _nfContext(Long id, Map model, String from = null, Map earlier = nul
     }
     body.call(null)
 }
+
+// The app's selections of deleted devices, on any of its pages. The hub leaves the key out when there are none.
+private List _nfMissing(Map model) { (model.missingDeviceSelections ?: []).findAll { it instanceof Map && it.deviceId != null } }
 
 // The lock-code parameters of settings (earlier's own when there are none), with earlier's codes and passwords (texts) added.
 private Map _nfPageLock(Object settings, Map earlier) {
@@ -368,6 +376,8 @@ private Map _nfCache(String key, Map context) {
         if (field.supported == false) descriptor.supported = false
         if (field.options != null) descriptor.optionKeys = field.options*.value
         if (field.appField && name == 'label') descriptor.value = field.value
+        // A removal posts the picker's remaining devices again.
+        if (field.missingDevices) descriptor.putAll([value: field.value, missingDevices: field.missingDevices.collect { [id: it.id] }])
         cached.get('fields').put(name, descriptor)
     }
     context.controls.each { id, control ->
@@ -490,6 +500,7 @@ private String _nfValue(Map field, Object value) {
 }
 
 private Map _nfPublic(Map context, List optionsFor) {
+    return { wrapped ->
     List fields = context.get('fields').values().collect { field ->
         Map result = [:] + field
         ['device', 'ignore', 'capability', 'present', 'defaultValue', 'appField', 'sidecars', 'navProblem'].each { result.remove(it) }
@@ -511,6 +522,7 @@ private Map _nfPublic(Map context, List optionsFor) {
         if (control.disabled) out.disabled = true
         out
     }, messages: context.messages, unsupported: context.unsupported] + (context.childApps ? [childApps: context.childApps] : [:])
+    }.call(null)
 }
 
 // A Rule Machine rule's page prints its local variables as text (the locals table, the variable editor's value), so the
@@ -628,6 +640,7 @@ private String _nfFrames(Throwable failure) {
 // row's name, by which it judges a {name, value} row (a lock-code parameter's value). A field whose value changed has
 // redacted:true and must not be written back.
 private Map _nfMaskPage(Map pub, Map pageMask) {
+    return { wrapped ->
     Map mask = pageMask.mask
     if (pageMask.unread) pub.localVariablesError = "The rule's local variables could not be read (${pageMask.unread}), so a credential-named local's value is not masked where the page prints it.".toString()
     if (pageMask.unchecked) pub.pageTextNote = pageMask.unchecked
@@ -638,7 +651,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
         if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
         if (out.value != field.value) out.redacted = true
         // Passed under its key, which is how a label that is only a PIN is masked.
-        if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + _ruleSecretsMasked([label: it.label], mask) : it }
+        ['options', 'missingDevices'].each { key -> if (out[key] instanceof List) out[key] = out[key].collect { it instanceof Map ? it + _ruleSecretsMasked([label: it.label], mask) : it } }
         out
     })
     pub.controls = pub.controls.collect { scrub(it, ['title']) }
@@ -647,6 +660,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
     pub.messages = _ruleSecretsMasked(pub.messages, _ruleLockOnPage(mask, [pub.get('fields')*.name, pub.messages]))
     pub.unsupported = _ruleSecretsMasked(pub.unsupported, mask)
     pub
+    }.call(null)
 }
 
 // A page too large to keep is often too large to return whole (a 300-control Room Lighting page is over 50,000
@@ -852,7 +866,7 @@ private Map _nfPage(Long id, String page = null) {
 // One submit of the current page, checked in full before anything is written: the supplied fields,
 // the page defaults the browser posts with them, the activated control, and the required inputs a
 // navigation would leave empty.
-private Map _nfPrepare(Long id, Map context, Map supplied, String activate, String toolName, String confirmation = null) {
+private Map _nfPrepare(Long id, Map context, Map supplied, String activate, String toolName, String confirmation = null, Map removals = null) {
     return { wrapped ->
     Map body = [:] + context.envelope
     supplied.each { name, value ->
@@ -860,6 +874,16 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
         if (!field && context.controls.values().any { it.kind == 'button' && it.name == name }) throw new IllegalArgumentException("${name} is a button on the current native page, not a field; activate its controlId instead")
         if (!field) throw new IllegalArgumentException("Field is not present on the current native page: ${name}")
         body.putAll(_nfWire(field, _nfValue(field, value)))
+    }
+    // As the browser's picker does when a missing device is unticked: the removed ids go beside the devices that stay.
+    // Posting only the devices that stay leaves the missing ones stored.
+    removals?.each { name, ids ->
+        Map field = context.get('fields').get(name)
+        List gone = ids*.toString().unique()
+        List unlisted = gone - (field?.missingDevices ?: [])*.id
+        if (unlisted || !field.supported || field.disabled) throw new IllegalArgumentException("removeMissingDevices: ${field?.missingDevices ? "${name} is disabled or does not list ${unlisted.join(', ')} in missingDevices" : "${name} is not a field with missingDevices on the current native page"}. Nothing was written.".toString())
+        body.put("removeMissingDevices[${name}]".toString(), gone.join(','))
+        if (!supplied.containsKey(name)) body.putAll(_nfWire(field, ((field.value instanceof List ? field.value : [field.value]) - null)*.toString().findAll { it && !(it in gone) }.join(',')))
     }
     // The browser posts label with every mode[mode]; a mode post without it puts back the label the hub last persisted.
     Map label = context.get('fields').get('label')
@@ -886,6 +910,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
         control = context.controls[activate]
         if (!control) throw new IllegalArgumentException('Choose one exact returned native controlId')
         if (control.disabled) throw new IllegalArgumentException('The native control is disabled')
+        if (removals && (control.value == 'Cancel' || control.kind == 'create_child' || (control.kind == 'button' && !control.submitOnChange))) throw new IllegalArgumentException('This control does not save the page: submit removeMissingDevices without it, in its own step')
         if (control.confirmation && confirmation != control.confirmation) throw new IllegalArgumentException("The hub asks the user before it presses this control: \"${control.confirmation}\" You MUST show the user that text and get their OK, then activate it again with the step's confirmation set to that exact text.".toString())
         if (control.kind == 'create_child' && supplied) throw new IllegalArgumentException('Submit parent fields separately before creating a child')
         if (control.kind == 'button' && !control.submitOnChange && supplied) throw new IllegalArgumentException('Submit fields separately before a button that reloads the native page')
@@ -1125,7 +1150,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     if (!(controlsFor instanceof List) || controlsFor.size() > 32 || controlsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('controlsFor must contain at most 32 controlIds')
     args.steps.each { step ->
         if (!(step instanceof Map) || !(step.kind in ['open', 'submit'])) throw new IllegalArgumentException('Unknown form step')
-        List keys = step.kind == 'open' ? ['kind', 'page', 'from'] : ['kind', 'expectPage', 'fields', 'activate', 'confirmation']
+        List keys = step.kind == 'open' ? ['kind', 'page', 'from'] : ['kind', 'expectPage', 'fields', 'activate', 'confirmation', 'removeMissingDevices']
         def unknownKey = step.keySet().find { !(it in keys) }
         if (unknownKey != null) throw new IllegalArgumentException("Unknown form step property: ${unknownKey}. Valid for ${step.kind}: ${keys.join(', ')}.".toString())
         if (step.kind == 'open' && step.page != null && (!(step.page instanceof String) || !(step.page ==~ /[A-Za-z_][A-Za-z0-9_.-]*/))) throw new IllegalArgumentException('A registered native page name is required')
@@ -1133,6 +1158,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         if (step.kind == 'submit' && (!(step.get('expectPage') instanceof String) || (step.get('fields') != null && !(step.get('fields') instanceof Map)))) throw new IllegalArgumentException('Submit requires expectPage and an optional fields object')
         if (step.activate != null && !(step.activate instanceof String)) throw new IllegalArgumentException('activate requires a returned controlId string')
         if (step.confirmation != null && !(step.confirmation instanceof String)) throw new IllegalArgumentException("confirmation takes the control's returned confirmation text")
+        def removals = step.removeMissingDevices
+        if (removals != null && (!(removals instanceof Map) || !removals || removals.any { k, ids -> !(ids instanceof List) || !ids || ids.any { _exactIntId(it) == null } })) throw new IllegalArgumentException("removeMissingDevices maps a field name to a list of device ids from that field's missingDevices")
         def marked = step.get('fields') instanceof Map ? step.get('fields').find { k, v -> _isRedactionMarker(v) } : null
         if (marked) throw new IllegalArgumentException("${marked.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     }
@@ -1188,7 +1215,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                     throw new IllegalArgumentException(_nfNoContextError(key, id))
                 }
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
-                Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName, step.confirmation)
+                Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName, step.confirmation, step.removeMissingDevices)
                 pageLock = plan.lock
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null, 'pre-native-form')
                 attempted = true
@@ -1203,6 +1230,11 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 createdId = answer.createdId ?: _nfNewChild(context, model) ?: createdId
                 if (answer.createdMismatch) throw new IllegalStateException(answer.createdMismatch)
                 labelOutcome = _nfLabelSettled(labelOutcome, stepLabel)
+                if (step.removeMissingDevices) {
+                    // A submit that closed the form returns no page, so the app is read again.
+                    List left = _nfMissing(model.location ? _nfPage(id) : model).findAll { row -> row.deviceId.toString() in step.removeMissingDevices.get(row.inputName)*.toString() }
+                    if (left) throw new IllegalStateException("The page was submitted, but the hub still lists these deleted devices as selected: ${left.collect { "${it.deviceId} in ${it.inputName}" }.join(', ')}")
+                }
             }
             if (model.location) {
                 NATIVE_FORM_CONTEXTS.remove(key); NATIVE_FORM_OVERSIZED.remove(key); context = null; notRetained = null

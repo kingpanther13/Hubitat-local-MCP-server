@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * and lets AI assistants control devices and create automations.
  *
- * Version: 6.2.7 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.2.8 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -11758,7 +11758,7 @@ private Map _rmForceDeleteApp(Integer appId) {
 
 
 def currentVersion() {
-    return "6.2.7"
+    return "6.2.8"
 }
 
 
@@ -12340,7 +12340,7 @@ MCP-managed virtual devices:
 
 **`customDriver` object:** Both fields (`namespace`, `name`) are required, e.g. `{namespace: 'level99-vesync', name: 'Levoit Classic 200S Humidifier'}`.
 
-**action="delete":** `deviceNetworkId` is required; find it with `hub_list_devices(scope='owned')`. The hub removes the device from every app that uses it and deletes any child devices it has, so the delete is refused when an app using it or a child, other than this server, is on Protected apps. When the apps cannot be checked, it is refused if an app other than this server is protected; otherwise it goes ahead with a warning.
+**action="delete":** `deviceNetworkId` is required; find it with `hub_list_devices(scope='owned')`. Every app that uses the device loses it, though the hub can keep it in their device pickers as missing until removeMissingDevices clears it (see Native Rule Forms in set_rule_reference). The hub also deletes any child devices it has. The delete is refused when an app using it or a child, other than this server, is on Protected apps. When the apps cannot be checked, it is refused if an app other than this server is protected; otherwise it goes ahead with a warning.
 
 **action="delete" response shape:**
 `{success, deviceId, deviceNetworkId, deviceLabel, message}`, plus `appsUsing` (the apps that used the device) and `warnings` when they apply; on failure `error` and `note` replace `message`.

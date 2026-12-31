@@ -5263,7 +5263,7 @@ def updated() {}
             assert deleted.get("success") is True, deleted
             self.created_device_dnis.remove(dni)
             assert str(app_id) in [row.get("id") for row in deleted.get("appsUsing") or []], deleted
-            assert any("removed the device from" in str(w) for w in deleted.get("warnings") or []), deleted
+            assert any("removeMissingDevices" in str(w) for w in deleted.get("warnings") or []), deleted
 
             gone = self.client.call_tool("hub_manage_destructive_ops", {
                 "tool": "hub_delete_device", "args": {"deviceId": child_id, "confirm": True, "acknowledgeAppsUsing": True}})
@@ -7787,6 +7787,63 @@ def updated() {
         finally:
             for row in made:
                 self._delete_throwaway_app(row, defer=True)
+
+    FORM_DEVICES_APP: ClassVar[str] = """definition(name: "Deadman Test Target Form Devices", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code with a multiple device picker", category: "Utility",
+    iconUrl: "", iconX2Url: "")
+
+preferences {
+    page(name: "mainPage", title: "Devices", install: true, uninstall: true) {
+        section {
+            input "lamps", "capability.switch", title: "Lamps", multiple: true, required: false
+        }
+    }
+}
+
+def installed() {}
+def updated() {}
+"""
+
+    @test("native_apps")
+    def test_set_native_app_form_removes_missing_devices(self) -> None:
+        # An app keeps a deleted device in its picker until the user unticks it there. The form lists it in
+        # missingDevices, saving the live devices leaves it, and removeMissingDevices clears it alone.
+        made: dict = {}
+        try:
+            app_id = self._create_throwaway_app(self.FORM_DEVICES_APP, made)
+            kept, kept_dni, _ = self._rm_disposable_switch("form_kept")
+            gone, gone_dni, gone_label = self._rm_disposable_switch("form_gone")
+            saved = self._native_app("update", {"fields": {"lamps": [kept, gone]}}, app_id)
+            assert saved.get("success") is True, f"selecting both devices failed: {saved}"
+            form = self._native_app_form(app_id, {"kind": "open"})
+            field = self._native_app_field(form, "lamps")
+            assert "missingDevices" not in field, f"no device is deleted yet: {field}"
+
+            self._rm_delete_device(gone_dni)
+            form = self._native_app_form(app_id, {"kind": "open"})
+            field = self._native_app_field(form, "lamps")
+            assert [str(v) for v in field.get("value") or []] == [str(kept)], f"the live device should stay selected: {field}"
+            rows = field.get("missingDevices") or []
+            assert [str(r.get("id")) for r in rows] == [str(gone)] and gone_label in str(rows[0].get("label")), \
+                f"the deleted device should be listed: {field}"
+
+            step = self._native_app_step(form, None, self._native_app_done(form))
+            try:
+                refused = self._native_app("form", {"steps": [{**step, "removeMissingDevices": {"lamps": [kept]}}]}, app_id)
+            except McpToolError as exc:
+                refused = _tool_error_payload(exc)
+            assert "does not list" in str(refused), f"a live device must be refused: {refused}"
+
+            form = self._native_app_form(app_id, {"kind": "open"})
+            step = self._native_app_step(form, None, self._native_app_done(form))
+            removed = self._native_app("form", {"steps": [{**step, "removeMissingDevices": {"lamps": [gone]}}]}, app_id)
+            assert removed.get("success") is True, f"removing the deleted device failed: {removed}"
+            field = self._native_app_field(self._native_app_form(app_id, {"kind": "open"}), "lamps")
+            assert "missingDevices" not in field and [str(v) for v in field.get("value") or []] == [str(kept)], \
+                f"only the live device should remain: {field}"
+            self._rm_delete_device(kept_dni)
+        finally:
+            self._delete_throwaway_app(made, defer=True)
 
     FORM_TYPES_APP: ClassVar[str] = """definition(name: "Deadman Test Target Form Types", namespace: "mcptest",
     author: "ci", description: "Throwaway app code with one input of each special type", category: "Utility",
