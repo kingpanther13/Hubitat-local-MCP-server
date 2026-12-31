@@ -14560,6 +14560,7 @@ def updated() {}
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
             assert "stateError" not in hsm and "activeAlert" in hsm and isinstance(hsm.get("monitoring"), list), \
                 f"HSM's own state not read: {hsm}"
+            assert not any(e.startswith(("pushed", "switch")) for e in hsm["monitoring"]), f"a button or switch is not a monitored sensor: {hsm}"
             assert "exitDelayEnds" not in hsm or str(hsm["status"]).startswith("arming"), f"HSM exit delay: {hsm}"
             assert isinstance(hsm.get("rules"), list) and all({"id", "name"} <= set(r) and isinstance(r.get("armed"), bool)
                                                              for r in hsm["rules"]), f"HSM rules: {hsm}"
@@ -14584,7 +14585,7 @@ def updated() {}
                     assert "nothing was sent" not in (sent.get("note") or ""), f"{command} was not sent: {sent}"
                     if command == "disarmRules":
                         # HSM reports every enabled rule, also one that was not armed.
-                        assert len(sent.get("rulesDisarmed") or []) == sum(not r.get("disabled") for r in hsm["rules"]), \
+                        assert sorted(sent.get("rulesDisarmed") or []) == sorted(r["name"] for r in hsm["rules"] if not r.get("disabled")), \
                             f"HSM's own rule events were not reported: {sent}"
                 after = self.client.call_tool("hub_get_hsm_status", {})
                 assert (after["status"], after["rules"], after["activeAlert"]) == (status, hsm["rules"], None), \

@@ -1618,8 +1618,8 @@ private Map _hsmRead() {
             }
             // One job per intrusion mode, such as delayArmAwayH.
             hsm.exitDelayEnds = page.scheduledJobs?.find { it.handler?.startsWith("delayArm") }?.nextRunTime
-            // HSM subscribes to a sensor only while it monitors it, and its rules subscribe on their own. Its cancel switch is a subscription too.
-            def watched = hsm.disabled ? [] : (page.eventSubscriptions ?: []).findAll { it.type == "DEVICE" && !it.handler?.startsWith("cancel") }
+            // HSM subscribes to a sensor only while it monitors it, and its rules subscribe on their own. Its arm, disarm and cancel buttons are subscriptions too.
+            def watched = hsm.disabled ? [] : (page.eventSubscriptions ?: []).findAll { sub -> sub.type == "DEVICE" && ["smoke", "water", "intrusion"].any { sub.handler?.startsWith(it) } }
             hsm.monitoring = watched*.name.unique()
             // hasSmoke and hasWater describe the sensors chosen; empty means none. A carbon monoxide sensor has the smoke handler.
             if (!hsm.disabled) hsm.off = ["smoke", "water"].findAll { kind -> own.get("has" + kind.capitalize())?.toString()?.trim() && !watched.any { it.handler?.startsWith(kind) } }
@@ -1630,6 +1630,8 @@ private Map _hsmRead() {
         if (alerting) alert = (alert ?: [type: "Rule"]) + [rules: alerting]
         hsm.activeAlert = alert
         hsm.status = location.hsmStatus
+        // The delay can end between the two reads.
+        if (!hsm.status.toString().startsWith("arming")) hsm.exitDelayEnds = null
         // The status stays arming... when the exit delay was cancelled, and HSM then never arms.
         hsm.stuck = !hsm.stateError && hsm.status.toString().startsWith("arming") && !hsm.exitDelayEnds
         if (hsm.disabled) hsm.notes << "The HSM app is disabled, so its intrusion, smoke and water monitoring is off and it ignores every command, whatever status says. Armed HSM rules still alert. Enable it with hub_set_app_disabled(appId: ${hsm.id}, disabled: false).".toString()
@@ -1827,8 +1829,10 @@ def toolSetHsm(args) {
         Boolean arms = [armRules: true, armAll: true, disarmRules: false, disarmAll: false].get(cmd)
         def armedBefore = hsm?.rules?.findAll { it.armed }*.id
         boolean wasStuck = hsm?.stuck == true
+        // HSM lists its rules in hasCustom when its own page opens. Until then disarm, armAll and disarmAll leave them alone.
+        def unlisted = { hsm?.own && !hsm.own.hasCustom?.toString()?.trim() }
         // HSM arms its rules on disarm when it has none on record as armed.
-        boolean rulesDue = cmd == "disarm" && hsm?.own?.rulesArmed != true
+        boolean rulesDue = cmd == "disarm" && hsm?.own?.rulesArmed != true && !unlisted()
         long sentAt = now()
         // The hub's own cut is by the whole second, so it can return the events of the command before.
         def since = { name -> (getLocationEventsSince(name, new Date(sentAt), [max: 200]) ?: []).findAll { it && it.date.time >= sentAt } }
@@ -1913,8 +1917,10 @@ def toolSetHsm(args) {
         if (unread || noEvents) mcpLog("warn", "modes", "hub_set_hsm ${cmd}: could not read what HSM did: ${unread ?: noEvents}")
         result.putAll([success: ok != false, status: status])
         if (hsm?.activeAlert) result.activeAlert = hsm.activeAlert
-        // HSM's text is the rule's name, "null" for a rule that was never opened, followed by its status in a span.
-        def told = { value -> reported.findAll { it.value == value }.reverse().collect { it.descriptionText.toString().split("<span")[0].replaceAll(/^null$/, "a rule never opened") } }
+        def told = { value -> reported.findAll { it.value == value }.reverse().collect { event ->
+            String id = new groovy.json.JsonSlurper().parseText(event.data).appId
+            hsm?.rules?.find { it.id == id }?.name ?: id
+        } }
         def armed = told("armedRule")
         def disarmed = told("disarmedRule")
         if (armed) result.rulesArmed = armed
@@ -1936,9 +1942,9 @@ def toolSetHsm(args) {
             result.success = false
             result.error = "HSM reports '${status}' after ${cmd}, but no exit delay is running, so it will not arm.${ok == false && alert ? " An alert is also still active." : ""}".toString()
         } else if (ok == false) {
-            // Without a rule event HSM left the rules alone, or has not started on them. It leaves them when its own record already says so.
+            // Without a rule event HSM left the rules alone, or has not started on them. It leaves them when it has not listed them, or its own record already says so.
             boolean alone = cmd.endsWith("All") && !reported && reached()
-            boolean certain = alone && !noEvents && hsm.own?.rulesArmed == arms
+            boolean certain = alone && !noEvents && (unlisted() || hsm.own?.rulesArmed == arms)
             if (endsAlert && off && off.size() == alert.rules.size() && alert.type == "Rule" && reached()) {
                 result.error = "${cmd} did not end the alert of these HSM rules, because they are disabled: ${names(off)}.".toString()
                 notes << "Enable them with hub_set_app_disabled, then send ${cmd} again."
@@ -2335,7 +2341,7 @@ Use this to check the security-system state or to confirm a change made via hub_
 
 ### hub_set_hsm
 
-Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and ends an active alert. Sent while the status is `allDisarmed` it turns smoke and water monitoring back on. When an arm command has changed the status since `disarmAll`, it does not: send `disarmAll` again and then `disarm`. When no HSM rule is armed it also arms all of them; when at least one is, or was until it was deleted, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. `armRules` arms every HSM rule. `armAll` arms them only when none is armed, or was until it was deleted, does not arm intrusion, and after `disarmAll` leaves smoke and water off.
+Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and ends an active alert. Sent while the status is `allDisarmed` it turns smoke and water monitoring back on. When an arm command has changed the status since `disarmAll`, it does not: send `disarmAll` again and then `disarm`. When no HSM rule is armed it also arms all of them; when at least one is, or was until it was deleted, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. HSM lists its rules only when its own page opens: while it has listed none, for example right after `hub_set_native_app` made them, `disarm`, `armAll` and `disarmAll` leave the rules as they are, and `armRules` and `disarmRules` still act on them. `armRules` arms every HSM rule. `armAll` arms them only when none is armed, or was until it was deleted, does not arm intrusion, and after `disarmAll` leaves smoke and water off.
 
 - A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
 - When HSM is not set up or its app is disabled, every command returns `success: false` and sends nothing. So does `armAway`, `armHome` or `armNight` for a mode with no sensors chosen in the HSM app, or when HSM is stuck in that mode's `arming...` status without an exit delay; `disarm` gets it out. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.

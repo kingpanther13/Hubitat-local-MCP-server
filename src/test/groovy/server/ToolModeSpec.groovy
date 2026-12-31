@@ -1627,6 +1627,20 @@ class ToolModeSpec extends ToolSpecBase {
         [[handler: 'other', nextRunTime: 'x']]            | null
     }
 
+    // Live, once in 396 reads: the delay ended between the read of HSM's jobs and that of its status.
+    def "hub_get_hsm_status leaves out the exit delay once HSM is armed"() {
+        given:
+        sharedLocation.hsmStatus = 'armedAway'
+        stubHsmState([jobs: EXIT_DELAY])
+
+        when:
+        def result = script.toolGetHsmStatus()
+
+        then:
+        result.status == 'armedAway'
+        !result.containsKey('exitDelayEnds')
+    }
+
     def "hub_get_hsm_status does not call HSM stuck in the moment its exit delay ends"() {
         given:
         sharedLocation.hsmStatus = 'armingAway'
@@ -1641,7 +1655,7 @@ class ToolModeSpec extends ToolSpecBase {
         !result.containsKey('note')
     }
 
-    // Live: HSM subscribes to a sensor only while it monitors it, and to its cancel switch at all times.
+    // Live: HSM subscribes to a sensor only while it monitors it, and to its arm button and cancel switch at all times.
     def "hub_get_hsm_status returns what HSM monitors: #label"() {
         given:
         sharedLocation.hsmStatus = status
@@ -1973,6 +1987,13 @@ class ToolModeSpec extends ToolSpecBase {
         return [name: name, value: value, descriptionText: text, date: new Date(at)]
     }
 
+    // Live: data is JSON text with the rule's app id; the text is the rule's name, or "null" for one never opened, and its status.
+    private static Map ruleEvent(String id, boolean armed, long at = 1234567890000L) {
+        String name = id == '31' ? 'null' : "Rule ${id}"
+        return hsmEvent('hsmRules', armed ? 'armedRule' : 'disarmedRule', "${name}<span class='x'> ${armed ? 'Armed' : 'Disarmed'}</span>", at) +
+            [data: '{"device":"","value":"","appId":"' + id + '"}']
+    }
+
     // HSM applies a command to its state a few polls after the event. Live: it logs an hsmRules event for each rule it
     // arms or disarms, and then an hsmSetArm event with the text hsmEvent.
     private List<Map> recordHsmEventsWithState(Map before, Map after, String statusAfter = null, int delay = 3) {
@@ -1988,7 +2009,7 @@ class ToolModeSpec extends ToolSpecBase {
                 def was = state.rules ?: ['28': false]
                 state.putAll(after)
                 def moved = (after.rules ?: [:]).findAll { id, armed -> armed != null && armed != was[id] }
-                moved.each { id, armed -> log << hsmEvent('hsmRules', armed ? 'armedRule' : 'disarmedRule', "Rule ${id}<span class='x'> ${armed ? 'Armed' : 'Disarmed'}</span>") }
+                moved.each { id, armed -> log << ruleEvent(id, armed) }
                 if (moved) log << hsmEvent('hsmSetArm', moved.values().any { it } ? 'armRules' : 'disarmRules', 'hsmEvent')
                 if (statusAfter) sharedLocation.hsmStatus = statusAfter
             }
@@ -2023,6 +2044,7 @@ class ToolModeSpec extends ToolSpecBase {
         'disarm'       | 'disarmed'    | [rules: ['28': false]]                              | [rules: ['28': true]]                    | null          | null    | 'Send disarmRules'   | 'arms the rules'
         'disarm'       | 'disarmed'    | [rules: ['28': true, '29': null]]                   | [:]                                      | null          | null    | null                 | 'one rule is armed'
         'disarm'       | 'disarmed'    | [rules: ['28': false], rulesArmed: true]            | [:]                                      | null          | null    | 'No HSM rule is armed. Send armRules' | 'HSM leaves its rules alone'
+        'disarm'       | 'disarmed'    | [rules: ['28': false], hasCustom: '']               | [:]                                      | null          | null    | 'No HSM rule is armed. Send armRules' | 'HSM has not listed its rules'
         'disarm'       | 'disarmed'    | [rules: [:]]                                        | [:]                                      | null          | null    | null                 | 'no rules'
         'disarm'       | 'allDisarmed' | WATER + [rules: [:]]                                | [subs: ['water.wet']]                    | 'disarmed'    | null    | null                 | 'restores water'
         'disarm'       | 'armedAway'   | WATER + [rules: [:]]                                | [:]                                      | 'disarmed'    | true    | 'send disarmAll and then disarm' | 'leaves water off'
@@ -2098,7 +2120,7 @@ class ToolModeSpec extends ToolSpecBase {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
-        recordHsmEventsWithState([rules: rules, rulesArmed: record], [:], cmd == 'disarmAll' ? 'allDisarmed' : null)
+        recordHsmEventsWithState([rules: rules, rulesArmed: record] + listed, [:], cmd == 'disarmAll' ? 'allDisarmed' : null)
 
         when:
         def result = script.toolSetHsm([armCommand: cmd])
@@ -2111,27 +2133,29 @@ class ToolModeSpec extends ToolSpecBase {
         result.note.contains("Send ${instead} to")
 
         where:
-        cmd         | rules                      | record | instead       | error
-        'armAll'    | ['28': true, '29': false]  | true   | 'armRules'    | 'HSM left these rules disarmed after armAll: Rule 29.'
-        'disarmAll' | ['28': true, '29': true]   | false  | 'disarmRules' | 'HSM left these rules armed after disarmAll: Rule 28, Rule 29.'
+        cmd         | rules                      | record | listed          | instead       | error
+        'armAll'    | ['28': true, '29': false]  | true   | [:]             | 'armRules'    | 'HSM left these rules disarmed after armAll: Rule 29.'
+        'disarmAll' | ['28': true, '29': true]   | false  | [:]             | 'disarmRules' | 'HSM left these rules armed after disarmAll: Rule 28, Rule 29.'
+        'armAll'    | ['28': false, '29': false] | false  | [hasCustom: ''] | 'armRules'    | 'HSM left these rules disarmed after armAll: Rule 28, Rule 29.'
+        'disarmAll' | ['28': true, '29': true]   | true   | [hasCustom: ''] | 'disarmRules' | 'HSM left these rules armed after disarmAll: Rule 28, Rule 29.'
     }
 
     def "hub_set_hsm reports the rules HSM armed or disarmed and waits until HSM is done with them"() {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
-        Map state = [rules: ['28': true, '29': true]]
+        Map state = [rules: ['28': true, '31': true]]
         stubHsmReads { state }
         // The hub cuts by the whole second, so the end of an earlier command comes back too.
-        def log = [hsmEvent('hsmRules', 'armedRule', 'Rule 28<span>', 1234567889999L), hsmEvent('hsmSetArm', 'armRules', 'hsmEvent', 1234567889999L),
+        def log = [ruleEvent('28', true, 1234567889999L), hsmEvent('hsmSetArm', 'armRules', 'hsmEvent', 1234567889999L),
                    hsmEvent('hsmSetArm', 'disarmRules', null)]
         LOCATION_EVENTS_SINCE_OVERRIDE.set({ List args -> log.findAll { it.name == args[0] }.reverse() })
-        SEND_LOCATION_EVENT_OVERRIDE.set({ Map event -> state.rules = ['28': false, '29': false] })
+        SEND_LOCATION_EVENT_OVERRIDE.set({ Map event -> state.rules = ['28': false, '31': false] })
         // Longer in all than one round of polls: each rule event starts the wait again.
         int pauses = 0
         PAUSE_EXECUTION_OVERRIDE.set({ Long ms ->
-            if (++pauses == 14) log << hsmEvent('hsmRules', 'disarmedRule', 'Rule <b> 28<span class="x"> Disarmed</span>')
-            if (pauses == 28) log << hsmEvent('hsmRules', 'disarmedRule', "null<span class='x'> Disarmed</span>")
+            if (++pauses == 14) log << ruleEvent('28', false)
+            if (pauses == 28) log << ruleEvent('31', false)
             if (pauses == 42) log << hsmEvent('hsmSetArm', 'disarmRules', 'hsmEvent')
         })
 
@@ -2141,8 +2165,27 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         pauses == 42
         result.success == true
-        result.rulesDisarmed == ['Rule <b> 28', 'a rule never opened']
+        result.rulesDisarmed == ['Rule 28', 'HSM Rule']
         !result.containsKey('rulesArmed')
+    }
+
+    def "hub_set_hsm gives a rule's id when the rules can no longer be read for its name"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        stubHsmState([rules: ['28': true]])
+        def log = []
+        LOCATION_EVENTS_SINCE_OVERRIDE.set({ List args -> log.findAll { it.name == args[0] } })
+        SEND_LOCATION_EVENT_OVERRIDE.set({ Map event -> log << ruleEvent('28', false) })
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> script.metaClass.getChildAppsByParentId = { Long id -> throw new IllegalStateException('the hub is busy') } })
+
+        when:
+        def result = script.toolSetHsm([armCommand: 'disarmRules'])
+
+        then:
+        result.success == true
+        result.outcomeUnknown == true
+        result.rulesDisarmed == ['28']
     }
 
     def "hub_set_hsm #cmd goes by the rules' own state when HSM's events cannot be read"() {
@@ -2571,14 +2614,16 @@ class ToolModeSpec extends ToolSpecBase {
         'HSM is not found'         | null                | 'the hub lists no HSM app'
     }
 
-    // Live: HSM's appState rows; the text lists the mode's sensors, and is empty when none are chosen.
+    // Live: HSM's appState rows; the text lists the mode's sensors, and is empty when none are chosen. hasCustom lists
+    // the rules in the same way, and is empty until HSM's own page was opened after they were created.
     // rules (id to armed, null when never armed), disabled (HSM is 27) and alerts (id to sensor and value) describe the
     // apps instead; jobs are HSM's scheduled jobs, null when there are none, and subs the names of its device subscriptions.
     private static String hsmState(Map changed) {
         def rows = [hasAway: '   Contact sensors: Door\n', hasHome: '   Contact sensors: Door\n', hasNight: '   Contact sensors: Door\n',
-                    hasSmoke: '', hasWater: '', rulesArmed: changed.rules.any { it.value }, alerting: false, delayedAlerts: false, childAlerting: [], alertingRules: []] + changed.findAll { k, v -> !(k in ['rules', 'disabled', 'alerts', 'jobs', 'subs']) }
+                    hasSmoke: '', hasWater: '', hasCustom: (changed.rules == null ? ['28': false] : changed.rules).collect { k, v -> "Rule ${k}<span class='x'> ${v ? 'Armed' : 'Disarmed'}</span>\n" }.join(''),
+                    rulesArmed: changed.rules.any { it.value }, alerting: false, delayedAlerts: false, childAlerting: [], alertingRules: []] + changed.findAll { k, v -> !(k in ['rules', 'disabled', 'alerts', 'jobs', 'subs']) }
         def subs = changed.subs.collect { [type: 'DEVICE', name: it, handler: it.startsWith('water') ? 'waterHandler' : it.startsWith('contact') ? 'intrusionHandlerAway' : 'smokeHandler'] } +
-            [[type: 'DEVICE', name: 'switch.on', handler: 'cancelSwitchHandler'], [type: 'LOCATION', name: 'hsmSetArm', handler: 'appArmHandler']]
+            [[type: 'DEVICE', name: 'switch.on', handler: 'cancelSwitchHandler'], [type: 'DEVICE', name: 'pushed.1', handler: 'armAwayHandler'], [type: 'LOCATION', name: 'hsmSetArm', handler: 'appArmHandler']]
         return groovy.json.JsonOutput.toJson([appState: rows.collect { k, v -> [name: k, value: v, type: 'String'] }, scheduledJobs: changed.jobs, eventSubscriptions: subs])
     }
 
