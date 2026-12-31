@@ -227,7 +227,7 @@ def toolDeleteVirtualDevice(args) {
         def fullJson = _fetchDeviceFullJson(deviceId)
         def deviceLabel = fullJson?.device?.label ?: fullJson?.device?.name ?: "MCP-managed virtual device"
 
-        // The hub takes a deleted device out of every app that uses it, so a protected app refuses the delete.
+        // Every app that uses a deleted device loses it, so a protected app refuses the delete.
         def protectedIds = _protectedAppIds().findAll { it != app?.id?.toString() }
         def dependents = _deleteDependents(deviceId, fullJson)
         boolean unchecked = !fullJson || dependents.platformLookup || dependents.appsUsingError || dependents.childrenUnread
@@ -245,7 +245,7 @@ def toolDeleteVirtualDevice(args) {
         // What the delete takes the device out of; dashboards the hub made itself are not the user's.
         def appsUsing = dependents.appsUsing.findAll { it.id?.toString() != app?.id?.toString() && !it.notAddedByUser }
             .collect { [id: it.id?.toString(), label: stripAppConfigHtml(it.trueLabel ?: it.label ?: it.name)] + (it.childDeviceId ? [childDeviceId: it.childDeviceId] : [:]) }
-        def warnings = appsUsing ? ["The hub removed the device from ${appsUsing.size()} app(s) that used it; check appsUsing."] : []
+        def warnings = appsUsing ? ["${appsUsing.size()} app(s) used the device (see appsUsing) and no longer reach it. The hub can keep it in their device pickers as missing: open the app with operation form, and clear a field's missingDevices with removeMissingDevices."] : []
         if (dependents.children) warnings << "The hub also deleted its ${dependents.children.size()} child device(s): ${dependents.children.collect { "${it.label} (${it.id})" }.join(', ')}."
         if (unchecked) warnings << "Could not check every app that used this device; one may have lost it."
 
