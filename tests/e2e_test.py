@@ -5032,7 +5032,7 @@ def updated() {}
             assert deleted.get("success") is True, deleted
             self.created_device_dnis.remove(dni)
             assert str(app_id) in [row.get("id") for row in deleted.get("appsUsing") or []], deleted
-            assert any("removed the device from" in str(w) for w in deleted.get("warnings") or []), deleted
+            assert any("removeMissingDevices" in str(w) for w in deleted.get("warnings") or []), deleted
 
             gone = self.client.call_tool("hub_manage_destructive_ops", {
                 "tool": "hub_delete_device", "args": {"deviceId": child_id, "confirm": True, "acknowledgeAppsUsing": True}})
