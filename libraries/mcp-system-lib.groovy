@@ -1522,7 +1522,7 @@ def toolSetModeManager(args) {
                     // daysOfWeek only limits the mode's other conditions. Nothing the hub returns says so.
                     if (cond.triggerType != "daysOfWeek" && !triggers.contains("checkTriggers_" + i)) {
                         // The ids are in deviceIds, and again in the list for the device type.
-                        def ids = cond.values().findAll { it instanceof List }.flatten()*.toString().findAll { it.isInteger() }.unique()
+                        def ids = cond.findAll { k, v -> v instanceof List && k != "daysOfWeek" }.values().flatten()*.toString().findAll { it.isInteger() }.unique()
                         def gone = modes.existingDeviceIds ? ids - modes.existingDeviceIds*.toString() : []
                         idle << "${key}[${i}] (${cond.triggerType}${gone ? ", not on the hub: device ${gone.join(', ')}" : ""})"
                     }
@@ -1887,10 +1887,15 @@ def toolSetHsm(args) {
                 ok = landed()
                 if (reported.size() > seen) i = -1
             }
+            // Without the status, the last read is from before the command. The status can also show during this read.
+            if (!reached()) {
+                read()
+                ok = landed()
+            }
             if (ok == false && settling) ok = unread || unsure ? null : true
-            // Without the status, the last read is from before the command. The exit delay's job is also gone for a moment when the delay ends.
-            if (cmd == "cancelAlerts" && hsm?.stuck) pauseExecution(500)
-            if (!reached() || cmd == "cancelAlerts" && hsm?.stuck) {
+            // The exit delay's job is also gone for a moment when the delay ends.
+            if (cmd == "cancelAlerts" && hsm?.stuck) {
+                pauseExecution(500)
                 read()
                 status = location.hsmStatus
             }
@@ -2334,9 +2339,9 @@ Arming or disarming Hubitat Safety Monitor runs the hub's security automations (
 
 - A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
 - When HSM is not set up, its app is disabled, it is stuck in the same `arming...` status without an exit delay, or `armAway`, `armHome` or `armNight` names a mode with no sensors chosen in the HSM app, the call returns `success: false` and sends nothing. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
-- After sending, the tool reads the HSM status and HSM's own state, usually for a few seconds and longer with many HSM rules, and returns `previousStatus` and `status`. `success: false` without `outcomeUnknown` means the command did not work, and `error` says why. `outcomeUnknown: true`, with either `success` value, means it is not confirmed: check `hub_get_hsm_status` and the HSM app before retrying. It comes with `success: false` when the status or HSM's state does not show the command's effect, and with `success: true` when the status is right but HSM's own state could not be read.
+- After sending, the tool reads the HSM status and HSM's own state, usually for a few seconds and longer with many HSM rules, and returns `previousStatus` and `status`. `success: false` without `outcomeUnknown` means the command did not work, and `error` says why. `outcomeUnknown: true`, with either `success` value, means it is not confirmed: check `hub_get_hsm_status` and the HSM app before retrying. It comes with `success: false` when the status or HSM's state does not show the command's effect, and with `success: true` when the status is right but HSM's own state could not be read, or did not show in time that `disarm` was done arming the rules or that `cancelAlerts` stopped the exit delay.
 - When HSM refuses to arm because a sensor is open and its Arming Alerts are set up, `error` says so and `activeAlert` holds the alert, which `cancelAlerts` ends. Without Arming Alerts, HSM arms with the sensor open.
-- An `arming...` status is an exit delay: HSM is not armed until `exitDelayEnds`. `cancelAlerts` during it stops the delay for good, so the call returns `success: false`: send `disarm`, then arm again.
+- An `arming...` status is an exit delay: HSM is not armed until `exitDelayEnds`. `cancelAlerts` during it stops the delay for good, and the call returns `success: false` once HSM shows that: send `disarm`, then arm again.
 - HSM can miss a rule that alerts, for example after Cancel Alerts was pressed on another rule's page. `disarm` and `cancelAlerts` then cancel that rule's alert on its own, and `note` names it. HSM does not act on a disabled rule: enable it first.
 - `rulesArmed` and `rulesDisarmed` list the rules HSM reports it armed or disarmed. For `armRules` and `disarmRules` that is every enabled rule, also one that was so already. HSM does not change a disabled rule; `note` names it. When `armAll` or `disarmAll` leaves rules as they were, the call returns `success: false`, names them and points to `armRules` or `disarmRules`.
 - `partial: true` means `disarm` or `armAll` worked but smoke or water sensors that are chosen are still not monitored; `note` says what to send.

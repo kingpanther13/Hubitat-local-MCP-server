@@ -111,7 +111,6 @@ class ToolModeSpec extends ToolSpecBase {
         result.note.contains('hub_set_mode_manager(conditions)')
     }
 
-    // The hub's content type decides, not the text: only an HTML page is left out of the error.
     def "hub_list_modes returns currentModeId, legacyAppId and per-mode conditions from the hub's payload"() {
         given:
         hubGet.register('/modes/json') { params ->
@@ -1133,7 +1132,7 @@ class ToolModeSpec extends ToolSpecBase {
 
         when:
         def result = mcpDriver.parseInner(mcpDriver.callTool('hub_set_mode_manager', [conditions: [
-            '1': [SWITCH_ON], '2': [SWITCH_ON + [switches: ['110']], SWITCH_ON, SWITCH_ON + [triggerType: 'timeIsBetween']],
+            '1': [SWITCH_ON], '2': [SWITCH_ON + [switches: ['110']], SWITCH_ON, SWITCH_ON + [triggerType: 'timeIsBetween', daysOfWeek: [1, 2]]],
             'alt-2': [SWITCH_ON + [deviceIds: [110, 99, 98]], SWITCH_ON + [switches: [110, 97]]], exitAway: [SWITCH_ON]]]))
 
         then:
@@ -1902,6 +1901,34 @@ class ToolModeSpec extends ToolSpecBase {
         pauses == 3
         result.success == true
         result.status == 'armedAway'
+    }
+
+    def "hub_set_hsm #cmd is judged by a status that shows during the last read"() {
+        given:
+        enableWrite()
+        sharedLocation.hsmStatus = 'disarmed'
+        int pauses = 0
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> pauses++ })
+        stubHsmReads { ->
+            if (pauses == tries) sharedLocation.hsmStatus = target
+            if (unread) throw new RuntimeException('relay down')
+            [state: [hasAway: 'x', rulesArmed: false]]
+        }
+
+        when:
+        def result = script.toolSetHsm([armCommand: cmd])
+
+        then:
+        result.success == true
+        result.status == target
+        !result.error
+        (result.outcomeUnknown == true) == unread
+
+        where:
+        cmd          | tries | target        | unread
+        'armAway'    | 8     | 'armedAway'   | false
+        'disarmAll'  | 16    | 'allDisarmed' | false
+        'disarmAll'  | 16    | 'allDisarmed' | true
     }
 
     def "hub_set_hsm waits past a status on the way to the target"() {
