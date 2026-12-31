@@ -11134,7 +11134,7 @@ Arming or disarming Hubitat Safety Monitor runs the hub's security automations (
 - When HSM refuses to arm because a sensor is open and its Arming Alerts are set up, `error` says so and `activeAlert` holds the alert, which `cancelAlerts` ends. Without Arming Alerts, HSM arms with the sensor open.
 - An `arming...` status is an exit delay: HSM is not armed until `exitDelayEnds`.
 - `disarm` and `cancelAlerts` can miss a rule that alerts, for example after Cancel Alerts was pressed on another rule's page. The call then returns `success: false` and names the rule; `disarmRules` ends its alert. HSM does not act on a disabled rule: enable it first.
-- A command that arms or disarms the HSM rules is confirmed by each rule's own state. HSM does not change a disabled rule; `note` names it. `armAll` from `allDisarmed` returns `partial: true`, because smoke and water stay off.
+- A command that arms or disarms the HSM rules is confirmed by each rule's own state. HSM does not change a disabled rule; `note` names it. `armAll` from `allDisarmed` returns `partial: true` when HSM monitors smoke or water, because that monitoring stays off.
 - An arm command when HSM is already in that state sends nothing and says so in `note`. Every other command is always sent: `disarmed` can hide an active alert, and `allDisarmed` rules that were armed again.
 '''
 }
