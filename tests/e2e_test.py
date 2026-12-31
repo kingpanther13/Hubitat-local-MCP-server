@@ -8169,9 +8169,14 @@ def updated() {}
             assert len(copied_rules) == 1, (replaced, copied_rules)
             # The hub deletes the rule with its controller. The controller's backup holds both, so the restore brings
             # both back, with the rule still disabled and its action that names it naming the new one.
-            enabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": False})
-            assert enabled.get("success") is True, enabled
-            self._rm_update(copied_rules[0], [self._rm_action("rulesActs", "getStopActions", [("stopAct", "enum", [copied_rules[0]])])])
+            stop_itself = self._rm_action("rulesActs", "getStopActions", [("stopAct", "enum", [copied_rules[0]])])
+            for app, disabled_parent in ((copied_rules[0], True), (copy_id, False)):
+                enabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(app), "disabled": False})
+                assert enabled.get("success") is True, enabled
+                if disabled_parent:  # the hub returns no page for a rule whose controller is disabled
+                    self._expect_tool_refusal("hub_set_rule", {"operation": "update", "ruleId": int(copied_rules[0]), "confirm": True,
+                                                               "args": {"changes": [stop_itself]}}, f"while app {copy_id}, which holds it, is disabled")
+            self._rm_update(copied_rules[0], [stop_itself])
             disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": True})
             assert disabled.get("success") is True, disabled
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "force": True, "confirm": True})

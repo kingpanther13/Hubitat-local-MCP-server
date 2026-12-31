@@ -818,7 +818,12 @@ Map toolUpdateRuleDocument(Map args) {
     boolean attempted = false
     try {
         _nrHandle(id)
-        if (getAppByAppId(id)?.disabled == true) throw new IllegalArgumentException('Enable the native rule before editing its document')
+        def rule = getAppByAppId(id)
+        if (rule?.disabled == true) throw new IllegalArgumentException('Enable the native rule before editing its document')
+        // A Button Rule has no page while its controller is disabled; a Rule Machine rule keeps its own.
+        def parent = rule?.parentAppId?.toString()?.isLong() ? getAppByAppId(rule.parentAppId.toString().toLong()) : null
+        if (parent?.disabled == true && !_nrPage(id, _nrRulePages(id).primary.toString()).result?.sections)
+            throw new IllegalArgumentException("Rule ${id} cannot be edited while app ${rule.parentAppId}, which holds it, is disabled. Enable that app with hub_set_app_disabled(appId=${rule.parentAppId}, disabled=false) first; no change was written.".toString())
         // A rule that is already broken is refused here, not reported broken after the write; hub_get_rule reports the
         // same health, so the read and the refusal agree. Only broken() refuses: a row Rule Machine's page marks
         // without calling the rule broken is editable in the Hubitat UI, so the write is checked for new marks instead.
