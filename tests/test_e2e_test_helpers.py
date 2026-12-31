@@ -105,7 +105,7 @@ def _iso_ms(text):
 
 @pytest.mark.parametrize("refusal", [
     "Device not found: 0",
-    "Device metadata fetch failed (/device/fullJson/0)",
+    "Device 0: This device could not be found. Refresh the Devices list and try again.",
 ])
 def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
     client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
@@ -503,6 +503,9 @@ def _reach_relationships():
         "appsUsing": [{"id": 2, "source": "platform", "notAddedByUser": True}], "appsUsingCount": 1, "parentApp": None}}}
 
 
+_GONE_DEVICE = "Device 99999999: This device could not be found. Refresh the Devices list and try again."
+
+
 def test_bypass_reach_checks_put_the_label_and_the_room_back():
     label_attempts = []
     room_attempts = []
@@ -515,6 +518,8 @@ def test_bypass_reach_checks_put_the_label_and_the_room_back():
         def call_tool(self, name, arguments=None, *, flat=False):
             nonlocal current_label
             arguments = arguments or {}
+            if arguments.get("deviceId") == "99999999":
+                return {"success": False, "error": _GONE_DEVICE}
             if name == "hub_get_device" and arguments.get("sections") == ["relationships"]:
                 return _reach_relationships()
             if name == "hub_get_device":
@@ -627,6 +632,8 @@ def test_bypass_reach_restores_exact_native_label_after_a_committed_rename_failu
         def call_tool(self, name, arguments=None, *, flat=False):
             nonlocal current_label
             arguments = arguments or {}
+            if arguments.get("deviceId") == "99999999":
+                return {"success": False, "error": _GONE_DEVICE}
             if name == "hub_get_device" and arguments.get("sections") == ["relationships"]:
                 return _reach_relationships()
             if name == "hub_get_device":

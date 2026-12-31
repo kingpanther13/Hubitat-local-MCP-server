@@ -3308,11 +3308,11 @@ class TestRunner:
                 refused = _tool_error_payload(exc)
             else:
                 raise AssertionError(f"supplied zero must fail with isError: {supplied_id!r} -> {refused}")
-            # Bypass ON reaches native metadata; OFF refuses at the selection gate.
+            # Bypass ON reaches native metadata and passes the hub's answer through; OFF refuses at the selection gate.
             error = str(refused.get("error", "")) if isinstance(refused, dict) else ""
             assert isinstance(refused, dict) and refused.get("success") is False \
                 and refused.get("source") != "location" and (
-                    error == "Device metadata fetch failed (/device/fullJson/0)"
+                    error == "Device 0: This device could not be found. Refresh the Devices list and try again."
                     or error == "Device not found: 0" or error.startswith("Device not found: 0 ")), \
                 f"supplied zero must be validated as a device ID: {supplied_id!r} -> {refused}"
 
