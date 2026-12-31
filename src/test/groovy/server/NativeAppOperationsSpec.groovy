@@ -242,6 +242,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !result.success
         result.error == "${made}. Nothing was created.".toString()
         result.childTypes == types
+        result.note.contains("open that page with operation:'form'") == !offers
         raws.isEmpty()
         posts.isEmpty()
 

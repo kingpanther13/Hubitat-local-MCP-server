@@ -6911,6 +6911,52 @@ def updated() {}
                 self._delete_native(int(leftover), gateway="hub_manage_native_rules_and_apps", inline=True)
 
     @test("native_apps")
+    def test_deleted_hsm_rule_is_restored(self) -> None:
+        # HSM makes its rules on its Custom page, not on its main page. The rule is never armed.
+        motion = self._ensure_perm_fixture("motion")
+        rows = self._installed_app_rows()
+        parent = next((str(r["id"]) for r in rows if r.get("type") == "Hubitat® Safety Monitor"), None)
+        added = parent is None
+        if added:
+            parent = str(self._native_app("create", {"appType": "Hubitat® Safety Monitor"})["appId"])
+            self.created_native_app_ids.append(parent)
+        try:
+            refused = self._native_app("create", {"appType": "Hubitat® Safety Monitor", "childType": "HSM Rule"}, refused=True)
+            assert "operation:'form'" in str(refused.get("note")), refused
+            form = self._native_app_form(parent, {"kind": "open", "page": "configCustom"})
+            made = self._native_app_form(parent, self._native_app_step(form, control=self._rm_control(form, kind="create_child")))
+            rule_id = str(made["createdAppId"])
+            self.created_native_app_ids.append(rule_id)
+            form = self._native_app_form(rule_id, {"kind": "open"})
+            for fields in ({"origLabel": f"{PREFIX}HsmRule"}, {"devType": "Motion Sensor"},
+                           {"XMotion_Sensor": [motion]}, {"firstMotion Sensor": True, "everyX": 5}):
+                form = self._native_app_form(rule_id, self._native_app_step(form, fields=fields))
+            self._native_app_form(rule_id, self._native_app_step(form, control=self._native_app_done(form)))
+
+            def settings(app_id: str) -> dict:
+                return self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {
+                    "appId": app_id, "includeSettings": True}}).get("settings") or {}
+
+            before = settings(rule_id)
+            assert set(before.get("XMotion_Sensor") or {}) == {motion} and before.get("everyX") == "5", before
+            deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
+                "appId": int(rule_id), "force": True, "confirm": True}})
+            self._untrack_native_app(rule_id)
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+            new_id = str(restored.get("ruleId"))
+            if new_id != rule_id:
+                self.created_native_app_ids.append(new_id)
+            assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
+            row = next(r for r in self._installed_app_rows() if str(r["id"]) == new_id)
+            assert (row.get("type"), str(row.get("parentId"))) == ("HSM Rule", parent), row
+            assert settings(new_id) == before, (before, settings(new_id))
+            self._delete_native(new_id, inline=True)
+        finally:
+            if added:
+                self._delete_native(parent, inline=True)
+
+    @test("native_apps")
     def test_set_native_app_room_lighting_lifecycle(self) -> None:
         # Issues #460/#461. Room Lighting: create by appType, the sub-pages its page links, a device
         # picker written as the {id: label} map hub_get_app_config returns, the motion inputs that
