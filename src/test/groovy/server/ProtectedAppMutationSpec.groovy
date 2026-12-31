@@ -530,6 +530,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
     def 'deletion refuses #problem app inventory before backup or deletion'() {
         given:
         hubGet.register('/hub2/appsList') { inventory }
+        hubGet.register('/installedapp/statusJson/21') { throw new support.HubHttpException(404, 'Not Found', support.HubHttpException.NO_APP) }
 
         when:
         script.toolDeleteNativeApp([appId: 21, force: true, confirm: true])
@@ -544,7 +545,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         'non-list children'  | '{"apps":[{"data":{"id":21},"children":{}}]}'                                      | 'app tree is incomplete'
         'invalid child ID'   | '{"apps":[{"data":{"id":21},"children":[{"data":{"id":"bad"}}]}]}'               | 'app tree is incomplete'
         'empty app data'     | '{"apps":[{"data":{"id":21},"children":[{"data":{},"children":[]}]}]}'            | 'app tree is incomplete'
-        'missing target'     | '{"apps":[{"data":{"id":43}}]}'                                                     | 'App 21 is absent'
+        'missing target'     | '{"apps":[{"data":{"id":43}}]}'                                                     | "App 21 not found: This app could not be found. Refresh the Apps list and try again. No app was deleted. List the installed apps with hub_list_apps(scope='instances')."
         'missing apps'       | '{}'                                                                                | 'app tree is unavailable'
         'non-list apps'      | '{"apps":{}}'                                                                       | 'app tree is unavailable'
     }

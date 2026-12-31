@@ -1329,7 +1329,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
-- `childAppIds` lists the new child apps. A rule action that named the source or one of its child apps is pointed at the copy, and the copies of disabled apps are disabled right after the hub creates them; the note names both.
+- `childAppIds` lists the new child apps. A rule action that named the source or one of its child apps is pointed at the copy, and the copies of disabled apps are disabled right after the hub creates them; the note names both. `partial: true` means that something was left undone, such as child apps that could not be told apart or changed: `error` and `note` name it.
 - Without `newName` the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.
 - `outcomeUnknown: true` means a new app may exist: look for it before calling again.
 

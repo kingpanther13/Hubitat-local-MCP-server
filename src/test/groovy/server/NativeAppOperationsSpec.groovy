@@ -2597,6 +2597,20 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         operation  | args
         'update'   | [fields: [a: 1]]
         'set_type' | [appTypeId: 175]
+        'form'     | [steps: [[kind: 'open']]]
+    }
+
+    @Unroll
+    def 'the reason of a refused hub request is its message, never page markup (#body)'() {
+        expect:
+        script._hubErrorMessage(new HubHttpException(500, 'Error', body)) == reason
+
+        where:
+        body                                                    || reason
+        HubHttpException.NO_APP                                 || 'This app could not be found. Refresh the Apps list and try again.'
+        'busy'                                                  || 'busy'
+        '<html><h2>HTTP ERROR 500 java.lang.Error</h2></html>'  || 'HTTP ERROR 500 java.lang.Error'
+        '<html><h2>Sign in</h2></html>'                         || 'status code: 500, reason phrase: Error'
     }
 
     // Two user app types; app 23 runs type 174 until the hub reads the stored type again on a code save.
@@ -2966,7 +2980,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         hubPosts(['/app/roomOccupancyLighting/1/config': { Map body ->
             if (opts.dead) return [success: false, message: opts.dead]
             hub.config = body.enabled ? [enabled: true, appId: 25, roomId: 1] : [:]
-            body.enabled ? new HubHttpException(500, 'java.lang.StackOverflowError', '<html>\n<head>\n<title>Error 500 java.lang.StackOverflowError</title>\n</head>\n<body><h2>HTTP ERROR 500 java.lang.StackOverflowError</h2>\n<table>\n<tr><th>STATUS:</th><td>500</td></tr>\n</table>\n</body>\n</html>\n') : [success: true, message: '', config: [:]]
+            opts.noAnswer ? new IOException('Read timed out') : body.enabled ? new HubHttpException(500, 'java.lang.StackOverflowError', '<html>\n<head>\n<title>Error 500 java.lang.StackOverflowError</title>\n</head>\n<body><h2>HTTP ERROR 500 java.lang.StackOverflowError</h2>\n<table>\n<tr><th>STATUS:</th><td>500</td></tr>\n</table>\n</body>\n</html>\n') : [success: true, message: '', config: [:]]
         }])
         hub
     }
@@ -2989,6 +3003,22 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         where:
         viaDispatch << [false, true]
+    }
+
+    @Unroll
+    def 'a room switched without an answer is not said to have one (on=#on)'() {
+        given:
+        roomHub(on: !on, noAnswer: true)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: on]])
+
+        then:
+        result.success && result.enabled == on && !result.containsKey('hubMessage')
+        result.note.startsWith("Room Occupancy Lighting is ${on ? 'on' : 'off'} in room 1. The request failed: Read timed out, but the room reads back as ${on ? 'on' : 'off'}.")
+
+        where:
+        on << [true, false]
     }
 
     def 'enabled false turns the room off after its settings are backed up'() {

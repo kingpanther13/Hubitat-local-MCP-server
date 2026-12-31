@@ -1990,12 +1990,14 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             ['no name in its state', 'Lamp' + FakeAppCopies.PAUSED, [:], 'Lamp' + FakeAppCopies.PAUSED]]].combinations()
     }
 
-    // Button Controller 100 with a disabled rule 101 and a rule 102 that stops it.
+    // Button Controller 100 with a disabled rule 101 and a rule 102 that stops it; twins: 102 has the settings of 101, and 103 stops 101.
     private FakeAppCopies controllerHub(Map opts = [:]) {
         def hub = fakeCopies()
         hub.apps[100].disabled = opts.off
-        hub.apps.putAll([101: [name: 'one', type: 'Button Rule-5.1', parentId: 100, disabled: true, settings: [button: '1'], state: [stopped: opts.stopped == true]],
-                         102: [name: 'two', type: 'Button Rule-5.1', parentId: 100, settings: [button: opts.twins ? '1' : '2'] + (opts.twins ? [:] : ['actType.1': [type: 'enum', value: 'rulesActs'], 'stopAct.1': [type: 'enum', value: '["101"]', multiple: true]])]])
+        hub.apps.putAll([101: [name: 'one', type: 'Button Rule-5.1', parentId: 100, disabled: !opts.enabled, settings: [button: '1'], state: [stopped: opts.stopped == true]]])
+        if (opts.twins) hub.apps[102] = [name: 'two', type: 'Button Rule-5.1', parentId: 100, settings: [button: '1']]
+        hub.apps[opts.twins ? 103 : 102] = [name: opts.twins ? 'three' : 'two', type: 'Button Rule-5.1', parentId: 100,
+            settings: [button: '2', 'actType.1': [type: 'enum', value: 'rulesActs'], 'stopAct.1': [type: 'enum', value: '["101"]', multiple: true]]]
         hub
     }
 
@@ -2007,18 +2009,20 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         hub.copyFamily(script, hubGet, updates)
         if (opts.stuck) script.metaClass.toolSetAppDisabled = { Map a -> [success: false, error: 'still enabled'] }
         if (opts.refuses) script.metaClass._nrHandle = { Long id -> [updateSetting: { String n, Map v -> throw new IllegalStateException('write failed') }] }
+        if (opts.unread) hubGet.register('/installedapp/statusJson/4252') { throw new IllegalStateException('Read timed out') }
 
         when:
         def result = script.toolCloneNativeApp([appId: 100, confirm: true] + (opts.staged ? [stageDisabled: true] : [:]))
 
         then:
         result.newAppId == 4250
-        result.childAppIds == [4251, 4252]
-        updates == (opts.twins || opts.refuses ? [] : [[4252, 'stopAct.1', ['4251']]])
+        result.childAppIds == (opts.twins ? [4251, 4252, 4253] : [4251, 4252])
+        updates == (lost || opts.refuses ? [] : [[4252, 'stopAct.1', ['4251']]])
         hub.disabled == disabled
-        result.success == !opts.stuck
-        (result.partial == true) == (opts.stuck || opts.twins || opts.refuses ? true : false)
-        opts.stuck ? result.error.contains('App(s) 4251 are copies of disabled apps and could not be disabled, so they may be running (still enabled)') : result.error == null
+        result.success == !(opts.stuck || lost && !opts.staged)
+        (result.partial == true) == (opts.stuck || lost || opts.refuses ? true : false)
+        result.success ? result.error == null : result.error.contains('The copy was made: do not repeat this call.')
+        !opts.stuck || result.error.contains('App(s) 4251 are copies of disabled apps and could not be disabled, so they may be running (still enabled)')
         said.every { result.note.contains(it) }
 
         where:
@@ -2026,44 +2030,107 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'plain'                  | [:]             | [4251]             || ['now name its copy, in app(s) 4252 (stopAct.1).', 'App(s) 4251 are copies of disabled apps, so they were disabled right after']
         'staged'                 | [staged: true]  | [4250, 4251, 4252] || ['now name its copy, in app(s) 4252 (stopAct.1).', 'App(s) 4251 are copies of disabled apps: leave those disabled']
         'source disabled too'    | [off: true]     | [4251, 4250]       || ['App(s) 4251, 4250 are copies of disabled apps']
-        'the disabled one stopped' | [stopped: true] | [4251]           || ['Child rule(s) 4251 are copies of stopped rules']
+        'the disabled one stopped' | [stopped: true] | [4251]           || ['Child rule(s) 4251 are copies of stopped rules, and run once enabled']
+        'an enabled one stopped' | [stopped: true, enabled: true] | [] || ['Child rule(s) 4251 are copies of stopped rules, and are running now']
+        'an enabled one stopped, staged' | [stopped: true, enabled: true, staged: true] | [4250, 4251, 4252] || ['Child rule(s) 4251 are copies of stopped rules, and run once enabled']
         'disable fails'          | [stuck: true]   | []                 || ['now name its copy, in app(s) 4252']
         'the write fails'        | [refuses: true] | [4251]             || ['may still name it instead of its copy, in app(s) 4252 (stopAct.1: write failed)']
-        'rules with equal settings' | [twins: true] | []                || ["could not be told apart, and these were disabled or stopped in the source: 'one'", 'Their copies are enabled']
+        'disabled and stopped, disable fails' | [stopped: true, stuck: true] | [] || ['Child rule(s) 4251 are copies of stopped rules, and are running now']
+        'rules with equal settings' | [twins: true] | []                || ["could not be told apart, and these were disabled or stopped in the source: 'one'", 'Their copies are enabled', "in app(s) the copies of 'three': pick"]
+        'equal settings, staged' | [twins: true, staged: true] | [4250, 4251, 4252, 4253] || ['Their copies are disabled like the rest']
+        'a child is not readable' | [unread: true] | []                || ["could not be told apart (reading them failed: Read timed out), and these were disabled or stopped in the source: 'one'"]
+        lost = opts.twins || opts.unread
     }
 
-    def "an import names its child apps, points their actions at the copies and says the file holds no disabled flag"() {
+    def "a clone whose answer was lost before the hub listed its child apps says the disabled one was not disabled"() {
+        given:
+        def hub = controllerHub()
+        hub.creates = [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21]]
+        hub.afterImport = { throw new IllegalStateException('Read timed out') }
+
+        when:
+        def result = script.toolCloneNativeApp([appId: 100, confirm: true])
+
+        then:
+        !result.success && result.partial == true
+        result.newAppId == 4250 && !result.containsKey('childAppIds')
+        result.error.contains('Read timed out. The copy of a disabled child app is enabled and may be running')
+        result.note.contains("these were disabled or stopped in the source: 'one'")
+    }
+
+    def "a clone that runs out of time before every copy of a disabled app is disabled names the rest"() {
+        given:
+        def hub = controllerHub(off: true)
+        hub.copyFamily(script, hubGet)
+        settingsMap.lanBudgetMs = 6000
+
+        when:
+        def result = script.toolCloneNativeApp([appId: 100, confirm: true, __reqT0: 1L])
+
+        then:
+        !result.success && result.partial == true
+        hub.disabled == [4251]
+        result.error.contains('App(s) 4250 are copies of disabled apps and could not be disabled, so they may be running (the time for this call ran out before app(s) 4250)')
+    }
+
+    @spock.lang.Unroll
+    def "an import names its child apps, points their actions at the copies and says the file holds no disabled flag (staged=#staged)"() {
+        given:
+        def hub = controllerHub(stopped: true)
+        def updates = []
+        hub.copyFamily(script, hubGet, updates)
+
+        when:
+        def result = script.toolImportNativeApp([jsonContent: hub.exportJson([100, 101, 102]), confirm: true] + (staged ? [stageDisabled: true] : [:]))
+
+        then:
+        result.success == true && !result.partial
+        result.childAppIds == [4251, 4252]
+        updates == [[4252, 'stopAct.1', ['4251']]]
+        hub.disabled == (staged ? [4250, 4251, 4252] : [])
+        result.note.contains(staged ? 'The file does not say which apps were disabled.' : 'The file does not say which apps were disabled, so every new app is enabled.')
+        result.note.contains("Child rule(s) 4251 are copies of stopped rules, and ${staged ? 'run once enabled' : 'are running now'}")
+
+        where:
+        staged << [false, true]
+    }
+
+    def "the import of a restore leaves the child apps to the restore"() {
         given:
         def hub = controllerHub()
         def updates = []
         hub.copyFamily(script, hubGet, updates)
 
         when:
-        def result = script.toolImportNativeApp([jsonContent: hub.exportJson([100, 101, 102]), confirm: true])
+        def result = script.toolImportNativeApp([jsonContent: hub.exportJson([100, 101, 102]), confirm: true, __restoring: true])
 
         then:
-        result.success == true && !result.partial
-        result.childAppIds == [4251, 4252]
-        updates == [[4252, 'stopAct.1', ['4251']]]
-        hub.disabled == []
-        result.note.contains('The file does not say which apps were disabled, so every new app is enabled.')
+        result.success == true && result.childAppIds == [4251, 4252]
+        updates == []
+        !result.note.contains('The file does not say')
     }
 
-    def "a clone of a rule that acts on itself acts on the copy"() {
+    @spock.lang.Unroll
+    def "a clone of a rule that acts on itself acts on the copy, or says it does not (refused=#refused)"() {
         given:
         def hub = fakeCopies()
         def updates = []
         hub.apps[100].settings = ['actType.1': [type: 'enum', value: 'rulesActs'], 'pauseRule.1': [type: 'enum', value: '["100","55"]', multiple: true]]
         hub.copyFamily(script, hubGet, updates)
+        if (refused) script.metaClass._nrHandle = { Long id -> [updateSetting: { String n, Map v -> throw new IllegalStateException('write failed') }] }
 
         when:
         def result = script.toolCloneNativeApp([appId: 100, confirm: true])
 
         then:
         result.success == true
+        (result.partial == true) == refused
         !result.containsKey('childAppIds')
-        updates == [[4250, 'pauseRule.1', ['4250', '55']]]
-        result.note.contains('now name its copy, in app(s) 4250 (pauseRule.1).')
+        updates == (refused ? [] : [[4250, 'pauseRule.1', ['4250', '55']]])
+        result.note.contains(refused ? 'may still name it instead of its copy, in app(s) 4250 (pauseRule.1: write failed)' : 'now name its copy, in app(s) 4250 (pauseRule.1).')
+
+        where:
+        refused << [false, true]
     }
 
     def "a clone takes the app with every app below it, parents first"() {
@@ -2387,7 +2454,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "stateOnly clears a rule with an unfinished expression only when its backup holds an exact copy (#flags, #state)"() {
+    def "stateOnly clears a rule with an unfinished expression only when its backup holds the hub's export (#flags, #state)"() {
         given:
         enableWrite()
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean exact = false, String protectedKey = null, readPage = null -> [backupKey: 'k'] + flags }

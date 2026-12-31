@@ -3517,6 +3517,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/9999') { params ->
             throw new FakeHttpException(404)
         }
+        hubGet.register('/installedapp/statusJson/9999') { throw new support.HubHttpException(404, 'Not Found', support.HubHttpException.NO_APP) }
 
         when:
         def result = script.toolGetAppConfig([appId: 9999])
@@ -3526,7 +3527,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.fingerprint == 'app not found (404)'
         result.status == 404
         result.appId == 9999
-        result.error.toLowerCase().contains('not found')
+        result.error == 'App 9999 not found: This app could not be found. Refresh the Apps list and try again. (HTTP 404 from /installedapp/configure/json/9999)'
         // Steers the agent to the cheap identity probe instead of dead-end retries
         result.note.contains('summary')
         result.note.contains("hub_get_tool_guide(section='builtin_app_tools_apps')")

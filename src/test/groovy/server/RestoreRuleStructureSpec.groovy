@@ -547,6 +547,20 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script._rmButtonRuleResult([create: [controllerId: '28'], ownReferences: [], stopped: false], [:], [appId: 43], [success: true, note: 'Hint: action 3'], 42, 'k').note.contains('Update anything that referenced rule 42. Hint: action 3')
     }
 
+    def "a restored edit backup says its settings were compared too"() {
+        given:
+        nativeStubs()
+        String export = groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ['100': [appTypeNamespace: 'hubitat', appTypeName: 'Rule-5.1', appLabel: 'r', parentAppInstalledAppId: 21]],
+            appData: ['100': [state: [actions: [:], actionList: []], appSettings: [], subscriptions: []]]])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "mcp-rm-backup-100-x.json"], nativeSnapshot(captureFormat: 'native-rule-edit-v1', nativeExport: export), false, "key")
+
+        then:
+        out.success == true
+        out.note.contains("Compared with the backup: its triggers, actions, settings and local variables match")
+    }
+
     def "a backup with the hub's export restores as a new app and the old rule is deleted"() {
         given:
         def rec = nativeStubs()

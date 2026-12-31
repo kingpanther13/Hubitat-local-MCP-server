@@ -125,7 +125,8 @@ def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
                                    f"limit must be a whole number of at least 1 (got: {limit})"}, is_error=True)
         if args.get("appId") == 999999999:
             return _raw_tool_body({"success": False, "error":
-                                   "No app with id 999999999 is installed"}, is_error=True)
+                                   "No app with id 999999999 is installed (the hub answered: This app could not be found. "
+                                   "Refresh the Apps list and try again.)"}, is_error=True)
         if "deviceId" not in args:
             return _raw_tool_body({"source": "location", "count": 1,
                                    "events": [{"name": "systemStart", "kind": "hub", "date": dates[0]}]})

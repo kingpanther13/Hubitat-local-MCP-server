@@ -3670,7 +3670,8 @@ class NativeFormsSpec extends ToolSpecBase {
         open()
         then:
         thrown(IllegalArgumentException)
-        calls.empty
+        // Only the hub's own message for a missing app is read.
+        calls*.path.every { it == '/installedapp/statusJson/42' }
         where:
         appDescriptor << [null, [id: 99, appType: [namespace: 'hubitat']], [id: 42, appType: [namespace: 'hubitat'], disabled: true]]
     }

@@ -11080,7 +11080,7 @@ private boolean _rmIsVisualRuleType(namespace, name) {
     return namespace?.toString() == 'hubitat' && name?.toString()?.startsWith("Visual Rule Builder") == true
 }
 
-// The hub's own message for an app it does not have: its status read answers 404 with it as JSON. Null when it gives none.
+// The hub's own message for an app it does not have: its status read answers 404 with it as JSON. Null when that read is not refused.
 String _hubMissingApp(appId) {
     try { hubInternalGet("/installedapp/statusJson/${appId}") } catch (Exception gone) { return _hubRefused(gone) ? _hubErrorMessage(gone) : null }
     return null
@@ -11089,7 +11089,7 @@ String _hubMissingApp(appId) {
 // The caller adds what was not changed and its hint.
 String _appMissingText(appId) {
     String says = _hubMissingApp(appId)
-    return "App ${appId} not found${says ? ': ' + says : '.'}".toString()
+    return "App ${appId} not found${says ? ': ' + says : ''}".replaceFirst(/\.?$/, '.')
 }
 
 // The rule tools' one wording for an id with no installed app and for an app that is not a rule.
@@ -12948,7 +12948,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
 - A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
-- `childAppIds` lists the new child apps. A rule action that named the source or one of its child apps is pointed at the copy, and the copies of disabled apps are disabled right after the hub creates them; the note names both.
+- `childAppIds` lists the new child apps. A rule action that named the source or one of its child apps is pointed at the copy, and the copies of disabled apps are disabled right after the hub creates them; the note names both. `partial: true` means that something was left undone, such as child apps that could not be told apart or changed: `error` and `note` name it.
 - Without `newName` the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.
 - `outcomeUnknown: true` means a new app may exist: look for it before calling again.
 

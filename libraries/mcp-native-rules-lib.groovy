@@ -3420,10 +3420,10 @@ Map _naCreateButtonRule(Map args) {
     } finally { _nfForgetApp(controllerId, attempted); _nfRelease(controllerId) }
 }
 
-// What the browser does on an app's page: set the fields, press the page's Done, and on a sub-page
-// also the Done of the page it returns to, which commits the app.
 private String _naMissing(Object id) { "${_appMissingText(id)} Nothing was changed. List the installed apps with hub_list_apps(scope='instances').".toString() }
 
+// What the browser does on an app's page: set the fields, press the page's Done, and on a sub-page
+// also the Done of the page it returns to, which commits the app.
 private Map _naUpdate(Long id, Map args) {
     Map fields = args.get('fields')
     String page = args.page
@@ -3763,10 +3763,13 @@ Map _naRoomSwitch(Object roomId, Map config) {
         try {
             Map answer = _naJson(path, [enabled: on])
             if (answer.success != true) said = (answer.message ?: 'success:false without a reason').toString()
-        } catch (Exception failure) { said = _hubErrorMessage(failure) }
-        if (said) base.hubMessage = said
-        if (said) mcpLog('warn', 'rm-native', "hub_set_native_app config: turning room ${room} ${on ? 'on' : 'off'} was answered: ${said.take(300)}")
-        said = said ? " The hub answered: ${said.take(300)}." : ''
+            if (answer.success != true && answer.message) base.hubMessage = said
+        } catch (Exception failure) {
+            said = _hubErrorMessage(failure)
+            if (_httpStatusOf(failure) != null) base.hubMessage = said
+        }
+        if (said) mcpLog('warn', 'rm-native', "hub_set_native_app config: turning room ${room} ${on ? 'on' : 'off'} failed: ${said.take(300)}")
+        said = said ? " ${base.hubMessage ? 'The hub answered' : 'The request failed'}: ${said.take(300)}." : ''
         String again = "Call config again with the same arguments: it reads the room first and changes nothing that is done.${guide}"
         try { after = read(null) }
         catch (Exception unread) {
@@ -3774,7 +3777,7 @@ Map _naRoomSwitch(Object roomId, Map config) {
             return base + [partial: true, error: "The request to turn it ${on ? 'on' : 'off'} was sent, but reading the room back failed: ${unread.message}.${said}".toString(), note: again.toString()]
         } finally { if (!on) _nfForgetApp(before.appId, true) }
         if ((after.enabled == true) != on) return base + [error: "Room Occupancy Lighting is still ${on ? 'off' : 'on'} in room ${room}.${said}".toString(), note: "Wait a minute. ${again}".toString()]
-        base + [success: true, enabled: on, note: "Room Occupancy Lighting is ${on ? 'on' : 'off'} in room ${room}.${base.hubMessage ? " The hub answered the switch with an error (hubMessage), but the room reads back as ${on ? 'on' : 'off'}." : ''}${on ? ' ' + settings(after.appId) : ''}".toString()] + (on ? [appId: after.appId] : [:])
+        base + [success: true, enabled: on, note: "Room Occupancy Lighting is ${on ? 'on' : 'off'} in room ${room}.${said ? "${base.hubMessage ? ' The hub answered the switch with an error (hubMessage)' : said[0..-2]}, but the room reads back as ${on ? 'on' : 'off'}." : ''}${on ? ' ' + settings(after.appId) : ''}".toString()] + (on ? [appId: after.appId] : [:])
     }.call(null)
 }
 

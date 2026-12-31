@@ -3309,7 +3309,7 @@ class TestRunner:
 
         # An appId with no installed app is refused: the hub's own answer is an empty list.
         self._expect_tool_refusal("hub_list_device_events", {"appId": 999999999, "hoursBack": 1},
-                                  "No app with id 999999999 is installed")
+                                  "No app with id 999999999 is installed (the hub answered: This app could not be found")
 
         # Location mode also carries the hub's own events (reboots, low memory, startup), each row
         # tagged with its kind; the hub events read must not fail.
@@ -4101,6 +4101,7 @@ class TestRunner:
             # because the tool has no confirm and a broken refusal would cut this hub off.
             self._expect_tool_refusal("hub_set_app_disabled", {"appId": app_id, "disabled": "yes"}, "disabled must be true or false")
             self._expect_tool_refusal("hub_set_app_disabled", {"appId": 999999999, "disabled": True}, "App 999999999 not found: This app could not be found")
+            self._expect_tool_refusal("hub_delete_native_app", {"appId": 999999999, "confirm": True}, "App 999999999 not found: This app could not be found")
         finally:
             if original is not None:
                 with self._teardown_step(f"restoring the child-app groups of app {parent}"):
@@ -6875,6 +6876,7 @@ def updated() {}
             assert not (rb.get("settings") or {}).get("trigger"), \
                 f"the Basic Rule still carries the trigger set after its backup: {rb.get('settings')}"
 
+            # Only a finished rule shows "Paused" in its label.
             for step in ({"trigCapab": "Switch"}, {"switchDev": [int(switch_id)]}, {"trigger": "Turns on"},
                          {"action1": "Turn on"}, {"device1": [int(switch_id)]}):
                 self._native_app("update", {"fields": step}, app_id)
@@ -8234,7 +8236,11 @@ def updated() {}
             part: {str(rule_id): exported[part][str(rule_id)]} for part in ("appReplacements", "appData")}}
         self._expect_tool_refusal("hub_import_native_app", {"jsonContent": json.dumps(alone), "confirm": True},
                                   "belongs to a 'Button Controller-5.1' app: export that app")
-        # A Button Rule's backup holds no exact copy, so one with an unfinished expression is not cleared. The import
+        # The same controller with its rule in it twice.
+        twins = json.loads(json.dumps(exported))
+        for part in ("appReplacements", "appData"):
+            twins[part]["999999990"] = twins[part][str(rule_id)]
+        # A Button Rule's backup does not hold the hub's export, so one with an unfinished expression is not cleared. The import
         # makes one: its IF ends in AND.
         rule_state = exported["appData"][str(rule_id)]["state"]
         guard = next(row["rule"] for row in rule_state["actions"].values() if row.get("rule") is not None)
@@ -8266,6 +8272,18 @@ def updated() {}
             restored = self.client.call_tool_failure("hub_restore_backup", {
                 "scope": "source", "confirm": True, "backupKey": refused["backup"]["backupKey"]})
             assert "nothing was restored" in str(restored.get("error")), restored
+            # Two rules with the same settings cannot be told apart, so the copy of the disabled one stays enabled.
+            paired = self._write_once("hub_manage_native_rules_and_apps", "hub_import_native_app",
+                {"jsonContent": json.dumps(twins), "newName": f"{PREFIX}Twins_{_run_artifact_suffix()}", "confirm": True}, "import of equal rules")
+            track(paired.get("newAppId"))
+            pair = rules_of(made[-1])
+            assert paired.get("success") is True and not paired.get("partial") and len(pair) == 2, (paired, pair)
+            disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(pair[0]), "disabled": True})
+            assert disabled.get("success") is True, disabled
+            unsure = self.client.call_tool_failure("hub_clone_native_app", {"appId": int(made[-1]), "confirm": True})
+            track(unsure.get("newAppId"))
+            assert unsure.get("newAppId") and unsure.get("partial") is True and len(unsure.get("childAppIds") or []) == 2, unsure
+            assert "The copy of a disabled child app is enabled" in unsure["error"] and "could not be told apart" in unsure["note"], unsure
             # The controller itself copies with its Button Rule, and staging disables both.
             copied = self._write_once("hub_manage_native_rules_and_apps", "hub_clone_native_app",
                 {"appId": int(controller_id), "stageDisabled": True, "confirm": True}, "button controller clone")

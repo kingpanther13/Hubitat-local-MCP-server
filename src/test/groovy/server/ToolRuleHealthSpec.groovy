@@ -1189,8 +1189,9 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         brokenFlag << [true, false]
     }
 
-    def "an app id the hub does not know is refused before any read"() {
+    def "an app id the hub does not know is refused with the hub's own message"() {
         given:
+        hubGet.register('/installedapp/statusJson/100') { throw new support.HubHttpException(404, 'Not Found', support.HubHttpException.NO_APP) }
         script.metaClass.getAppByAppId = { Long id -> null }
 
         when:
@@ -1198,8 +1199,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message.contains('No app with id 100 is installed')
-        hubGet.calls.isEmpty()
+        refused.message.contains('No app with id 100 is installed (the hub answered: This app could not be found. Refresh the Apps list and try again.).')
+        hubGet.calls*.path == ['/installedapp/statusJson/100']
     }
 
     def "a null appId is an unreadable verdict with no reads"() {
@@ -1332,7 +1333,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         useGateways << [false, true]
     }
 
-    def "hub_get_rule names a missing app as a validation error before any read"() {
+    def "hub_get_rule names a missing app as a validation error before the rule is read"() {
         given:
         script.metaClass.getAppByAppId = { Long id -> null }
 
@@ -1343,7 +1344,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         response.result.isError == true
         mcpDriver.parseInner(response).error.contains('No app with id 999 is installed')
         mcpDriver.parseInner(response).error.contains('hub_list_rules')
-        hubGet.calls.isEmpty()
+        hubGet.calls*.path == ['/installedapp/statusJson/999']
     }
 
     def "a failed app lookup with nothing else readable is a runtime failure with a read's recovery note"() {

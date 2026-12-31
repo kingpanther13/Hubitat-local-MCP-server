@@ -142,8 +142,8 @@ private Map _appClonerMakeCopy(String op, Map args, Map live) {
         } catch (Exception failed) { return _appClonerRefused(op, failed) }
         List stored = (data.appData?.get(sourceId.toString())?.appSettings ?: []).findAll { it instanceof Map }
         String label = _rmLabelName(row.appLabel, stored.collectEntries { [it.name, it.value] }, [appState: data.appData?.get(sourceId.toString())?.state])
-        // An app that keeps its name in its state takes it from this label again, along with a status such as Paused.
-        // Others keep the label, which some do not write anew.
+        // A Basic Rule or Simple Automation Rule takes appName from this label, so a status in it such as Paused would become
+        // part of the name. Other apps keep the label: some never write it anew.
         data.appReplacements.each { id, app ->
             def name = data.appData?.get(id)?.state?.appName
             if (app instanceof Map && name != null && _rmLabelCarriesName(app.appLabel, name.toString())) app.appLabel = name.toString()
@@ -222,13 +222,18 @@ private String _appClonerSettle(Map result, Map data, Integer sourceId, Map live
         Integer newId = result.newAppId as Integer
         boolean staged = args.stageDisabled == true
         List notes = []
+        List left = []
+        def fail = { String text ->
+            result.success = false
+            result.error = "${result.error ? result.error.toString().replaceFirst(/\.?$/, '. ') : ''}${text} The copy was made: do not repeat this call.".toString()
+        }
         List off = live == null ? [] : _appFamily(live, sourceId).findAll { live.get(it)?.disabled == true }.collect { it.toString() }
         Map models = data.appData instanceof Map ? data.appData : [:]
         Map own = _rmRepointOwnId(newId, [(sourceId.toString()): newId], (models.get(sourceId.toString())?.appSettings ?: []) as List)
-        Map kids = result.childAppIds ? _rmImportedChildren([appReplacements: data.appReplacements, appData: models], sourceId, newId, result.family as List, off) : [disabled: [], stopped: [], both: []]
+        Map kids = _rmImportedChildren([appReplacements: data.appReplacements, appData: models], sourceId, newId, result.family as List, off)
         String mine = own.settings ? "${newId} (${own.settings.join(', ')}${own.error ? ': ' + own.error : ''})".toString() : null
         String moved = [own.error ? null : mine, kids.renamed].findAll { it }.join(', ')
-        String stale = [own.error ? mine : null, kids.stale].findAll { it }.join(', ')
+        String stale = [own.error ? mine : null, kids.stale ? "${kids.unknown == null ? '' : 'the copies of '}${kids.stale}" : null].findAll { it }.join(', ')
         if (moved) notes << "Actions that named an app of the source now name its copy, in app(s) ${moved}."
         if (stale) notes << "Actions that name an app of the source may still name it instead of its copy, in app(s) ${stale}: pick the new one there with hub_set_rule."
         List disable = kids.disabled + (sourceId.toString() in off ? [newId] : [])
@@ -236,17 +241,23 @@ private String _appClonerSettle(Map result, Map data, Integer sourceId, Map live
         else if (disable) {
             Map done = _appClonerDisableTargets(disable.collect { it as Integer }, args.__reqT0 as Long, [], [])
             if (done.staged) notes << "App(s) ${done.staged.join(', ')} are copies of disabled apps, so they were disabled right after the copy was made."
-            List left = done.failures*.appId + done.remaining
+            left = (done.failures*.appId + done.remaining).collect { it.toString() }
+            List why = done.failures*.error + (done.remaining ? ["the time for this call ran out before app(s) ${done.remaining.join(', ')}"] : [])
             if (left) {
-                result.success = false
                 result.partial = true
-                result.error = [result.error, "App(s) ${left.join(', ')} are copies of disabled apps and could not be disabled, so they may be running${done.failures ? " (${done.failures*.error.join('; ')})" : ''}. Disable them with hub_set_app_disabled(disabled=true)."].findAll { it }.join(' ').toString()
+                fail("App(s) ${left.join(', ')} are copies of disabled apps and could not be disabled, so they may be running (${why.join('; ')}). Disable them with hub_set_app_disabled(disabled=true).".toString())
             }
         }
-        if (kids.unknown) notes << "The new child apps could not be told apart, and these were disabled or stopped in the source: ${kids.unknown}. Their copies are ${staged ? 'disabled like the rest' : 'enabled'}: set each one yourself."
-        if (kids.stopped + kids.both) notes << "Child rule(s) ${(kids.stopped + kids.both).join(', ')} are copies of stopped rules, and run once enabled: stop them with hub_call_rule(action='stop')."
+        if (kids.unknown != null) notes << "The new child apps could not be told apart${kids.why}${kids.unknown ? ", and these were disabled or stopped in the source: ${kids.unknown}. Their copies are ${staged ? 'disabled like the rest' : 'enabled'}: set each one yourself" : ''}."
+        if (kids.unknown && !staged && off - sourceId.toString()) {
+            fail("The copy of a disabled child app is enabled and may be running, because the new child apps could not be told apart: see note.")
+        }
+        List running = (staged ? [] : kids.stopped) + kids.both.findAll { it.toString() in left }
+        [[running, 'are running now'], [kids.stopped + kids.both - running, 'run once enabled']].each { ids, how ->
+            if (ids) notes << "Child rule(s) ${ids.join(', ')} are copies of stopped rules, and ${how}: stop them with hub_call_rule(action='stop')."
+        }
         if (live == null) notes << "The file does not say which apps were disabled${staged ? '' : ', so every new app is enabled'}."
-        if (stale || kids.unknown) result.partial = true
+        if (stale || kids.unknown != null) result.partial = true
         notes.collect { ' ' + it }.join('')
     }.call(null)
 }
@@ -710,7 +721,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     if (exists && kids.stale) {
         // Not recorded as restored either: the old app still works, and the copy's child rules would act on deleted ones.
         def failed = [success: false, partial: true, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, importedAppId: newId, restoredVia: "nativeImport", backupFile: fileName,
-            error: "The backup was imported as app ${newId}, but actions in its child rule(s) may still name an app of the backup by its old id: ${kids.stale}".toString(),
+            error: "The backup was imported as app ${newId}, but actions in its child rule(s) may still name an app of the backup by its old id${kids.why ?: ''}: ${kids.stale}".toString(),
             note: ("App ${newId} and its child apps are left DISABLED, and ${noun} ${savedId} was not changed. Delete app ${newId} with hub_delete_native_app (force:true) before another restore; " +
                 "preserveRuleId:true then restores ${noun} ${savedId} in place by settings replay.").toString()]
         return _rmUnfinishedNoted(failed, unfinished)
@@ -807,9 +818,9 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     return out
 }
 
-// The new ids of the child apps that were disabled, of the enabled ones that were stopped, and of those that were both when the
-// app was backed up: an import keeps neither. The new apps come in no fixed order, so each is found by its settings;
-// when that fails, unknown names the ones that were disabled or stopped instead. Rules that named an app of the backup are
+// For a restore or a copy: the new ids of the child apps that were disabled, of the enabled ones that were stopped, and of those
+// that were both in the source: an import keeps neither. The new apps come in no fixed order, so each is found by its settings;
+// when that fails, unknown names the ones that were disabled or stopped instead, and why gives a failed read. Rules that named an app of the source are
 // pointed at its new id: renamed lists them, stale those that still name the old one.
 private Map _rmImportedChildren(Map parsed, Integer savedId, Integer newId, List family, List disabledIds) {
     return { wrapped ->
@@ -824,6 +835,7 @@ private Map _rmImportedChildren(Map parsed, Integer savedId, Integer newId, List
         def called = { List ids -> ids.collect { "'${stripAppConfigHtml(types.get(it)?.appLabel) ?: it}'" }.join(', ') }
         Map made = [:]
         Map found = [:]
+        String why = ''
         try {
             family.collect { it.toString() }.findAll { it != newId.toString() }.each { made.put(it, _rmSettingValues(_rmFetchStatusJson(it as Integer)?.appSettings)) }
             // The one with the most settings first: another's settings can be a part of them. Two with the same settings cannot be told apart.
@@ -833,9 +845,12 @@ private Map _rmImportedChildren(Map parsed, Integer savedId, Integer newId, List
                 String match = made.keySet().find { copy -> !found.containsValue(copy) && wanted.every { name, value -> made.get(copy).get(name) == value } }
                 if (match) found.put(id, match)
             }
-        } catch (Exception unread) { mcpLog("warn", "rm-native", "Restore of app ${savedId}: its new child apps could not be read (${unread.message})") }
+        } catch (Exception unread) {
+            why = " (reading them failed: ${unread.message})"
+            mcpLog("warn", "rm-native", "Copy of app ${savedId}: its new child apps could not be read (${unread.message})")
+        }
         if (made.size() != old.size() || found.size() != old.size())
-            return [disabled: [], stopped: [], both: [], unknown: called((disabled + stopped).unique()), stale: called(refer)]
+            return [disabled: [], stopped: [], both: [], unknown: called((disabled + stopped).unique()), stale: called(refer), why: why]
         Map ids = [(savedId.toString()): newId] + found
         List renamed = []
         List stale = []
@@ -863,7 +878,7 @@ private Map _rmSettingValues(rows) {
 private String _rmChildrenLeft(Map kids, List off) {
     return { wrapped ->
         List enable = off.collect { it.toString() } - kids.disabled
-        [kids.unknown ? "Its child apps are left disabled, because the new ones could not be told apart, and these were disabled or stopped: ${kids.unknown}. Enable the others with hub_set_app_disabled(disabled=false)." :
+        [kids.unknown ? "Its child apps are left disabled, because the new ones could not be told apart${kids.why ?: ''}, and these were disabled or stopped: ${kids.unknown}. Enable the others with hub_set_app_disabled(disabled=false)." :
              enable ? "Then enable its child app(s) ${enable.join(', ')} too." : null,
          kids.disabled ? "Child app(s) ${kids.disabled.join(', ')} were disabled when they were backed up, so they are left disabled." : null,
          kids.renamed ? "Actions that named an app of this backup now name its new id, in child rule(s) ${kids.renamed}." : null,
@@ -874,7 +889,7 @@ private String _rmChildrenLeft(Map kids, List off) {
 }
 
 // The settings of a rule's own actions on rules (pause, resume, run, cancel timers, private boolean) that name a key of ids,
-// the rule itself or an app restored with it: [setting: its value with the new id in place of the old one].
+// the rule itself or an app copied with it: [setting: its value with the new id in place of the old one].
 Map _rmOwnIdSettings(List rows, Map ids) {
     Map found = [:]
     rows.each { row ->
@@ -892,7 +907,7 @@ Map _rmOwnIdSettings(List rows, Map ids) {
     found
 }
 
-// Points the settings of the copy newId that named a key of ids at backup time at the new id; the copy is read back only when there are any.
+// Points the settings of the copy newId that named a key of ids in the source at the new id; the copy is read back only when there are any.
 private Map _rmRepointOwnId(Integer newId, Map ids, List savedRows) {
     Map wanted = _rmOwnIdSettings(savedRows, ids)
     if (!wanted) return [:]
@@ -901,7 +916,7 @@ private Map _rmRepointOwnId(Integer newId, Map ids, List savedRows) {
         List left = _rmOwnIdSettings(_rmNativeCurrentSettings(newId as Long), ids).keySet().toList()
         return [settings: wanted.keySet().toList(), error: left ? "the hub kept the old id in ${left.join(', ')}".toString() : null]
     } catch (Exception failure) {
-        mcpLog("warn", "rm-native", "Restore: the references of rule ${newId} to the old ids ${ids.keySet()} could not be changed (${failure.message})")
+        mcpLog("warn", "rm-native", "Copy: the references of rule ${newId} to the old ids ${ids.keySet()} could not be changed (${failure.message})")
         return [settings: wanted.keySet().toList(), error: failure.message ?: failure.toString()]
     }
 }
