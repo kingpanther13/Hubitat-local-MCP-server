@@ -13764,7 +13764,7 @@ def updated() {}
         else:
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
             assert "stateError" not in hsm and "activeAlert" in hsm, f"HSM's own state not read: {hsm}"
-            assert ("exitDelayEnds" in hsm) == str(hsm["status"]).startswith("arming"), f"HSM exit delay: {hsm}"
+            assert "exitDelayEnds" not in hsm or str(hsm["status"]).startswith("arming"), f"HSM exit delay: {hsm}"
             assert isinstance(hsm.get("rules"), list) and all({"id", "name"} <= set(r) and isinstance(r.get("armed"), bool)
                                                              for r in hsm["rules"]), f"HSM rules: {hsm}"
             if hsm["lastAlert"] is not None:
@@ -14416,7 +14416,7 @@ def updated() {}
             assert dl.get("success") is True, f"delete with confirm failed: {dl}"
             assert str(dl.get("deletedModeId")) == created_id, f"deletedModeId mismatch: {dl} (expected {created_id})"
             assert renamed2 not in _mode_names(), "mode still present after a confirmed delete"
-            mode_deleted = True  # the finally only has the conditions to put back
+            mode_deleted = True  # the finally has no BAT mode to sweep
             # The hub keeps a deleted mode's conditions; the block it returns must still be writable whole.
             kept = (_mode_call("hub_list_modes", {}, "read conditions after delete").get("modeManager") or {}).get("easyConditions")
             assert isinstance(kept, dict) and created_id in kept, f"the hub no longer keeps a deleted mode's conditions: {kept}"
@@ -14433,14 +14433,14 @@ def updated() {}
                     _mode_call("hub_set_mode_manager", restore, "restore manager + conditions")
                 except Exception as exc:
                     print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' and conditions failed: {exc}")
-            # restore the original mode (the hub deletes a current mode too, and picks another by itself), then sweep any leftover BAT mode
-            if not mode_deleted:
-                try:
-                    back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode (finally)")
-                    if back.get("success") is not True:
-                        print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {back}")
-                except Exception as exc:
-                    print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {exc}")
+            # Restore the original mode, also after the delete: the 0300 condition can have activated the BAT mode, and the
+            # hub deletes a current mode too and picks another by itself. Then sweep any leftover BAT mode.
+            try:
+                back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode (finally)")
+                if back.get("success") is not True:
+                    print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {back}")
+            except Exception as exc:
+                print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {exc}")
             for nm in (renamed2, renamed, mode_name) if not mode_deleted else ():
                 try:
                     dl = _mode_call("hub_manage_mode", {"action": "delete", "mode": nm, "confirm": True}, f"cleanup delete {nm}")

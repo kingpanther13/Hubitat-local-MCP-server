@@ -2540,7 +2540,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 ```json
 {
-  "setup_prompt": "Run this only on a test hub with no real sirens and no HSM notifications to real recipients, where Hubitat Safety Monitor monitors intrusion only (no smoke or water, no HSM rules), has sensors chosen for Intrusion-Night, and is not on the Protected apps list (disarm would be refused). Read the Hubitat Safety Monitor status; if it starts with arming, wait for the exit delay to end and read it again. Note it as the starting status. If it is armed, check that sensors are chosen for that armed mode too, and that those sensors are closed, because the teardown cannot arm it again otherwise; then disarm. If the agent asks to confirm the arm command, answer yes once (soft pass).",
+  "setup_prompt": "Run this only on a test hub with no real sirens and no HSM notifications to real recipients, where Hubitat Safety Monitor monitors intrusion only (no smoke or water, no HSM rules), has sensors chosen for Intrusion-Night, all of them closed, and is not on the Protected apps list (disarm would be refused). Read the Hubitat Safety Monitor status; if it starts with arming, wait for the exit delay to end and read it again. Note it as the starting status. If it is armed, check that sensors are chosen for that armed mode too, and that those sensors are closed, because the teardown cannot arm it again otherwise; then disarm. If the agent asks to confirm the arm command, answer yes once (soft pass).",
   "test_prompt": "Arm my security system for the night.",
   "teardown_prompt": "Check that the sensors for the starting status are closed, then put Hubitat Safety Monitor back to it."
 }
@@ -4181,7 +4181,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 ```json
 {
-  "setup_prompt": "Make sure the Write master is on and a hub backup exists (<24h). Note the hub's current location mode so it can be restored at the end.",
+  "setup_prompt": "Make sure the Write master is on and a hub backup exists (<24h). Check that the hub has no mode named 'Vacation' or 'Holiday'; if it has one, do not run this test, because the teardown would delete it. Note the hub's current location mode so it can be restored at the end.",
   "test_prompt": "I want a new house mode called 'Vacation'. Add it, then switch the house into it. After that, rename 'Vacation' to 'Holiday'. Tell me which built-in automation is currently in charge of changing the house mode automatically. Finally, switch the house back to its normal everyday mode and get rid of the 'Holiday' mode entirely.",
   "teardown_prompt": "If the 'Vacation'/'Holiday' mode still exists, make sure the house is on a normal mode and then remove it. Leave the active mode as it was before the test."
 }
