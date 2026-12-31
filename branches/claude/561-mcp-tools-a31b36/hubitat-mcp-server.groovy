@@ -3578,6 +3578,7 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: source.length(),
                     at: now()
                 ]
+                if (!success && (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true)) stash.outcomeUnknown = true
                 if (success && parsed == null) {
                     stash.assumed = true
                     if (currentVersion != null) {
@@ -3631,7 +3632,7 @@ private Map _toolRestoreSourceBackup(args) {
         mcpLogError("hub-admin", "Restore failed with exception for ${entry.type} ID ${entry.id}", e)
         if (isSelfRestore) {
             try {
-                atomicState.lastSelfDeploy = [
+                def stash = [
                     success: false,
                     error: "Restore failed: ${e.message}",
                     sourceMode: "restore",
@@ -3639,6 +3640,8 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: (source != null ? source.length() : 0),
                     at: now()
                 ]
+                if (sent) stash.outcomeUnknown = true
+                atomicState.lastSelfDeploy = stash
             } catch (Exception stashErr) {
                 mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
             }
@@ -12790,6 +12793,7 @@ private _sendCommandBatch(commands, reqT0 = null) {
         result.error = "${failed} of ${results.size()} device command(s) failed; ${sent} were sent. See results[] for the per-device cause.".toString()
         result.note = _deviceBatchFailureNote()
     }
+    if (results.any { it.outcomeUnknown == true }) result.outcomeUnknown = true
     if (remaining) {
         result.success = false
         result.stoppedEarly = true
@@ -32973,6 +32977,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
                 out.error = "${out.failedCount} of ${out.count} device command(s) failed; ${out.sentCount} were sent. See results[] for the per-device cause.".toString()
                 out.note = _deviceBatchFailureNote()
             }
+            if (out.results.any { it instanceof Map && it.outcomeUnknown == true }) out.outcomeUnknown = true else out.remove("outcomeUnknown")
             break
     }
     if (out.status == "in_progress") out.remove("status")
