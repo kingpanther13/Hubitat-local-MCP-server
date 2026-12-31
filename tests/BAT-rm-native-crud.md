@@ -1465,7 +1465,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: The soft `hub_delete_native_app` (force=false) returns `{success:true, message:...}`. The `force=true` call returns success via 302 redirect. `hub_list_rules` confirms rule gone both times.
+**Expected**: The soft `hub_delete_native_app` (force=false) returns `{success:true, message:...}`. The `force=true` call returns success via 302 redirect. `hub_list_rules` confirms rule gone both times. An app that does have children, such as a Button Controller with a Button Rule, is refused by the soft delete, which lists them and deletes nothing.
 
 ### T427 — Operator precedence round-trip with mixed AND/OR/XOR (left-to-right equal)
 
@@ -1798,7 +1798,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 
 **Expected**: Setup confirms all three tools are visible before any override; otherwise the scenario is blocked, not failed. With the `hub_manage_rule_machine` + `hub_manage_native_rules_and_apps` gateways denied via Per-tool Overrides, gateway mode's `tools/list` omits both gateways and `hub_read_rules`' catalog omits `hub_get_rule` (a gateway override hides its tools everywhere they appear); flat mode's `tools/list` omits `hub_set_rule`, `hub_delete_native_app` and `hub_get_rule`. With the overrides removed, all three appear with their full schemas in the gateway catalogs (flat mode: in `tools/list`). This guards against the anti-pattern of returning tools that immediately error -- the tool surface must match the user's enablement state.
 
-### T453 — Create a Basic Rule (basic_rule appType, issue #185 item 1)
+### T453 — Create a Basic Rule (issue #185 item 1)
 
 ```json
 {
@@ -1807,13 +1807,13 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI calls `hub_set_native_app(operation='create', args={appType: 'basic_rule'})` (no `name`: a Basic Rule's first page renders no label input, so a `name` is refused) — created through the Basic Rules page's own create control; the result reports `installed: false`, since that first page renders no Done yet. `hub_get_app_config(appId)` returns `app.name == 'Basic Rule-1.0'` and renders a real classic configPage. Post-test invariant: [INV-1] no `configPageError`. Teardown succeeds.
+**Expected**: AI calls `hub_set_native_app(operation='create', args={appType: 'Basic Rules'})` (no `name`: a Basic Rule's first page renders no label input, so a `name` is refused) — created through the Basic Rules page's own create control; the result reports `installed: false`, since that first page renders no Done yet. `hub_get_app_config(appId)` returns `app.name == 'Basic Rule-1.0'` and renders a real classic configPage. Post-test invariant: [INV-1] no `configPageError`. Teardown succeeds.
 
 ### T454 — Edit a Basic Rule's Notes without poisoning the render (issue #185 item 3)
 
 ```json
 {
-  "setup_prompt": "Create a Basic Rule via hub_set_native_app(operation='create', args={appType: 'basic_rule'}) and remember its appId.",
+  "setup_prompt": "Create a Basic Rule via hub_set_native_app(operation='create', args={appType: 'Basic Rules'}) and remember its appId.",
   "test_prompt": "Write the Notes field on that Basic Rule, setting its comments/notes to 'BAT note'. Then read it back and confirm the page has no rendering error.",
   "teardown_prompt": "Delete the rule via hub_delete_native_app(appId=ruleId, force=true)."
 }
@@ -1821,17 +1821,17 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 
 **Expected**: The `hub_set_native_app(operation='update', appId, args={fields: {comments: ...}})` write succeeds and `configPageError` is absent — specifically, no error containing "For input string: \"updateRule\"". Its page renders no Done until the rule is complete, so the fields are saved as the page posts them and no `updateRule` button click fires. Post-test invariant: [INV-1] no `configPageError` after the edit.
 
-### T455 — Create a Button Rule through its controller via appType=button_rule (issue #185 item 2)
+### T455 — Create a Button Rule through its controller (issue #185 item 2)
 
 ```json
 {
-  "setup_prompt": "Create a Virtual Button device labeled 'BAT-BtnDev' via hub_manage_virtual_device. Create a Button Controller bound to it via hub_set_native_app(operation='create', args={appType: 'button_controller', fields: {buttonDev: [deviceId]}}) (its first page has no label input and its Done needs the device). Remember the controllerId (the returned appId) and deviceId.",
+  "setup_prompt": "Create a Virtual Button device labeled 'BAT-BtnDev' via hub_manage_virtual_device. Create a Button Controller bound to it via hub_set_native_app(operation='create', args={appType: 'Button Controllers', fields: {buttonDev: [deviceId]}}) (its first page has no label input and its Done needs the device). Remember the controllerId (the returned appId) and deviceId.",
   "test_prompt": "Create a Button Rule for button 1 pushed under that controller. Capture the returned appId, then add a log action to it with the message 'BAT button rule'. Read the rule back and confirm it renders cleanly.",
   "teardown_prompt": "Delete the controller via hub_delete_native_app(appId=controllerId, force=true) (this cascades to its button rules), then delete the virtual button device."
 }
 ```
 
-**Expected**: `hub_set_native_app(operation='create', args={appType: 'button_rule', controllerId, buttonNumber: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `appId` and `controllerId`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<appId>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] no `configPageError` on the button rule. Teardown deletes the controller (cascading to the grandchild rule) and the device.
+**Expected**: `hub_set_native_app(operation='create', args={controllerId, buttonNumber: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `appId` and `controllerId`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<appId>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] no `configPageError` on the button rule. Teardown deletes the controller (cascading to the grandchild rule) and the device.
 
 **Last live run**: 2026-12-15, a C-7 test hub (firmware 2.5.3.149) running commit c3680467, driven by one fresh AI client that ran the setup prompt and then got the test prompt as the runner contract words it: pass -- the create returned the rule's `appId` with the button 1 pushed trigger seeded, one `hub_set_rule` update added the log action, and the rule read back healthy with no `configPageError`. Pre-edit backups were off on the hub for that run; with them on, a second create at the same commit returned a backup of the controller with `reason: 'pre-native-create'` and the controller named as the app.
 
@@ -1878,7 +1878,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 
 ```json
 {
-  "setup_prompt": "Create a Basic Rule via hub_set_native_app(operation='create', args={appType: 'basic_rule'}) and a Button Controller bound to a virtual button via hub_set_native_app(operation='create', args={appType: 'button_controller', fields: {buttonDev: [deviceId]}}) (neither first page renders a label input, so no name). Remember both appIds.",
+  "setup_prompt": "Create a Basic Rule via hub_set_native_app(operation='create', args={appType: 'Basic Rules'}) and a Button Controller bound to a virtual button via hub_set_native_app(operation='create', args={appType: 'Button Controllers', fields: {buttonDev: [deviceId]}}) (neither first page renders a label input, so no name). Remember both appIds.",
   "test_prompt": "Read each app with hub_get_rule. Report health.ruleFormat, health.broken, health.ok, health.issues and note for both.",
   "teardown_prompt": "Delete both via hub_delete_native_app(appId=..., force=true)."
 }

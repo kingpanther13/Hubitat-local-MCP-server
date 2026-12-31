@@ -667,7 +667,7 @@ class ToolImportUrlSpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def "hub_create_app installAsUserApp returns status-aware error for status #status"() {
-        // Pins the status-aware error hints so a 401 auth-expired case doesn't get
+        // Pins the status-aware error hints so a refused request doesn't get
         // misread as "codeAppId wrong" the way a generic non-302 message would.
         given:
         enableWrite()
@@ -685,8 +685,8 @@ class ToolImportUrlSpec extends ToolSpecBase {
 
         where:
         status | hint
-        401    | 'authentication'
-        403    | 'authentication'
+        401    | 'refused the request'
+        403    | 'refused the request'
         500    | 'server error'
         200    | 'without redirect'
     }
@@ -1001,21 +1001,21 @@ class ToolImportUrlSpec extends ToolSpecBase {
         }
         script.metaClass.backupItemSource = { String type, String itemId -> [version: 5, fileName: 'b.json'] }
         boolean allowed = !protectedTarget || developerMode == true
+        def result = null
+        def refused = null
 
         when:
-        def result = script.toolUpdateAppCode([appId: '42', source: 'new source', triggerUpdated: 194, confirm: true])
+        try {
+            result = script.toolUpdateAppCode([appId: '42', source: 'new source', triggerUpdated: 194, confirm: true])
+        } catch (IllegalArgumentException e) {
+            refused = e.message
+        }
 
-        then:
-        result.success == true
-        result.triggerUpdated == 194
-        result.updatedFired == allowed
-        writes.contains('/app/saveOrUpdateJson')
-        writes.contains('/installedapp/update/json') == allowed
-        allowed || (result.partial == true && result.repairHints.join(' ').contains('App 194 is protected') &&
-            result.repairHints.join(' ').contains('requires Developer Mode'))
+        then: 'a refusal comes before the save'
+        writes == (allowed ? ['/app/saveOrUpdateJson', '/installedapp/update/json'] : [])
+        allowed ? result.success == true && result.triggerUpdated == 194 && result.updatedFired == true && refused == null :
+            refused.startsWith('App 194 is protected: triggerUpdated requires Developer Mode. Nothing was changed.')
         allowed || !hubGet.calls.any { it.path == '/installedapp/configure/json/194' }
-        allowed || (result.repairHints.join(' ').contains('No Done submit was sent') &&
-            !result.repairHints.join(' ').contains('failed:'))
 
         where:
         [protectedTarget, developerMode] << [[true, false], [true, false, null]].combinations()
@@ -1342,19 +1342,46 @@ class ToolImportUrlSpec extends ToolSpecBase {
     // -------- installAsUserApp validation edge cases --------
 
     @spock.lang.Unroll
-    def "hub_create_app installAsUserApp rejects invalid value (#value)"() {
+    def "hub_create_app refuses codeAppId #value and creates nothing (useGateways=#useGateways)"() {
         given:
+        settingsMap.useGateways = useGateways
         enableWrite()
+        def creates = []
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
+            creates << path
+            [status: 302, location: '/installedapp/configure/9999/mainPage', data: '']
+        }
 
         when:
-        script.toolCreateApp([codeAppId: value, confirm: true])
+        def response = mcpDriver.callTool('hub_create_app', [codeAppId: value, confirm: true])
 
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('positive integer')
+        then: 'a number past the int range must not wrap to another app (4294967301 to 5)'
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('positive integer')
+        creates.isEmpty()
 
         where:
-        value << [0, -5, 'not-a-number']
+        [value, useGateways] << [[0, -5, 'not-a-number', 5.7, 4294967301L, '4294967301'], [true, false]].combinations()
+    }
+
+    @spock.lang.Unroll
+    def "#tool refuses #idKey #value before the backup and the save"() {
+        given:
+        enableWrite()
+        def writes = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> writes << path; [success: true] }
+        script.metaClass.backupItemSource = { String type, String itemId -> writes << 'backup'; [version: 5, fileName: 'b.json'] }
+
+        when:
+        def response = mcpDriver.callTool(tool, [(idKey): value, source: 'new', confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("${idKey} must be an integer")
+        writes.isEmpty()
+
+        where:
+        [[tool, idKey], value] << [[['hub_update_app', 'appId'], ['hub_update_driver', 'driverId']], ['abc', 5.7, 4294967301L]].combinations()
     }
 
     def "hub_create_app installAsUserApp coerces stringified integer"() {
@@ -1378,34 +1405,26 @@ class ToolImportUrlSpec extends ToolSpecBase {
     // -------- triggerUpdated validation edge cases --------
 
     @spock.lang.Unroll
-    def "hub_update_app triggerUpdated #value returns success+updatedFired:false+repairHints (code save still committed)"() {
+    def "hub_update_app refuses triggerUpdated #value before the backup and the save (useGateways=#useGateways)"() {
         given:
+        settingsMap.useGateways = useGateways
         enableWrite()
         hubGet.register('/app/ajax/code') { params -> '{"status":"ok","source":"old","version":5}' }
-        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> [success: true] }
-        def lifecyclePostCount = 0
-        script.metaClass.hubInternalPostForm = { String path, Map body ->
-            lifecyclePostCount++
-            [status: 200, location: null, data: '']
-        }
-        script.metaClass.backupItemSource = { String type, String itemId -> [version: 5, fileName: 'b.json'] }
+        def writes = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> writes << path; [success: true] }
+        script.metaClass.hubInternalPostForm = { String path, Map body -> writes << path; [status: 200, location: null, data: ''] }
+        script.metaClass.backupItemSource = { String type, String itemId -> writes << 'backup'; [version: 5, fileName: 'b.json'] }
 
         when:
-        def result = script.toolUpdateAppCode([
-            appId: '42',
-            source: 'new',
-            triggerUpdated: value,
-            confirm: true
-        ])
+        def response = mcpDriver.callTool('hub_update_app', [appId: '42', source: 'new', triggerUpdated: value, confirm: true])
 
         then:
-        result.success == true
-        result.updatedFired == false
-        result.repairHints?.any { it.toString().contains('positive integer') }
-        lifecyclePostCount == 0  // never reached the lifecycle POST
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('triggerUpdated must be the id of a running app, a positive whole number')
+        writes.isEmpty()
 
         where:
-        value << [0, -1, 'abc']
+        [value, useGateways] << [[0, -1, 'abc', 5.7, true], [true, false]].combinations()
     }
 
     // -------- per-tool importUrl smoke (hub_create_driver / hub_update_driver / hub_update_library) --------
