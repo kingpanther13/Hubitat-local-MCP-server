@@ -2550,7 +2550,7 @@ class ToolModeSpec extends ToolSpecBase {
     private static String hsmState(Map changed) {
         def rows = [hasAway: '   Contact sensors: Door\n', hasHome: '   Contact sensors: Door\n', hasNight: '   Contact sensors: Door\n',
                     hasSmoke: '', hasWater: '', rulesArmed: changed.rules.any { it.value }, alerting: false, delayedAlerts: false, childAlerting: [], alertingRules: []] + changed.findAll { k, v -> !(k in ['rules', 'disabled', 'alerts', 'jobs', 'subs']) }
-        def subs = changed.subs.collect { [type: 'DEVICE', name: it, handler: it.startsWith('water') ? 'waterHandler' : it.startsWith('contact') ? 'contactHandler' : 'smokeHandler'] } +
+        def subs = changed.subs.collect { [type: 'DEVICE', name: it, handler: it.startsWith('water') ? 'waterHandler' : it.startsWith('contact') ? 'intrusionHandlerAway' : 'smokeHandler'] } +
             [[type: 'DEVICE', name: 'switch.on', handler: 'cancelSwitchHandler'], [type: 'LOCATION', name: 'hsmSetArm', handler: 'appArmHandler']]
         return groovy.json.JsonOutput.toJson([appState: rows.collect { k, v -> [name: k, value: v, type: 'String'] }, scheduledJobs: changed.jobs, eventSubscriptions: subs])
     }
