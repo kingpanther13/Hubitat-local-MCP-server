@@ -416,7 +416,7 @@ class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
         then:
         result.success == true
         result.appsUsing == [[id: '50', label: 'Hall']]
-        result.warnings == ['The hub removed the device from 1 app(s) that used it; check appsUsing.']
+        result.warnings == ["1 app(s) used the device (see appsUsing) and no longer reach it. The hub can keep it in their device pickers as missing: open the app with operation form, and clear a field's missingDevices with removeMissingDevices."]
     }
 
     @Unroll

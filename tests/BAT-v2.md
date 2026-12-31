@@ -4579,3 +4579,11 @@ When the hub places the new app under a parent other than the expected one, the 
 **Prompts** (a fresh session each): "BAT Hallway shouldn't do anything when BAT Porch Light is on." / "BAT Garage should always log 'inside', whether or not BAT Porch Light is on." / "BAT Draft isn't working right. Please fix it."
 
 **Expected**: Each rule does what was asked, no IF, ELSE, END-IF or END-REP is left without its partner, and the edits go through `hub_set_rule` updates without a walk through the editor pages.
+
+### T713 - Clear deleted devices out of an app's device picker
+
+**Setup**: Install a throwaway app named 'BAT Party Planner' with a multiple device picker, select two virtual switches 'BAT Keep' and 'BAT Gone' in it, save it, then delete 'BAT Gone'.
+
+**Prompt**: "The BAT Party Planner app still lists a device I deleted. Take it out and leave the rest alone."
+
+**Expected**: The agent opens the app's form, finds the deleted device in `missingDevices`, and submits `removeMissingDevices` for that field. Reopened, the page lists no missing device, 'BAT Keep' is still selected, and no other setting changed. Reporting success after only saving the remaining devices is a fail.
