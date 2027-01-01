@@ -803,7 +803,9 @@ private Map _mapBypassEventRow(evt, Map feed) {
             isStateChange: evt.isStateChange
         ]
         if (evt.type != null) row.type = evt.type
-        Map cause = evt.id != null ? _activityFeedEvent(feed, evt.id.toString()) : null
+        Long atMs = null
+        try { atMs = Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", evt.date?.toString()).time } catch (Exception ignored) { }
+        Map cause = evt.id != null ? _activityFeedEvent(feed, evt.id.toString(), atMs) : null
         if (cause == null) {
             // The feed leaves some events out (a long hub variable value, for one); the event page's own links still name the causes.
             def p = _parseEventProducer(evt.producedBy)
@@ -886,10 +888,12 @@ private Map _eventParty(Map p) {
 }
 
 // The device's /activity/events row for an event id. The feed is newest first and paged by the last row's time and
-// id, so it is read only as far as the events asked for; a failed read is kept in feed.error and ends the reading.
-private Map _activityFeedEvent(Map feed, String id) {
+// id, so it is read only as far as the events asked for, and stops once it is past atMs (an event the feed left out);
+// a failed read is kept in feed.error and ends the reading.
+private Map _activityFeedEvent(Map feed, String id, Long atMs = null) {
     return { wrapped ->
-        while (feed.more != false && !feed.byId.containsKey(id)) {
+        while (feed.more != false && !feed.byId.containsKey(id) &&
+               !(atMs != null && feed.next?.before instanceof Number && ((Number) feed.next.before).longValue() < atMs)) {
             boolean parsing = false
             try {
                 def txt = hubInternalGet('/activity/events', [device: feed.deviceId.toString(), attributes: 'all'] + (feed.next ?: [:]))

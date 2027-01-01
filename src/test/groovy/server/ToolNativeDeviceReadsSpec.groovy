@@ -464,7 +464,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         fixture('selected')
         List rows = (3..1).collect { [id: it, name: 'switch', value: 'on', descriptionText: "e${it}", date: '2026-09-23T07:00:00.000-0400'] }
         registerEvents(rows)
-        Map first = feedRow(3, 'switch', RULE) + [time: 300L]
+        Map first = feedRow(3, 'switch', RULE) + [time: 1790161200000L]  // the rows' own time
         hubGet.register('/activity/events') { params ->
             JsonOutput.toJson(params.before == null ? [events: [first], more: true] : [events: [feedRow(2, 'switch', [key: 'DEV-10', label: 'Lamp'])], more: true])
         }
@@ -474,7 +474,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
 
         then:
         events*.producedBy == [[name: RULE.label, appId: 173], [name: 'Lamp', deviceId: '10']]
-        hubGet.calls.findAll { it.path == '/activity/events' }*.params == [[device: '10', attributes: 'all'], [device: '10', attributes: 'all', before: 300L, id: '3']]
+        hubGet.calls.findAll { it.path == '/activity/events' }*.params == [[device: '10', attributes: 'all'], [device: '10', attributes: 'all', before: 1790161200000L, id: '3']]
     }
 
     def 'a feed that answers the same page again stops being read'() {
@@ -528,6 +528,26 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         recent.events[0].triggered == [[name: 'Test Button: button 1 pushed', appId: 173, handler: 'allHandlerX'],
                                        [name: 'Maker API', appId: 62, handler: 'eventHandler'], [name: 'Unknown app']]
         !recent.containsKey('provenanceError')
+    }
+
+    def 'the feed stops being read once it is past an event it left out'() {
+        given: 'a long feed: one page newer than the event, then pages older than it'
+        fixture('selected')
+        registerEvents([[id: 9, name: 'variable', value: 'x' * 954, descriptionText: 'set', date: '2026-09-23T07:00:00.000-0400',
+                         producedBy: "<a href='/device/edit/10' target='_blank' class='text-base'>Lamp</a>", triggered: '']])
+        int reads = 0
+        hubGet.register('/activity/events') { params ->
+            reads++
+            long time = reads == 1 ? 1798746529589L : 1790000000000L - reads
+            JsonOutput.toJson([events: [feedRow(100 - reads, 'variable', RULE) + [time: time]], more: true])
+        }
+
+        when:
+        Map recent = script.toolGetDeviceEvents('10', 1)
+
+        then:
+        recent.events[0].producedBy == [name: 'Lamp', deviceId: '10']
+        reads == 2
     }
 
     def 'rows without provenance keep the base event shape'() {

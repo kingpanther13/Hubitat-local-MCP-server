@@ -209,6 +209,7 @@
   "_parseEventTriggered | /(?s)<li[^>]*>(.*?)<\\/li>/": "reads-hub",
   "_parseEventTriggered | /href=['\"]\\/installedapp\\/configure\\/(\\d+)['\"][^>]*>(.*?)<\\/a>\\s*(?:\\((\\w+)\\))?/": "reads-hub",
   "_mapBypassEventRow | /href=['\"]\\/installedapp\\/configure\\/(\\d+)['\"][^>]*>.*?<\\/a>\\s*\\((\\w+)\\)/": "reads-hub",
+  "_mapBypassEventRow | Date.parse(\"yyyy-MM-dd'T'HH:mm:ss.SSSZ\"": "reads-hub",
   "_eventParty | /^(APP|DEV)-(\\d+)$/": "reads-hub",
   "_planDevicePreferences | !(it in ['type', 'value', 'clear', 'multiple']": "arg",
   "_planDevicePreferences | entry.type in ['bool', 'boolean']": "copies-hub",
