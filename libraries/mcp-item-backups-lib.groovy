@@ -441,6 +441,7 @@ private Map _toolRestoreSourceBackup(args) {
 
     // Now push the backup source directly via the hub internal API (bypass toolUpdateAppCode to avoid
     // its backupItemSource call which would overwrite our original backup file)
+    boolean sent = false
     try {
         // Fetch current version for optimistic locking
         def ajaxPath = (entry.type == "app") ? "/app/ajax/code" : "/driver/ajax/code"
@@ -456,6 +457,7 @@ private Map _toolRestoreSourceBackup(args) {
         // Same JSON save endpoint the update path uses; id present => in-place update.
         def savePath = (entry.type == "app") ? "/app/saveOrUpdateJson" : "/driver/saveOrUpdateJson"
 
+        sent = true
         def parsed = hubInternalPostJson(savePath, groovy.json.JsonOutput.toJson([
             id: entry.id as Integer,
             source: source,
@@ -491,6 +493,7 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: source.length(),
                     at: now()
                 ]
+                if (!success && (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true)) stash.outcomeUnknown = true
                 if (success && parsed == null) {
                     stash.assumed = true
                     if (currentVersion != null) {
@@ -531,19 +534,22 @@ private Map _toolRestoreSourceBackup(args) {
             return restoreResult
         } else {
             mcpLog("error", "hub-admin", "Restore failed for ${entry.type} ID ${entry.id}: ${errorMsg ?: 'unknown error'}")
-            return [
+            def failed = [
                 success: false,
                 error: "Restore failed: ${errorMsg ?: 'unknown error'}",
                 backupKey: args.backupKey,
                 message: "Check the live source and confirm this backup is still available with hub_get_backup before retrying or restoring manually.",
                 directDownload: "http://<HUB_IP>/local/${entry.fileName}"
             ]
+            // Only a JSON refusal is definite: any other reply, or a save at another id, may have changed the code.
+            if (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true) failed.outcomeUnknown = true
+            return failed
         }
     } catch (Exception e) {
         mcpLogError("hub-admin", "Restore failed with exception for ${entry.type} ID ${entry.id}", e)
         if (isSelfRestore) {
             try {
-                atomicState.lastSelfDeploy = [
+                def stash = [
                     success: false,
                     error: "Restore failed: ${e.message}",
                     sourceMode: "restore",
@@ -551,17 +557,22 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: (source != null ? source.length() : 0),
                     at: now()
                 ]
+                if (sent) stash.outcomeUnknown = true
+                atomicState.lastSelfDeploy = stash
             } catch (Exception stashErr) {
                 mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
             }
         }
-        return [
+        def failed = [
             success: false,
             error: "Restore failed: ${e.message}",
             backupKey: args.backupKey,
             message: "Check the live source and confirm this backup is still available with hub_get_backup before retrying or restoring manually.",
             directDownload: "http://<HUB_IP>/local/${entry.fileName}"
         ]
+        // A save POST that threw may still have landed.
+        if (sent) failed.outcomeUnknown = true
+        return failed
     }
 }
 

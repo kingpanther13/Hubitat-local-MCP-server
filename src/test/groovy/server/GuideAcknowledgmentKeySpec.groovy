@@ -70,7 +70,8 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         given: 'each "### hub_*" heading names the tool(s) its block documents, e.g. "### hub_update_app / hub_update_driver"'
         def gated = script._bpsGatedSections()
         def readOnly = script.getReadOnlyToolNames()
-        def writeTools = script.getAllToolDefinitions().collect { it.name as String }.findAll { !readOnly.contains(it) } as Set
+        // hub_update_mcp_settings takes no key at all, so the gate can never lock the caller out.
+        def writeTools = script.getAllToolDefinitions().collect { it.name as String }.findAll { !readOnly.contains(it) && it != 'hub_update_mcp_settings' } as Set
         def mismatches = [:]
         script.getToolGuideSubSections().each { parent, subs ->
             subs.keySet().each { sub ->
@@ -97,6 +98,44 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         mismatches == [:]
     }
 
+    def "a write tool with its own heading takes the key of the section holding it -- #tool"() {
+        expect:
+        script._bpsSectionForTool(tool) == section
+        rawBody(section).readLines().any { it.startsWith('### ') && (it =~ /\bhub_\w+/).collect { it }.contains(tool) }
+
+        where:
+        tool                   | section
+        'hub_set_variable'     | 'variables'
+        'hub_create_variable'  | 'variables'
+        'hub_delete_variable'  | 'variables'
+        'hub_create_connector' | 'variables'
+        'hub_delete_connector' | 'variables'
+        'hub_manage_mode'      | 'hub_admin_write_modes'
+        'hub_set_mode_manager' | 'hub_admin_write_modes'
+        'hub_set_hsm'          | 'hub_admin_write_modes'
+        'hub_update_hub_mesh'  | 'hub_admin_write_system'
+    }
+
+    def "every write tool's section holds a heading naming it, unless the guide documents it there without one"() {
+        given: 'write tools the guide covers in prose, or under another section key than their heading'
+        def noHeading = ['hub_set_rule', 'hub_set_native_app', 'hub_set_app_disabled', 'hub_set_rule_private_boolean',
+                         'hub_update_device', 'hub_write_file', 'hub_delete_file', 'hub_delete_device', 'hub_delete_room',
+                         'hub_delete_item', 'hub_reboot', 'hub_shutdown', 'hub_delete_custom_rule'] as Set
+        def unmapped = ['hub_update_mcp_settings', 'hub_call_gc', 'hub_set_log_level', 'hub_delete_backup'] as Set
+        def readOnly = script.getReadOnlyToolNames()
+        def writes = script.getAllToolDefinitions().collect { it.name as String }.findAll { !readOnly.contains(it) }
+        def headed = { String tool, String section ->
+            rawBody(section).readLines().any { it.startsWith('### ') && (it =~ /\bhub_\w+/).collect { it }.contains(tool) }
+        }
+
+        expect: 'a heading in its own section, or prose that names it there'
+        writes.findAll { script._guideSectionForTool(it) && !(it in noHeading) && !headed(it, script._guideSectionForTool(it) as String) } == []
+        writes.findAll { it in noHeading && !rawBody(script._guideSectionForTool(it) as String).contains(it) } == []
+
+        and: 'the write tools that map to nothing are exactly the known ones'
+        (writes.findAll { !script._guideSectionForTool(it) } as Set) == unmapped
+    }
+
     def "a gated section or sub-section serves its key on top -- #section"() {
         when:
         def content = script.toolGetToolGuide(section).content as String
@@ -111,7 +150,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
 
         where:
         section << ['best_practice_reference', 'set_rule_reference', 'hub_admin_write_devices', 'hub_admin_write_modes',
-                    'builtin_app_tools_crud', 'hub_admin_write_radios', 'rooms', 'performance_diagnostics']
+                    'builtin_app_tools_crud', 'hub_admin_write_radios', 'rooms', 'performance_diagnostics', 'variables']
     }
 
     def "a parent serves one named key per gated sub-section -- #parent"() {
@@ -127,7 +166,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
 
         where:
         parent              | subs
-        'hub_admin_write'   | ['hub_admin_write_destructive', 'hub_admin_write_code']
+        'hub_admin_write'   | ['hub_admin_write_destructive', 'hub_admin_write_code', 'hub_admin_write_system']
         'builtin_app_tools' | ['builtin_app_tools_rules', 'builtin_app_tools_crud']
     }
 
@@ -162,7 +201,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         content.endsWith(rawBody(section))
 
         where:
-        section << ['hub_admin_write_code', 'hub_admin_write_destructive']
+        section << ['hub_admin_write_code', 'hub_admin_write_destructive', 'hub_admin_write_system']
     }
 
     def "the full guide publishes no key and says where keys are"() {

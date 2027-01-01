@@ -2494,6 +2494,35 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._writeOutcome(mixed).outcome == 'partial'
         !allFailed.containsKey('partial')
         script._writeOutcome(allFailed).outcome == 'failed'
+        !mixed.containsKey('outcomeUnknown') && !allFailed.containsKey('outcomeUnknown')
+    }
+
+    def "a driver batch whose earlier slice has an entry that may have saved keeps outcomeUnknown and logs unknown"() {
+        when: 'the first slice lost one save reply and the last slice was refused'
+        def out = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'driver_updates', updates: [[driverId: '5', success: false, outcomeUnknown: true, error: 'Empty response']]]],
+            [success: false, updates: [[driverId: '6', success: false, error: 'bad source']]])
+
+        then:
+        out.success == false
+        out.updates*.driverId == ['5', '6']
+        out.outcomeUnknown == true
+        script._writeOutcome(out).outcome == 'unknown'
+    }
+
+    def "a device command batch with an entry whose outcome is unknown keeps outcomeUnknown across slices"() {
+        when: 'the first slice lost one command reply'
+        def out = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'device_commands', results: [[deviceId: '1', command: 'on', success: false, outcomeUnknown: true]]]],
+            [success: false, results: [[deviceId: '2', command: 'on', success: false, error: 'refused']]])
+        def clean = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'device_commands', results: [[deviceId: '1', command: 'on', success: false, error: 'refused']]]],
+            [success: false, outcomeUnknown: true, results: [[deviceId: '2', command: 'on', success: false, error: 'refused']]])
+
+        then:
+        out.outcomeUnknown == true
+        script._writeOutcome(out).outcome == 'unknown'
+        !clean.containsKey('outcomeUnknown')
     }
 
     def "a call_rule rule still failing after its retry keeps the terminal verdict failed"() {
@@ -2815,6 +2844,29 @@ class MrtrContinuationSpec extends ToolSpecBase {
         and: 'entries were sent, so the write is partial and its record must not read as safe to repeat'
         outcome.result.partial == true
         script._writeOutcome(outcome.result).outcome == 'partial'
+    }
+
+    def "a driver batch at the continuation cap whose saves may have landed is unknown, not failed"() {
+        given: 'one slice below the cap; the earlier slice lost a save reply and this one was refused'
+        Map claim = [claimId: 'cap7', generation: 1]
+        Map rec = [status: 'active', claimId: 'cap7', claimedGeneration: 1, generation: 1,
+                   rounds: script._mrtrMaxContinuationSlices() - 1,
+                   outerTool: 'hub_update_driver', leafTool: 'hub_update_driver',
+                   startedAt: script.now(), expiresAt: script.now() + 60000L,
+                   aggregate: [kind: 'driver_updates', updates: [[driverId: '5', success: false, outcomeUnknown: true]]]]
+        seedMrtrRecords(['cap7': rec])
+        Map execArgs = [updates: [[driverId: '6', source: 'a'], [driverId: '7', source: 'b']], confirm: true]
+        Map slice = [success: false, status: 'in_progress', updates: [[driverId: '6', success: false, error: 'bad source']],
+                     updatesRemaining: [[driverId: '7', source: 'b']]]
+
+        when:
+        def outcome = script._mrtrCommitSlice('cap7', rec, claim, execArgs, slice)
+
+        then:
+        outcome.result.status == 'continuation_limit'
+        !outcome.result.containsKey('partial')
+        outcome.result.outcomeUnknown == true
+        script._writeOutcome(outcome.result).outcome == 'unknown'
     }
 
     def "an all-SUCCESS batch at the continuation cap is still partial"() {
@@ -3992,6 +4044,10 @@ class MrtrContinuationSpec extends ToolSpecBase {
         inner.remainingRuleIds == [72]
         inner.note.contains('this refusal ran nothing')
         (mrtrRecords() as Map)[stateId].status == 'abandoned'
+
+        and: 'recentWrites names the refusal itself, not a generic code'
+        (mrtrRecords() as Map)[stateId].reason == 'Rule 72 is locked by another editor'
+        (script._mrtrRecentOperations() as List)[0].error == 'Rule 72 is locked by another editor'
     }
 
     def "a runtime failure on a later request-path slice hands back the committed ledger"() {
@@ -4300,6 +4356,117 @@ class MrtrContinuationSpec extends ToolSpecBase {
         rows.size() == 10
         rows.every { it.error.startsWith('H' * 400) && it.error.endsWith('T' * 100) && it.error.contains('[... 30000 characters cut to fit the response limit ...]') && it.error.length() < 600 }
         script._toolResultEnvelopeBytes([recentWrites: rows]) < script._responseSizeLimitBytes()
+    }
+
+    def "recentWrites says why a refused write failed, for a worker refusal and an in-request one"() {
+        given:
+        long t = script.now()
+        seedMrtrRecords([
+            'mrtr-worker-refused-01': [status: 'terminal', leafTool: 'hub_call_device_command', terminalIsError: true,
+                terminalResult: [__workerValidation: 'command is required'], startedAt: t, updatedAt: t + 2L, expiresAt: t + 600000L],
+            'mrtr-abandoned-000001': [status: 'abandoned', leafTool: 'hub_update_app', reason: 'appId must be numeric',
+                startedAt: t, updatedAt: t + 1L, expiresAt: t + 60000L]])
+
+        when:
+        List rows = script._mrtrRecentOperations() as List
+
+        then: 'both read as a listed status, with success false and the refusal text'
+        rows*.tool == ['hub_call_device_command', 'hub_update_app']
+        rows*.status == ['finished_with_error', 'finished_with_error']
+        rows*.success == [false, false]
+        rows*.error == ['command is required', 'appId must be numeric']
+    }
+
+    def "recentWrites marks a write refused after slices had run as partial, and one refused before any as not"() {
+        given:
+        long t = script.now()
+        seedMrtrRecords([
+            'mrtr-abandoned-late-01': [status: 'abandoned', leafTool: 'hub_call_rule', rounds: 2, reason: 'hub_call_rule is disabled in Advanced settings',
+                startedAt: t, updatedAt: t + 2L, expiresAt: t + 60000L],
+            'mrtr-abandoned-noreason': [status: 'abandoned', leafTool: 'hub_update_app', rounds: 1,
+                startedAt: t, updatedAt: t + 1L, expiresAt: t + 60000L],
+            'mrtr-abandoned-early-01': [status: 'abandoned', leafTool: 'hub_set_native_app', reason: 'appId must be numeric',
+                startedAt: t, updatedAt: t, expiresAt: t + 60000L]])
+
+        when:
+        List rows = script._mrtrRecentOperations() as List
+
+        then:
+        rows*.tool == ['hub_call_rule', 'hub_update_app', 'hub_set_native_app']
+        rows*.status == ['finished_with_error'] * 3
+        rows*.partial == [true, true, null]
+        rows*.slices == [2, 1, 0]
+        rows*.error == ['hub_call_rule is disabled in Advanced settings', 'refused after 1 slice(s) had run', 'appId must be numeric']
+    }
+
+    def "a refusal stored after committed slices is partial in recentWrites and the write log, and one before any slice is not"() {
+        given:
+        long t = script.now()
+        Map late = [__workerValidation: 'hub_call_rule is disabled in Advanced settings']
+        script._mrtrAttachLedger(late, [rounds: 2, leafTool: 'hub_call_rule', aggregate: [results: [[ruleId: 97]]]], true)
+        Map early = [__workerValidation: 'ruleId must be numeric']
+        script._mrtrAttachLedger(early, [rounds: 0, leafTool: 'hub_call_rule'], true)
+        Map resumed = script._mrtrFailureWithLedger([rounds: 1, leafTool: 'hub_call_rule', aggregate: [results: [[ruleId: 97]]]],
+            'hub_call_rule', 'hub_call_rule is disabled in Advanced settings', true) as Map
+        seedMrtrRecords([
+            'mrtr-term-late-01': [status: 'terminal', terminalIsError: true, leafTool: 'hub_call_rule', rounds: 2,
+                terminalResult: late, startedAt: t, updatedAt: t + 2L, expiresAt: t + 60000L],
+            'mrtr-term-early-1': [status: 'terminal', terminalIsError: true, leafTool: 'hub_call_rule', rounds: 0,
+                terminalResult: early, startedAt: t, updatedAt: t + 1L, expiresAt: t + 60000L]])
+
+        when:
+        List rows = script._mrtrRecentOperations() as List
+
+        then:
+        rows*.partial == [true, null]
+        rows*.error == ['hub_call_rule is disabled in Advanced settings', 'ruleId must be numeric']
+        script._writeOutcome(late).outcome == 'partial'
+        script._writeOutcome(early).outcome == 'failed'
+        resumed.partial == true
+        script._writeOutcome(resumed).outcome == 'partial'
+    }
+
+    def "slices whose items all failed are not partial; one success, an item that may have landed, or a committed clone or import slice, is; a read never is"() {
+        expect:
+        script._mrtrAppliedSome(rec) == applied
+        script._mrtrFailureWithLedger(rec, 'hub_create_driver', 'refused', true).partial == (applied ?: null)
+
+        where:
+        rec                                                                                                     | applied
+        [rounds: 1, aggregate: [kind: 'driver_installs', installs: [[driverId: null, success: false]]]]         | false
+        [rounds: 2, aggregate: [kind: 'driver_installs', installs: [[success: false], [driverId: 7, success: true]]]] | true
+        [rounds: 1]                                                                                             | true
+        [rounds: 1, aggregate: [kind: 'device_commands', results: [[success: false]]]]                          | false
+        [rounds: 1, aggregate: [kind: 'call_rule', results: [[ruleId: 9, success: true]]]]                       | true
+        [rounds: 1, aggregate: [kind: 'device_commands', results: [[success: false, outcomeUnknown: true]]]]    | true
+        [rounds: 1, aggregate: [kind: 'driver_updates', updates: [[driverId: '5', success: false, outcomeUnknown: true]]]] | true
+        [rounds: 1, aggregate: [kind: 'call_rule', results: [[ruleId: 9, success: false]]]]                      | true
+        [rounds: 1, aggregate: [kind: 'call_rule', results: [[ruleId: 9, success: false, dispatched: false]]]]    | false
+        [rounds: 1, aggregate: [kind: 'clone_native_app', anyPartial: false]]                                    | true
+        [rounds: 1, aggregate: [kind: 'import_native_app', anyPartial: false]]                                   | true
+        [rounds: 1, read: true, aggregate: [kind: 'slow_read', anyPartial: false]]                               | false
+        [rounds: 0, aggregate: [kind: 'driver_installs', installs: [[success: true]]]]                          | false
+    }
+
+    def "recentWrites flags a write the hub did not confirm as outcomeUnknown, and a definite failure not"() {
+        given:
+        long t = script.now()
+        seedMrtrRecords([
+            'mrtr-unknown-0000001': [status: 'terminal', leafTool: 'hub_update_app', terminalIsError: true,
+                terminalResult: [success: false, outcomeUnknown: true, appId: '80', error: 'App update failed: Read timed out'],
+                startedAt: t, updatedAt: t + 2L, expiresAt: t + 600000L],
+            'mrtr-refused-0000001': [status: 'terminal', leafTool: 'hub_update_app', terminalIsError: true,
+                terminalResult: [success: false, appId: '81', error: 'unable to resolve class Foo'],
+                startedAt: t, updatedAt: t + 1L, expiresAt: t + 600000L]])
+
+        when:
+        List rows = script._mrtrRecentOperations() as List
+
+        then:
+        rows*.status == ['finished_with_error', 'finished_with_error']
+        rows*.success == [false, false]
+        rows[0].outcomeUnknown == true
+        !rows[1].containsKey('outcomeUnknown')
     }
 
     def "recentWrites keeps a short error whole"() {
