@@ -439,6 +439,33 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         ]
     }
 
+    // Live on a C-7: HSM's label carries its status as HTML, in the event page's links and the feed's labels alike.
+    private static final String HSM_LABEL = "Hubitat® Safety Monitor<span class='text-hubitat-warning'> Intrusion Disarmed</span>"
+
+    def 'an app label with HTML in it reads as text in producedBy and triggered (#path)'() {
+        given:
+        fixture('selected')
+        registerEvents([
+            [id: 4, name: 'switch', value: 'off', unit: null, descriptionText: 'Lamp was turned off', source: 'DEVICE', type: 'digital',
+             date: '2026-09-23T07:20:37.330-0400', producedBy: "<a href='/installedapp/configure/2093' target='_blank' class='text-base'>${HSM_LABEL}</a>",
+             triggered: "<ul class='pr-0 mb-0 -mx-2'><li class='pb-1'><a href='/installedapp/configure/2093' target='_blank'>${HSM_LABEL}</a> (switchHandler)</li></ul>",
+             isStateChange: true, physical: false, digital: false, deviceId: 10]
+        ], feed ? [feedRow(4, 'switch', [href: '/installedapp/configure/2093', key: 'APP-2093', label: HSM_LABEL],
+                           [[key: 'APP-2093', label: HSM_LABEL]])] : [])
+
+        when:
+        def event = script.toolGetDeviceEvents('10', 10).events[0]
+
+        then:
+        event.producedBy == [name: 'Hubitat® Safety Monitor Intrusion Disarmed', appId: 2093]
+        event.triggered == [[name: 'Hubitat® Safety Monitor Intrusion Disarmed', appId: 2093, handler: 'switchHandler']]
+
+        where:
+        path                      | feed
+        'event page'              | false
+        'activity feed'           | true
+    }
+
     def 'the live feed and event page shapes join by event id'() {
         given: 'answers captured from a hub for one device'
         settingsMap.bypassDeviceAllowlist = true
