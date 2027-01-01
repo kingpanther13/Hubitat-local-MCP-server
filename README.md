@@ -1037,6 +1037,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.10** - fix: refuse bad arguments to hub_update_mcp_settings, hub_search_tools and hub_get_tool_guide. PRs: [#685](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/685)
 - **v6.2.9** - feat: rebuild native app clone, import and export on the hub's own calls, and add stateOnly delete. PRs: [#671](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/671)
 - **v6.2.8** - feat: remove deleted devices from an app's device picker. PRs: [#701](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/701)
 - **v6.2.7** - chore(deps): update dependency renovate to v45.57.3 ([#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), @app/renovate); test: size the tool list with the legacy rule engine hidden; feat: rework the hub admin and update tools. PRs: [#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), [#699](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/699), [#676](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/676)
