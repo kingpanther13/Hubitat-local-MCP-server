@@ -271,9 +271,9 @@ Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_stat
 | `hub_get_info` | Comprehensive hub info: hardware, health, MCP stats. PII (name, IP, location) is always included; with the Read master OFF the call is refused |
 | `hub_list_modes` | List location modes (with the active one) + Mode Manager state |
 | `hub_manage_mode` | Create, rename, delete, or activate a location mode (`action` enum; delete needs `confirm`) |
-| `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app) + update its per-mode conditions |
-| `hub_get_hsm_status` | Get Home Security Monitor status |
-| `hub_set_hsm` | Change HSM arm mode |
+| `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app/none) + update its per-mode conditions |
+| `hub_get_hsm_status` | Get Hubitat Safety Monitor (HSM) arm status, active alert and last alert |
+| `hub_set_hsm` | Arm or disarm HSM, or send it another command |
 | `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, TTS voice, time and date format, mDNS name, admin-UI dark mode, scheduled Bonjour restart, network config (static IP / DHCP / DNS / Ethernet mode / WiFi), UI access limits and UI HTTPS; also dismisses a hub alert. A timeZone change needs no reboot, though the hub's settings page recommends one; a network change can disconnect the hub, and access limits or HTTPS can cut off browsers and LAN clients; all four need `confirm` |
 
 </details>
@@ -857,7 +857,7 @@ The client sees only its tools in `tools/list`, the gateway catalogs and `hub_se
 <details>
 <summary><b>Protected apps</b></summary>
 
-The **Protected apps** picker on the app's **Advanced** page blocks generic app, native-rule, and Dashboard mutations (Easy and legacy) for selected installed apps, and deleting a device one of them uses or owns (the MCP server's own use of a device does not count). It defaults to the MCP server itself on new installs and upgrades, and preserves later choices, including an empty list. Protection applies even with Developer Mode on. Read-only inspection and authorized dedicated Developer Mode settings/package maintenance remain available. Change the selection there, then return to the main page and click **Done** to apply it.
+The **Protected apps** picker on the app's **Advanced** page blocks generic app, native-rule, and Dashboard mutations (Easy and legacy) for selected installed apps, and deleting a device one of them uses or owns (the MCP server's own use of a device does not count). It also blocks `hub_set_hsm` when HSM is selected (commands that act on HSM rules also when an HSM rule is), and switching Mode Managers when a Mode Manager app is. It defaults to the MCP server itself on new installs and upgrades, and preserves later choices, including an empty list. Protection applies even with Developer Mode on. Read-only inspection and authorized dedicated Developer Mode settings/package maintenance remain available. Change the selection there, then return to the main page and click **Done** to apply it.
 
 </details>
 
@@ -1037,6 +1037,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.11** - fix: modes and HSM tools report what the hub did. PRs: [#683](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/683)
 - **v6.2.10** - fix: refuse bad arguments to hub_update_mcp_settings, hub_search_tools and hub_get_tool_guide. PRs: [#685](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/685)
 - **v6.2.9** - feat: rebuild native app clone, import and export on the hub's own calls, and add stateOnly delete. PRs: [#671](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/671)
 - **v6.2.8** - feat: remove deleted devices from an app's device picker. PRs: [#701](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/701)

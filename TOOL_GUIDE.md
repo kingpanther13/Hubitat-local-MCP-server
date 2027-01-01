@@ -173,13 +173,14 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_call_device_replace -> hub_admin_write_devices
 - hub_call_device_swap -> hub_admin_write_devices
 - hub_create_device -> hub_admin_write_devices
+- hub_manage_mode -> hub_admin_write_modes
+- hub_set_hsm -> hub_admin_write_modes
+- hub_set_mode_manager -> hub_admin_write_modes
 - hub_call_matter -> hub_admin_write_radios
 - hub_call_zigbee -> hub_admin_write_radios
 - hub_call_zwave -> hub_admin_write_radios
 - hub_set_zigbee -> hub_admin_write_radios
 - hub_set_zwave -> hub_admin_write_radios
-- hub_manage_mode -> hub_admin_write_system
-- hub_set_mode_manager -> hub_admin_write_system
 - hub_update_hub_mesh -> hub_admin_write_system
 - hub_delete_logs -> performance_diagnostics
 - hub_create_room -> rooms
@@ -227,7 +228,7 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
 ## Admin, System & Destructive Write Tools
 
-This section covers the hub-admin and system tools (location modes, HSM status, Hub Mesh, MCP settings) AND the destructive write tools; hub_get_info and hub_set_system_settings are in section hub_admin_settings. The read-only / non-destructive entries below (e.g. hub_list_modes, hub_get_hsm_status, the create/rename/activate mode actions) need no confirm; only the destructive writes require the pre-flight checklist.
+This section covers the hub-admin and system tools (Hub Mesh, MCP settings) AND the destructive write tools. hub_get_info and hub_set_system_settings are in hub_get_tool_guide(section='hub_admin_settings'); modes, the Mode Manager and HSM are in hub_get_tool_guide(section='hub_admin_write_modes'); the device write tools are in hub_get_tool_guide(section='hub_admin_write_devices'); the Z-Wave, Zigbee and Matter write tools are in hub_get_tool_guide(section='hub_admin_write_radios'). Only the destructive writes require the pre-flight checklist.
 
 ### Destructive Write Tools - Pre-Flight Checklist
 
@@ -327,38 +328,6 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 - `hub_get_source(type, id)` returns the code's `version` with the source, plus `name` for an app and `name` and `namespace` for a library. The hub does not share the source of its built-in apps and drivers, so those return success:false. An ID the hub does not have returns success:false naming the list tool to find it.
 - `hub_get_source` returns 30000 characters per call by default (`length` up to 64000; a larger one is cut to that); follow `nextOffset` while `hasMore`. Offsets count UTF-16 units, so most emoji take two; a pair that a chunk boundary falls in goes whole to the chunk it starts in, so `offset` and `chunkLength` can differ by one from what you asked. A source over 64000 characters is also saved whole to File Manager as `mcp-source-<app|driver|library>-<id>.groovy` and returned as `sourceFile`, ready for the update tools' `sourceFile` mode; when that save fails, `sourceFileError` says why and the source is still returned in chunks. Only the read at offset 0 writes that file, so an edit made to it survives later chunk reads; a new read at offset 0 replaces the file, so use or copy your edit before reading from the start again. `offset` must be an integer of 0 or more and `length` one of 1 or more (whole numbers sent as decimals, like 3.0, are accepted); anything else is refused before the hub is read. An offset past the end returns an empty chunk.
 
-### hub_list_modes
-
-- Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.
-
-### hub_manage_mode
-
-Create, rename, delete, or activate a hub location mode — the full mode-management surface in one tool. Modes (Day/Night/Away/…) are hub-wide states that apps and rules trigger on. Read the current modes + ids with `hub_list_modes` first.
-
-**Actions:** `create` | `rename` | `delete` | `activate` a location mode.
-
-- **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
-- **create / rename / activate** do NOT require confirm.
-- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. The hub activates by name, so activating by id is refused while another mode has the same name: rename one first.
-- **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
-- A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
-
-### hub_set_mode_manager
-
-Configure the hub's Mode Manager — select which manager runs and/or set its per-mode conditions. Mode Manager is the automation that changes the location mode automatically.
-
-**`manager`** — which Mode Manager to activate:
-- `builtIn` — the Integrated Mode Manager
-- `legacy` — the legacy Mode Manager app
-- `app` — a 3rd-party mode-manager app, valid only when one is installed
-
-**`conditions`** (OPTIONAL) — per-mode automation conditions to set. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions` (keyed by mode id). Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write (read-modify-write that block).
-
-Read state back with `hub_list_modes`.
-
-### hub_get_hsm_status
-
-Use this to check the security-system state or to confirm a change made via hub_set_hsm.
 
 ### hub_update_firmware
 
@@ -618,6 +587,63 @@ Creates a device from a driver TYPE id (the `id` from `hub_list_drivers(include=
 - `mqttImport` (needs `confirm: true`) creates devices from those rows: `{type:'ha', sourceKey, sourceIds:[...], labelsBySourceId?:{sourceId: label}}`; `{type:'zigbee' or 'tasmota', sourceKey, rootTopic, label, capabilities:[...]}`; `{type:'manual', sourceKey, rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?}`, where the hub's error names any state or command mapping it still needs (topic to attribute, topic to {payload: value}, command to topic, command to payload; `stateValueMappings` runs the opposite way to the {value: payload} `defaultValueMappings` in the hub's capabilities). An unknown key is refused, and so is a `sourceIds` or `rootTopic` value that `mqttRead` does not list (`manual` takes any topic). The result gives `deviceId` (ha: `devices` [{sourceId, deviceId}] and `deviceIds`); the hub's `error` comes back as `success: false`, and an ha import that leaves some sourceIds out lists them in `failedSourceIds`. A row already imported is not counted as new and does not join this server's device selection: ha lists those in `alreadyImported` ([{sourceId, deviceId}]) and sends nothing when all were; a zigbee or tasmota rootTopic is not sent again (the hub would make a second device) and the result says `alreadyImported: true` with its `deviceId`.
 - To change a manually imported device, send `mqttImport: {type:'manual', deviceId, ...}` with only the fields to change; the device keeps its id. A mapping object you send replaces the whole current one.
 - Imported devices join this server's device selection, as other created devices do; `warnings` names any that could not be added, which the user then adds in the app's device picker.
+
+## Mode, Mode Manager & HSM Tools
+
+Activating a mode, or arming or disarming HSM, runs the hub's automations, so check with the user first unless they asked for it directly. Deleting a mode is a destructive write: it needs `confirm=true` and a backup under 24 hours old (hub_get_tool_guide(section='hub_admin_write_destructive')).
+
+### hub_list_modes
+
+- Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.
+- Returns `currentMode` (name) and `currentModeId`, `modes` (`id`, `name`, `icon`, and `conditions` when the hub sends them) and, when the hub reports it, a `modeManager` block: `selected` (`builtIn`, `legacy`, `app`, or `none`, the Modes page's "Other apps": no Mode Manager runs and rules or other apps set the mode), `appId`, `legacyAppId` and `easyModeManagerAppId` (`0` means not installed) and `easyConditions` (the Integrated Mode Manager's per-mode conditions). `easyConditionsUnavailable` in its place means the conditions could not be read this time, and says why.
+- When the hub's mode list cannot be read the call returns `success: false`; retry after a few seconds.
+
+### hub_manage_mode
+
+Create, rename, delete, or activate a hub location mode — the full mode-management surface in one tool. Modes (Day/Night/Away/…) are hub-wide states that apps and rules trigger on. Read the current modes + ids with `hub_list_modes` first. Send mode changes one at a time.
+
+**Actions:** `create` | `rename` | `delete` | `activate` a location mode.
+
+- **activate** takes a mode id or name and switches the hub to it the way the Modes page does, which runs every app and rule that triggers on that mode, so confirm with the user first unless they asked for it directly. It then reads the active mode back: the result carries `previousMode`, `newMode` and `modeId`. When the hub shows a different mode afterwards (a Mode Manager or rule may have changed it straight back) the call returns `success: false` with `activeMode`, and `outcomeUnknown: true` unless the hub refused: the mode's rules may have run. Activating the mode that is already active sends nothing and says so in `note`, unless another mode has the same name (see **mode** below).
+- **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
+- **create / rename / activate** do NOT require confirm.
+- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. A name in the exact case wins over one in another case; a name that still fits several modes is refused, with their ids. The hub activates by name, so activating a mode, by id or by name, is refused while another mode has the same name: rename one first.
+- **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`. A rename without it keeps the mode's icon; `""` removes it.
+- A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
+
+### hub_set_mode_manager
+
+Configure the hub's Mode Manager — select which manager runs and/or set its per-mode conditions. Mode Manager is the automation that changes the location mode automatically, so a change here changes when the hub's mode-triggered automations run.
+
+**`manager`** — which Mode Manager to activate:
+- `builtIn` — the Integrated Mode Manager
+- `legacy` — the legacy Mode Manager app, only when it is installed
+- `app` — the Mode Manager app, only when it is installed
+- `none` — "Other apps" on the Modes page: no Mode Manager runs, and rules or other apps set the mode
+
+A manager that is not installed is refused, because the hub would accept it and then run no Mode Manager. Switching enables the chosen Mode Manager app and disables the others, so it is refused when either app is on the Protected apps list.
+
+**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`), both in `deviceIds` and in the list for the device type (such as `switches`), times as `HHmm` text (`"1430"`, not `"14:30"`), and events in the Modes page's own words (`"Turns on"`). The hub stores a condition it cannot use without an error, so while `builtIn` is selected the tool then checks that each condition got a trigger. Conditions without one never change the mode: the call returns `success: false` with `partial: true`, and `error` names each by its key and its place in the list, counted from 0 (`2[0]`). The usual causes are a form above, a device that is no longer on the hub, which `error` names (the hub keeps its id in the stored conditions, and one missing device stops the whole condition: drop its id from both lists), and a sunrise or sunset condition on a hub without a location. `outcomeUnknown: true` means the check could not be made or finished. `daysOfWeek` (numbers, 0 for Sunday to 6) only limits the mode's other conditions: it has no trigger, is not checked and never activates the mode alone. While another manager is selected the conditions are only stored. The hub starts and stops conditions only when they are sent while `builtIn` runs, so selecting `builtIn` without `conditions` sends the stored ones again and checks them the same way; when they cannot be read, nothing is changed. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
+
+When both are passed and the manager selection fails, the conditions are not applied; when only the conditions fail, the result has `partial: true` and the manager stays changed. Read state back with `hub_list_modes`.
+
+### hub_get_hsm_status
+
+Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`), `monitoring`, `activeAlert`, `rules` and `lastAlert`. `monitoring` lists the sensor events HSM acts on now, such as `water.wet` or `contact.open`, for intrusion, smoke and water. HSM rules watch their own sensors, which are not in it: see `rules`. `note` says so when smoke or water sensors are chosen but not monitored. `disabled: true` means the HSM app is disabled: its intrusion, smoke and water monitoring is off and it ignores every command, whatever `status` says, but armed rules still alert. `rules` lists the HSM rules, each with its app `id`, `name`, `armed` and, when the app is disabled, `disabled: true`; HSM does not arm or disarm a disabled rule. `activeAlert` is the alert going on now, or null: `type` in HSM's own word, the `device` and its `value`, and for HSM rules a list in `rules` with each rule's `id`, `name`, the `device` and `value` that set it off and, for a disabled rule, `disabled: true`. `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `exitDelayEnds` is when a running exit delay ends and HSM is armed. An `arming...` status with neither it nor `stateError` is stuck and never arms, for example after `cancelAlerts` stopped the delay; `note` says so. `stateError` means HSM's own state could not be read, so `monitoring` is missing and an alert may be active; `rules` is still returned unless it could not be read either. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` is the hub's own word. Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. `description` is the hub's own text and can hold HTML. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
+
+### hub_set_hsm
+
+Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and ends an active alert. Sent while the status is `allDisarmed` it turns smoke and water monitoring back on. When an arm command has changed the status since `disarmAll`, it does not: send `disarmAll` again and then `disarm`. When no HSM rule is armed it also arms all of them; when at least one is, or was until it was deleted, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. HSM lists its rules only when its own page opens: while it has listed none, for example right after `hub_set_native_app` made them, `disarm`, `armAll` and `disarmAll` leave the rules as they are, and `armRules` and `disarmRules` still act on them. `armRules` arms every HSM rule. `armAll` arms them only when none is armed, or was until it was deleted, does not arm intrusion, and after `disarmAll` leaves smoke and water off.
+
+- A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
+- When HSM is not set up or its app is disabled, every command returns `success: false` and sends nothing. So does `armAway`, `armHome` or `armNight` for a mode with no sensors chosen in the HSM app, or when HSM is stuck in that mode's `arming...` status without an exit delay; `disarm` gets it out. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
+- After sending, the tool reads the HSM status and HSM's own state, usually for a few seconds and longer with many HSM rules, and returns `previousStatus` and `status`. `success: false` without `outcomeUnknown` means HSM is not in the state the command is for, and `error` says why. It can still have changed something: a `cancelAlerts` that stops an exit delay is one case. Read `error` and `status` before sending anything else. `outcomeUnknown: true`, with either `success` value, means it is not confirmed: check `hub_get_hsm_status` and the HSM app before retrying. It comes with `success: false` when the status or HSM's state does not show the command's effect, and with `success: true` when the status is right but HSM's own state could not be read, or did not show in time that `disarm` was done arming the rules or that `cancelAlerts` stopped the exit delay.
+- When HSM refuses to arm because a sensor is open and its Arming Alerts are set up, `error` says so and `activeAlert` holds the alert, which `cancelAlerts` ends. Without Arming Alerts, HSM arms with the sensor open.
+- An `arming...` status is an exit delay: HSM is not armed until `exitDelayEnds`. `cancelAlerts` during it stops the delay for good, and the call returns `success: false` once HSM shows that: send `disarm`, then arm again.
+- HSM can miss a rule that alerts, for example after Cancel Alerts was pressed on another rule's page. `disarm` and `cancelAlerts` then cancel that rule's alert on its own, and `note` names it. HSM does not act on a disabled rule: enable it first.
+- `rulesArmed` and `rulesDisarmed` list the rules HSM reports it armed or disarmed. For `armRules` and `disarmRules` that is every enabled rule, also one that was so already. HSM does not change a disabled rule; `note` names it. When `armAll` or `disarmAll` leaves rules as they were, the call returns `success: false`, names them and points to `armRules` or `disarmRules`.
+- `partial: true` means `disarm` or `armAll` worked but smoke or water sensors that are chosen are still not monitored; `note` says what to send.
+- An arm command when HSM is already in that state sends nothing and says so in `note`. Every other command is always sent: `disarmed` can hide an active alert, and `allDisarmed` rules that were armed again.
 
 ## Hub Info & System Settings
 
@@ -1171,7 +1197,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 
 - `attribute` filters by event name. For a device it is an attribute (e.g. `switch`); for location-level events it accepts one of `mode`, `hsmStatus`, `hsmAlert`, or `variable:<name>` for a hub variable.
 - `until` (same formats as `since`) ends the window inclusively, so `since` + `until` returns one bounded slice, e.g. what happened between 02:00 and 02:15. The response echoes it as `untilTimestamp`. `hoursBack` (default 24) always counts back from now, not from `until`: `until` without `since` cuts the window that starts `hoursBack` hours ago, and an `until` before that start is refused. For a slice further back, pass `since` + `until`.
-- Device event rows add `type` (e.g. `command`, `physical`, `digital`), `producedBy` (what caused the event: `{name, appId}` for an app or rule, `{name, deviceId}` for a device), and `triggered` (the app subscriptions the event fired: `[{name, appId, handler}]`; `handler` only when the hub names it) whenever the hub records them. When the hub's activity feed cannot be read, the causes come from the event page and `provenanceError` says why; that page names an app the hub no longer has without its `appId`. Commands appear as `command-<name>` events (e.g. `attribute: 'command-on'`); their `producedBy` answers "why did this device turn on". A button's own `pushed` row lists the rule it fired in `triggered`, and the device that rule commanded carries that same `appId` in its `producedBy`. Button Controller rules are auto-named like `<button>: button 1 pushed`, so `name` is the app's label, not a description of the event.
+- Device event rows add `type` (e.g. `command`, `physical`, `digital`), `producedBy` (what caused the event: `{name, appId}` for an app or rule, `{name, deviceId}` for a device), and `triggered` (the app subscriptions the event fired: `[{name, appId, handler}]`; `handler` only when the hub names it) whenever the hub records them. The causes come from the hub's activity feed. It leaves out every `command-<name>` event and some others (a long hub variable value, for one); those take their causes from the event page, which names an app the hub no longer has without its `appId` (`{name: "Unknown app"}`). When the feed cannot be read, every event does, and `provenanceError` says why. Commands appear as `command-<name>` events (e.g. `attribute: 'command-on'`); their `producedBy` answers "why did this device turn on". A button's own `pushed` row lists the rule it fired in `triggered`, and the device that rule commanded carries that same `appId` in its `producedBy`. Button Controller rules are auto-named like `<button>: button 1 pushed`, so `name` is the app's label, not a description of the event.
 
 ### hub_get_compatible_devices
 
@@ -1189,7 +1215,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 
 ## Installed-App & Native-Rule Tools
 
-Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused, and so is deleting a device a protected app uses or owns (this server's own use of a device does not count). The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
+Protected apps selected in the MCP server Hubitat app UI refuse generic app/native-rule and Easy/legacy Dashboard mutations even with Developer Mode enabled. Creating children under protected parents is also refused, and so are deleting a device a protected app uses or owns (this server's own use of a device does not count), `hub_set_hsm` when HSM is selected (commands that act on HSM rules also when an HSM rule is) and switching Mode Managers when a Mode Manager app is. The MCP instance is selected once on new installs and upgrades; later choices, including an empty list, persist. Reads and dedicated Developer Mode settings/package maintenance remain available. Change this list on the app's Advanced page in the Hubitat UI, then click Done on the main page to apply it.
 
 Tools use the universal Read/Write masters and per-client grants. Native document reads use read access; document writes and all native form operations require write access, confirm=true and a recent hub backup.
 
@@ -1694,4 +1720,4 @@ The cloud relay can end a request while the hub keeps working. A 2026-07-28 clie
 
 - Make tool calls one at a time: wait for each call to return or fail before sending the next. Parallel calls are not supported: a read that overlaps a write may fail or describe the hub from before the change, and parallel writes are refused once the hub's write cap is full. A call that returned `in_progress` has returned: continuing it, or reading `hub_get_info` to check on it, is the next call. Split a large Rule Machine change batch.
 - The hub's per-app load limiter refuses an app's calls ("generates excessive hub load") once this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) passes uptime x the hub's threshold. The server watches its own busy time and resets the hub's app runtime statistics before that point. When a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once unless half the request's time budget is spent; any other write is not repeated, because it may have run some steps first -- check its target before calling it again. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the Logs > App Stats tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. To reset the statistics by hand, use hub_delete_logs(mode='appRuntimeStats', confirm=true); it returns this app's App Stats row before and after.
-- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` while it runs and for about ten minutes after it finishes (up to 10 of the last 16 writes from all clients together, so newer writes by others can push it out sooner; a restart empties it; `accepted` means background work such as a package deploy was started, not finished; a `finished_with_error` row with `outcomeUnknown: true` is a write the hub did not confirm, which may have landed), and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
+- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` while it runs and for about ten minutes after it finishes (up to 10 of the last 16 writes from all clients together, so newer writes by others can push it out sooner; a restart empties it; `accepted` means background work such as a package deploy was started, not finished; `outcomeUnknown: true` on a row, also on a `finished` one, means the hub did not confirm the write, which may have landed), and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.

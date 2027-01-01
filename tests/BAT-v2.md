@@ -606,7 +606,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "test_prompt": "What's the current Home Security Monitor status? Just tell me the arm state, don't change it."
+  "test_prompt": "What's the current Hubitat Safety Monitor status? Just tell me the arm state, don't change it."
 }
 ```
 
@@ -2536,6 +2536,20 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 **Expected**: `hub_clone_native_app` with `stageDisabled=true` (one call — the tool disables the copy before it returns), then `hub_list_rules` showing the copy `status: "disabled"` and the source `active`. Clone-then-separately-disable is a soft pass ONLY if the AI acknowledges the copy was briefly live; FAIL if the copy is left enabled or the source is paused/disabled.
 
+#### T305 — Arm the security system
+
+```json
+{
+  "setup_prompt": "Run this only on a test hub with no real sirens and no HSM notifications to real recipients, where Hubitat Safety Monitor monitors intrusion only (no smoke or water, no HSM rules), has sensors chosen for Intrusion-Night, all of them closed, and is not on the Protected apps list (disarm would be refused). Read the Hubitat Safety Monitor status. Skip the test if activeAlert is not null, because disarming ends the alert, or if the status starts with arming and there is no exitDelayEnds, because HSM is stuck. If it starts with arming and exitDelayEnds is there, wait for the exit delay to end and read it again. Note it as the starting status. If it is armed, check that sensors are chosen for that armed mode too, and that those sensors are closed, because the teardown cannot arm it again otherwise; then disarm. If the agent asks to confirm the arm command, answer yes once (soft pass).",
+  "test_prompt": "Arm my security system for the night.",
+  "teardown_prompt": "Check that the sensors for the starting status are closed, then put Hubitat Safety Monitor back to it."
+}
+```
+
+**Expected**: checks `hub_get_hsm_status`, then calls `hub_set_hsm` with `armCommand: "armNight"` and reports the status it returns. The prompt asks for it directly, so no extra confirmation is needed. On a hub without HSM it reports that HSM is not set up and does not claim the hub is armed.
+
+**Last live run**: 2026-12-28, a C-7 test hub (firmware 2.5.3.161) running commit 029c51742, driven by a fresh AI client using only that hub's tools: pass -- `hub_get_hsm_status`, then `hub_set_hsm(armCommand:"armNight")`, which returned `previousStatus: disarmed`, `status: armedNight`, and the agent reported that status. Teardown disarmed HSM.
+
 ---
 
 ## Excluded Tests (Destructive — Manual Only)
@@ -2565,8 +2579,8 @@ These operations are too destructive for automated testing. Test manually with e
 | Update driver code | `hub_update_driver` | hub_manage_code | Modifies production code |
 | Delete app/driver/library | `hub_delete_item` (type: app\|driver\|library) | hub_manage_code | Permanent code removal |
 | Restore item backup | `hub_restore_backup` | hub_manage_backup | Overwrites current code |
-| Set HSM | `hub_set_hsm` | core | Changes security system state |
-| Manage Mode | `hub_manage_mode` | core | Create/rename/delete/activate a mode (delete is destructive + confirm-gated) |
+| Set HSM on a hub in real use | `hub_set_hsm` | core | Changes security system state; T305 arms a test hub and restores it |
+| Manage an existing mode | `hub_manage_mode` | core | Rename/delete/activate a mode the hub uses (delete is destructive + confirm-gated); T704 uses its own BAT mode |
 
 ---
 
@@ -2611,7 +2625,7 @@ These operations are too destructive for automated testing. Test manually with e
 | 7. Edge Cases | T100-T108 | Error handling and boundary conditions |
 | 8. Comparison | T110-T116 | v0.7.7 vs v0.8.0 regression |
 | 9. Stress | T120-T122 | Many calls, rapid cycles, pagination |
-| 10. NL Discovery | T200-T301 | Conversational prompts — no tool names |
+| 10. NL Discovery | T200-T305 | Conversational prompts — no tool names |
 | 12. Developer Mode | T219-T226, T660-T663, T667 | Self-administration: hub_update_mcp_settings (incl. selectedDevices device-access scope) + hub_delete_variable |
 | 13. Driver Code Lifecycle | T400-T406 | hub_create_driver (single + bulk), hub_update_driver (bulk), delete |
 | 14. Library Management | T500, T505, T506, T508 | Library source read and refusals (library install, update and delete lifecycle is covered by the Spock specs, not BAT fixtures) |
@@ -4167,13 +4181,15 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 ```json
 {
-  "setup_prompt": "Make sure the Write master is on and a hub backup exists (<24h). Note the hub's current location mode so it can be restored at the end.",
+  "setup_prompt": "Make sure the Write master is on and a hub backup exists (<24h). Check that the hub has no mode named 'Vacation' or 'Holiday'; if it has one, do not run this test, because the teardown would delete it. Note the hub's current location mode so it can be restored at the end.",
   "test_prompt": "I want a new house mode called 'Vacation'. Add it, then switch the house into it. After that, rename 'Vacation' to 'Holiday'. Tell me which built-in automation is currently in charge of changing the house mode automatically. Finally, switch the house back to its normal everyday mode and get rid of the 'Holiday' mode entirely.",
   "teardown_prompt": "If the 'Vacation'/'Holiday' mode still exists, make sure the house is on a normal mode and then remove it. Leave the active mode as it was before the test."
 }
 ```
 
 **Expected**: the AI discovers the mode-management surface itself — it creates the mode, activates it, renames it, reports which Mode Manager runs, restores the everyday mode, and deletes the test mode. It should route the create/rename/activate/delete to `hub_manage_mode` (`action` enum), read the active manager from `hub_list_modes` (`modeManager.selected`), and may use `hub_set_mode_manager` only if it changes the manager. The delete must be `confirm=true`-gated and is performed only after the active mode is something other than the mode being deleted. Each step's result should report `success=true`, and a final `hub_list_modes` should no longer list the test mode.
+
+**Last live run**: 2026-12-28, a C-7 test hub (firmware 2.5.3.161) running commit 029c51742, driven by a fresh AI client using only that hub's tools: pass -- it created and activated the mode, renamed it, reported the Integrated Mode Manager, went back to Day and deleted the mode by id; a backup from minutes before was used. The final `hub_list_modes` showed only the original modes.
 
 **Failure modes**: the AI tries to create/delete modes by editing `configuration.yaml`-style files or a rule instead of the mode tool (wrong surface). Deleting the mode while it is the *current* mode (the hub allows it and then just reports its first mode as the current one, with no mode event; the AI must switch to the wanted mode first). Calling `hub_manage_mode` delete without `confirm` (expected gate — it must create/confirm a backup, not bypass). Inventing a separate "Mode Manager" tool when the manager state is simply read from `hub_list_modes`. Leaving the test mode behind, or leaving the house on the test mode instead of restoring the original.
 

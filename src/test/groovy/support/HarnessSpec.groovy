@@ -146,6 +146,12 @@ abstract class HarnessSpec extends Specification {
     // directly to AppExecutor, so a script metaClass override does not reliably
     // intercept compiled peer instances.
     protected static final java.util.concurrent.atomic.AtomicReference PAUSE_EXECUTION_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
+    // Optional sendLocationEvent seam, for the same reason: a spec assigns a closure taking the event Map.
+    protected static final java.util.concurrent.atomic.AtomicReference SEND_LOCATION_EVENT_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
+    // Optional getLocationEventsSince seam: a closure taking the argument list and returning events, newest first.
+    protected static final java.util.concurrent.atomic.AtomicReference LOCATION_EVENTS_SINCE_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
+    // Optional getLocationVariableValues seam: a closure taking the variable's name.
+    protected static final java.util.concurrent.atomic.AtomicReference LOCATION_VARIABLE_VALUES_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
     // Optional per-feature runIn seam. Kept beside NOW_OVERRIDE because both are
     // execution-boundary controls used by concurrency specs; null preserves the
     // normal recorder behavior for every other feature.
@@ -269,6 +275,15 @@ abstract class HarnessSpec extends Specification {
         mock.pauseExecution(_) >> { args ->
             def ov = PAUSE_EXECUTION_OVERRIDE.get()
             if (ov != null) ov.call(args[0] as Long)
+        }
+        mock.getLocationEventsSince(*_) >> { args ->
+            def ov = LOCATION_EVENTS_SINCE_OVERRIDE.get()
+            return ov != null ? ov.call(args as List) : []
+        }
+        mock.getLocationVariableValues(_) >> { args -> LOCATION_VARIABLE_VALUES_OVERRIDE.get()?.call(args[0]) }
+        mock.sendLocationEvent(_) >> { args ->
+            def ov = SEND_LOCATION_EVENT_OVERRIDE.get()
+            if (ov != null) ov.call(args[0] as Map)
         }
         // HubitatCI's own dynamicPage returns null, so the app's page methods run against these.
         def pages = new PageDsl()
@@ -413,6 +428,9 @@ abstract class HarnessSpec extends Specification {
         // for every spec that doesn't opt in (prevents clock leakage across features).
         NOW_OVERRIDE.set(null)
         PAUSE_EXECUTION_OVERRIDE.set(null)
+        SEND_LOCATION_EVENT_OVERRIDE.set(null)
+        LOCATION_EVENTS_SINCE_OVERRIDE.set(null)
+        LOCATION_VARIABLE_VALUES_OVERRIDE.set(null)
         RUN_IN_OVERRIDE.set(null)
         RUN_IN_MILLIS_OVERRIDE.set(null)
         // Drop any per-test metaClass writes installed on the shared
